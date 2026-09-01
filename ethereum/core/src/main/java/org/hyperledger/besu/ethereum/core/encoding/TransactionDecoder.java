@@ -40,7 +40,8 @@ public class TransactionDecoder {
               TransactionType.FRONTIER, FrontierTransactionDecoder::decode,
               TransactionType.ACCESS_LIST, AccessListTransactionDecoder::decode,
               TransactionType.EIP1559, EIP1559TransactionDecoder::decode,
-              TransactionType.BLOB, BlobTransactionDecoder::decode));
+              TransactionType.BLOB, BlobTransactionDecoder::decode,
+              TransactionType.FRAME, FrameTransactionDecoder::decode));
 
   @FunctionalInterface
   interface PooledDecoder {
