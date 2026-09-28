@@ -71,13 +71,14 @@ public class TestTransactionPoolSubscriptionPlugin implements BesuPlugin {
   private File callbackDir;
 
   @Override
+  public void defineOptions(final PicoCLIOptions options) {
+    options.addPicoCLIOptions("tx-pool-subscription", this);
+  }
+
+  @Override
   public void register(final ServiceManager context) {
     this.context = context;
-    context
-        .getService(PicoCLIOptions.class)
-        .orElseThrow()
-        .addPicoCLIOptions("tx-pool-subscription", this);
-    callbackDir = new File(System.getProperty("besu.plugins.dir", "plugins"));
+    callbackDir = PluginCallbackDir.resolve(context);
   }
 
   @Override

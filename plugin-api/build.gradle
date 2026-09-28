@@ -131,7 +131,8 @@ tasks.register('checkAPICompatibility', me.champeau.gradle.japicmp.JapicmpTask) 
     'org.hyperledger.besu.plugin.services.transactionpool.TransactionPoolService#subscribeTransactionAdded(org.hyperledger.besu.plugin.services.transactionpool.spi.TransactionAddedListener)',
     'org.hyperledger.besu.plugin.services.transactionpool.TransactionPoolService#subscribeTransactionDropped(org.hyperledger.besu.plugin.services.transactionpool.spi.TransactionDroppedListener)',
     'org.hyperledger.besu.plugin.services.transactionpool.TransactionPoolService#subscribeTransactionAdded(org.hyperledger.besu.plugin.services.transactionpool.spi.TransactionAddedListener,org.hyperledger.besu.plugin.services.OrderingGroup)',
-    'org.hyperledger.besu.plugin.services.transactionpool.TransactionPoolService#subscribeTransactionDropped(org.hyperledger.besu.plugin.services.transactionpool.spi.TransactionDroppedListener,org.hyperledger.besu.plugin.services.OrderingGroup)'
+    'org.hyperledger.besu.plugin.services.transactionpool.TransactionPoolService#subscribeTransactionDropped(org.hyperledger.besu.plugin.services.transactionpool.spi.TransactionDroppedListener,org.hyperledger.besu.plugin.services.OrderingGroup)',
+    'org.hyperledger.besu.plugin.BesuPlugin#beforeExternalServices()'
   ]
 
   txtOutputFile = layout.buildDirectory.file('reports/japicmp/plugin-api-compatibility.txt')
