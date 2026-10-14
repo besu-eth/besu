@@ -16,7 +16,8 @@ package org.hyperledger.besu.tests.acceptance.plugins;
 
 import org.hyperledger.besu.datatypes.Transaction;
 import org.hyperledger.besu.plugin.BesuPlugin;
-import org.hyperledger.besu.plugin.ServiceManager;
+import org.hyperledger.besu.plugin.RegistrationContext;
+import org.hyperledger.besu.plugin.StartContext;
 import org.hyperledger.besu.plugin.services.AsyncSubscription;
 import org.hyperledger.besu.plugin.services.PicoCLIOptions;
 import org.hyperledger.besu.plugin.services.Subscription;
@@ -30,7 +31,6 @@ import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -64,7 +64,6 @@ public class TestTransactionPoolSubscriptionPlugin implements BesuPlugin {
   @CommandLine.Option(names = "--plugin-tx-pool-subscription-test-ordering-group-enabled")
   boolean orderingGroupEnabled = false;
 
-  private ServiceManager context;
   private final List<Subscription> subscriptions = new ArrayList<>();
   private final AtomicInteger transactionCounter = new AtomicInteger();
   private volatile boolean stopped;
@@ -76,18 +75,15 @@ public class TestTransactionPoolSubscriptionPlugin implements BesuPlugin {
   }
 
   @Override
-  public void register(final ServiceManager context) {
-    this.context = context;
+  public void register(final RegistrationContext context) {
     callbackDir = PluginCallbackDir.resolve(context);
   }
 
   @Override
-  public void start() {
+  public void start(final StartContext context) {
     stopped = false;
-    final Optional<TransactionPoolService> service =
-        context.getService(TransactionPoolService.class);
-    service.ifPresent(this::subscribe);
-    LOG.info("Subscribed to transaction added: {}", service.isPresent());
+    subscribe(context.getBesuService(TransactionPoolService.class));
+    LOG.info("Subscribed to transaction added");
   }
 
   private void subscribe(final TransactionPoolService service) {
