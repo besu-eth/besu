@@ -105,6 +105,7 @@
 - Cancelling EVM execution (block-building timeouts, parallel-import slots, mempool prewarming) now goes through a kill switch polled by the interpreter loops, replacing the tracer-based interrupt checks. Block building runs the fast untraced EVM loop when no plugin tracer is installed, cutting jump-heavy EVM v2 execution time during block building by more than half, and a cancelled transaction stops within milliseconds. [#12040](https://github.com/besu-eth/besu/pull/12040)
 - The `--sync-mode=SNAP2` back-fill writes the bodies and receipts of the chain history to disk once instead of twice, skipping the write-ahead log, and holds back while RocksDB is behind with its writes. [#12107](https://github.com/besu-eth/besu/pull/12107)
 - RocksDB no longer reuses the files of its write-ahead log, in every database, since it refuses writes that skip the log while it does. [#12107](https://github.com/besu-eth/besu/pull/12107)
+- Deep chain reorgs update the chain index in linear time and bounded memory, committed in chunks, and reorgs deeper than 64 blocks no longer return their transactions to the transaction pool. [#11586](https://github.com/besu-eth/besu/pull/11586)
 
 ## 26.11.3
 
