@@ -29,7 +29,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -120,8 +119,8 @@ public class TestTransactionPoolSubscriptionPlugin implements BesuPlugin {
   private void onTransactionAdded(final Transaction transaction) {
     final int count = transactionCounter.incrementAndGet();
     LOG.info("Transaction added via subscription (seen {}) - {}", count, transaction.getHash());
-    writeCallbackFile(
-        "subscribedTx." + count, Collections.singletonList(transaction.getHash().toHexString()));
+    PluginCallbackDir.write(
+        callbackDir, "subscribedTx." + count, List.of(transaction.getHash().toHexString()));
   }
 
   private void onOrderedTransactionAdded(final Transaction transaction) {
@@ -162,11 +161,7 @@ public class TestTransactionPoolSubscriptionPlugin implements BesuPlugin {
   }
 
   private void writeCallbackFile(final String name, final List<String> lines) {
-    try {
-      Files.write(ensureCallbackFile(name).toPath(), lines);
-    } catch (final IOException ioe) {
-      throw new RuntimeException(ioe);
-    }
+    PluginCallbackDir.write(callbackDir, name, lines);
   }
 
   private File ensureCallbackFile(final String name) {
