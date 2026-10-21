@@ -163,6 +163,7 @@
 - Block import hashes the transactions and receipts roots of a large block in parallel; `--Xparallel-block-roots-enabled=false` turns this off. [#11925](https://github.com/besu-eth/besu/pull/11925)
 - Bonsai rolls the world state of a deep reorg in batches, and a fork choice to a head more than 512 blocks away moves to it in the background instead of timing out, with `engine_forkchoiceUpdated` and `engine_newPayload` answering `SYNCING` until it is done. [#11585](https://github.com/besu-eth/besu/pull/11585)
 - Deep chain reorgs update the chain index in linear time and bounded memory, committed in chunks, and reorgs deeper than 64 blocks no longer return their transactions to the transaction pool. [#11586](https://github.com/besu-eth/besu/pull/11586)
+- The WebSocket `newPendingTransactions` and dropped pending transaction subscriptions, and the `eth_newPendingTransactionFilter` filters, are notified on a Besu thread different from the one that changed the transaction pool, as the plugin transaction listeners are, so their work is no longer done while holding the transaction pool lock. A subscriber can receive an event shortly after the transaction pool has changed, when the transaction is no longer pending. [#11689](https://github.com/besu-eth/besu/pull/11689)
 
 ## 26.11.3
 
