@@ -127,6 +127,7 @@
 - `debug_storageRangeAt` and `debug_accountRange` resolve the `finalized` and `safe` block tags instead of returning an empty result. [#11978](https://github.com/besu-eth/besu/pull/11978)
 - DNS discovery now compares each linked ENR tree with its own previous sequence number, so a linked tree with a higher sequence number no longer stops the tree that links to it from being read, and each refresh reads a tree or subtree at most once and stops after 50,000 records or 5 minutes.
 - The derived RocksDB max open files no longer counts the heap the JVM has not committed yet as free memory. [#11762](https://github.com/besu-eth/besu/pull/11762)
+- The derived RocksDB max open files now comes from the total memory minus the maximum heap, instead of the free memory at startup. Nodes with a large heap get a lower value and may log a table cache warm-up warning at startup. [#11762](https://github.com/besu-eth/besu/pull/11762)
 
 ### Additions and Improvements
 - Upgrade snappy from 1.1.10.7 to 1.1.10.9, resolving CVE-2026-93451 and CVE-2026-108106 [#11841](https://github.com/besu-eth/besu/pull/11841)
