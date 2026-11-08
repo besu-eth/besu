@@ -101,6 +101,12 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
   // alone.
   @VisibleForTesting static final int MAX_CHAIN_LENGTH = 64;
 
+  // a long transaction submitted first runs alongside the rest of the block instead of after it
+  private static final long HEAVY_FIRST_GAS = Long.getLong("besu.t14.heavyFirstGas", 0L);
+
+  // workers warm the trie paths of what they touch, so the state root finds them loaded
+  private static final boolean WORKER_PRELOAD = Boolean.getBoolean("besu.t14.workerPreload");
+
   // A warm-up runs before the member's predecessors, which may pay its nonce and gas. Every other
   // check of a block stays, so that the transaction gas cap bounds a warm-up in an invalid block.
   @VisibleForTesting
@@ -194,10 +200,12 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
     // the other runs, as chaining the unknown senders waits for every recovery.
     final int recoverAt = Math.min(runsAheadOfRecovery, transactions.size());
     CompletableFuture<Void> recovered = null;
-    for (int i = 0; i < transactions.size(); i++) {
-      if (i == recoverAt) {
+    final int[] order = submissionOrder(transactions);
+    for (int pos = 0; pos < order.length; pos++) {
+      if (pos == recoverAt) {
         recovered = recoverSenders(transactions, unknownSenders, executor);
       }
+      final int i = order[pos];
       final Transaction transaction = transactions.get(i);
       final List<Integer> chain = senders[i] == null ? null : capped(bySender.get(senders[i]), 0);
       if (chain == null || chain.size() == 1 || i > chain.get(chain.size() - 1)) {
@@ -294,6 +302,41 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
           blockAccessListBuilder,
           maybeParentHeader);
     }
+  }
+
+  /**
+   * Block order, or with heavyFirstGas set the transactions at or above it first, largest first.
+   */
+  private static int[] submissionOrder(final List<Transaction> transactions) {
+    final int n = transactions.size();
+    final int[] order = new int[n];
+    if (HEAVY_FIRST_GAS <= 0) {
+      for (int i = 0; i < n; i++) {
+        order[i] = i;
+      }
+      return order;
+    }
+    final List<Integer> heavy = new ArrayList<>();
+    for (int i = 0; i < n; i++) {
+      if (transactions.get(i).getGasLimit() >= HEAVY_FIRST_GAS) {
+        heavy.add(i);
+      }
+    }
+    heavy.sort(
+        (x, y) ->
+            Long.compare(transactions.get(y).getGasLimit(), transactions.get(x).getGasLimit()));
+    final boolean[] taken = new boolean[n];
+    int k = 0;
+    for (final int i : heavy) {
+      order[k++] = i;
+      taken[i] = true;
+    }
+    for (int i = 0; i < n; i++) {
+      if (!taken[i]) {
+        order[k++] = i;
+      }
+    }
+    return order;
   }
 
   /** Recovers the unknown senders on the block's workers, a batch per task. */
@@ -696,7 +739,9 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
     }
 
     try {
-      ws.disableCacheMerkleTrieLoader();
+      if (!WORKER_PRELOAD) {
+        ws.disableCacheMerkleTrieLoader();
+      }
       if (seeds != null) {
         ws.setAccumulator(new RefreshAccumulator(ws, seeds, moreSeeds(transactionLocation)));
       }
