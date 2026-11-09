@@ -1795,7 +1795,15 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
       if (sender.equals(miningBeneficiary)
           || !TransactionCollisionDetector.isSenderChangeCarried(
               transaction, transactionAccumulator, blockAccumulator)) {
-        logIndependent(transactionLocation, "sender");
+        if (LOG_CONFLICTS) {
+          logIndependent(
+              transactionLocation,
+              "sender "
+                  + (sender.equals(miningBeneficiary)
+                      ? "coinbase"
+                      : TransactionCollisionDetector.senderCarryRefusal(
+                          transaction, transactionAccumulator, blockAccumulator)));
+        }
         return Optional.empty();
       }
 
@@ -1812,7 +1820,13 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
           transactionCollisionDetector.carryOverExceptSenderIfNoCollision(
               transaction, miningBeneficiary, context, blockAccumulator);
       if (carriedAccounts.isEmpty()) {
-        logIndependent(transactionLocation, "collision");
+        if (LOG_CONFLICTS) {
+          logIndependent(
+              transactionLocation,
+              "collision "
+                  + transactionCollisionDetector.collisionReason(
+                      transaction, miningBeneficiary, context, blockAccumulator, true));
+        }
         return Optional.empty();
       }
 
