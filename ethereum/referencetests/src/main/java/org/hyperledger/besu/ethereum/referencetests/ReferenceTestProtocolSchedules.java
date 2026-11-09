@@ -65,10 +65,15 @@ public class ReferenceTestProtocolSchedules {
 
   /**
    * Fixture blob schedule entries Besu reads under another key: the test-only BPO scenarios after
-   * Amsterdam carry their parameters under their own name, but take the first BPO slot after it.
+   * Amsterdam and Bogota carry their parameters under their own name, but take the first BPO slot
+   * after it, which is bpo3 for both because both build on BPO2.
    */
   private static final Map<String, String> BLOB_SCHEDULE_ALIASES =
-      Map.of("amsterdambpoincrease", "bpo3", "amsterdambpodecrease", "bpo3");
+      Map.of(
+          "amsterdambpoincrease", "bpo3",
+          "amsterdambpodecrease", "bpo3",
+          "bogotabpoincrease", "bpo3",
+          "bogotabpodecrease", "bpo3");
 
   private static final Set<String> FORKS_WITHOUT_BLOCK_BUILDING =
       Set.of(
@@ -283,9 +288,19 @@ public class ReferenceTestProtocolSchedules {
                         genesisStub.clone().pragueTime(0).osakaTime(0).bpo1Time(15000),
                         evmConfiguration)),
                 Map.entry(
+                    "BPO1",
+                    createSchedule(
+                        genesisStub.clone().pragueTime(0).osakaTime(0).bpo1Time(0),
+                        evmConfiguration)),
+                Map.entry(
                     "BPO1ToBPO2AtTime15k",
                     createSchedule(
                         genesisStub.clone().pragueTime(0).osakaTime(0).bpo1Time(0).bpo2Time(15000),
+                        evmConfiguration)),
+                Map.entry(
+                    "BPO2",
+                    createSchedule(
+                        genesisStub.clone().pragueTime(0).osakaTime(0).bpo1Time(0).bpo2Time(0),
                         evmConfiguration)),
                 Map.entry(
                     "BPO2ToBPO3AtTime15k",
@@ -405,6 +420,35 @@ public class ReferenceTestProtocolSchedules {
                             .bpo2Time(0)
                             .amsterdamTime(0)
                             .bogotaTime(15000),
+                        evmConfiguration)),
+                // Bogota builds on bpo3, so a bpo3 activated with it carries its blob schedule into
+                // Bogota. BogotaToBPO*AtTime15k has no entry: the milestone order puts every BPO
+                // fork after BPO2 before Bogota, so no BPO fork can follow it.
+                Map.entry(
+                    "BogotaBPOIncrease",
+                    createSchedule(
+                        genesisStub
+                            .clone()
+                            .pragueTime(0)
+                            .osakaTime(0)
+                            .bpo1Time(0)
+                            .bpo2Time(0)
+                            .amsterdamTime(0)
+                            .bpo3Time(0)
+                            .bogotaTime(0),
+                        evmConfiguration)),
+                Map.entry(
+                    "BogotaBPODecrease",
+                    createSchedule(
+                        genesisStub
+                            .clone()
+                            .pragueTime(0)
+                            .osakaTime(0)
+                            .bpo1Time(0)
+                            .bpo2Time(0)
+                            .amsterdamTime(0)
+                            .bpo3Time(0)
+                            .bogotaTime(0),
                         evmConfiguration)),
                 Map.entry(
                     "Polis",
