@@ -148,6 +148,11 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
   // replay benchmarks: log why a worker result could not be taken
   private static final boolean LOG_CONFLICTS = Boolean.getBoolean("besu.bench.logConflicts");
   private volatile long benchBlock;
+  // replay benchmarks: the serial loop's time to check and take the results, apart from waits
+  private long benchTakeNanos;
+  private int benchTakes;
+  private long benchTakeMaxNanos;
+  private int benchTakeMaxIndex;
 
   // workers warm the trie paths of what they touch, so the state root finds them loaded
   private static final boolean WORKER_PRELOAD = Boolean.getBoolean("besu.t14.workerPreload");
@@ -226,6 +231,10 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
 
     if (LOG_TX_TIMES) {
       benchBlock = blockHeader.getNumber();
+      benchTakeNanos = 0;
+      benchTakes = 0;
+      benchTakeMaxNanos = 0;
+      benchTakeMaxIndex = -1;
       LOG.info(
           "Bench block start {} txs {} t {}",
           blockHeader.getNumber(),
@@ -1023,6 +1032,15 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
     serialLoopPosition.set(Integer.MAX_VALUE);
     super.abort();
     chainExecutions.forEach(InterruptibleExecution::interrupt);
+    if (LOG_TX_TIMES) {
+      LOG.info(
+          "Bench takes block {} count {} us {} max_us {} max_idx {}",
+          benchBlock,
+          benchTakes,
+          benchTakeNanos / 1000,
+          benchTakeMaxNanos / 1000,
+          benchTakeMaxIndex);
+    }
   }
 
   @Override
@@ -1507,85 +1525,101 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
       final @Nullable ReadWriteSet refresh,
       final Optional<Counter> confirmedParallelizedTransactionCounter,
       final Optional<Counter> conflictingButCachedTransactionCounter) {
-    final PathBasedWorldState pathBasedWorldState = (PathBasedWorldState) worldState;
-    final PathBasedWorldStateUpdateAccumulator blockAccumulator =
-        (PathBasedWorldStateUpdateAccumulator) pathBasedWorldState.updater();
-    final PathBasedWorldStateUpdateAccumulator<?> transactionAccumulator =
-        parallelizedTransactionContext.transactionAccumulator();
-    final TransactionProcessingResult transactionProcessingResult =
-        parallelizedTransactionContext.transactionProcessingResult();
-    // a reverted or halted execution is as repeatable as a successful one when nothing it read
-    // changed; an invalid result is replayed anyway, and its sender may not even be recoverable
-    final Optional<Map<Address, CarriedAccount>> carriedAccounts;
-    if (transactionProcessingResult.isInvalid()) {
-      carriedAccounts = Optional.empty();
-    } else if (refresh != null) {
-      carriedAccounts =
-          transactionCollisionDetector.carryOverRefreshIfNoCollision(
-              transaction, miningBeneficiary, refresh, blockAccumulator);
-    } else {
-      carriedAccounts =
-          transactionCollisionDetector.carryOverIfNoCollision(
-              transaction, miningBeneficiary, parallelizedTransactionContext, blockAccumulator);
-    }
+    final long takeStart = LOG_TX_TIMES ? System.nanoTime() : 0L;
+    try {
+      final PathBasedWorldState pathBasedWorldState = (PathBasedWorldState) worldState;
+      final PathBasedWorldStateUpdateAccumulator blockAccumulator =
+          (PathBasedWorldStateUpdateAccumulator) pathBasedWorldState.updater();
+      final PathBasedWorldStateUpdateAccumulator<?> transactionAccumulator =
+          parallelizedTransactionContext.transactionAccumulator();
+      final TransactionProcessingResult transactionProcessingResult =
+          parallelizedTransactionContext.transactionProcessingResult();
+      // a reverted or halted execution is as repeatable as a successful one when nothing it read
+      // changed; an invalid result is replayed anyway, and its sender may not even be recoverable
+      final Optional<Map<Address, CarriedAccount>> carriedAccounts;
+      if (transactionProcessingResult.isInvalid()) {
+        carriedAccounts = Optional.empty();
+      } else if (refresh != null) {
+        carriedAccounts =
+            transactionCollisionDetector.carryOverRefreshIfNoCollision(
+                transaction, miningBeneficiary, refresh, blockAccumulator);
+      } else {
+        carriedAccounts =
+            transactionCollisionDetector.carryOverIfNoCollision(
+                transaction, miningBeneficiary, parallelizedTransactionContext, blockAccumulator);
+      }
 
-    if (carriedAccounts.isPresent()) {
-      final Wei reward = parallelizedTransactionContext.miningBeneficiaryReward();
-      // a result that touched the beneficiary before its reward already holds it
-      final boolean resultHoldsReward =
-          parallelizedTransactionContext.isMiningBeneficiaryTouchedPreRewardByTransaction();
-      // a zero reward only creates an empty account that state clearing deletes again
-      final boolean rewardChangesState =
-          !reward.isZero() || !transactionProcessor.getClearEmptyAccounts();
-      if (!resultHoldsReward && rewardChangesState) {
-        final MutableAccount miningBeneficiaryAccount =
-            blockAccumulator.getOrCreate(miningBeneficiary);
-        miningBeneficiaryAccount.incrementBalance(reward);
+      if (carriedAccounts.isPresent()) {
+        final Wei reward = parallelizedTransactionContext.miningBeneficiaryReward();
+        // a result that touched the beneficiary before its reward already holds it
+        final boolean resultHoldsReward =
+            parallelizedTransactionContext.isMiningBeneficiaryTouchedPreRewardByTransaction();
+        // a zero reward only creates an empty account that state clearing deletes again
+        final boolean rewardChangesState =
+            !reward.isZero() || !transactionProcessor.getClearEmptyAccounts();
+        if (!resultHoldsReward && rewardChangesState) {
+          final MutableAccount miningBeneficiaryAccount =
+              blockAccumulator.getOrCreate(miningBeneficiary);
+          miningBeneficiaryAccount.incrementBalance(reward);
 
-        if (!reward.isZero()) {
-          setPostBalance(
-              transactionProcessingResult,
-              miningBeneficiary,
-              miningBeneficiaryAccount.getBalance());
+          if (!reward.isZero()) {
+            setPostBalance(
+                transactionProcessingResult,
+                miningBeneficiary,
+                miningBeneficiaryAccount.getBalance());
+          }
         }
-      }
 
-      blockAccumulator.importStateChangesFromSource(transactionAccumulator);
-      carriedAccounts
-          .get()
-          .forEach(
-              (address, carried) -> {
-                blockAccumulator.carryOver(address, carried.balance(), carried.nonce());
-                setPostBalance(transactionProcessingResult, address, carried.balance());
-              });
+        blockAccumulator.importStateChangesFromSource(transactionAccumulator);
+        carriedAccounts
+            .get()
+            .forEach(
+                (address, carried) -> {
+                  blockAccumulator.carryOver(address, carried.balance(), carried.nonce());
+                  setPostBalance(transactionProcessingResult, address, carried.balance());
+                });
 
-      confirmedParallelizedTransactionCounter.ifPresent(Counter::inc);
-      transactionProcessingResult.setIsProcessedInParallel(Optional.of(Boolean.TRUE));
-      return Optional.of(transactionProcessingResult);
-    } else {
-      if (LOG_CONFLICTS) {
-        LOG.info(
-            "Bench conflict idx {} hash {} to {} gas {} reason {}",
-            serialLoopPosition.get(),
-            transaction.getHash().toHexString(),
-            transaction.getTo().map(a -> a.toHexString()).orElse("create"),
-            transaction.getGasLimit() - transactionProcessingResult.getGasRemaining(),
-            transactionProcessingResult.isInvalid()
-                ? "invalid"
-                : refresh != null
-                    ? "refresh"
-                    : transactionCollisionDetector.collisionReason(
-                        transaction,
-                        miningBeneficiary,
-                        parallelizedTransactionContext,
-                        blockAccumulator));
+        confirmedParallelizedTransactionCounter.ifPresent(Counter::inc);
+        transactionProcessingResult.setIsProcessedInParallel(Optional.of(Boolean.TRUE));
+        return Optional.of(transactionProcessingResult);
+      } else {
+        if (LOG_CONFLICTS) {
+          LOG.info(
+              "Bench conflict idx {} hash {} to {} gas {} reason {}",
+              serialLoopPosition.get(),
+              transaction.getHash().toHexString(),
+              transaction.getTo().map(a -> a.toHexString()).orElse("create"),
+              transaction.getGasLimit() - transactionProcessingResult.getGasRemaining(),
+              transactionProcessingResult.isInvalid()
+                  ? "invalid"
+                  : refresh != null
+                      ? "refresh"
+                      : transactionCollisionDetector.collisionReason(
+                          transaction,
+                          miningBeneficiary,
+                          parallelizedTransactionContext,
+                          blockAccumulator));
+        }
+        blockAccumulator.importPriorStateFromSource(transactionAccumulator);
+        if (conflictingButCachedTransactionCounter.isPresent())
+          conflictingButCachedTransactionCounter.get().inc();
+        // If there is a conflict, we return an empty result to signal the block processor to
+        // re-execute the transaction.
+        return Optional.empty();
       }
-      blockAccumulator.importPriorStateFromSource(transactionAccumulator);
-      if (conflictingButCachedTransactionCounter.isPresent())
-        conflictingButCachedTransactionCounter.get().inc();
-      // If there is a conflict, we return an empty result to signal the block processor to
-      // re-execute the transaction.
-      return Optional.empty();
+    } finally {
+      if (LOG_TX_TIMES) {
+        recordTake(serialLoopPosition.get(), System.nanoTime() - takeStart);
+      }
+    }
+  }
+
+  private void recordTake(final int transactionLocation, final long nanos) {
+    benchTakeNanos += nanos;
+    benchTakes++;
+    if (nanos > benchTakeMaxNanos) {
+      benchTakeMaxNanos = nanos;
+      benchTakeMaxIndex = transactionLocation;
     }
   }
 
