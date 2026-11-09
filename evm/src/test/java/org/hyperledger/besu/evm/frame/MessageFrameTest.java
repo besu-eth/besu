@@ -91,6 +91,21 @@ class MessageFrameTest {
     assertThat(messageFrame.memoryWordSize()).isEqualTo(initialActiveWords);
   }
 
+  @Test
+  void adoptedCodeIsRolledBackWithTheFrame() {
+    final Address kept = Address.fromHexString("0x1000");
+    final Address reverted = Address.fromHexString("0x2000");
+    final MessageFrame parent = messageFrameBuilder.build();
+    parent.addAdoptedCode(kept);
+    final MessageFrame child = messageFrameBuilder.parentMessageFrame(parent).build();
+    child.addAdoptedCode(kept);
+    child.addAdoptedCode(reverted);
+
+    assertThat(parent.getAdoptedCode()).containsExactlyInAnyOrder(kept, reverted);
+    child.rollback();
+    assertThat(parent.getAdoptedCode()).containsExactly(kept);
+  }
+
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
   void childFrameRunsOnTheEvmOfItsParent(final boolean parentOnEvmV2) {
