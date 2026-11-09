@@ -16,6 +16,7 @@ package org.hyperledger.besu.ethereum.mainnet.parallelization;
 
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.StorageSlotKey;
+import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.ProtocolContext;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
@@ -33,7 +34,9 @@ import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.account.BonsaiAccount
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.cache.BenchReads;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.BonsaiWorldState;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.PathBasedWorldState;
+import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.accumulator.BonsaiValue;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.accumulator.PathBasedWorldStateUpdateAccumulator;
+import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.account.MutableAccount;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
 import org.hyperledger.besu.evm.internal.EvmInterruptedException;
@@ -57,6 +60,8 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -166,6 +171,39 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
           .isAllowFutureNonce(true)
           .allowUnderpricedGas(true)
           .build();
+
+  // experiment: the later transactions of a sender also run on the parent state, as a block's
+  // transactions of one sender often depend on each other only through the sender's nonce and gas
+  // payment; the serial loop takes such a result where the chain has not delivered one
+  @VisibleForTesting
+  static volatile boolean independentChainRuns =
+      Boolean.getBoolean("besu.t14.independentChainRuns");
+
+  // as in a block, except that the run starts before the earlier transactions of its sender
+  private static final TransactionValidationParams INDEPENDENT_VALIDATION =
+      ImmutableTransactionValidationParams.builder()
+          .from(TransactionValidationParams.processingBlock())
+          .isAllowFutureNonce(true)
+          .build();
+
+  // on threads of their own, as the shared pools are busy with the block's runs and prefetches when
+  // the serial loop needs these results
+  private static final ExecutorService INDEPENDENT_RUN_EXECUTOR =
+      Executors.newFixedThreadPool(
+          Integer.getInteger("besu.t14.independentThreads", 4),
+          runnable -> {
+            final Thread thread = new Thread(runnable, "besu-independent-run");
+            thread.setDaemon(true);
+            return thread;
+          });
+
+  // the runs of chain members on the parent state, by transaction, and which of them started
+  private volatile AtomicReferenceArray<CompletableFuture<ParallelizedTransactionContext>>
+      independentRuns = new AtomicReferenceArray<>(0);
+  private volatile AtomicIntegerArray independentStarted = new AtomicIntegerArray(0);
+  // whether the run block processing took over last is the run alone or the chain's run, rather
+  // than a re-run or a late chain's run; read and written only by block processing's thread
+  private boolean plainRunTakenOver;
 
   /**
    * Constructs a PreloadConcurrentTransactionProcessor with a specified transaction processor. This
@@ -283,6 +321,11 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
     futures = new CompletableFuture[transactions.size()];
     executionSlots = new InterruptibleExecution[transactions.size()];
     lateChainFutures = new AtomicReferenceArray<>(transactions.size());
+    final AtomicReferenceArray<CompletableFuture<ParallelizedTransactionContext>> independent =
+        new AtomicReferenceArray<>(transactions.size());
+    independentRuns = independent;
+    final AtomicIntegerArray independentStartedRuns = new AtomicIntegerArray(transactions.size());
+    independentStarted = independentStartedRuns;
     started = new AtomicIntegerArray(transactions.size());
     inChain = new AtomicIntegerArray(transactions.size());
     gasLimits = new long[transactions.size()];
@@ -376,6 +419,25 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
         for (int k = 1; k < chain.size(); k++) {
           final int member = chain.get(k);
           final CompletableFuture<ParallelizedTransactionContext> future = chainFutures.get(k);
+          if (independentChainRuns && canRunIndependently(transactions.get(member))) {
+            final CompletableFuture<ParallelizedTransactionContext> run = new CompletableFuture<>();
+            independent.set(member, run);
+            INDEPENDENT_RUN_EXECUTOR.execute(
+                () ->
+                    runIndependently(
+                        protocolContext,
+                        blockHeader,
+                        member,
+                        transactions.get(member),
+                        run,
+                        independentStartedRuns,
+                        miningBeneficiary,
+                        blockHashLookup,
+                        blobGasPrice,
+                        blockAccessListBuilder,
+                        maybeParentHeader));
+            continue;
+          }
           warmUpExecutor.execute(
               () ->
                   warmUp(
@@ -617,6 +679,63 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
     } catch (final EvmInterruptedException e) {
       // vetoed before it started by the abort that ends the block, whose block processing no
       // longer waits on the chain's results
+    }
+  }
+
+  /**
+   * Whether a chain member's run on the parent state can stand for its run after its predecessors:
+   * a contract creation's address depends on the nonce, an authorization or a blob changes what
+   * else the run depends on, and the run skips the check of the highest nonce with the others.
+   */
+  private static boolean canRunIndependently(final Transaction transaction) {
+    return transaction.getTo().isPresent()
+        && transaction.getType() != TransactionType.DELEGATE_CODE
+        && !transaction.getType().supportsBlob()
+        && transaction.getNonce() != Account.MAX_NONCE;
+  }
+
+  /**
+   * Executes a chain member on the parent state, as its predecessors may only have paid its nonce
+   * and gas. Its result is taken where the chain has not delivered one, if the predecessors changed
+   * nothing else it touched. It also fetches what the member reads, as a warm-up does.
+   */
+  private void runIndependently(
+      final ProtocolContext protocolContext,
+      final BlockHeader blockHeader,
+      final int transactionLocation,
+      final Transaction transaction,
+      final CompletableFuture<ParallelizedTransactionContext> result,
+      final AtomicIntegerArray startedRuns,
+      final Address miningBeneficiary,
+      final BlockHashLookup blockHashLookup,
+      final Wei blobGasPrice,
+      final Optional<BlockAccessListBuilder> blockAccessListBuilder,
+      final Optional<BlockHeader> maybeParentHeader) {
+    // the serial loop gives up on a run that has not started when it reaches the member; one the
+    // chain ran already still runs, as the block may change the sender's account in between
+    if (result.isDone() || serialLoopHasPassed(transactionLocation)) {
+      result.complete(null);
+      return;
+    }
+    startedRuns.set(transactionLocation, 1);
+    try {
+      result.complete(
+          runTransaction(
+              protocolContext,
+              blockHeader,
+              transactionLocation,
+              transaction,
+              miningBeneficiary,
+              blockHashLookup,
+              blobGasPrice,
+              blockAccessListBuilder,
+              maybeParentHeader,
+              null,
+              null,
+              true));
+    } catch (final Throwable t) {
+      // the chain or the serial loop executes the transaction
+      result.complete(null);
     }
   }
 
@@ -1137,16 +1256,48 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
       final Optional<BlockHeader> maybeParentHeader,
       final PathBasedWorldStateUpdateAccumulator<?> previousInChain,
       final @Nullable Map<Address, Map<StorageSlotKey, UInt256>> seeds) {
+    return runTransaction(
+        protocolContext,
+        blockHeader,
+        transactionLocation,
+        transaction,
+        miningBeneficiary,
+        blockHashLookup,
+        blobGasPrice,
+        blockAccessListBuilder,
+        maybeParentHeader,
+        previousInChain,
+        seeds,
+        false);
+  }
+
+  /**
+   * @param independently whether a chain member runs on the parent state ahead of its predecessors,
+   *     which neither counts as its run having started nor as a result the re-runs depend on
+   */
+  private ParallelizedTransactionContext runTransaction(
+      final ProtocolContext protocolContext,
+      final BlockHeader blockHeader,
+      final int transactionLocation,
+      final Transaction transaction,
+      final Address miningBeneficiary,
+      final BlockHashLookup blockHashLookup,
+      final Wei blobGasPrice,
+      final Optional<BlockAccessListBuilder> blockAccessListBuilder,
+      final Optional<BlockHeader> maybeParentHeader,
+      final PathBasedWorldStateUpdateAccumulator<?> previousInChain,
+      final @Nullable Map<Address, Map<StorageSlotKey, UInt256>> seeds,
+      final boolean independently) {
 
     if (maybeParentHeader.isEmpty()) {
       return null;
     }
     final AtomicIntegerArray startedRuns = started;
-    if (transactionLocation < startedRuns.length()) {
+    if (!independently && transactionLocation < startedRuns.length()) {
       startedRuns.set(transactionLocation, 1);
     }
     final AtomicIntegerArray finishedRuns = finished;
-    final Dependencies blockDependencies = dependencies;
+    final Dependencies blockDependencies = independently ? null : dependencies;
     final CompletableFuture<?>[] firstPasses = runaheads;
     if (RUNAHEAD_WAIT_MS > 0
         && previousInChain == null
@@ -1234,7 +1385,9 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
                 }
               },
               blockHashLookup.forkForParallelWorker(),
-              TransactionValidationParams.processingBlock(),
+              independently
+                  ? INDEPENDENT_VALIDATION
+                  : TransactionValidationParams.processingBlock(),
               blobGasPrice,
               transactionLocationTracker);
 
@@ -1248,7 +1401,7 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
             transaction.getTo().map(a -> a.toHexString()).orElse("create"),
             transaction.getGasLimit() - result.getGasRemaining(),
             (System.nanoTime() - benchStart) / 1000,
-            previousInChain != null,
+            independently ? "independent" : String.valueOf(previousInChain != null),
             benchStart / 1000,
             reads[0],
             reads[1]);
@@ -1282,7 +1435,9 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
 
       final ParallelizedTransactionContext finishedContext =
           precomputeLogsBloom(parallelizedTransactionContext);
-      onRunFinished(transactionLocation, finishedContext);
+      if (!independently) {
+        onRunFinished(transactionLocation, finishedContext);
+      }
       if (blockDependencies != null) {
         blockDependencies.finished(transactionLocation, finishedContext);
       }
@@ -1336,9 +1491,11 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
           // handled as a run that did not finish
         }
       }
+      plainRunTakenOver = false;
       return rerun;
     }
 
+    plainRunTakenOver = lateChained == null;
     return lateChained != null ? lateChained : aloneOrChained;
   }
 
@@ -1455,19 +1612,323 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
       final int transactionLocation,
       final Optional<Counter> confirmedParallelizedTransactionCounter,
       final Optional<Counter> conflictingButCachedTransactionCounter) {
-    final ParallelizedTransactionContext parallelizedTransactionContext =
-        finishedRun(transaction, transactionLocation, takeOverRuns(transactionLocation));
-    if (parallelizedTransactionContext == null) {
-      return Optional.empty();
+    final CompletableFuture<ParallelizedTransactionContext> run = takeOverRuns(transactionLocation);
+    final CompletableFuture<ParallelizedTransactionContext> independent =
+        takeOverIndependentRun(transactionLocation);
+    final IndependentTake before =
+        takeIndependentBeforeRun(
+            worldState,
+            miningBeneficiary,
+            transaction,
+            transactionLocation,
+            run,
+            independent,
+            confirmedParallelizedTransactionCounter);
+    if (before.result().isPresent()) {
+      return before.result();
     }
 
-    return takeOrReject(
+    final ParallelizedTransactionContext parallelizedTransactionContext =
+        finishedRun(transaction, transactionLocation, run);
+    final Optional<TransactionProcessingResult> taken =
+        parallelizedTransactionContext == null
+            ? Optional.empty()
+            : takeOrReject(
+                worldState,
+                miningBeneficiary,
+                transaction,
+                parallelizedTransactionContext,
+                confirmedParallelizedTransactionCounter,
+                conflictingButCachedTransactionCounter);
+    if (taken.isPresent() || independent == null || before.tried()) {
+      return taken;
+    }
+
+    return takeIndependentAfterRun(
         worldState,
         miningBeneficiary,
         transaction,
-        parallelizedTransactionContext,
-        confirmedParallelizedTransactionCounter,
-        conflictingButCachedTransactionCounter);
+        transactionLocation,
+        independent,
+        confirmedParallelizedTransactionCounter);
+  }
+
+  /**
+   * What trying a chain member's run on the parent state gave: its result if it was taken, and
+   * whether it was tried at all.
+   */
+  protected record IndependentTake(Optional<TransactionProcessingResult> result, boolean tried) {
+    static final IndependentTake NOT_TRIED = new IndependentTake(Optional.empty(), false);
+  }
+
+  /**
+   * Experiment: takes out the run of a chain member on the parent state, if it has one.
+   *
+   * @param transactionLocation the transaction's index in the block
+   * @return the run, or null if the transaction has none
+   */
+  protected @Nullable CompletableFuture<ParallelizedTransactionContext> takeOverIndependentRun(
+      final int transactionLocation) {
+    final AtomicReferenceArray<CompletableFuture<ParallelizedTransactionContext>> runs =
+        independentRuns;
+    return transactionLocation < runs.length() ? runs.getAndSet(transactionLocation, null) : null;
+  }
+
+  /**
+   * Experiment: when the chain has not delivered the member's result yet, waits for whichever of
+   * the chain's run and the member's run on the parent state ends first, and if the chain still has
+   * no result, takes the run on the parent state if it holds. Called after {@link #takeOverRuns}.
+   *
+   * @return the result if taken, and whether the run on the parent state was tried
+   */
+  protected IndependentTake takeIndependentBeforeRun(
+      final MutableWorldState worldState,
+      final Address miningBeneficiary,
+      final Transaction transaction,
+      final int transactionLocation,
+      final @Nullable CompletableFuture<ParallelizedTransactionContext> run,
+      final @Nullable CompletableFuture<ParallelizedTransactionContext> independent,
+      final Optional<Counter> confirmedParallelizedTransactionCounter) {
+    if (independent == null || !plainRunTakenOver || run == null || holdsResult(run)) {
+      return IndependentTake.NOT_TRIED;
+    }
+
+    awaitEitherRun(transactionLocation, run, independent);
+    if (holdsResult(run)) {
+      return IndependentTake.NOT_TRIED;
+    }
+
+    return new IndependentTake(
+        takeIndependentRun(
+            worldState,
+            miningBeneficiary,
+            transaction,
+            transactionLocation,
+            independent,
+            confirmedParallelizedTransactionCounter),
+        true);
+  }
+
+  /**
+   * Experiment: takes the member's run on the parent state after the chain's result did not hold,
+   * as the block may have changed the sender's account in between. Waits for the run if it started.
+   *
+   * @return the result if taken, empty if the transaction must be executed
+   */
+  protected Optional<TransactionProcessingResult> takeIndependentAfterRun(
+      final MutableWorldState worldState,
+      final Address miningBeneficiary,
+      final Transaction transaction,
+      final int transactionLocation,
+      final CompletableFuture<ParallelizedTransactionContext> independent,
+      final Optional<Counter> confirmedParallelizedTransactionCounter) {
+    if (!independent.isDone() && hasIndependentRunStarted(transactionLocation, independent)) {
+      final long waitStart = LOG_TX_TIMES ? System.nanoTime() : 0L;
+      try {
+        independent.get(WAIT_RUNNING_MS, TimeUnit.MILLISECONDS);
+      } catch (final InterruptedException e) {
+        Thread.currentThread().interrupt();
+      } catch (final ExecutionException | TimeoutException | CancellationException e) {
+        // executed by block processing
+      }
+      if (LOG_TX_TIMES) {
+        LOG.info(
+            "Bench wait block {} idx {} us {} t {}",
+            benchBlock,
+            transactionLocation,
+            (System.nanoTime() - waitStart) / 1000,
+            waitStart / 1000);
+      }
+    }
+
+    return takeIndependentRun(
+        worldState,
+        miningBeneficiary,
+        transaction,
+        transactionLocation,
+        independent,
+        confirmedParallelizedTransactionCounter);
+  }
+
+  private static boolean holdsResult(
+      final CompletableFuture<ParallelizedTransactionContext> future) {
+    return future.state() == Future.State.SUCCESS && future.resultNow() != null;
+  }
+
+  /**
+   * Takes the run of a chain member on the parent state: if the member's predecessors, and the
+   * block's other earlier transactions, changed nothing it touched except for its sender's nonce
+   * and balance, and the sender's account at the member's turn passes the checks of a sender. The
+   * sender then ends with the nonce after the member's and with the balance the block reached,
+   * changed as the member changed it.
+   *
+   * @return the result, or empty if the member's result has to come from elsewhere
+   */
+  @SuppressWarnings({"unchecked", "rawtypes"})
+  private Optional<TransactionProcessingResult> takeIndependentRun(
+      final MutableWorldState worldState,
+      final Address miningBeneficiary,
+      final Transaction transaction,
+      final int transactionLocation,
+      final CompletableFuture<ParallelizedTransactionContext> independent,
+      final Optional<Counter> confirmedParallelizedTransactionCounter) {
+    if (independent.state() != Future.State.SUCCESS) {
+      logIndependent(transactionLocation, "not-done");
+      return Optional.empty();
+    }
+
+    final long takeStart = LOG_TX_TIMES ? System.nanoTime() : 0L;
+    try {
+      final ParallelizedTransactionContext context = independent.resultNow();
+      if (context == null || context.transactionProcessingResult().isInvalid()) {
+        logIndependent(transactionLocation, context == null ? "no-run" : "invalid");
+        return Optional.empty();
+      }
+
+      final PathBasedWorldStateUpdateAccumulator blockAccumulator =
+          (PathBasedWorldStateUpdateAccumulator) ((PathBasedWorldState) worldState).updater();
+      final PathBasedWorldStateUpdateAccumulator<?> transactionAccumulator =
+          context.transactionAccumulator();
+      final TransactionProcessingResult transactionProcessingResult =
+          context.transactionProcessingResult();
+      final Address sender = transaction.getSender();
+      if (sender.equals(miningBeneficiary)
+          || !TransactionCollisionDetector.isSenderChangeCarried(
+              transaction, transactionAccumulator, blockAccumulator)) {
+        logIndependent(transactionLocation, "sender");
+        return Optional.empty();
+      }
+
+      final BonsaiAccount senderAtTurn =
+          ((BonsaiValue<? extends BonsaiAccount>)
+                  blockAccumulator.getAccountsToUpdate().get(sender))
+              .getUpdated();
+      if (!transactionProcessor.validateForSender(transaction, senderAtTurn).isValid()) {
+        logIndependent(transactionLocation, "sender-invalid");
+        return Optional.empty();
+      }
+
+      final Optional<Map<Address, CarriedAccount>> carriedAccounts =
+          transactionCollisionDetector.carryOverExceptSenderIfNoCollision(
+              transaction, miningBeneficiary, context, blockAccumulator);
+      if (carriedAccounts.isEmpty()) {
+        logIndependent(transactionLocation, "collision");
+        return Optional.empty();
+      }
+
+      final Wei reward = context.miningBeneficiaryReward();
+      final boolean resultHoldsReward = context.isMiningBeneficiaryTouchedPreRewardByTransaction();
+      final boolean rewardChangesState =
+          !reward.isZero() || !transactionProcessor.getClearEmptyAccounts();
+      if (!resultHoldsReward && rewardChangesState) {
+        final MutableAccount miningBeneficiaryAccount =
+            blockAccumulator.getOrCreate(miningBeneficiary);
+        miningBeneficiaryAccount.incrementBalance(reward);
+
+        if (!reward.isZero()) {
+          setPostBalance(
+              transactionProcessingResult,
+              miningBeneficiary,
+              miningBeneficiaryAccount.getBalance());
+        }
+      }
+
+      final BonsaiValue<? extends BonsaiAccount> senderInTransaction =
+          transactionAccumulator.getAccountsToUpdate().get(sender);
+      final Wei before = senderInTransaction.getPrior().getBalance();
+      final Wei after = senderInTransaction.getUpdated().getBalance();
+      final Wei senderBalance =
+          after.compareTo(before) >= 0
+              ? senderAtTurn.getBalance().add(after.subtract(before))
+              : senderAtTurn.getBalance().subtract(before.subtract(after));
+      final long senderNonce = transaction.getNonce() + 1;
+
+      blockAccumulator.importStateChangesFromSource(transactionAccumulator);
+      carriedAccounts
+          .get()
+          .forEach(
+              (address, carried) -> {
+                blockAccumulator.carryOver(address, carried.balance(), carried.nonce());
+                setPostBalance(transactionProcessingResult, address, carried.balance());
+              });
+      blockAccumulator.carryOver(sender, senderBalance, senderNonce);
+      setPostBalance(transactionProcessingResult, sender, senderBalance);
+      transactionProcessingResult
+          .getPartialBlockAccessView()
+          .ifPresent(
+              view ->
+                  view.accountChanges().stream()
+                      .filter(
+                          changes ->
+                              changes.getAddress().equals(sender)
+                                  && changes.getNonceChange().isPresent())
+                      .findFirst()
+                      .ifPresent(changes -> changes.setNonceChange(senderNonce)));
+
+      final AtomicIntegerArray finishedRuns = finished;
+      if (transactionLocation < finishedRuns.length()) {
+        finishedRuns.set(transactionLocation, 1);
+      }
+      confirmedParallelizedTransactionCounter.ifPresent(Counter::inc);
+      transactionProcessingResult.setIsProcessedInParallel(Optional.of(Boolean.TRUE));
+      logIndependent(transactionLocation, "taken");
+      return Optional.of(transactionProcessingResult);
+    } finally {
+      if (LOG_TX_TIMES) {
+        recordTake(transactionLocation, System.nanoTime() - takeStart);
+      }
+    }
+  }
+
+  /**
+   * Whether the member's run on the parent state started; one that did not is given up, as it would
+   * only finish after block processing could have executed the member itself.
+   */
+  private boolean hasIndependentRunStarted(
+      final int transactionLocation,
+      final CompletableFuture<ParallelizedTransactionContext> independent) {
+    final AtomicIntegerArray startedRuns = independentStarted;
+    if (transactionLocation < startedRuns.length() && startedRuns.get(transactionLocation) == 1) {
+      return true;
+    }
+    independent.complete(null);
+    return transactionLocation < startedRuns.length() && startedRuns.get(transactionLocation) == 1;
+  }
+
+  /**
+   * Waits for whichever of the chain's run of the member and the member's run on the parent state
+   * ends first, if the latter started.
+   */
+  private void awaitEitherRun(
+      final int transactionLocation,
+      final CompletableFuture<ParallelizedTransactionContext> chained,
+      final CompletableFuture<ParallelizedTransactionContext> independent) {
+    if (independent.isDone() || !hasIndependentRunStarted(transactionLocation, independent)) {
+      return;
+    }
+
+    final long waitStart = LOG_TX_TIMES ? System.nanoTime() : 0L;
+    try {
+      CompletableFuture.anyOf(chained, independent).get(WAIT_RUNNING_MS, TimeUnit.MILLISECONDS);
+    } catch (final InterruptedException e) {
+      Thread.currentThread().interrupt();
+    } catch (final ExecutionException | TimeoutException | CancellationException e) {
+      // the chain's result is checked as before
+    }
+    if (LOG_TX_TIMES) {
+      LOG.info(
+          "Bench wait block {} idx {} us {} t {}",
+          benchBlock,
+          transactionLocation,
+          (System.nanoTime() - waitStart) / 1000,
+          waitStart / 1000);
+    }
+  }
+
+  private void logIndependent(final int transactionLocation, final String outcome) {
+    if (LOG_CONFLICTS) {
+      LOG.info("Bench independent block {} idx {} {}", benchBlock, transactionLocation, outcome);
+    }
   }
 
   /**
