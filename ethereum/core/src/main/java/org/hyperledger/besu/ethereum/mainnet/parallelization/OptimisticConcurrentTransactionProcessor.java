@@ -144,6 +144,8 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
 
   // replay benchmarks: log each worker execution's time
   private static final boolean LOG_TX_TIMES = Boolean.getBoolean("besu.bench.logTxTimes");
+  // replay benchmarks: log why a worker result could not be taken
+  private static final boolean LOG_CONFLICTS = Boolean.getBoolean("besu.bench.logConflicts");
 
   // workers warm the trie paths of what they touch, so the state root finds them loaded
   private static final boolean WORKER_PRELOAD = Boolean.getBoolean("besu.t14.workerPreload");
@@ -1339,12 +1341,18 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
     }
 
     if (run == null) {
+      logUntaken(transaction, transactionLocation, "no-run");
       return null;
     }
 
     if (run.state() == Future.State.SUCCESS) {
       return run.resultNow();
     }
+
+    logUntaken(
+        transaction,
+        transactionLocation,
+        run.state() == Future.State.FAILED ? "failed" : "unfinished");
 
     if (run.state() == Future.State.FAILED) {
       LOG.debug(
@@ -1358,6 +1366,18 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
     // stop its thread, freeing its CPU for the executions the importer still needs
     interruptSlot(transactionLocation);
     return null;
+  }
+
+  private static void logUntaken(
+      final Transaction transaction, final int transactionLocation, final String reason) {
+    if (LOG_CONFLICTS) {
+      LOG.info(
+          "Bench conflict idx {} hash {} to {} gas - reason {}",
+          transactionLocation,
+          transaction.getHash().toHexString(),
+          transaction.getTo().map(a -> a.toHexString()).orElse("create"),
+          reason);
+    }
   }
 
   /**
@@ -1517,6 +1537,23 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
       transactionProcessingResult.setIsProcessedInParallel(Optional.of(Boolean.TRUE));
       return Optional.of(transactionProcessingResult);
     } else {
+      if (LOG_CONFLICTS) {
+        LOG.info(
+            "Bench conflict idx {} hash {} to {} gas {} reason {}",
+            serialLoopPosition.get(),
+            transaction.getHash().toHexString(),
+            transaction.getTo().map(a -> a.toHexString()).orElse("create"),
+            transaction.getGasLimit() - transactionProcessingResult.getGasRemaining(),
+            transactionProcessingResult.isInvalid()
+                ? "invalid"
+                : refresh != null
+                    ? "refresh"
+                    : transactionCollisionDetector.collisionReason(
+                        transaction,
+                        miningBeneficiary,
+                        parallelizedTransactionContext,
+                        blockAccumulator));
+      }
       blockAccumulator.importPriorStateFromSource(transactionAccumulator);
       if (conflictingButCachedTransactionCounter.isPresent())
         conflictingButCachedTransactionCounter.get().inc();

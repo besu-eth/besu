@@ -34,6 +34,7 @@ import java.util.Optional;
 import java.util.function.BiPredicate;
 
 import org.apache.tuweni.units.bigints.UInt256;
+import org.jspecify.annotations.Nullable;
 
 public class TransactionCollisionDetector {
 
@@ -501,5 +502,95 @@ public class TransactionCollisionDetector {
             && prior.getNonce() == next.getNonce()
             && prior.getBalance().equals(next.getBalance())
             && prior.getCodeHash().equals(next.getCodeHash()));
+  }
+
+  /**
+   * Replay benchmarks: why {@link #carryOverIfNoCollision} found a collision, as a kind and the
+   * address it concerns, or null if it found none.
+   */
+  public @Nullable String collisionReason(
+      final Transaction transaction,
+      final Address miningBeneficiary,
+      final ParallelizedTransactionContext parallelizedTransactionContext,
+      final PathBasedWorldStateUpdateAccumulator<? extends BonsaiAccount> blockAccumulator) {
+    final PathBasedWorldStateUpdateAccumulator<?> transactionAccumulator =
+        parallelizedTransactionContext.transactionAccumulator();
+    final PathBasedWorldStateUpdateAccumulator<?> chainPredecessor =
+        parallelizedTransactionContext.chainPredecessorAccumulator();
+    if (wouldDropBeneficiaryDeletion(transactionAccumulator, blockAccumulator, miningBeneficiary)) {
+      return "coinbase-deleted " + miningBeneficiary;
+    }
+
+    if (chainPredecessor != null) {
+      if (isTouchedBeyondItsFee(transaction, transactionAccumulator, miningBeneficiary)) {
+        return "coinbase " + miningBeneficiary;
+      }
+      return hasCollisionWithChainedState(
+              transactionAccumulator, chainPredecessor, blockAccumulator)
+          ? "chained " + transaction.getSender()
+          : null;
+    }
+
+    final Optional<BalanceObservations> observations =
+        transactionAccumulator.getBalanceObservations();
+    for (final Address address : transactionAccumulator.getAccountsToUpdate().keySet()) {
+      final BonsaiValue<? extends BonsaiAccount> inBlock =
+          blockAccumulator.getAccountsToUpdate().get(address);
+      if (inBlock == null) {
+        continue;
+      }
+
+      if (!areAccountDetailsEqualExcludingStorage(inBlock.getPrior(), inBlock.getUpdated())) {
+        final String kind =
+            accountChangeKind(
+                transaction,
+                address,
+                inBlock,
+                transactionAccumulator.getAccountsToUpdate().get(address),
+                observations);
+        if (kind != null) {
+          return kind + " " + address;
+        }
+      }
+
+      if (hasStorageCollision(address, transactionAccumulator, blockAccumulator)) {
+        return (blockAccumulator.getStorageToClear().contains(address) ? "cleared " : "slot ")
+            + address;
+      }
+    }
+
+    return null;
+  }
+
+  // the first rule of isAccountChangeCarried the account fails, or null if it is carried
+  private static @Nullable String accountChangeKind(
+      final Transaction transaction,
+      final Address address,
+      final BonsaiValue<? extends BonsaiAccount> inBlock,
+      final BonsaiValue<? extends BonsaiAccount> inTransaction,
+      final Optional<BalanceObservations> observations) {
+    if (observations.isEmpty()) {
+      return "no-observations";
+    }
+
+    if (isAccountChangeCarried(transaction, address, inBlock, inTransaction, observations.get())) {
+      return null;
+    }
+
+    final boolean sender = address.equals(transaction.getSender());
+    if (observations.get().isObserved(address)) {
+      return "balance-read";
+    }
+    if (!staysNonEmpty(inBlock, inTransaction)) {
+      return "empty";
+    }
+    if (codeChanged(inBlock)) {
+      return "code";
+    }
+    if (nonceChanged(inBlock)
+        && !isNonceChangeCarried(transaction, address, inBlock, inTransaction)) {
+      return sender ? "sender-nonce" : "nonce";
+    }
+    return sender ? "sender-balance" : "balance-spent";
   }
 }
