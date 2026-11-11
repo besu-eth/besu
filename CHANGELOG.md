@@ -130,6 +130,7 @@
 - The derived RocksDB max open files now comes from the total memory minus the maximum heap, instead of the free memory at startup. Nodes with a large heap get a lower value and may log a table cache warm-up warning at startup. [#11762](https://github.com/besu-eth/besu/pull/11762)
 - The derived RocksDB max open files now comes from the total memory minus the maximum heap, the block caches and 4 GiB for other processes, instead of the free memory at startup. Nodes with little memory beyond the heap get a lower value and may log a table cache warm-up warning at startup. [#11762](https://github.com/besu-eth/besu/pull/11762)
 - The derived RocksDB max open files now comes from the total memory minus the maximum heap, the block caches and 9 GiB for a consensus client and other memory, instead of the free memory at startup. Nodes with little memory beyond the heap get a lower value and may log a table cache warm-up warning at startup. [#11762](https://github.com/besu-eth/besu/pull/11762)
+- The derived RocksDB max open files now comes from the total memory minus the maximum heap, the block caches and 12 GiB for a consensus client and other memory, instead of the free memory at startup. Nodes with little memory beyond the heap get a lower value and may log a table cache warm-up warning at startup. [#11762](https://github.com/besu-eth/besu/pull/11762)
 
 ### Additions and Improvements
 - Upgrade snappy from 1.1.10.7 to 1.1.10.9, resolving CVE-2026-93451 and CVE-2026-108106 [#11841](https://github.com/besu-eth/besu/pull/11841)
