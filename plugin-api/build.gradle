@@ -135,7 +135,8 @@ tasks.register('checkAPICompatibility', me.champeau.gradle.japicmp.JapicmpTask) 
     'org.hyperledger.besu.plugin.services.RpcEndpointService'
   ]
   methodExcludes = [
-    // each subscription returns its ordering group, and listeners can join an ordering group
+    // the subscriptions move to TxPoolEventService (#11665), where each returns its ordering group
+    // and listeners can join an ordering group (#12311)
     'org.hyperledger.besu.plugin.services.transactionpool.TransactionPoolService#subscribeTransactionAdded(org.hyperledger.besu.plugin.services.transactionpool.spi.TransactionAddedListener)',
     'org.hyperledger.besu.plugin.services.transactionpool.TransactionPoolService#subscribeTransactionDropped(org.hyperledger.besu.plugin.services.transactionpool.spi.TransactionDroppedListener)',
     'org.hyperledger.besu.plugin.services.transactionpool.TransactionPoolService#subscribeTransactionAdded(org.hyperledger.besu.plugin.services.transactionpool.spi.TransactionAddedListener,org.hyperledger.besu.plugin.services.OrderingGroup)',

@@ -21,7 +21,7 @@ import org.hyperledger.besu.plugin.StartContext;
 import org.hyperledger.besu.plugin.services.AsyncSubscription;
 import org.hyperledger.besu.plugin.services.PicoCLIOptions;
 import org.hyperledger.besu.plugin.services.Subscription;
-import org.hyperledger.besu.plugin.services.transactionpool.TransactionPoolService;
+import org.hyperledger.besu.plugin.services.transactionpool.TxPoolEventService;
 
 import java.io.File;
 import java.io.IOException;
@@ -39,7 +39,7 @@ import org.slf4j.LoggerFactory;
 import picocli.CommandLine;
 
 /**
- * Subscribes to transaction events through {@link TransactionPoolService}.
+ * Subscribes to transaction events through {@link TxPoolEventService}.
  *
  * <p>The transaction added listener writes a {@code subscribedTx.<n>} file for each added
  * transaction.
@@ -81,11 +81,11 @@ public class TestTransactionPoolSubscriptionPlugin implements BesuPlugin {
   @Override
   public void start(final StartContext context) {
     stopped = false;
-    subscribe(context.getBesuService(TransactionPoolService.class));
+    subscribe(context.getBesuService(TxPoolEventService.class));
     LOG.info("Subscribed to transaction added");
   }
 
-  private void subscribe(final TransactionPoolService service) {
+  private void subscribe(final TxPoolEventService service) {
     final AsyncSubscription transactionAdded =
         service.subscribeTransactionAdded(this::onTransactionAdded);
     subscriptions.add(transactionAdded);

@@ -40,7 +40,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * Covers the per-listener queues and the ordering groups of the {@code TransactionPoolService}
+ * Covers the per-listener queues and the ordering groups of the {@code TxPoolEventService}
  * subscriptions, through the test plugin that subscribes a held added listener, and a dropped
  * listener that joins its ordering group, next to a listener with a queue of its own.
  */
