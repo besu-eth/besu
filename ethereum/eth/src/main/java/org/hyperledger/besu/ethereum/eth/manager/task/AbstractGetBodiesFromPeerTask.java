@@ -57,7 +57,8 @@ public abstract class AbstractGetBodiesFromPeerTask<T, B> extends AbstractPeerRe
 
   abstract T getBlock(BlockHeader header, B body);
 
-  abstract List<B> getBodies(BlockBodiesMessage message, ProtocolSchedule protocolSchedule);
+  abstract List<B> getBodies(
+      BlockBodiesMessage message, ProtocolSchedule protocolSchedule, int maxBodies);
 
   abstract boolean bodyMatchesHeader(B body, BlockHeader header);
 
@@ -81,14 +82,10 @@ public abstract class AbstractGetBodiesFromPeerTask<T, B> extends AbstractPeerRe
     }
 
     final BlockBodiesMessage bodiesMessage = BlockBodiesMessage.readFrom(message);
-    final List<B> bodies = getBodies(bodiesMessage, protocolSchedule);
+    final List<B> bodies = getBodies(bodiesMessage, protocolSchedule, headers.size());
     if (bodies.isEmpty()) {
       // Message contains no data - nothing to do
       LOG.debug("Message contains no data. Peer: {}", peer);
-      return Optional.empty();
-    } else if (bodies.size() > headers.size()) {
-      // Message doesn't match our request - nothing to do
-      LOG.debug("Message doesn't match our request. Peer: {}", peer);
       return Optional.empty();
     }
 
