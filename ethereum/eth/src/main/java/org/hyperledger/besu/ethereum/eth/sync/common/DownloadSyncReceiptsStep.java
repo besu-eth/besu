@@ -15,6 +15,7 @@
 package org.hyperledger.besu.ethereum.eth.sync.common;
 
 import static java.util.Collections.emptyList;
+import static org.hyperledger.besu.ethereum.eth.manager.peertask.PeerTaskExecutorResponseCode.NO_PEER_AVAILABLE;
 import static org.hyperledger.besu.ethereum.eth.manager.peertask.PeerTaskExecutorResponseCode.SUCCESS;
 
 import org.hyperledger.besu.datatypes.Hash;
@@ -23,6 +24,9 @@ import org.hyperledger.besu.ethereum.core.SyncBlockWithReceipts;
 import org.hyperledger.besu.ethereum.core.SyncTransactionReceipt;
 import org.hyperledger.besu.ethereum.core.encoding.receipt.SyncTransactionReceiptEncoder;
 import org.hyperledger.besu.ethereum.eth.manager.EthContext;
+import org.hyperledger.besu.ethereum.eth.manager.EthPeer;
+import org.hyperledger.besu.ethereum.eth.manager.EthPeerImmutableAttributes;
+import org.hyperledger.besu.ethereum.eth.manager.EthPeers;
 import org.hyperledger.besu.ethereum.eth.manager.EthScheduler;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.PeerTaskExecutor;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.PeerTaskExecutorResponseCode;
@@ -36,9 +40,12 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -60,6 +67,7 @@ public class DownloadSyncReceiptsStep
   private final ProtocolSchedule protocolSchedule;
   private final EthScheduler ethScheduler;
   private final PeerTaskExecutor peerTaskExecutor;
+  private final EthPeers ethPeers;
   private final SyncTransactionReceiptEncoder syncTransactionReceiptEncoder;
   private final Duration timeoutDuration;
 
@@ -71,6 +79,7 @@ public class DownloadSyncReceiptsStep
     this.protocolSchedule = protocolSchedule;
     this.ethScheduler = ethContext.getScheduler();
     this.peerTaskExecutor = ethContext.getPeerTaskExecutor();
+    this.ethPeers = ethContext.getEthPeers();
     this.syncTransactionReceiptEncoder = syncTransactionReceiptEncoder;
     this.timeoutDuration = timeoutDuration;
   }
@@ -82,6 +91,7 @@ public class DownloadSyncReceiptsStep
     final List<SyncTransactionReceipt> firstBlockPartialReceipts = new ArrayList<>();
     final Map<Hash, List<SyncTransactionReceipt>> receiptsByRootHash =
         HashMap.newHashMap(blocksToRequest.size());
+    final Set<EthPeer> excludedPeers = new HashSet<>();
     final AtomicBoolean cancelled = new AtomicBoolean(false);
 
     return ethScheduler
@@ -92,6 +102,10 @@ public class DownloadSyncReceiptsStep
                     0,
                     blocksToRequest,
                     firstBlockPartialReceipts,
+                    Optional.empty(),
+                    0,
+                    0,
+                    excludedPeers,
                     receiptsByRootHash,
                     cancelled))
         .thenApply(receipts -> combineBlocksAndReceipts(blocks, receipts))
@@ -150,13 +164,38 @@ public class DownloadSyncReceiptsStep
       final int prevIterations,
       final List<SyncBlock> blocksToRequest,
       final List<SyncTransactionReceipt> firstBlockPartialReceipts,
+      final Optional<EthPeer> prevFirstBlockPartialReceiptsPeer,
+      final int prevContinuations,
+      final int prevBusyWaits,
+      final Set<EthPeer> excludedPeers,
       final Map<Hash, List<SyncTransactionReceipt>> receiptsByRootHash,
       final AtomicBoolean cancelled) {
 
     final int initialBlockCount = blocksToRequest.size();
     int iteration = prevIterations;
+    Optional<EthPeer> firstBlockPartialReceiptsPeer = prevFirstBlockPartialReceiptsPeer;
+    int continuations = prevContinuations;
+    int busyWaits = prevBusyWaits;
     while (!cancelled.get() && !blocksToRequest.isEmpty()) {
       ++iteration;
+
+      // the rest of a cut block is asked of the peer that cut it, up to a limit: past that, the
+      // block is asked for again from its first receipt, of another peer, and the peer is blamed
+      // unless it was only ever busy
+      if (firstBlockPartialReceiptsPeer.isPresent()
+          && continuations
+              >= GetSyncReceiptsFromPeerTask.maxContinuations(
+                  blocksToRequest.getFirst().getHeader())) {
+        final EthPeer holder = firstBlockPartialReceiptsPeer.get();
+        if (continuations > busyWaits) {
+          holder.recordUselessResponse(GetSyncReceiptsFromPeerTask.class.getSimpleName());
+        }
+        excludedPeers.add(holder);
+        firstBlockPartialReceipts.clear();
+        firstBlockPartialReceiptsPeer = Optional.empty();
+        continuations = 0;
+        busyWaits = 0;
+      }
 
       LOG.atTrace()
           .setMessage(
@@ -171,7 +210,11 @@ public class DownloadSyncReceiptsStep
 
       final GetSyncReceiptsFromPeerTask task =
           new GetSyncReceiptsFromPeerTask(
-              new Request(blocksToRequest, firstBlockPartialReceipts),
+              new Request(
+                  blocksToRequest,
+                  firstBlockPartialReceipts,
+                  firstBlockPartialReceiptsPeer,
+                  Set.copyOf(excludedPeers)),
               protocolSchedule,
               syncTransactionReceiptEncoder);
 
@@ -193,9 +236,23 @@ public class DownloadSyncReceiptsStep
         final List<SyncTransactionReceipt> lastBlockPartialReceipts =
             response.lastBlockPartialReceipts();
 
+        if (firstBlockPartialReceiptsPeer.isPresent() && response.completeCount() == 0) {
+          ++continuations;
+        } else {
+          continuations = 0;
+          busyWaits = 0;
+        }
         firstBlockPartialReceipts.clear();
-        if (!lastBlockPartialReceipts.isEmpty()) {
+        if (response.completeCount() > 0) {
+          excludedPeers.clear();
+        }
+        if (lastBlockPartialReceipts.isEmpty() || getReceiptsResult.ethPeers().isEmpty()) {
+          firstBlockPartialReceiptsPeer = Optional.empty();
+          continuations = 0;
+          busyWaits = 0;
+        } else {
           firstBlockPartialReceipts.addAll(lastBlockPartialReceipts);
+          firstBlockPartialReceiptsPeer = Optional.of(getReceiptsResult.ethPeers().getLast());
         }
 
         LOG.atTrace()
@@ -228,8 +285,34 @@ public class DownloadSyncReceiptsStep
             .addArgument(() -> formatBlockDetails(blocksToRequest))
             .log();
 
+        if (onlyBusyPeersServe(task, getReceiptsResult)) {
+          // the peers that may serve it are busy, not gone: the peer that cut the first block
+          // keeps it, each wait counting as a continuation, and the peers that failed it stay
+          // left out
+          if (firstBlockPartialReceiptsPeer.isPresent()) {
+            ++continuations;
+            ++busyWaits;
+          }
+        } else {
+          // The partial receipts were never checked against a receipts root, and their peer
+          // failed to complete them, so the first block is asked for again from its first
+          // receipt, of any peer but that one. Once only the peers that failed it are left, they
+          // are asked again.
+          firstBlockPartialReceipts.clear();
+          if (firstBlockPartialReceiptsPeer.isPresent()) {
+            excludedPeers.add(firstBlockPartialReceiptsPeer.get());
+          } else if (responseCode == NO_PEER_AVAILABLE) {
+            excludedPeers.clear();
+          }
+          firstBlockPartialReceiptsPeer = Optional.empty();
+          continuations = 0;
+          busyWaits = 0;
+        }
         LOG.trace("[{}:{}] Waiting for {} before retrying", currTaskId, iteration, RETRY_DELAY);
         final int passIterations = iteration;
+        final Optional<EthPeer> passFirstBlockPartialReceiptsPeer = firstBlockPartialReceiptsPeer;
+        final int passContinuations = continuations;
+        final int passBusyWaits = busyWaits;
         return ethScheduler.scheduleFutureTask(
             () ->
                 ethScheduler.scheduleServiceTask(
@@ -239,12 +322,28 @@ public class DownloadSyncReceiptsStep
                             passIterations,
                             blocksToRequest,
                             firstBlockPartialReceipts,
+                            passFirstBlockPartialReceiptsPeer,
+                            passContinuations,
+                            passBusyWaits,
+                            excludedPeers,
                             receiptsByRootHash,
                             cancelled)),
             RETRY_DELAY);
       }
     }
     return CompletableFuture.completedFuture(receiptsByRootHash);
+  }
+
+  // PeerTaskExecutor leaves out the peers that have no request capacity, so a request that found
+  // no peer while a connected peer it did not try may serve it is only waiting for a busy peer
+  private boolean onlyBusyPeersServe(
+      final GetSyncReceiptsFromPeerTask task, final PeerTaskExecutorResult<Response> result) {
+    return result.responseCode() == NO_PEER_AVAILABLE
+        && ethPeers
+            .streamAvailablePeers()
+            .filter(EthPeerImmutableAttributes::isFullyValidated)
+            .filter(peer -> !result.ethPeers().contains(peer.ethPeer()))
+            .anyMatch(task.getPeerRequirementFilter());
   }
 
   List<SyncBlockWithReceipts> combineBlocksAndReceipts(
