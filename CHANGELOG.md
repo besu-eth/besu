@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Breaking Changes
+- `evmtool run` and the fluent `EVMExecutor` now follow EIP-8246 from Amsterdam: a self-destructed account keeps its balance and has its nonce, code and storage cleared, as on a node. Previously the account was deleted and its balance burned. `EvmSpec` for Amsterdam, Bogota and Polis also now uses the Amsterdam gas calculator instead of Prague's. [#11474](https://github.com/besu-eth/besu/issues/11474)
 - `trace_call`, `trace_callMany` and `trace_rawTransaction` no longer report a successful contract creation when `--rpc-max-trace-steps` truncates an out-of-gas CREATE mid-initcode. The flat trace now takes the error (and root `gasUsed`) from the transaction result for any call/create context still open when the frame walk ends. [#12082](https://github.com/besu-eth/besu/issues/12082)
 - `eth_simulateV1` with `traceTransfers: true` on pre-Amsterdam blocks now returns contract logs together with synthetic ETH transfer logs, in execution order. Previously only the transfer logs were returned. [#12021](https://github.com/besu-eth/besu/pull/12021)
 - The default opcode tracer of `debug_traceTransaction`, `debug_traceCall` and `debug_traceBlock*` names a byte that the fork of the block does not define `opcode 0x<byte> not defined` (for example `opcode 0xc not defined`, or `opcode 0x5f not defined` for PUSH0 before Shanghai). It was `INVALID`. The byte 0xfe stays `INVALID`. The `opcodes` option still selects these bytes by the name `INVALID`. [#12000](https://github.com/besu-eth/besu/issues/12000)
@@ -78,7 +79,6 @@
 - A warning is logged at startup when `--Xplugin-rocksdb-high-spec-enabled`, which `--profile=PERFORMANCE` and `PERFORMANCE_RPC` turn on, is used with less than 24 GiB of memory, where its block caches may not fit next to a consensus client. [#11762](https://github.com/besu-eth/besu/pull/11762)
 - Parallel transaction execution runs a transaction again on the values earlier transactions of the block leave, before block processing reaches it, when the values its speculative run read have changed. [#12054](https://github.com/besu-eth/besu/pull/12054)
 - Peers syncing from a node with `--snapsync-server-enabled` slow its block import less. Snap requests run on 2 threads of their own (`--Xsnapsync-server-threads`), and a request that waited more than 1 second is answered empty (`snap_service_requests_expired_total`). Only the world states the node already caches are served, without the lock the block import takes; another state root is answered empty. Scans no longer fill the RocksDB block cache, and a range read from a layered world state starts at its first key instead of scanning the whole segment. [#12085](https://github.com/besu-eth/besu/pull/12085)
-
 ## 26.11.3
 
 ### Additions and Improvements

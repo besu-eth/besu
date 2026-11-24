@@ -28,6 +28,7 @@ import org.hyperledger.besu.evm.internal.AddressStorageSlotKey;
 import org.hyperledger.besu.evm.processor.ContractCreationProcessor;
 import org.hyperledger.besu.evm.processor.MessageCallProcessor;
 import org.hyperledger.besu.evm.tracing.OperationTracer;
+import org.hyperledger.besu.evm.worldstate.SelfDestructSettlement;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 
 import java.util.Arrays;
@@ -173,7 +174,8 @@ public class EVMExecutor {
           })
           .process(messageFrame);
     }
-    initialMessageFrame.getSelfDestructs().forEach(worldUpdater::deleteAccount);
+    SelfDestructSettlement.settle(
+        worldUpdater, initialMessageFrame.getSelfDestructs(), evmSpec.getEvm().getGasCalculator());
     if (commitWorldState) {
       worldUpdater.commit();
     }
