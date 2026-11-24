@@ -29,6 +29,7 @@ import org.hyperledger.besu.ethereum.core.SyncBlock;
 import org.hyperledger.besu.ethereum.core.SyncBlockWithReceipts;
 import org.hyperledger.besu.ethereum.core.SyncTransactionReceipt;
 import org.hyperledger.besu.ethereum.core.encoding.receipt.SyncTransactionReceiptEncoder;
+import org.hyperledger.besu.ethereum.eth.manager.EthPeer;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.PeerTask;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.task.GetSyncBlockBodiesFromPeerTask;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.task.GetSyncReceiptsFromPeerTask;
@@ -48,10 +49,12 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -704,21 +707,66 @@ public final class BodyBackfill {
     for (final List<SyncBlock> group : Lists.partition(needed, receiptBlocks())) {
       List<SyncBlock> remaining = group;
       List<SyncTransactionReceipt> partial = List.of();
+      Optional<EthPeer> partialPeer = Optional.empty();
+      int continuations = 0;
+      // the peers that failed to complete the first block, which its restart leaves out while
+      // another peer serves it: the scheduler would otherwise favor the peer that cut it
+      final Set<EthPeer> failedFirstBlock = new HashSet<>();
       while (!remaining.isEmpty()) {
+        // a block the peer that cut it left, or keeps cut, is asked for again from its first
+        // receipt; holding it is blamed on that peer
+        if (partialPeer.isPresent()) {
+          final boolean atLimit =
+              continuations
+                  >= GetSyncReceiptsFromPeerTask.maxContinuations(remaining.getFirst().getHeader());
+          if (atLimit) {
+            partialPeer
+                .get()
+                .recordUselessResponse(GetSyncReceiptsFromPeerTask.class.getSimpleName());
+            failedFirstBlock.add(partialPeer.get());
+          }
+          if (atLimit || partialPeer.get().isDisconnected()) {
+            partial = List.of();
+            partialPeer = Optional.empty();
+            continuations = 0;
+          }
+        }
         final GetSyncReceiptsFromPeerTask.Request request =
-            new GetSyncReceiptsFromPeerTask.Request(List.copyOf(remaining), partial);
-        final GetSyncReceiptsFromPeerTask.Response response =
-            send(
-                "receipts",
-                remaining.getLast().getHeader().getNumber(),
-                () -> new GetSyncReceiptsFromPeerTask(request, protocolSchedule, receiptEncoder));
+            new GetSyncReceiptsFromPeerTask.Request(List.copyOf(remaining), partial, partialPeer);
+        final RequestSender.Response<GetSyncReceiptsFromPeerTask.Response> answer;
+        try {
+          // the rest of a cut block is asked once, of the peer that cut it
+          answer =
+              ask(
+                  "receipts",
+                  remaining.getLast().getHeader().getNumber(),
+                  () -> new GetSyncReceiptsFromPeerTask(request, protocolSchedule, receiptEncoder),
+                  partialPeer,
+                  failedFirstBlock);
+        } catch (final CompletionException e) {
+          if (partialPeer.isEmpty()) {
+            throw e;
+          }
+          // that peer failed to complete it: the block is asked for again from its first receipt
+          failedFirstBlock.add(partialPeer.get());
+          partial = List.of();
+          partialPeer = Optional.empty();
+          continue;
+        }
+        final GetSyncReceiptsFromPeerTask.Response response = answer.value();
         // the task refuses an answer that completes no block and adds no receipt
         response
             .completeReceiptsByBlock()
             .forEach((block, blockReceipts) -> receipts.put(block.getHash(), blockReceipts));
+        if (response.completeCount() > 0) {
+          failedFirstBlock.clear();
+        }
         // a peer completes the first blocks asked
+        continuations =
+            partialPeer.isPresent() && response.completeCount() == 0 ? continuations + 1 : 0;
         remaining = remaining.subList(response.completeCount(), remaining.size());
         partial = response.lastBlockPartialReceipts();
+        partialPeer = partial.isEmpty() ? Optional.empty() : Optional.of(answer.peer());
       }
     }
     return blocks.stream()
@@ -729,13 +777,29 @@ public final class BodyBackfill {
   // the answer of the scheduler, which retries the request on other peers
   private <T> T send(final String name, final long highestBlock, final Supplier<PeerTask<T>> task)
       throws InterruptedException {
+    return ask(name, highestBlock, task, Optional.empty(), Set.of()).value();
+  }
+
+  // the answer and the peer that gave it, asked of that peer alone without retry when given one,
+  // and otherwise of the other peers than excluded while one serves it
+  private <T> RequestSender.Response<T> ask(
+      final String name,
+      final long highestBlock,
+      final Supplier<PeerTask<T>> task,
+      final Optional<EthPeer> only,
+      final Set<EthPeer> excluded)
+      throws InterruptedException {
     if (ended) {
       throw cancellation();
     }
+    final PeerTaskRequest<T> request =
+        new PeerTaskRequest<>(task, Priority.BODIES, name, highestBlock);
     final CompletableFuture<RequestSender.Response<T>> answer =
-        sender.submitWithRetries(new PeerTaskRequest<>(task, Priority.BODIES, name, highestBlock));
+        only.isPresent()
+            ? sender.submitTo(request, only.get())
+            : sender.submitWithRetries(request, excluded);
     try {
-      return answer.get().value();
+      return answer.get();
     } catch (final InterruptedException e) {
       // nobody waits for it anymore, so the scheduler stops retrying it
       answer.cancel(false);
