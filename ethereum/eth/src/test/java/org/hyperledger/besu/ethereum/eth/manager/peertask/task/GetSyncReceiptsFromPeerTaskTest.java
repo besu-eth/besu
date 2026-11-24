@@ -361,9 +361,33 @@ public class GetSyncReceiptsFromPeerTaskTest {
     final MessageData rawMsg =
         new RawMessage(EthProtocolMessages.RECEIPTS, receiptsMessage.getData());
 
+    // rejected while decoding, before a receipt list beyond the requested ones is materialised
     assertThatThrownBy(() -> task.processResponse(rawMsg, AGREED_CAPABILITIES_ETH69))
-        .isInstanceOf(InvalidPeerTaskResponseException.class)
-        .hasMessageContaining("Too many result returned");
+        .isInstanceOf(MalformedRlpFromPeerException.class)
+        .hasRootCauseMessage("List of 4 elements exceeds the maximum permitted size of 3");
+  }
+
+  @Test
+  public void testParseEth70ResponseFailsWhenReceiptsForTooManyBlocksAreReturned() {
+    final List<MockedBlock> mockedBlocks =
+        List.of(mockBlock(1, 1), mockBlock(2, 1), mockBlock(3, 1));
+
+    final GetSyncReceiptsFromPeerTask task =
+        createTask(
+            new Request(mockedBlocks.stream().map(MockedBlock::block).toList(), List.of()),
+            protocolSchedule);
+
+    final MessageData receiptsMessage =
+        buildEth70ReceiptsMessage(
+            Stream.concat(mockedBlocks.stream(), Stream.of(mockBlock(4, 1)))
+                .map(MockedBlock::receipts)
+                .toList(),
+            false);
+
+    // rejected while decoding, before a receipt list beyond the requested ones is materialised
+    assertThatThrownBy(() -> task.processResponse(receiptsMessage, AGREED_CAPABILITIES_LATEST))
+        .isInstanceOf(MalformedRlpFromPeerException.class)
+        .hasRootCauseMessage("List of 4 elements exceeds the maximum permitted size of 3");
   }
 
   @ParameterizedTest

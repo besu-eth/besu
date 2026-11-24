@@ -113,13 +113,11 @@ public class GetSyncReceiptsFromPeerTask implements PeerTask<GetSyncReceiptsFrom
   }
 
   private Response processNotPaginatedResponse(final MessageData messageData)
-      throws InvalidPeerTaskResponseException, MalformedRlpFromPeerException {
+      throws MalformedRlpFromPeerException {
     final ReceiptsMessage receiptsMessage = ReceiptsMessage.readFrom(messageData);
     try {
-      final List<List<SyncTransactionReceipt>> receivedBlocks = receiptsMessage.syncReceipts();
-      if (receivedBlocks.size() > request.size()) {
-        throw new InvalidPeerTaskResponseException("Too many result returned");
-      }
+      final List<List<SyncTransactionReceipt>> receivedBlocks =
+          receiptsMessage.syncReceipts(request.size());
       final Map<SyncBlock, List<SyncTransactionReceipt>> receiptsByBlock =
           HashMap.newHashMap(receivedBlocks.size());
       for (int i = 0; i < receivedBlocks.size(); i++) {
@@ -138,7 +136,7 @@ public class GetSyncReceiptsFromPeerTask implements PeerTask<GetSyncReceiptsFrom
         PaginatedReceiptsMessage.readFrom(messageData);
     try {
       final List<List<SyncTransactionReceipt>> receivedReceipts =
-          paginatedReceiptsMessage.syncReceipts();
+          paginatedReceiptsMessage.syncReceipts(request.size());
 
       if (receivedReceipts.isEmpty()) {
         // a cut block with no receipt is wrong, an empty answer means the peer lacks the blocks
@@ -146,10 +144,6 @@ public class GetSyncReceiptsFromPeerTask implements PeerTask<GetSyncReceiptsFrom
           throw new InvalidPeerTaskResponseException("No result returned");
         }
         return new Response(Map.of(), List.of());
-      }
-
-      if (receivedReceipts.size() > request.size()) {
-        throw new InvalidPeerTaskResponseException("Too many result returned");
       }
 
       final List<List<SyncTransactionReceipt>> cumulativeReceivedReceipts =
