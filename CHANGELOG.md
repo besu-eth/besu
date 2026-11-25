@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Breaking Changes
+- BFT `pertxgaslimit` of `0` no longer disables Osaka's EIP-7825 per-transaction gas caps; those fork caps apply instead. Previously `0` meant no per-transaction gas limit. A chain that already includes a transaction above Osaka's `2^24` cap and uses `pertxgaslimit: 0` will fail to sync unless it sets an explicit large `pertxgaslimit`. [#12010](https://github.com/besu-eth/besu/pull/12010)
 - `trace_call`, `trace_callMany` and `trace_rawTransaction` no longer report a successful contract creation when `--rpc-max-trace-steps` truncates an out-of-gas CREATE mid-initcode. The flat trace now takes the error (and root `gasUsed`) from the transaction result for any call/create context still open when the frame walk ends. [#12082](https://github.com/besu-eth/besu/issues/12082)
 - `eth_simulateV1` with `traceTransfers: true` on pre-Amsterdam blocks now returns contract logs together with synthetic ETH transfer logs, in execution order. Previously only the transfer logs were returned. [#12021](https://github.com/besu-eth/besu/pull/12021)
 - The default opcode tracer of `debug_traceTransaction`, `debug_traceCall` and `debug_traceBlock*` names a byte that the fork of the block does not define `opcode 0x<byte> not defined` (for example `opcode 0xc not defined`, or `opcode 0x5f not defined` for PUSH0 before Shanghai). It was `INVALID`. The byte 0xfe stays `INVALID`. The `opcodes` option still selects these bytes by the name `INVALID`. [#12000](https://github.com/besu-eth/besu/issues/12000)
@@ -33,6 +34,7 @@
 - The `evmstacksize` genesis option is deprecated and will be removed in a future release; system calls already ignore it and use a stack size of 1024. [#11871](https://github.com/besu-eth/besu/pull/11871)
 
 ### Bug fixes
+- QBFT/IBFT2 keep the accumulator state-root path after Amsterdam. BFT block rewards are applied after the block access list is finalized and are not recorded in it, so `BalStateRootCommitter` disagreed with create-time roots on every rewarded empty Amsterdam block. BALs are still built and validated. [#12010](https://github.com/besu-eth/besu/pull/12010)
 - An eth/69 `Status` or `BlockRangeUpdate` compares its earliest and latest block numbers as unsigned 64-bit values. An earliest block of 2^63 or more was read as negative, so a range starting after its end was accepted and a range ending at 2^63 or more was refused. [#12171](https://github.com/besu-eth/besu/pull/12171)
 - `--max-blobs-per-transaction` no longer changes which blocks are valid. It now limits only the transaction pool and block building. Block import, engine_newPayload, eth_call, eth_estimateGas and eth_simulateV1 always use the protocol limit of 6 blobs per transaction. Previously, a node with a lower value rejected valid blocks that had a transaction with more blobs, and a node with a higher value accepted invalid ones. Values above 6 are now clamped to 6 instead of to the maximum blobs per block. [#12158](https://github.com/besu-eth/besu/pull/12158)
 - `eth_simulateV1` accepts a request whose blocks end at the base block number plus 256 when a call without a block number comes before a numbered call. It counted that call twice and answered `-38026`. [#12135](https://github.com/besu-eth/besu/pull/12135)
@@ -67,6 +69,7 @@
 - Some tracer calls are not controlled by `OperationTracer.isEnabled()`. [#12127](https://github.com/besu-eth/besu/pull/12127)
 
 ### Additions and Improvements
+- BFT `pertxgaslimit` also overrides Amsterdam's EIP-8037 total gas cap. A positive value sets the `tx.gas` cap, the intrinsic/storage gas cap, and the runtime execution-gas cap to that value, so a transaction that fits the configured limit can finish regardless of how the gas is spent. [#12010](https://github.com/besu-eth/besu/pull/12010)
 - The sequenced transaction pool penalises a transaction whose selection result asks for it, for example one that took longer than the block selection time to execute, as the layered pool does. A penalised transaction is selected after the others, so it cannot monopolise the selection time of every block. [#11681](https://github.com/besu-eth/besu/pull/11681)
 - Update besu-native to 2.2.0 and recover secp256k1 public keys, such as transaction senders, in a single native call. A recovery id outside 0 to 3 recovers nothing, where it used to abort a node running native secp256k1. [#11921](https://github.com/besu-eth/besu/pull/11921)
 - An `engine_forkchoiceUpdated` call no longer waits for `engine_newPayload` calls that are still being validated once the blocks it names are stored, so a slow payload does not delay a fork choice update or the build of the next block. [#11954](https://github.com/besu-eth/besu/pull/11954)
@@ -78,7 +81,6 @@
 - A warning is logged at startup when `--Xplugin-rocksdb-high-spec-enabled`, which `--profile=PERFORMANCE` and `PERFORMANCE_RPC` turn on, is used with less than 24 GiB of memory, where its block caches may not fit next to a consensus client. [#11762](https://github.com/besu-eth/besu/pull/11762)
 - Parallel transaction execution runs a transaction again on the values earlier transactions of the block leave, before block processing reaches it, when the values its speculative run read have changed. [#12054](https://github.com/besu-eth/besu/pull/12054)
 - Peers syncing from a node with `--snapsync-server-enabled` slow its block import less. Snap requests run on 2 threads of their own (`--Xsnapsync-server-threads`), and a request that waited more than 1 second is answered empty (`snap_service_requests_expired_total`). Only the world states the node already caches are served, without the lock the block import takes; another state root is answered empty. Scans no longer fill the RocksDB block cache, and a range read from a layered world state starts at its first key instead of scanning the whole segment. [#12085](https://github.com/besu-eth/besu/pull/12085)
-
 ## 26.11.3
 
 ### Additions and Improvements
