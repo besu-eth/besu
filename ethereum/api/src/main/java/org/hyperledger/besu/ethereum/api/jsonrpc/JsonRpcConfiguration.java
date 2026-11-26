@@ -296,6 +296,19 @@ public class JsonRpcConfiguration {
     return maxBatchSize;
   }
 
+  /**
+   * Whether a batch of {@code batchSize} requests exceeds {@code maxBatchSize}. Every JSON-RPC
+   * transport (HTTP, WebSocket and IPC) applies the limit through this check, so that they cannot
+   * drift apart; zero or less means no limit.
+   *
+   * @param maxBatchSize the maximum number of requests in a batch; zero or less means no limit
+   * @param batchSize the number of requests in the batch
+   * @return true if the batch exceeds the limit and must be rejected
+   */
+  public static boolean exceedsMaxBatchSize(final int maxBatchSize, final int batchSize) {
+    return maxBatchSize > 0 && batchSize > maxBatchSize;
+  }
+
   public void setMaxBatchSize(final int maxBatchSize) {
     this.maxBatchSize = maxBatchSize;
   }
