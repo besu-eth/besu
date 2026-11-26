@@ -216,7 +216,11 @@ public class EngineJsonRpcService {
     this.webSocketMessageHandler =
         Optional.of(
             new WebSocketMessageHandler(
-                vertx, jsonRpcExecutor, scheduler, this.socketConfiguration.getTimeoutSec()));
+                vertx,
+                jsonRpcExecutor,
+                scheduler,
+                this.socketConfiguration.getTimeoutSec(),
+                config.getMaxBatchSize()));
 
     validateConfig(config);
     this.config = config;
