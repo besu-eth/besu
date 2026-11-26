@@ -15,7 +15,6 @@
 package org.hyperledger.besu.ethereum.api.jsonrpc;
 
 import static com.google.common.base.Preconditions.checkArgument;
-import static org.apache.tuweni.net.tls.VertxTrustOptions.allowlistClients;
 import static org.hyperledger.besu.ethereum.api.jsonrpc.authentication.AuthenticationUtils.truncToken;
 
 import org.hyperledger.besu.ethereum.api.handlers.HandlerFactory;
@@ -36,7 +35,6 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods.JsonRpcMethod;
 import org.hyperledger.besu.ethereum.api.jsonrpc.websocket.WebSocketConfiguration;
 import org.hyperledger.besu.ethereum.api.jsonrpc.websocket.WebSocketMessageHandler;
 import org.hyperledger.besu.ethereum.api.jsonrpc.websocket.subscription.SubscriptionManager;
-import org.hyperledger.besu.ethereum.api.tls.TlsClientAuthConfiguration;
 import org.hyperledger.besu.ethereum.api.tls.TlsConfiguration;
 import org.hyperledger.besu.ethereum.eth.manager.EthScheduler;
 import org.hyperledger.besu.metrics.BesuMetricCategory;
@@ -80,7 +78,6 @@ import io.vertx.core.Handler;
 import io.vertx.core.Vertx;
 import io.vertx.core.VertxException;
 import io.vertx.core.buffer.Buffer;
-import io.vertx.core.http.ClientAuth;
 import io.vertx.core.http.HttpConnection;
 import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.HttpServer;
@@ -641,7 +638,7 @@ public class EngineJsonRpcService {
             .getClientAuthConfiguration()
             .ifPresent(
                 clientAuthConfiguration ->
-                    applyTlsClientAuth(clientAuthConfiguration, httpServerOptions));
+                    TlsClientAuthOptions.apply(clientAuthConfiguration, httpServerOptions));
       } catch (final RuntimeException re) {
         throw new JsonRpcServiceException(
             String.format(
@@ -649,19 +646,6 @@ public class EngineJsonRpcService {
                 re.getMessage()));
       }
     }
-  }
-
-  private void applyTlsClientAuth(
-      final TlsClientAuthConfiguration clientAuthConfiguration,
-      final HttpServerOptions httpServerOptions) {
-    httpServerOptions.setClientAuth(ClientAuth.REQUIRED);
-    clientAuthConfiguration
-        .getKnownClientsFile()
-        .ifPresent(
-            knownClientsFile ->
-                httpServerOptions.setTrustOptions(
-                    allowlistClients(
-                        knownClientsFile, clientAuthConfiguration.isCaClientsEnabled())));
   }
 
   private String tlsLogMessage() {
