@@ -232,7 +232,7 @@ public class SystemCallProcessor {
             .apparentValue(Wei.ZERO)
             .blockValues(blockHeader)
             .completer(__ -> {})
-            .miningBeneficiary(Address.ZERO) // Confirm this
+            .miningBeneficiary(blockHeader.getCoinbase())
             .type(MessageFrame.Type.MESSAGE_CALL)
             .address(callAddress)
             .contract(callAddress)
