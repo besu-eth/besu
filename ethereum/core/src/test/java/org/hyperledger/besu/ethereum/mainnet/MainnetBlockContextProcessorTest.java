@@ -57,6 +57,7 @@ import java.util.List;
 import java.util.Optional;
 
 import org.apache.tuweni.bytes.Bytes;
+import org.apache.tuweni.bytes.Bytes32;
 import org.apache.tuweni.units.bigints.UInt256;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -75,6 +76,7 @@ public class MainnetBlockContextProcessorTest {
   @BeforeEach
   public void setUp() {
     mockBlockHeader = mock(ProcessableBlockHeader.class);
+    when(mockBlockHeader.getCoinbase()).thenReturn(Address.ZERO);
     mockTransactionProcessor = mock(MainnetTransactionProcessor.class);
     mockMessageCallProcessor = mock(MessageCallProcessor.class);
     mockBlockHashLookup = mock(BlockHashLookup.class);
@@ -249,6 +251,21 @@ public class MainnetBlockContextProcessorTest {
 
     assertThrows(RuntimeException.class, () -> processSystemCall(worldState));
     assertThat(worldState.get(CALL_ADDRESS).getStorageValue(UInt256.ZERO)).isEqualTo(UInt256.ZERO);
+  }
+
+  @Test
+  void systemCallSeesTheBlockCoinbase() {
+    useRealMessageCallProcessor();
+    final Address coinbase = Address.fromHexString("0x2adc25665018aa1fe0e6bc666dac8fc2697ff9ba");
+    when(mockBlockHeader.getCoinbase()).thenReturn(coinbase);
+    // COINBASE PUSH1 0 SSTORE STOP
+    final MutableWorldState worldState =
+        createWorldState(CALL_ADDRESS, Bytes.fromHexString("0x4160005500"));
+
+    processSystemCall(worldState);
+
+    assertThat(worldState.get(CALL_ADDRESS).getStorageValue(UInt256.ZERO))
+        .isEqualTo(UInt256.fromBytes(Bytes32.leftPad(coinbase.getBytes())));
   }
 
   private void useRealMessageCallProcessor() {
