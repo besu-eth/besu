@@ -133,6 +133,7 @@
 - Some tracer calls are not controlled by `OperationTracer.isEnabled()`. [#12127](https://github.com/besu-eth/besu/pull/12127)
 - A chain with `fixedBaseFee` in its genesis now keeps `requestsHash` in its block headers from Prague on. Besu used a fee market without blob support for it, so blocks left out the blob gas fields, and the encoded header stops before `requestsHash` without them. Blocks now include the blob gas fields from Cancun on, and the blob base fee stays 0 as before. [#11274](https://github.com/besu-eth/besu/issues/11274)
 - Syncing peers are no longer disconnected for an empty eth/70 receipts answer, and SNAP2 no longer asks peers at the genesis block for later blocks. [#12064](https://github.com/besu-eth/besu/pull/12064)
+- Plugin API: a plugin's RPC methods answer `Plugin is not running` (`-60001`) until that plugin's `start()` has returned and again once its `stop()` has returned, and a transaction submitted while the transaction pool is disabled is refused with `Transaction pool not enabled` (`-32002`) before it is validated. Previously the handler ran when another plugin called it in-process from its own `start()`, or when its plugin had failed to start under `--plugin-continue-on-error`, and a submission to the disabled pool ran the plugin pool validators before it was refused. [#12051](https://github.com/besu-eth/besu/pull/12051)
 
 ### Additions and Improvements
 - Add a `jmhJvmArgs` Gradle property to pass extra JVM args to the forked JMH benchmark JVMs. [#12217](https://github.com/besu-eth/besu/pull/12217)
