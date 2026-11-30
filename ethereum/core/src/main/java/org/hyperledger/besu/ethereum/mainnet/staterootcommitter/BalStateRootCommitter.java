@@ -129,8 +129,9 @@ public final class BalStateRootCommitter implements StateRootCommitter {
    */
   @Override
   public void cancel() {
-    cancelled.set(true);
+    // cancel the future first: a computation that sees the flag throws, which must not complete it
     backgroundComputation.cancel(true);
+    cancelled.set(true);
   }
 
   /**
