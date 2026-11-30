@@ -74,12 +74,14 @@ public interface P2PService extends RunningService {
   Collection<? extends Peer> getMaintainedConnectionPeers();
 
   /**
-   * Send a message to a specific peer.
+   * Send a message to a specific peer. Only peers that passed the eth handshake are reachable, so a
+   * send from a {@link ConnectionListener} fails.
    *
    * @param protocol the protocol to use
    * @param peerId the peer id to send the message to
    * @param messageData the message data to send
-   * @throws PeerConnection.PeerNotConnected if the peer is not connected
+   * @throws PeerConnection.PeerNotConnected if the peer is not connected or has not passed the eth
+   *     handshake yet
    */
   @Unstable
   void send(String protocol, Bytes peerId, MessageData messageData)

@@ -15,28 +15,59 @@
 package org.hyperledger.besu.services;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import org.hyperledger.besu.ethereum.eth.EthProtocol;
+import org.hyperledger.besu.ethereum.p2p.rlpx.connections.PeerConnection;
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.Capability;
+import org.hyperledger.besu.ethereum.p2p.rlpx.wire.messages.DisconnectMessage.DisconnectReason;
 import org.hyperledger.besu.plugin.services.p2p.SubProtocolDefinition;
 
 import java.util.List;
 
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 class PluginProtocolManagerTest {
 
-  @Test
-  void advertisesEveryVersion() {
+  private PluginProtocolManager protocolManager;
+
+  @BeforeEach
+  void setUp() {
     final SubProtocolDefinition definition = mock(SubProtocolDefinition.class);
     when(definition.getName()).thenReturn("abc");
     when(definition.getVersions()).thenReturn(List.of(1, 2));
-    final PluginProtocolManager protocolManager = new PluginProtocolManager(definition);
+    protocolManager = new PluginProtocolManager(definition);
+  }
 
+  @Test
+  void advertisesEveryVersion() {
     assertThat(protocolManager.getSupportedProtocol()).isEqualTo("abc");
     assertThat(protocolManager.getSupportedCapabilities())
         .containsExactly(Capability.create("abc", 1), Capability.create("abc", 2));
     assertThat(protocolManager.getHighestProtocolVersion()).isEqualTo(2);
+  }
+
+  @Test
+  void disconnectsPeerWithoutEth() {
+    final PeerConnection connection = mock(PeerConnection.class);
+
+    protocolManager.handleNewConnection(connection);
+
+    verify(connection).disconnect(DisconnectReason.USELESS_PEER);
+  }
+
+  @Test
+  void keepsPeerWithEth() {
+    final PeerConnection connection = mock(PeerConnection.class);
+    when(connection.capability(EthProtocol.NAME)).thenReturn(EthProtocol.LATEST);
+
+    protocolManager.handleNewConnection(connection);
+
+    verify(connection, never()).disconnect(any());
   }
 }

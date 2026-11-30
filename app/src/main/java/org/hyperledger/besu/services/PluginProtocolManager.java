@@ -14,6 +14,7 @@
  */
 package org.hyperledger.besu.services;
 
+import org.hyperledger.besu.ethereum.eth.EthProtocol;
 import org.hyperledger.besu.ethereum.p2p.network.ProtocolManager;
 import org.hyperledger.besu.ethereum.p2p.rlpx.connections.PeerConnection;
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.Capability;
@@ -24,8 +25,9 @@ import org.hyperledger.besu.plugin.services.p2p.SubProtocolDefinition;
 import java.util.List;
 
 /**
- * Advertises the versions of a plugin sub-protocol. The plugin handles its messages and peer events
- * through {@link org.hyperledger.besu.plugin.services.p2p.P2PService}.
+ * Advertises the versions of a plugin sub-protocol and drops peers that do not also speak eth. The
+ * plugin handles its messages and peer events through {@link
+ * org.hyperledger.besu.plugin.services.p2p.P2PService}.
  */
 public class PluginProtocolManager implements ProtocolManager {
 
@@ -63,7 +65,12 @@ public class PluginProtocolManager implements ProtocolManager {
   public void processMessage(final Capability cap, final Message message) {}
 
   @Override
-  public void handleNewConnection(final PeerConnection peerConnection) {}
+  public void handleNewConnection(final PeerConnection peerConnection) {
+    // without eth, the peer would escape the eth handshake timeout and --max-peers
+    if (peerConnection.capability(EthProtocol.NAME) == null) {
+      peerConnection.disconnect(DisconnectReason.USELESS_PEER);
+    }
+  }
 
   @Override
   public void handleDisconnect(
