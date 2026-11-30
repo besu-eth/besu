@@ -25,6 +25,7 @@ import org.hyperledger.besu.ethereum.mainnet.MainnetTransactionProcessor;
 import org.hyperledger.besu.ethereum.mainnet.TransactionValidationParams;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.AccessLocationTracker;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList.BlockAccessListBuilder;
+import org.hyperledger.besu.ethereum.mainnet.parallelization.BlockReadWriteSets.ReadWriteSet;
 import org.hyperledger.besu.ethereum.mainnet.parallelization.TransactionCollisionDetector.CarriedAccount;
 import org.hyperledger.besu.ethereum.processing.TransactionProcessingResult;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.BonsaiWorldState;
@@ -873,6 +874,7 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
           miningBeneficiary,
           transaction,
           parallelizedTransactionContext,
+          null,
           confirmedParallelizedTransactionCounter,
           conflictingButCachedTransactionCounter);
     }
@@ -886,6 +888,7 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
    * Takes a finished speculative result over if it holds on the block's state, or else imports what
    * it read so that executing the transaction finds it in memory.
    *
+   * @param refresh the read/write set of a refreshed result, or null for any other run
    * @return the result if it was taken over, empty if the transaction must be executed
    */
   protected Optional<TransactionProcessingResult> takeOrReject(
@@ -893,6 +896,7 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
       final Address miningBeneficiary,
       final Transaction transaction,
       final ParallelizedTransactionContext parallelizedTransactionContext,
+      final @Nullable ReadWriteSet refresh,
       final Optional<Counter> confirmedParallelizedTransactionCounter,
       final Optional<Counter> conflictingButCachedTransactionCounter) {
     final PathBasedWorldState pathBasedWorldState = (PathBasedWorldState) worldState;
@@ -904,11 +908,19 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
         parallelizedTransactionContext.transactionProcessingResult();
     // a reverted or halted execution is as repeatable as a successful one when nothing it read
     // changed; an invalid result is replayed anyway, and its sender may not even be recoverable
-    final Optional<Map<Address, CarriedAccount>> carriedAccounts =
-        transactionProcessingResult.isInvalid()
-            ? Optional.empty()
-            : transactionCollisionDetector.carryOverIfNoCollision(
-                transaction, miningBeneficiary, parallelizedTransactionContext, blockAccumulator);
+    final Optional<Map<Address, CarriedAccount>> carriedAccounts;
+    if (transactionProcessingResult.isInvalid()) {
+      carriedAccounts = Optional.empty();
+    } else if (refresh != null) {
+      carriedAccounts =
+          transactionCollisionDetector.carryOverRefreshIfNoCollision(
+              transaction, miningBeneficiary, refresh, blockAccumulator);
+    } else {
+      carriedAccounts =
+          transactionCollisionDetector.carryOverIfNoCollision(
+              transaction, miningBeneficiary, parallelizedTransactionContext, blockAccumulator);
+    }
+
     if (carriedAccounts.isPresent()) {
       final Wei reward = parallelizedTransactionContext.miningBeneficiaryReward();
       // a result that touched the beneficiary before its reward already holds it

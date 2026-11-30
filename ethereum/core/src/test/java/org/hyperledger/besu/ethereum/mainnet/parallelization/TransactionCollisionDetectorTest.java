@@ -27,6 +27,7 @@ import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.core.CodeDelegation;
 import org.hyperledger.besu.ethereum.core.Transaction;
+import org.hyperledger.besu.ethereum.mainnet.parallelization.BlockReadWriteSets.ReadWriteSet;
 import org.hyperledger.besu.ethereum.mainnet.parallelization.TransactionCollisionDetector.CarriedAccount;
 import org.hyperledger.besu.ethereum.trie.common.MptStorageRootStrategy;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.account.BonsaiAccount;
@@ -1424,13 +1425,13 @@ class TransactionCollisionDetectorTest {
 
   private boolean hasSeededCollision(
       final Transaction transaction, final Map<StorageSlotKey, UInt256> seeds) {
+    final Map<Address, Map<StorageSlotKey, UInt256>> seeded = Map.of(SEEDED_CONTRACT, seeds);
+    final ParallelizedTransactionContext context =
+        new ParallelizedTransactionContext(trxUpdater, null, false, Wei.ZERO, null, seeded);
+
     return collisionDetector
-        .carryOverIfNoCollision(
-            transaction,
-            Address.ZERO,
-            new ParallelizedTransactionContext(
-                trxUpdater, null, false, Wei.ZERO, null, Map.of(SEEDED_CONTRACT, seeds)),
-            bonsaiUpdater)
+        .carryOverRefreshIfNoCollision(
+            transaction, Address.ZERO, ReadWriteSet.of(context, seeded), bonsaiUpdater)
         .isEmpty();
   }
 
@@ -1478,18 +1479,34 @@ class TransactionCollisionDetectorTest {
   }
 
   @Test
-  void aSeedTheRunHasNoEntryForIsACollision() {
+  void aSlotTheBlockChangedToWhatTheRefreshReadIsNoCollision() {
     final Transaction transaction = seededScenario(true);
     putSlot(bonsaiUpdater, SEEDED_CONTRACT, 1, UInt256.valueOf(10), UInt256.valueOf(20));
+    // the refresh read slot 2 at 6, which an earlier transaction wrote
+    putSlot(trxUpdater, SEEDED_CONTRACT, 2, UInt256.valueOf(5), UInt256.valueOf(6));
+    putSlot(bonsaiUpdater, SEEDED_CONTRACT, 2, UInt256.valueOf(5), UInt256.valueOf(6));
 
-    assertTrue(
+    assertFalse(
         hasSeededCollision(
             transaction,
             Map.of(
                 new StorageSlotKey(UInt256.ONE),
                 UInt256.valueOf(20),
-                new StorageSlotKey(UInt256.valueOf(3)),
-                UInt256.ONE)));
+                new StorageSlotKey(UInt256.valueOf(2)),
+                UInt256.valueOf(6))));
+  }
+
+  @Test
+  void aRefreshThatCreatedAContractIsNoCollision() {
+    final Transaction transaction = seededScenario(true);
+    putSlot(bonsaiUpdater, SEEDED_CONTRACT, 1, UInt256.valueOf(10), UInt256.valueOf(20));
+    final Address created = Address.fromHexString("0x7");
+    trxUpdater
+        .getAccountsToUpdate()
+        .put(created, new BonsaiValue<>(null, createAccount(created, 1, 0)));
+    trxUpdater.getStorageToClear().add(created);
+
+    assertFalse(hasSeededCollision(transaction, 20));
   }
 
   @Test

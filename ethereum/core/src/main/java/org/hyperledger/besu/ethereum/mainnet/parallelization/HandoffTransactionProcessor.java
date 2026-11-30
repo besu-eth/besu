@@ -206,6 +206,7 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
               miningBeneficiary,
               transaction,
               latest.context,
+              latest,
               confirmedParallelizedTransactionCounter,
               conflictingButCachedTransactionCounter);
       if (result.isPresent()) {
