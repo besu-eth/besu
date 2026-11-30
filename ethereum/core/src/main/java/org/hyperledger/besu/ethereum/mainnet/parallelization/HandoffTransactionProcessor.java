@@ -28,14 +28,11 @@ import org.hyperledger.besu.ethereum.processing.TransactionProcessingResult;
 import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.account.MutableAccount;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
-import org.hyperledger.besu.evm.worldstate.JournaledAccount;
-import org.hyperledger.besu.evm.worldstate.UpdateTrackingAccount;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 import org.hyperledger.besu.plugin.services.metrics.Counter;
 import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
 
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -159,17 +156,15 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
       final ParallelizedTransactionContext context,
       final @Nullable Map<Address, Map<StorageSlotKey, UInt256>> seeds) {
     final BlockReadWriteSets sets = readWriteSets;
-    final BlockRun run = blockRun;
     // a refresh stores its read/write set itself
     if (seeds != null
         || sets == null
-        || run == null
         || context == null
         || context.transactionProcessingResult().isInvalid()) {
       return;
     }
 
-    sets.store(transactionLocation, ReadWriteSet.of(context, run.miningBeneficiary(), null), true);
+    sets.store(transactionLocation, ReadWriteSet.of(context, null), true);
   }
 
   @Override
@@ -215,7 +210,7 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
               conflictingButCachedTransactionCounter);
       if (result.isPresent()) {
         refreshedTransactionCounter.ifPresent(Counter::inc);
-        sets.reportTaken(transactionLocation);
+        sets.reportTaken(transactionLocation, latest);
       }
 
       return result;
@@ -229,8 +224,11 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
             transactionLocation,
             confirmedParallelizedTransactionCounter,
             conflictingButCachedTransactionCounter);
-    if (result.isPresent()) {
-      sets.reportTaken(transactionLocation);
+    // The run stores its read/write set before block processing can take its result, which may be
+    // after the read above. A refresh stored since then is not what it took.
+    final ReadWriteSet taken = latest != null ? latest : sets.latest(transactionLocation);
+    if (result.isPresent() && taken != null && !taken.refreshed) {
+      sets.reportTaken(transactionLocation, taken);
     }
 
     return result;
@@ -245,28 +243,18 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
 
     // read from the updater on this thread before the commit, hashed on the refresh worker
     final List<RawWrite> writes = new ArrayList<>();
-    final Set<Address> cleared = new HashSet<>();
     for (final Account account : transactionUpdater.getTouchedAccounts()) {
       if (account instanceof MutableAccount mutable) {
-        final Address address = mutable.getAddress();
-        if (wasStorageCleared(mutable)) {
-          cleared.add(address);
-        }
-
         for (final Map.Entry<UInt256, UInt256> slot : mutable.getUpdatedStorage().entrySet()) {
-          writes.add(new RawWrite(address, slot.getKey(), slot.getValue()));
+          writes.add(new RawWrite(mutable.getAddress(), slot.getKey(), slot.getValue()));
         }
       }
     }
 
-    cleared.addAll(transactionUpdater.getDeletedAccountAddresses());
-    sets.reportExecuted(location, writes, cleared);
-  }
-
-  // the stacked and the journaled updater each track a cleared storage on their own accounts
-  private static boolean wasStorageCleared(final MutableAccount account) {
-    return (account instanceof UpdateTrackingAccount<?> tracked && tracked.getStorageWasCleared())
-        || (account instanceof JournaledAccount journaled && journaled.getStorageWasCleared());
+    // Creating a contract clears its storage too, which no run read: before the address has code,
+    // nothing reads its slots.
+    sets.reportExecuted(
+        location, writes, Set.copyOf(transactionUpdater.getDeletedAccountAddresses()));
   }
 
   @Override
@@ -324,6 +312,7 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
       return;
     }
 
+    sets.refreshStarts();
     final ParallelizedTransactionContext context;
     try {
       context =
@@ -348,6 +337,6 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
       return;
     }
 
-    sets.store(position, ReadWriteSet.of(context, run.miningBeneficiary(), context.seeds()), false);
+    sets.store(position, ReadWriteSet.of(context, context.seeds()), false);
   }
 }
