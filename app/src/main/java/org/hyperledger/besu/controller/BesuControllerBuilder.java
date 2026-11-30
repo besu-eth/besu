@@ -15,6 +15,7 @@
 package org.hyperledger.besu.controller;
 
 import static com.google.common.base.Preconditions.checkNotNull;
+import static com.google.common.base.Preconditions.checkState;
 import static org.hyperledger.besu.datatypes.HardforkId.MainnetHardforkId.AMSTERDAM;
 
 import org.hyperledger.besu.chainimport.BlockHeadersCachePreload;
@@ -109,11 +110,14 @@ import org.hyperledger.besu.ethereum.worldstate.WorldStateArchive;
 import org.hyperledger.besu.ethereum.worldstate.WorldStateStorageCoordinator;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.metrics.ObservableMetricsSystem;
+import org.hyperledger.besu.plugin.services.p2p.SubProtocolDefinition;
 import org.hyperledger.besu.plugin.services.permissioning.NodeMessagePermissioningProvider;
 import org.hyperledger.besu.plugin.services.storage.DataStorageFormat;
 import org.hyperledger.besu.plugin.services.storage.WorldStateKeyValueStorage;
 import org.hyperledger.besu.plugin.services.storage.WorldStatePreimageStorage;
 import org.hyperledger.besu.services.BesuPluginContextImpl;
+import org.hyperledger.besu.services.PluginProtocolManager;
+import org.hyperledger.besu.services.PluginSubProtocol;
 
 import java.io.Closeable;
 import java.math.BigInteger;
@@ -190,6 +194,9 @@ public abstract class BesuControllerBuilder implements MiningConfigurationOverri
   /** The Message permissioning providers. */
   protected List<NodeMessagePermissioningProvider> messagePermissioningProviders =
       Collections.emptyList();
+
+  /** The sub-protocols registered by plugins. */
+  private List<SubProtocolDefinition> pluginSubProtocols = Collections.emptyList();
 
   /** The Evm configuration. */
   protected EvmConfiguration evmConfiguration;
@@ -364,6 +371,18 @@ public abstract class BesuControllerBuilder implements MiningConfigurationOverri
   public BesuControllerBuilder messagePermissioningProviders(
       final List<NodeMessagePermissioningProvider> messagePermissioningProviders) {
     this.messagePermissioningProviders = messagePermissioningProviders;
+    return this;
+  }
+
+  /**
+   * Sub-protocols registered by plugins, added after the built-in ones.
+   *
+   * @param pluginSubProtocols the plugin sub-protocols
+   * @return the besu controller builder
+   */
+  public BesuControllerBuilder pluginSubProtocols(
+      final List<SubProtocolDefinition> pluginSubProtocols) {
+    this.pluginSubProtocols = pluginSubProtocols;
     return this;
   }
 
@@ -949,6 +968,7 @@ public abstract class BesuControllerBuilder implements MiningConfigurationOverri
 
     final SubProtocolConfiguration subProtocolConfiguration =
         createSubProtocolConfiguration(ethProtocolManager, maybeSnapProtocolManager);
+    addPluginSubProtocols(subProtocolConfiguration);
 
     final JsonRpcMethods additionalJsonRpcMethodFactory =
         createAdditionalJsonRpcMethodFactory(
@@ -1294,6 +1314,17 @@ public abstract class BesuControllerBuilder implements MiningConfigurationOverri
         snapProtocolManager ->
             subProtocolConfiguration.withSubProtocol(SnapProtocol.get(), snapProtocolManager));
     return subProtocolConfiguration;
+  }
+
+  private void addPluginSubProtocols(final SubProtocolConfiguration subProtocolConfiguration) {
+    for (final SubProtocolDefinition definition : pluginSubProtocols) {
+      final boolean nameTaken =
+          subProtocolConfiguration.getSubProtocols().stream()
+              .anyMatch(existing -> existing.getName().equalsIgnoreCase(definition.getName()));
+      checkState(!nameTaken, "Sub-protocol %s is already registered", definition.getName());
+      subProtocolConfiguration.withSubProtocol(
+          new PluginSubProtocol(definition), new PluginProtocolManager(definition));
+    }
   }
 
   /**

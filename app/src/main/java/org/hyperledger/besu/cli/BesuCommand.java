@@ -178,6 +178,7 @@ import org.hyperledger.besu.plugin.services.MetricsSystem;
 import org.hyperledger.besu.plugin.services.exception.StorageException;
 import org.hyperledger.besu.plugin.services.health.LivenessCheckPlugin;
 import org.hyperledger.besu.plugin.services.health.ReadinessCheckPlugin;
+import org.hyperledger.besu.plugin.services.p2p.SubProtocolService;
 import org.hyperledger.besu.plugin.services.securitymodule.SecurityModule;
 import org.hyperledger.besu.plugin.services.storage.DataStorageFormat;
 import org.hyperledger.besu.plugin.services.storage.SegmentIdentifier;
@@ -188,6 +189,7 @@ import org.hyperledger.besu.services.BesuPluginContextImpl;
 import org.hyperledger.besu.services.BesuPluginServiceRegistrar;
 import org.hyperledger.besu.services.PicoCLIOptionsImpl;
 import org.hyperledger.besu.services.StorageServiceImpl;
+import org.hyperledger.besu.services.SubProtocolServiceImpl;
 import org.hyperledger.besu.services.kvstore.InMemoryStoragePlugin;
 import org.hyperledger.besu.util.BesuVersionUtils;
 import org.hyperledger.besu.util.EphemeryGenesisUpdater;
@@ -339,6 +341,7 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
 
   private final Map<String, String> environment;
   private final MetricCategoryRegistryImpl metricCategoryRegistry;
+  private final SubProtocolServiceImpl subProtocolService = new SubProtocolServiceImpl();
 
   private final PreSynchronizationTaskRunner preSynchronizationTaskRunner =
       new PreSynchronizationTaskRunner();
@@ -1475,6 +1478,7 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
 
   private void preparePlugins() {
     picoCLIOptions = new PicoCLIOptionsImpl(commandLine);
+    besuPluginContext.addService(SubProtocolService.class, subProtocolService);
 
     metricCategoryRegistry.addCategories(BesuMetricCategory.class);
     metricCategoryRegistry.addCategories(StandardMetricCategory.class);
@@ -2355,6 +2359,7 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
             .nodeKey(new NodeKey(securityModule()))
             .metricsSystem((ObservableMetricsSystem) besuComponent.getMetricsSystem())
             .messagePermissioningProviders(permissioningService.getMessagePermissioningProviders())
+            .pluginSubProtocols(subProtocolService.getSubProtocols())
             .clock(Clock.systemUTC())
             .storageProvider(storageProvider)
             .isEarlyRoundChangeEnabled(unstableQbftOptions.isEarlyRoundChangeEnabled())

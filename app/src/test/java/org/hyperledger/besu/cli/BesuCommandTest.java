@@ -52,6 +52,7 @@ import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
@@ -93,6 +94,8 @@ import org.hyperledger.besu.plugin.BesuPlugin;
 import org.hyperledger.besu.plugin.data.EnodeURL;
 import org.hyperledger.besu.plugin.services.mining.MiningService;
 import org.hyperledger.besu.plugin.services.p2p.P2PService;
+import org.hyperledger.besu.plugin.services.p2p.SubProtocolDefinition;
+import org.hyperledger.besu.plugin.services.p2p.SubProtocolService;
 import org.hyperledger.besu.plugin.services.storage.DataStorageFormat;
 import org.hyperledger.besu.plugin.services.storage.SegmentedKeyValueStorage;
 import org.hyperledger.besu.plugin.services.sync.SynchronizationService;
@@ -776,6 +779,23 @@ public class BesuCommandTest extends CommandTestAbstract {
         .isEqualTo(BesuVersionUtils.versionForExtraData());
     assertThat(ethNetworkArg.getValue().networkId()).isEqualTo(1);
     assertThat(ethNetworkArg.getValue().enodeBootNodes()).isEqualTo(MAINNET_BOOTSTRAP_NODES);
+  }
+
+  @Test
+  public void subProtocolsRegisteredByPluginsReachTheControllerBuilder() {
+    final SubProtocolDefinition definition = mock(SubProtocolDefinition.class);
+    lenient()
+        .doAnswer(
+            invocation -> {
+              invocation.<SubProtocolService>getArgument(1).registerSubProtocol(definition);
+              return null;
+            })
+        .when(getBesuPluginContext())
+        .addService(eq(SubProtocolService.class), any());
+
+    parseCommand();
+
+    verify(mockControllerBuilder).pluginSubProtocols(List.of(definition));
   }
 
   // Testing each option
