@@ -3296,6 +3296,8 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
         .setRocksDbMaxOpenFiles(
             rocksDBPlugin.getResolvedMaxOpenFiles(), rocksDBPlugin.isMaxOpenFilesExplicitlySet());
 
+    rocksDBPlugin.getMaxOpenFilesDerivation().ifPresent(builder::setRocksDbMaxOpenFilesDerivation);
+
     return framed ? builder.build() : builder.buildCompact();
   }
 

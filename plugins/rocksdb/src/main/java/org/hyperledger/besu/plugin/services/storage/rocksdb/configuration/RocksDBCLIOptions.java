@@ -32,16 +32,16 @@ public class RocksDBCLIOptions {
   /** Number of bytes in one gibibyte (GiB), {@code 1024^3}. */
   public static final long GIB = 1024L * 1024L * 1024L;
 
-  /** Minimum max-open-files value used when deriving from available memory. */
+  /** Minimum derived max open files. */
   private static final int MIN_MAX_OPEN_FILES = 1024;
 
-  /** Maximum max-open-files value used when deriving from available memory. */
+  /** Maximum derived max open files. */
   private static final int MAX_MAX_OPEN_FILES = 16384;
 
   /**
-   * Scale factor used to derive max open files from available memory ({@code 800} files per GiB).
-   * An open mainnet SST holds about 1.2 MiB of index and filter blocks, a little less than the 1.28
-   * MiB budgeted here.
+   * Scale factor used to derive max open files from the memory left for table readers ({@code 800}
+   * files per GiB). An open mainnet SST holds about 1.2 MiB of index and filter blocks, a little
+   * less than the 1.28 MiB budgeted here.
    */
   private static final int OPEN_FILES_PER_GIB = 800;
 
@@ -109,7 +109,7 @@ public class RocksDBCLIOptions {
       hidden = true,
       paramLabel = "<INTEGER>",
       description =
-          "Max number of files RocksDB will open. If unset, derives a value from available memory.")
+          "Max number of files RocksDB will open. If unset, derives a value from the total memory minus the maximum heap, the block caches and a 12 GiB reserve for a consensus client and other memory. Set a lower value if a consensus client on the same host uses more than about 8 GiB.")
   Optional<Integer> maxOpenFiles = Optional.empty();
 
   /** The Cache capacity. */
@@ -181,8 +181,8 @@ public class RocksDBCLIOptions {
       description = "Blob garbage collection force threshold (default: ${DEFAULT-VALUE})")
   Optional<Double> blobGarbageCollectionForceThreshold = Optional.empty();
 
-  private final Supplier<Integer> resolvedMaxOpenFilesSupplier =
-      Suppliers.memoize(() -> maxOpenFiles.orElseGet(this::deriveMaxOpenFilesFromAvailableMemory));
+  private final Supplier<Optional<MaxOpenFilesDerivation>> maxOpenFilesDerivationSupplier =
+      Suppliers.memoize(this::deriveMaxOpenFiles);
 
   private RocksDBCLIOptions() {}
 
@@ -232,7 +232,12 @@ public class RocksDBCLIOptions {
   }
 
   private int resolveMaxOpenFiles() {
-    return resolvedMaxOpenFilesSupplier.get();
+    return maxOpenFiles.orElseGet(
+        () ->
+            maxOpenFilesDerivationSupplier
+                .get()
+                .map(MaxOpenFilesDerivation::maxOpenFiles)
+                .orElse(DEFAULT_MAX_OPEN_FILES));
   }
 
   /**
@@ -245,8 +250,8 @@ public class RocksDBCLIOptions {
   }
 
   /**
-   * Returns the max open files value that will be used, either explicitly set or derived from
-   * available memory.
+   * Returns the max open files value that will be used, either explicitly set or derived from the
+   * memory.
    *
    * @return the resolved max open files value
    */
@@ -257,10 +262,20 @@ public class RocksDBCLIOptions {
   /**
    * Returns whether max open files was explicitly set via CLI.
    *
-   * @return true if max open files was set via CLI, false if derived from available memory
+   * @return true if max open files was set via CLI, false if derived from the memory
    */
   public boolean isMaxOpenFilesExplicitlySet() {
     return maxOpenFiles.isPresent();
+  }
+
+  /**
+   * Returns the memory that max open files is derived from.
+   *
+   * @return the derivation, or empty if max open files is set via CLI or memory information is
+   *     unavailable
+   */
+  public Optional<MaxOpenFilesDerivation> getMaxOpenFilesDerivation() {
+    return maxOpenFiles.isPresent() ? Optional.empty() : maxOpenFilesDerivationSupplier.get();
   }
 
   /**
@@ -269,10 +284,10 @@ public class RocksDBCLIOptions {
    * The value depends neither on how much of the heap is committed at startup nor on the page
    * cache.
    *
-   * @return the max open files value for the current machine, or {@link #DEFAULT_MAX_OPEN_FILES} if
-   *     memory information is unavailable
+   * @return the memory max open files is derived from, or empty if memory information is
+   *     unavailable
    */
-  private int deriveMaxOpenFilesFromAvailableMemory() {
+  private Optional<MaxOpenFilesDerivation> deriveMaxOpenFiles() {
     final java.lang.management.OperatingSystemMXBean osBean =
         ManagementFactory.getOperatingSystemMXBean();
     if (osBean instanceof OperatingSystemMXBean operatingSystemMXBean) {
@@ -280,24 +295,27 @@ public class RocksDBCLIOptions {
       final long maxHeapBytes = ManagementFactory.getMemoryMXBean().getHeapMemoryUsage().getMax();
       final long blockCacheBytes =
           FILLED_BLOCK_CACHES * (isHighSpec ? HIGH_SPEC_CACHE_CAPACITY : cacheCapacity);
-      return calculateMaxOpenFiles(
-          operatingSystemMXBean.getTotalMemorySize()
-              - Math.max(0, maxHeapBytes)
-              - blockCacheBytes
-              - RESERVED_MEMORY_BYTES);
+
+      return Optional.of(
+          new MaxOpenFilesDerivation(
+              operatingSystemMXBean.getTotalMemorySize(),
+              Math.max(0, maxHeapBytes),
+              blockCacheBytes,
+              RESERVED_MEMORY_BYTES));
     }
-    return DEFAULT_MAX_OPEN_FILES;
+
+    return Optional.empty();
   }
 
   /**
-   * Calculates max open files for the given available memory using a continuous scale of 800 files
-   * per GiB, clamped between 1024 and 16384.
+   * Calculates max open files for the memory left for table readers using a continuous scale of 800
+   * files per GiB, clamped between 1024 and 16384.
    *
-   * @param availableMemoryBytes the available memory in bytes
+   * @param tableReaderMemoryBytes the memory left for table readers in bytes
    * @return the derived max open files value
    */
-  public static int calculateMaxOpenFiles(final long availableMemoryBytes) {
-    final long computed = (availableMemoryBytes * OPEN_FILES_PER_GIB) / GIB;
+  public static int calculateMaxOpenFiles(final long tableReaderMemoryBytes) {
+    final long computed = (tableReaderMemoryBytes * OPEN_FILES_PER_GIB) / GIB;
     return (int) Math.min(MAX_MAX_OPEN_FILES, Math.max(MIN_MAX_OPEN_FILES, computed));
   }
 
@@ -338,4 +356,27 @@ public class RocksDBCLIOptions {
       boolean isBlockchainGarbageCollectionEnabled,
       Optional<Double> blobGarbageCollectionAgeCutoff,
       Optional<Double> blobGarbageCollectionForceThreshold) {}
+
+  /**
+   * The memory that max open files is derived from. What is left of the total memory after the
+   * maximum heap, the block caches and the reserve goes to table readers.
+   *
+   * @param totalMemoryBytes the total memory of the host or container
+   * @param maxHeapBytes the maximum heap, 0 if it is undefined
+   * @param blockCacheBytes the block caches of the column families that fill them
+   * @param reservedMemoryBytes the reserve for a consensus client and other memory
+   */
+  public record MaxOpenFilesDerivation(
+      long totalMemoryBytes, long maxHeapBytes, long blockCacheBytes, long reservedMemoryBytes) {
+
+    /**
+     * Max open files for the memory left for table readers.
+     *
+     * @return the derived max open files
+     */
+    public int maxOpenFiles() {
+      return calculateMaxOpenFiles(
+          totalMemoryBytes - maxHeapBytes - blockCacheBytes - reservedMemoryBytes);
+    }
+  }
 }

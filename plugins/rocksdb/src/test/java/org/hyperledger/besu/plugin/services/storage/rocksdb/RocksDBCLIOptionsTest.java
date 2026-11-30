@@ -52,7 +52,7 @@ public class RocksDBCLIOptionsTest {
 
   @Test
   public void defaultValues() {
-    final RocksDBFactoryConfiguration configuration = toDomainObjectWithAvailableMemory(8L * GIB);
+    final RocksDBFactoryConfiguration configuration = toDomainObjectWithTableReaderMemory(8L * GIB);
 
     assertThat(configuration).isNotNull();
     assertThat(configuration.getBackgroundThreadCount()).isEqualTo(DEFAULT_BACKGROUND_THREAD_COUNT);
@@ -66,7 +66,7 @@ public class RocksDBCLIOptionsTest {
     final int expectedBackgroundThreadCount = 99;
 
     final RocksDBFactoryConfiguration configuration =
-        toDomainObjectWithAvailableMemory(
+        toDomainObjectWithTableReaderMemory(
             8L * GIB,
             RocksDBCLIOptions.BACKGROUND_THREAD_COUNT_FLAG,
             "" + expectedBackgroundThreadCount);
@@ -83,7 +83,7 @@ public class RocksDBCLIOptionsTest {
     final long expectedCacheCapacity = 400050006000L;
 
     final RocksDBFactoryConfiguration configuration =
-        toDomainObjectWithAvailableMemory(
+        toDomainObjectWithTableReaderMemory(
             8L * GIB, CACHE_CAPACITY_FLAG, "" + expectedCacheCapacity);
 
     assertThat(configuration).isNotNull();
@@ -113,15 +113,35 @@ public class RocksDBCLIOptionsTest {
 
   @Test
   public void derivedMaxOpenFilesIsNotExplicitlySet() {
-    final RocksDBCLIOptions options = toOptionsWithAvailableMemory(8L * GIB);
+    final RocksDBCLIOptions options = toOptionsWithTableReaderMemory(8L * GIB);
 
     assertThat(options.getResolvedMaxOpenFiles()).isEqualTo(MAX_OPEN_FILES_8GB);
     assertThat(options.isMaxOpenFilesExplicitlySet()).isFalse();
   }
 
   @Test
+  public void maxOpenFilesDerivationHasTheMemoryItIsDerivedFrom() {
+    final RocksDBCLIOptions options = toOptionsWithMemory(32L * GIB, heapWithMax(8L * GIB));
+
+    assertThat(options.getMaxOpenFilesDerivation())
+        .contains(
+            new RocksDBCLIOptions.MaxOpenFilesDerivation(
+                32L * GIB, 8L * GIB, DEFAULT_BLOCK_CACHES, RESERVED_MEMORY));
+    assertThat(options.getResolvedMaxOpenFiles()).isEqualTo(9200);
+  }
+
+  @Test
+  public void noMaxOpenFilesDerivationWhenExplicitlySet() {
+    final RocksDBCLIOptions options =
+        toOptionsWithMemory(32L * GIB, heapWithMax(8L * GIB), MAX_OPEN_FILES_FLAG, "2048");
+
+    assertThat(options.getMaxOpenFilesDerivation()).isEmpty();
+    assertThat(options.getResolvedMaxOpenFiles()).isEqualTo(2048);
+  }
+
+  @Test
   public void resolvedMaxOpenFilesIsCachedAcrossCalls() {
-    final RocksDBCLIOptions options = toOptionsWithAvailableMemory(8L * GIB);
+    final RocksDBCLIOptions options = toOptionsWithTableReaderMemory(8L * GIB);
 
     final int resolvedForDisplay = options.getResolvedMaxOpenFiles();
     final int resolvedForRocksDb = options.toDomainObject().getMaxOpenFiles();
@@ -144,11 +164,11 @@ public class RocksDBCLIOptionsTest {
 
   @Test
   public void autoMaxOpenFilesUsesMemoryTiers() {
-    assertMaxOpenFilesDerivedFromAvailableMemory(GIB, DEFAULT_MAX_OPEN_FILES);
-    assertMaxOpenFilesDerivedFromAvailableMemory(4L * GIB, MAX_OPEN_FILES_4GB);
-    assertMaxOpenFilesDerivedFromAvailableMemory(8L * GIB, MAX_OPEN_FILES_8GB);
-    assertMaxOpenFilesDerivedFromAvailableMemory(16L * GIB, MAX_OPEN_FILES_16GB);
-    assertMaxOpenFilesDerivedFromAvailableMemory(32L * GIB, MAX_OPEN_FILES_32GB);
+    assertMaxOpenFilesDerivedFromTableReaderMemory(GIB, DEFAULT_MAX_OPEN_FILES);
+    assertMaxOpenFilesDerivedFromTableReaderMemory(4L * GIB, MAX_OPEN_FILES_4GB);
+    assertMaxOpenFilesDerivedFromTableReaderMemory(8L * GIB, MAX_OPEN_FILES_8GB);
+    assertMaxOpenFilesDerivedFromTableReaderMemory(16L * GIB, MAX_OPEN_FILES_16GB);
+    assertMaxOpenFilesDerivedFromTableReaderMemory(32L * GIB, MAX_OPEN_FILES_32GB);
   }
 
   @Test
@@ -157,8 +177,8 @@ public class RocksDBCLIOptionsTest {
     final long fifteenPointNineGib = (159L * GIB) / 10;
     final long sixteenPointOneGib = (161L * GIB) / 10;
 
-    assertMaxOpenFilesDerivedFromAvailableMemory(fifteenPointNineGib, 12719);
-    assertMaxOpenFilesDerivedFromAvailableMemory(sixteenPointOneGib, 12879);
+    assertMaxOpenFilesDerivedFromTableReaderMemory(fifteenPointNineGib, 12719);
+    assertMaxOpenFilesDerivedFromTableReaderMemory(sixteenPointOneGib, 12879);
   }
 
   @Test
@@ -206,19 +226,20 @@ public class RocksDBCLIOptionsTest {
         toOptionsWithMemory(8L * GIB + DEFAULT_BLOCK_CACHES + RESERVED_MEMORY, heapWithMax(-1));
 
     assertThat(options.getResolvedMaxOpenFiles()).isEqualTo(MAX_OPEN_FILES_8GB);
+    assertThat(options.getMaxOpenFilesDerivation())
+        .hasValueSatisfying(derivation -> assertThat(derivation.maxHeapBytes()).isZero());
   }
 
-  private static RocksDBFactoryConfiguration toDomainObjectWithAvailableMemory(
-      final long availableMemoryBytes, final String... cliArgs) {
-    return toOptionsWithAvailableMemory(availableMemoryBytes, cliArgs).toDomainObject();
+  private static RocksDBFactoryConfiguration toDomainObjectWithTableReaderMemory(
+      final long tableReaderMemoryBytes, final String... cliArgs) {
+    return toOptionsWithTableReaderMemory(tableReaderMemoryBytes, cliArgs).toDomainObject();
   }
 
-  private static RocksDBCLIOptions toOptionsWithAvailableMemory(
-      final long availableMemoryBytes, final String... cliArgs) {
-    // a 1 GiB heap, the default block caches and the reserve on top of the memory left for
-    // table readers
+  private static RocksDBCLIOptions toOptionsWithTableReaderMemory(
+      final long tableReaderMemoryBytes, final String... cliArgs) {
+    // a 1 GiB heap, the default block caches and the reserve on top of the table reader memory
     return toOptionsWithMemory(
-        availableMemoryBytes + GIB + DEFAULT_BLOCK_CACHES + RESERVED_MEMORY,
+        tableReaderMemoryBytes + GIB + DEFAULT_BLOCK_CACHES + RESERVED_MEMORY,
         heapWithMax(GIB),
         cliArgs);
   }
@@ -244,10 +265,10 @@ public class RocksDBCLIOptionsTest {
     }
   }
 
-  private static void assertMaxOpenFilesDerivedFromAvailableMemory(
-      final long availableMemoryBytes, final int expectedMaxOpenFiles) {
+  private static void assertMaxOpenFilesDerivedFromTableReaderMemory(
+      final long tableReaderMemoryBytes, final int expectedMaxOpenFiles) {
     final RocksDBFactoryConfiguration configuration =
-        toDomainObjectWithAvailableMemory(availableMemoryBytes);
+        toDomainObjectWithTableReaderMemory(tableReaderMemoryBytes);
     assertThat(configuration.getMaxOpenFiles()).isEqualTo(expectedMaxOpenFiles);
   }
 }
