@@ -19,7 +19,8 @@ import org.hyperledger.besu.plugin.services.BesuService;
 
 /**
  * Lets plugins add their own RLPx sub-protocols. Their messages are sent and received through
- * {@link P2PService}.
+ * {@link P2PService}. A sub-protocol runs on top of eth: a peer that negotiates it without eth is
+ * disconnected.
  */
 @Unstable
 public interface SubProtocolService extends BesuService {
