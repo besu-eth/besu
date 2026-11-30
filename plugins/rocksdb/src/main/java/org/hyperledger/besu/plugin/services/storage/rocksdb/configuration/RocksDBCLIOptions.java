@@ -68,12 +68,9 @@ public class RocksDBCLIOptions {
 
   /**
    * Total memory below which the high spec block caches may not fit next to a consensus client.
-   * They add 3.5 GiB, while a 16 GiB node next to Nimbus kept 2.2 GiB free with 1,024 open files,
-   * so with a quarter of the memory as heap they fit, with the 3 GiB margin of the reserve, from
-   * about 21 GiB. The flag's description asks for 24 GiB, which a 24 GiB host shows the JVM a
-   * little less of.
+   * They add 3.5 GiB, while a 16 GiB node next to Nimbus kept 2.2 GiB free with 1,024 open files.
    */
-  private static final long HIGH_SPEC_MIN_TOTAL_MEMORY_BYTES = 22 * GIB;
+  private static final long HIGH_SPEC_MIN_TOTAL_MEMORY_BYTES = 24 * GIB;
 
   /** The constant DEFAULT_BACKGROUND_THREAD_COUNT. */
   public static final int DEFAULT_BACKGROUND_THREAD_COUNT = 4;
@@ -309,8 +306,9 @@ public class RocksDBCLIOptions {
             totalMemory ->
                 String.format(
                     Locale.ROOT,
-                    "%s is meant for 24 GiB of memory or more, but the host or container has %.1f GiB, where its %d GiB of block caches may not fit next to a consensus client. --profile=PERFORMANCE and PERFORMANCE_RPC turn it on too.",
+                    "%s is meant for %d GiB of memory or more, but the host or container has %.1f GiB, where its %d GiB of block caches may not fit next to a consensus client. --profile=PERFORMANCE and PERFORMANCE_RPC turn it on too.",
                     IS_HIGH_SPEC,
+                    HIGH_SPEC_MIN_TOTAL_MEMORY_BYTES / GIB,
                     (double) totalMemory / GIB,
                     FILLED_BLOCK_CACHES * HIGH_SPEC_CACHE_CAPACITY / GIB));
   }

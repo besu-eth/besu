@@ -224,15 +224,14 @@ public class RocksDBCLIOptionsTest {
         .hasValueSatisfying(
             warning ->
                 assertThat(warning)
-                    .startsWith(IS_HIGH_SPEC)
+                    .startsWith(IS_HIGH_SPEC + " is meant for 24 GiB of memory or more")
                     .contains("15.3 GiB")
                     .contains("4 GiB of block caches"));
   }
 
   @Test
-  public void highSpecDoesNotWarnOnTwentyFourGibHost() {
-    // a 24 GiB host shows the JVM a little less
-    final long totalMemory = 23L * GIB;
+  public void highSpecDoesNotWarnFromTwentyFourGib() {
+    final long totalMemory = 24L * GIB;
     final RocksDBCLIOptions options =
         toOptionsWithMemory(totalMemory, heapWithMax(totalMemory / 4), IS_HIGH_SPEC);
 
