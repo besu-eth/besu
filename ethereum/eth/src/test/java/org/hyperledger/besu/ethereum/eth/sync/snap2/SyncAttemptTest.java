@@ -140,6 +140,44 @@ class SyncAttemptTest {
     assertThat(node.bonsai.getWorldStateRootHash()).contains(chain.world(16).root());
   }
 
+  // a chain without block access lists: the moves heal the state from trie nodes, the last one
+  // once the state is downloaded, before the final build
+  @Test
+  void syncsByHealingWhileTheHeadMoves() {
+    syncsByHealingWhileTheHeadMoves(Format.BONSAI);
+  }
+
+  @Test
+  void syncsByHealingIntoSortedFilesWhileTheHeadMoves() {
+    syncsByHealingWhileTheHeadMoves(Format.BONSAI_SORTED);
+  }
+
+  private void syncsByHealingWhileTheHeadMoves(final Format format) {
+    final SyncFixture healing = new SyncFixture(23, true, format);
+    final TestChain healingChain = healing.chain;
+    healingChain.extend(12);
+    final SyncAttempt attempt =
+        new SyncAttempt(healing.context(Optional.empty()), healingChain.header(8));
+    final CompletableFuture<BlockHeader> synced = attempt.start();
+    // some ranges persisted, which the move heals
+    healing.stateRound();
+    healing.stateRound();
+    healingChain.extend(4);
+
+    attempt.maybeMove();
+    healing.runUntil(synced::isDone);
+
+    assertThat(synced).isCompletedWithValue(healingChain.header(12));
+    assertThat(attempt.pivotMoves()).isOne();
+    assertThat(healing.network.trieNodeRequestCount()).isPositive();
+    assertThat(healing.blockchain.getChainHeadHeader()).isEqualTo(healingChain.header(12));
+    assertThat(healing.bonsai.getWorldStateRootHash()).contains(healingChain.world(12).root());
+    healingChain.world(12).assertStoredIn(healing.storages);
+    for (long number = 1; number <= 12; number++) {
+      assertThat(healing.blockchain.getBlockHeader(number)).contains(healingChain.header(number));
+    }
+  }
+
   @Test
   void setsTheChainHeadOnceEveryHeaderIsStored() {
     chain.extend(10);

@@ -20,6 +20,7 @@ import org.hyperledger.besu.ethereum.eth.sync.snap2.net.SyncRequest;
 import org.hyperledger.besu.ethereum.eth.sync.snap2.trie.RangeProof;
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.MessageData;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import org.apache.tuweni.bytes.Bytes;
@@ -34,8 +35,19 @@ final class AccountRangeRequest implements SyncRequest<AccountRangeRequest.Resul
    * @param hashes the account hashes
    * @param accounts the full account encodings
    * @param hasMore whether accounts exist after the last one
+   * @param nodes the account trie nodes the verification rebuilt, when asked for
    */
-  record Result(List<Bytes32> hashes, List<Bytes> accounts, boolean hasMore) {
+  record Result(
+      List<Bytes32> hashes,
+      List<Bytes> accounts,
+      boolean hasMore,
+      List<StorageRangesRequest.TrieNode> nodes) {
+
+    /** A range without its trie nodes. */
+    Result(final List<Bytes32> hashes, final List<Bytes> accounts, final boolean hasMore) {
+      this(hashes, accounts, hasMore, List.of());
+    }
+
     /** Returns whether the first account served is this one, as when asked for it alone. */
     boolean startsWith(final Bytes32 hash) {
       return !hashes.isEmpty() && hashes.getFirst().equals(hash);
@@ -47,18 +59,37 @@ final class AccountRangeRequest implements SyncRequest<AccountRangeRequest.Resul
   final Bytes32 limit;
   private final long bytes;
   private final String name;
+  private final boolean keepsNodes;
 
+  /** Creates a request whose trie nodes are not kept. */
   AccountRangeRequest(
       final Pivot pivot,
       final Bytes32 origin,
       final Bytes32 limit,
       final long bytes,
       final String name) {
+    this(pivot, origin, limit, bytes, name, false);
+  }
+
+  /**
+   * Creates a request.
+   *
+   * @param keepsNodes whether the trie nodes the verification rebuilds are kept, for the trie the
+   *     download writes
+   */
+  AccountRangeRequest(
+      final Pivot pivot,
+      final Bytes32 origin,
+      final Bytes32 limit,
+      final long bytes,
+      final String name,
+      final boolean keepsNodes) {
     this.pivot = pivot;
     this.origin = origin;
     this.limit = limit;
     this.bytes = bytes;
     this.name = name;
+    this.keepsNodes = keepsNodes;
   }
 
   @Override
@@ -92,11 +123,22 @@ final class AccountRangeRequest implements SyncRequest<AccountRangeRequest.Resul
     if (range.hashes().isEmpty() && range.proof().isEmpty()) {
       throw new EmptyResponseException("no account range for root " + pivot.root());
     }
+    final List<StorageRangesRequest.TrieNode> nodes = new ArrayList<>();
     final RangeProof.Result verified =
-        RangeProof.verify(pivot.root(), origin, range.hashes(), range.accounts(), range.proof());
+        keepsNodes
+            ? RangeProof.verify(
+                pivot.root(),
+                origin,
+                range.hashes(),
+                range.accounts(),
+                range.proof(),
+                (location, hash, rlp) ->
+                    nodes.add(new StorageRangesRequest.TrieNode(location, hash, rlp)))
+            : RangeProof.verify(
+                pivot.root(), origin, range.hashes(), range.accounts(), range.proof());
     if (!verified.valid()) {
       throw new InvalidResponseException("invalid account range proof", true);
     }
-    return new Result(range.hashes(), range.accounts(), verified.hasMore());
+    return new Result(range.hashes(), range.accounts(), verified.hasMore(), nodes);
   }
 }

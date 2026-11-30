@@ -154,12 +154,18 @@ public final class Snap2SyncFactory {
     final SyncStateStorage storage =
         syncStorage(
             worldStateStorageCoordinator, storageProvider, syncConfig.getSnapSyncConfiguration());
+    // the SNAP sync on this engine has no block access lists, it heals from the nodes of snap/1
+    final boolean heals = syncConfig.getSyncMode() != SyncMode.SNAP2;
+    if (heals) {
+      LOG.info("SNAP sync on the SNAP2 engine, healing the state at each pivot move");
+    }
     final Snap2Configuration config =
         Snap2Configuration.create(
             syncConfig.getDownloaderHeaderRequestSize(),
             syncConfig.isSnapSyncHeadersToCheckpointOnly(),
             syncConfig.getSnapSyncConfiguration().isSnapSyncTransactionIndexingEnabled(),
-            terminalTotalDifficulty);
+            terminalTotalDifficulty,
+            heals);
     final RequestScheduler scheduler =
         RequestScheduler.forSync(ethPeers, metricsSystem, config.workerThreads());
     // without a consensus client, the head the best peer announced

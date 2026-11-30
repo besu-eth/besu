@@ -92,6 +92,7 @@ public class SynchronizerOptions implements CLIOptions<SynchronizerConfiguration
   private static final String SNAP_TRANSACTION_INDEXING_ENABLED_FLAG =
       "--snapsync-synchronizer-transaction-indexing-enabled";
   private static final String SNAP2_BACKFILL_ENABLED_FLAG = "--Xsnap2-backfill-enabled";
+  private static final String SNAP2_ENGINE_ENABLED_FLAG = "--Xsnapsync-snap2-engine-enabled";
   private static final String SNAP2_SORTED_INGEST_ENABLED_FLAG = "--Xsnap2-sorted-ingest-enabled";
 
   private static final String SNAP_FLAT_ACCOUNT_HEALED_COUNT_PER_REQUEST_FLAG =
@@ -435,6 +436,16 @@ public class SynchronizerOptions implements CLIOptions<SynchronizerConfiguration
   private Boolean snap2BackfillEnabled = SnapSyncConfiguration.DEFAULT_SNAP2_BACKFILL_ENABLED;
 
   @CommandLine.Option(
+      names = {SNAP2_ENGINE_ENABLED_FLAG},
+      hidden = true,
+      paramLabel = "<Boolean>",
+      arity = "0..1",
+      fallbackValue = "true",
+      description =
+          "Run --sync-mode=SNAP on the SNAP2 engine: the state follows the chain head by healing at each pivot move from the trie nodes of snap/1 peers, instead of healing once at the end. (default: ${DEFAULT-VALUE})")
+  private Boolean snap2EngineEnabled = SnapSyncConfiguration.DEFAULT_SNAP2_ENGINE_ENABLED;
+
+  @CommandLine.Option(
       names = {SNAP2_SORTED_INGEST_ENABLED_FLAG},
       hidden = true,
       paramLabel = "<Boolean>",
@@ -520,6 +531,15 @@ public class SynchronizerOptions implements CLIOptions<SynchronizerConfiguration
   }
 
   /**
+   * Whether the SNAP sync runs on the SNAP2 engine.
+   *
+   * @return true if the SNAP sync runs on the SNAP2 engine
+   */
+  public boolean isSnap2EngineEnabled() {
+    return snap2EngineEnabled;
+  }
+
+  /**
    * Create synchronizer options.
    *
    * @return the synchronizer options
@@ -579,6 +599,7 @@ public class SynchronizerOptions implements CLIOptions<SynchronizerConfiguration
     options.snapTransactionIndexingEnabled =
         config.getSnapSyncConfiguration().isSnapSyncTransactionIndexingEnabled();
     options.snap2BackfillEnabled = config.getSnapSyncConfiguration().isSnap2BackfillEnabled();
+    options.snap2EngineEnabled = config.getSnapSyncConfiguration().isSnap2EngineEnabled();
     options.snap2SortedIngestEnabled =
         config.getSnapSyncConfiguration().isSnap2SortedIngestEnabled();
     options.era1ImportPrepipelineEnabled = config.era1ImportPrepipelineEnabled();
@@ -628,6 +649,7 @@ public class SynchronizerOptions implements CLIOptions<SynchronizerConfiguration
             .snapServerThreads(snapsyncServerThreads.getValue())
             .isSnapSyncTransactionIndexingEnabled(snapTransactionIndexingEnabled)
             .isSnap2BackfillEnabled(snap2BackfillEnabled)
+            .isSnap2EngineEnabled(snap2EngineEnabled)
             .isSnap2SortedIngestEnabled(snap2SortedIngestEnabled)
             .build());
     builder.receiptsDownloadStepTimeoutMillis(receiptsDownloadStepTimeoutMillis);
@@ -710,6 +732,8 @@ public class SynchronizerOptions implements CLIOptions<SynchronizerConfiguration
             OptionParser.format(snapTransactionIndexingEnabled),
             SNAP2_BACKFILL_ENABLED_FLAG,
             OptionParser.format(snap2BackfillEnabled),
+            SNAP2_ENGINE_ENABLED_FLAG,
+            OptionParser.format(snap2EngineEnabled),
             SNAP2_SORTED_INGEST_ENABLED_FLAG,
             OptionParser.format(snap2SortedIngestEnabled),
             ERA1_IMPORT_PREPIPELINE_ENABLED_FLAG,
