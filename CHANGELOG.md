@@ -46,6 +46,7 @@
 - Parallel block import recovers each transaction's sender and EIP-7702 authorities once. [#11922](https://github.com/besu-eth/besu/pull/11922)
 - Parallel transaction execution carries a balance or nonce change over to the block instead of executing the transaction again when the transaction did not depend on it. [#11809](https://github.com/besu-eth/besu/pull/11809)
 - Upgrade snappy from 1.1.10.9 to 1.1.10.12, which fixes a `SnappyFramedInputStream` bug where a failed allocation while reading an era1 file could leave two streams sharing the same pooled buffer. [#12083](https://github.com/besu-eth/besu/pull/12083)
+- Peers syncing from a node with `--snapsync-server-enabled` no longer slow its block import. Snap requests run on 2 threads of their own (`--Xsnapsync-server-threads`), and a request that waited more than 5 seconds is answered empty (`snap_service_requests_expired_total`). Only the world states the node already caches are served, without the lock the block import takes; another state root is answered empty. Scans no longer fill the RocksDB block cache, and a range read from a layered world state starts at its first key instead of scanning the whole segment. [#12085](https://github.com/besu-eth/besu/pull/12085)
 
 ## 26.11.3
 
