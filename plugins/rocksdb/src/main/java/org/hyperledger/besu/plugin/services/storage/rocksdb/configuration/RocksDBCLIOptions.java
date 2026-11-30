@@ -15,6 +15,7 @@
 package org.hyperledger.besu.plugin.services.storage.rocksdb.configuration;
 
 import java.lang.management.ManagementFactory;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.function.Supplier;
 
@@ -64,6 +65,15 @@ public class RocksDBCLIOptions {
 
   /** The block cache capacity of a column family eligible for the high spec flag. */
   public static final long HIGH_SPEC_CACHE_CAPACITY = GIB;
+
+  /**
+   * Total memory below which the high spec block caches may not fit next to a consensus client.
+   * They add 3.5 GiB, while a 16 GiB node next to Nimbus kept 2.2 GiB free with 1,024 open files,
+   * so with a quarter of the memory as heap they fit, with the 3 GiB margin of the reserve, from
+   * about 21 GiB. The flag's description asks for 24 GiB, which a 24 GiB host shows the JVM a
+   * little less of.
+   */
+  private static final long HIGH_SPEC_MIN_TOTAL_MEMORY_BYTES = 22 * GIB;
 
   /** The constant DEFAULT_BACKGROUND_THREAD_COUNT. */
   public static final int DEFAULT_BACKGROUND_THREAD_COUNT = 4;
@@ -136,7 +146,7 @@ public class RocksDBCLIOptions {
       hidden = true,
       paramLabel = "<BOOLEAN>",
       description =
-          "Use this flag to boost Besu performance if you have a 16 GiB RAM hardware or more (default: ${DEFAULT-VALUE})")
+          "Use this flag to boost Besu performance if you have 24 GiB of memory or more (default: ${DEFAULT-VALUE})")
   boolean isHighSpec;
 
   /** Enables the startup table cache warm-up. */
@@ -180,6 +190,9 @@ public class RocksDBCLIOptions {
       paramLabel = "<DOUBLE>",
       description = "Blob garbage collection force threshold (default: ${DEFAULT-VALUE})")
   Optional<Double> blobGarbageCollectionForceThreshold = Optional.empty();
+
+  private final Supplier<Optional<Long>> totalMemorySupplier =
+      Suppliers.memoize(RocksDBCLIOptions::readTotalMemoryBytes);
 
   private final Supplier<Optional<MaxOpenFilesDerivation>> maxOpenFilesDerivationSupplier =
       Suppliers.memoize(this::deriveMaxOpenFiles);
@@ -279,6 +292,30 @@ public class RocksDBCLIOptions {
   }
 
   /**
+   * Returns a warning if the high spec block caches are enabled with too little memory for them.
+   *
+   * @return the warning, or empty if the high spec flag is off, there is enough memory or memory
+   *     information is unavailable
+   */
+  public Optional<String> getHighSpecMemoryWarning() {
+    if (!isHighSpec) {
+      return Optional.empty();
+    }
+
+    return totalMemorySupplier
+        .get()
+        .filter(totalMemory -> totalMemory < HIGH_SPEC_MIN_TOTAL_MEMORY_BYTES)
+        .map(
+            totalMemory ->
+                String.format(
+                    Locale.ROOT,
+                    "%s is meant for 24 GiB of memory or more, but the host or container has %.1f GiB, where its %d GiB of block caches may not fit next to a consensus client. --profile=PERFORMANCE and PERFORMANCE_RPC turn it on too.",
+                    IS_HIGH_SPEC,
+                    (double) totalMemory / GIB,
+                    FILLED_BLOCK_CACHES * HIGH_SPEC_CACHE_CAPACITY / GIB));
+  }
+
+  /**
    * Derives max open files from the memory left for RocksDB table readers: the total memory of the
    * host or container minus the maximum heap, the block caches and a reserve for other processes.
    * The value depends neither on how much of the heap is committed at startup nor on the page
@@ -288,20 +325,27 @@ public class RocksDBCLIOptions {
    *     unavailable
    */
   private Optional<MaxOpenFilesDerivation> deriveMaxOpenFiles() {
-    final java.lang.management.OperatingSystemMXBean osBean =
-        ManagementFactory.getOperatingSystemMXBean();
-    if (osBean instanceof OperatingSystemMXBean operatingSystemMXBean) {
-      // -1 when the maximum heap is undefined
-      final long maxHeapBytes = ManagementFactory.getMemoryMXBean().getHeapMemoryUsage().getMax();
-      final long blockCacheBytes =
-          FILLED_BLOCK_CACHES * (isHighSpec ? HIGH_SPEC_CACHE_CAPACITY : cacheCapacity);
+    // -1 when the maximum heap is undefined
+    final long maxHeapBytes = ManagementFactory.getMemoryMXBean().getHeapMemoryUsage().getMax();
+    final long blockCacheBytes =
+        FILLED_BLOCK_CACHES * (isHighSpec ? HIGH_SPEC_CACHE_CAPACITY : cacheCapacity);
 
-      return Optional.of(
-          new MaxOpenFilesDerivation(
-              operatingSystemMXBean.getTotalMemorySize(),
-              Math.max(0, maxHeapBytes),
-              blockCacheBytes,
-              RESERVED_MEMORY_BYTES));
+    return totalMemorySupplier
+        .get()
+        .map(
+            totalMemory ->
+                new MaxOpenFilesDerivation(
+                    totalMemory,
+                    Math.max(0, maxHeapBytes),
+                    blockCacheBytes,
+                    RESERVED_MEMORY_BYTES));
+  }
+
+  /** The total memory of the host or container, empty if the JVM doesn't report it. */
+  private static Optional<Long> readTotalMemoryBytes() {
+    if (ManagementFactory.getOperatingSystemMXBean()
+        instanceof OperatingSystemMXBean operatingSystemMXBean) {
+      return Optional.of(operatingSystemMXBean.getTotalMemorySize());
     }
 
     return Optional.empty();

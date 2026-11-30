@@ -214,6 +214,39 @@ public class RocksDBCLIOptionsTest {
   }
 
   @Test
+  public void highSpecWarnsOnSixteenGibHost() {
+    // what a 16 GiB AWS host shows the JVM
+    final long totalMemory = (153L * GIB) / 10;
+    final RocksDBCLIOptions options =
+        toOptionsWithMemory(totalMemory, heapWithMax(totalMemory / 4), IS_HIGH_SPEC);
+
+    assertThat(options.getHighSpecMemoryWarning())
+        .hasValueSatisfying(
+            warning ->
+                assertThat(warning)
+                    .startsWith(IS_HIGH_SPEC)
+                    .contains("15.3 GiB")
+                    .contains("4 GiB of block caches"));
+  }
+
+  @Test
+  public void highSpecDoesNotWarnOnTwentyFourGibHost() {
+    // a 24 GiB host shows the JVM a little less
+    final long totalMemory = 23L * GIB;
+    final RocksDBCLIOptions options =
+        toOptionsWithMemory(totalMemory, heapWithMax(totalMemory / 4), IS_HIGH_SPEC);
+
+    assertThat(options.getHighSpecMemoryWarning()).isEmpty();
+  }
+
+  @Test
+  public void noHighSpecMemoryWarningWithoutHighSpec() {
+    final RocksDBCLIOptions options = toOptionsWithMemory(8L * GIB, heapWithMax(2L * GIB));
+
+    assertThat(options.getHighSpecMemoryWarning()).isEmpty();
+  }
+
+  @Test
   public void autoMaxOpenFilesWithMaxHeapAboveTotalMemory() {
     final RocksDBCLIOptions options = toOptionsWithMemory(4L * GIB, heapWithMax(16L * GIB));
 
@@ -261,6 +294,7 @@ public class RocksDBCLIOptionsTest {
       final RocksDBCLIOptions options = RocksDBCLIOptions.create();
       new CommandLine(options).parseArgs(cliArgs);
       options.getResolvedMaxOpenFiles();
+      options.getHighSpecMemoryWarning();
       return options;
     }
   }

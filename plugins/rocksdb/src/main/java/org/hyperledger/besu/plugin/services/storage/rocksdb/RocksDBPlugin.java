@@ -155,6 +155,15 @@ public class RocksDBPlugin implements BesuPlugin {
     return options.getMaxOpenFilesDerivation();
   }
 
+  /**
+   * Returns a warning if the high spec block caches are enabled with too little memory for them.
+   *
+   * @return the warning, or empty if there is nothing to warn about
+   */
+  public Optional<String> getHighSpecMemoryWarning() {
+    return options.getHighSpecMemoryWarning();
+  }
+
   private void createAndRegister(final StorageService service) {
     final List<SegmentIdentifier> segments = service.getAllSegmentIdentifiers();
 

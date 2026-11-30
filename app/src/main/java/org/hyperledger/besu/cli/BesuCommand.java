@@ -2086,6 +2086,8 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
           "--node-private-key-file",
           "--security-module=" + DEFAULT_SECURITY_MODULE);
     }
+
+    rocksDBPlugin.getHighSpecMemoryWarning().ifPresent(logger::warn);
   }
 
   private void configure() throws Exception {
