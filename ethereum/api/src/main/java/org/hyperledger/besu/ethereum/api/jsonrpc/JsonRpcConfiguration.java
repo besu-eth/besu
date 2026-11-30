@@ -50,6 +50,13 @@ public class JsonRpcConfiguration {
   // eth_simulateV1 with large state overrides filling the main body limit, is ~150k tokens), and
   // engine payloads are token-sparse since transactions and the block access list are hex strings.
   public static final long DEFAULT_MAX_REQUEST_TOKEN_COUNT = 500_000L;
+  // Bounds the total declared body size of the requests the engine port buffers or executes at
+  // once. Each in-flight request can hold its raw body, parsed JSON tree and decoded payload
+  // until its response is written, so this bound caps the memory those requests retain. Sized in
+  // bytes rather than requests so that any number of small calls pass while a handful of
+  // body-limit-sized payloads cannot accumulate: consensus clients put no cap of their own on
+  // concurrent small calls, but their large payloads arrive essentially one at a time.
+  public static final long DEFAULT_ENGINE_MAX_ACTIVE_REQUEST_BYTES = 512L * 1024 * 1024;
   public static final boolean DEFAULT_PRETTY_JSON_ENABLED = false;
 
   private boolean enabled;
@@ -67,6 +74,7 @@ public class JsonRpcConfiguration {
   private long httpTimeoutSec = DEFAULT_HTTP_TIMEOUT_SEC;
   private long httpStreamingTimeoutSec = DEFAULT_HTTP_STREAMING_TIMEOUT_SEC;
   private int maxActiveConnections;
+  private long maxActiveRequestBytes;
   private int maxBatchSize;
   private long maxRequestContentLength;
   private boolean prettyJsonEnabled;
@@ -97,6 +105,7 @@ public class JsonRpcConfiguration {
     config.setAuthenticationAlgorithm(JwtAlgorithm.HS256);
     config.setAuthenticationPublicKeyFile(null); // ephemeral key will be generated on startup.
     config.setMaxRequestContentLength(DEFAULT_ENGINE_MAX_REQUEST_CONTENT_LENGTH);
+    config.setMaxActiveRequestBytes(DEFAULT_ENGINE_MAX_ACTIVE_REQUEST_BYTES);
     return config;
   }
 
@@ -244,6 +253,7 @@ public class JsonRpcConfiguration {
         .add("tlsConfiguration", tlsConfiguration)
         .add("httpTimeoutSec", httpTimeoutSec)
         .add("maxActiveConnections", maxActiveConnections)
+        .add("maxActiveRequestBytes", maxActiveRequestBytes)
         .add("maxBatchSize", maxBatchSize)
         .toString();
   }
@@ -290,6 +300,18 @@ public class JsonRpcConfiguration {
 
   public void setMaxActiveConnections(final int maxActiveConnections) {
     this.maxActiveConnections = maxActiveConnections;
+  }
+
+  /**
+   * Total declared body size, in bytes, that in-flight requests may hold at once; zero means
+   * unlimited.
+   */
+  public long getMaxActiveRequestBytes() {
+    return maxActiveRequestBytes;
+  }
+
+  public void setMaxActiveRequestBytes(final long maxActiveRequestBytes) {
+    this.maxActiveRequestBytes = maxActiveRequestBytes;
   }
 
   public int getMaxBatchSize() {
