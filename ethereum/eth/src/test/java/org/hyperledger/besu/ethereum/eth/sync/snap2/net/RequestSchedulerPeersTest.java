@@ -24,6 +24,7 @@ import static org.mockito.Mockito.when;
 
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.ethereum.eth.EthProtocol;
+import org.hyperledger.besu.ethereum.eth.EthProtocolVersion;
 import org.hyperledger.besu.ethereum.eth.SnapProtocolVersion;
 import org.hyperledger.besu.ethereum.eth.manager.EthPeer;
 import org.hyperledger.besu.ethereum.eth.manager.EthPeerImmutableAttributes;
@@ -223,6 +224,39 @@ class RequestSchedulerPeersTest {
     assertThat(sent(syncing)).isEmpty();
   }
 
+  @Test
+  void sendsABackfillRequestToAnEth68PeerAtGenesisOnlyAsALastResort() {
+    runTheLoopOnTheTestThread();
+    // without block ranges, a peer at genesis when it connected may have caught up since
+    final EthPeer eth68 = connect(List.of(), EthProtocolVersion.V68.getCapability());
+    final EthPeer synced = connectAt(1_000);
+
+    for (int i = 0; i < 3; i++) {
+      scheduler.submit(bodies(900));
+    }
+
+    // the synced peer takes what it has slots for, the eth/68 peer the rest
+    assertThat(sent(synced)).hasSize(2);
+    assertThat(sent(eth68)).hasSize(1);
+  }
+
+  @Test
+  void leavesThePeersAtGenesisOutOfTheStateCapacity() {
+    runTheLoopOnTheTestThread();
+    final EthPeer syncing =
+        connect(List.of(), EthProtocol.LATEST, SnapProtocolVersion.V1.getCapability());
+    final EthPeer synced =
+        connect(List.of(), EthProtocol.LATEST, SnapProtocolVersion.V1.getCapability());
+    synced.chainState().updateHeightEstimate(1_000);
+
+    scheduler.submit(accountRange(900));
+
+    // the two slots of the synced peer, none of the peer that takes no state range
+    assertThat(sent(synced)).hasSize(1);
+    assertThat(sent(syncing)).isEmpty();
+    assertThat(scheduler.capacity(Protocol.SNAP)).isEqualTo(2);
+  }
+
   // replaces the scheduler with one whose loop runs on the test thread and skips delayed tasks
   private void runTheLoopOnTheTestThread() {
     final ScheduledExecutorService loop = mock(ScheduledExecutorService.class);
@@ -285,10 +319,16 @@ class RequestSchedulerPeersTest {
   }
 
   private static SyncRequest<Void> accountRange() {
+    return accountRange(0);
+  }
+
+  // a range of the state at a pivot of the given height
+  private static SyncRequest<Void> accountRange(final long pivot) {
     return new TestRequest(
         Protocol.SNAP,
         Priority.STATE,
-        SnapMessages.getAccountRange(Bytes32.ZERO, Bytes32.ZERO, Bytes32.ZERO, 1_000));
+        SnapMessages.getAccountRange(Bytes32.ZERO, Bytes32.ZERO, Bytes32.ZERO, 1_000),
+        pivot);
   }
 
   private static SyncRequest<Void> headers() {

@@ -28,6 +28,7 @@ import org.hyperledger.besu.ethereum.eth.manager.EthPeer;
 import org.hyperledger.besu.ethereum.eth.manager.EthPeerImmutableAttributes;
 import org.hyperledger.besu.ethereum.eth.manager.EthPeers;
 import org.hyperledger.besu.ethereum.eth.manager.RequestManager.ResponseStream;
+import org.hyperledger.besu.ethereum.eth.messages.EthProtocolMessages;
 import org.hyperledger.besu.ethereum.eth.sync.snap2.net.SyncRequest.EmptyResponseException;
 import org.hyperledger.besu.ethereum.eth.sync.snap2.net.SyncRequest.InvalidResponseException;
 import org.hyperledger.besu.ethereum.eth.sync.snap2.net.SyncRequest.Protocol;
@@ -519,7 +520,9 @@ public final class RequestScheduler implements RequestSender {
     int ethBusy = 0;
     int snapBusy = 0;
     for (final PeerState state : candidates) {
-      final int snapLane = state.snap.capacity(now, state.room);
+      // a peer at genesis takes no state range: only its requests in flight count
+      final int snapLane =
+          atGenesis(state.peer) ? state.snap.inFlight : state.snap.capacity(now, state.room);
       eth += state.eth.capacity(now, state.room);
       if (speaks(state.peer, Protocol.SNAP)) {
         snap += snapLane;
@@ -825,12 +828,16 @@ public final class RequestScheduler implements RequestSender {
     requestCounter.labels(request, outcome.label).inc();
   }
 
-  // a peer's head is fetched on connect: one at genesis, as a syncing node, holds no block
   private static boolean serves(final EthPeer peer, final SyncRequest<?> request) {
-    final boolean atGenesis = peer.chainState().getEstimatedHeight() == 0;
     return speaks(peer, request.protocolFor(peer))
         && request.canServe(peer)
-        && !(atGenesis && request.minimumPeerHeight() > 0);
+        && !(request.minimumPeerHeight() > 0 && atGenesis(peer));
+  }
+
+  // at 0 a peer sending block ranges is at genesis, an eth/68 one may have caught up since
+  private static boolean atGenesis(final EthPeer peer) {
+    return peer.chainState().getEstimatedHeight() == 0
+        && peer.hasSupportForMessage(EthProtocolMessages.BLOCK_RANGE_UPDATE);
   }
 
   // a peer that announced a lower head may be syncing, or may just not have announced more
