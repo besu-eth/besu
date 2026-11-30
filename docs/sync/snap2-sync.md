@@ -1,6 +1,6 @@
 # SNAP2 sync
 
-This document explains how Besu syncs a new node with `--sync-mode=SNAP2`. SNAP2 downloads the state at a pivot block, as SNAP does, but it keeps that state in step with the chain head by applying the block access lists (EIP-7928) of the blocks the head moves past. So the state never has to be healed at the end. It needs the fork that adds block access lists, Amsterdam. It is written for developers who are new to this part of the code.
+This document explains how Besu syncs a new node with `--sync-mode=SNAP2`. SNAP2 downloads the state at a pivot block, as SNAP does, but it keeps that state in step with the chain head by applying the block access lists (EIP-7928) of the blocks its pivot moves past. So the state never has to be healed at the end. It needs the fork that adds block access lists, Amsterdam. It is written for developers who are new to this part of the code.
 
 - [Where SNAP2 runs](#where-snap2-runs)
 - [The example sync](#the-example-sync)
@@ -22,6 +22,8 @@ This document explains how Besu syncs a new node with `--sync-mode=SNAP2`. SNAP2
 ## Where SNAP2 runs
 
 SNAP2 is never the default sync mode; a node gets it with `--sync-mode=SNAP2`, on Bonsai or Forest. `Snap2SyncFactory.snap2OrSnap` syncs with SNAP instead while the fork that adds block access lists is not scheduled or not reached, and while a SNAP sync from an earlier start is unfinished. `Snap2SyncFactory.create` then decides whether a sync is needed at all: on a node that holds nothing but genesis or the checkpoint header, after a sync that did not finish (the file `snap2-sync-in-progress` in the data directory), or on a resync.
+
+Forest keeps no flat state: on Forest, the sync stages one in segments of its own and clears it once the tries are built. Where this document speaks of the flat state, on Forest it means those segments.
 
 `Snap2SyncController` runs the sync:
 
@@ -76,13 +78,13 @@ The pivot is a `Pivot(epoch, header)`. Each move increments the epoch. Requests 
 
 **Storages.** Each account with storage becomes a `StorageTask` with its storage root. Small storages are asked 256 to a request. When a storage does not fit in one answer, the rest of it is cut into up to 64 chunks, sized by how dense its slots were so far, and the chunks are asked in parallel.
 
-**Bytecodes.** Code hashes go to a `CodeQueue`, which skips codes that are already stored. They are asked 64 to a request, with whatever capacity the state requests leave.
+**Bytecodes.** Code hashes go to a `CodeQueue`, which skips codes that are already stored. They are asked 64 to a request, with an eighth of the capacity next to the state requests, and whatever capacity those leave.
 
-**Proofs.** Every account or storage range comes with a range proof, which `RangeProof.verify` checks against the pivot's state root or the storage root on a `snap2-worker` thread. A peer whose answer fails is disconnected, and the range is asked again.
+**Proofs.** Every account range, and every storage cut short, comes with a range proof, which `RangeProof.verify` checks against the pivot's state root or the storage root on a `snap2-worker` thread. Most storages come whole, without a proof: `RangeProof.verify` checks them by rebuilding their trie. A peer whose answer fails is disconnected, and the range is asked again.
 
 **Writing.** Verified answers are written on the `snap2-persist` threads by `StateWriter`. `StateCoverage` records which account ranges are written, and which storages are still pending. The download is complete when every account range is covered, no storage is pending, no bytecode is waiting and nothing is in flight.
 
-**Peers that stop serving.** A peer that answers empty about a pivot that other peers serve is left out of state requests for 30 seconds, doubling with each repeat up to 10 minutes (`StateServers`). After 12 empty answers in a row from 3 peers, the pivot counts as stale: peers have pruned it, so the pivot moves even if the head has not gone far.
+**Peers that stop serving.** A peer that answers empty about a pivot that other peers serve, or about two pivots in a row, is left out of state requests for 30 seconds, doubling with each repeat up to 10 minutes (`StateServers`). After 12 empty answers in a row from 3 peers, the pivot counts as stale: peers have pruned it, so the pivot moves even if the head has not gone far.
 
 In the example, A and C are written at 1,000. D's storage is too large for one answer and downloads in chunks. B's range has not been asked yet.
 
@@ -108,7 +110,7 @@ A move spans at most 128 blocks; a longer one is cut into steps, and the state r
 
 ## Storage tries
 
-The proof of a storage range carries the trie nodes on the edges of the range, and `RangeProof` rebuilds the nodes inside it. The storage trie of a storage downloaded at one root is therefore written while downloading, range by range. Its root node is kept back until every range is in. A storage whose ranges came at two roots, such as D after the move, gives its trie up, and the final build makes it from the slots.
+The proof of a storage range carries the trie nodes on the edges of the range, and `RangeProof` rebuilds the nodes inside it; for a storage that comes whole, it rebuilds them all. The storage trie of a storage downloaded at one root is therefore written while downloading, range by range, on the `snap2-persist` threads. Its root node is kept back until every range is in. A storage whose ranges came at two roots, such as D after the move, gives its trie up, and the final build makes it from the slots.
 
 A move that changes a complete storage hands the change to `StorageTrieUpdater`, which applies it to the stored trie and writes the new storage root into the account. It waits until the download ends, so that a storage changed by several moves is updated once, or starts earlier when more than 250,000 slots are waiting. In the example it updates C's trie and makes F's.
 
@@ -132,7 +134,7 @@ Once the state download is complete, `SyncAttempt` runs these steps:
 5. **The build:** `WorldStateTrieBuilder` scans the flat state in 256 partitions on `snap2-trie-builder` threads. It keeps every storage trie whose root node is stored and reads no slots for it. For any other account with storage, it builds the trie from the slots and fixes the account's storage root. It then builds the account trie.
 6. **The root check:** the built root must be the final pivot's state root, or the attempt starts over.
 
-In the example, the build keeps A's, C's and F's tries and makes D's from its slots.
+In the example, the build keeps C's and F's storage tries and makes D's from its slots.
 
 ## Sorted files
 
@@ -142,17 +144,17 @@ On Bonsai, the state is written as sorted files that RocksDB adds as they are, i
 
 **Accounts.** The accounts of a range wait in memory until every range before it is complete, then go into the account file in key order. As ranges are asked lowest first, few wait.
 
-**Storages.** Slots go into the storage file in account order: a storage waits until it is complete and the accounts before it are done. A storage too large to wait gets files of its own. Whatever waits is capped at a twelfth of the heap, between 64 MiB and 2 GiB; past it, the largest waiting storages and ranges go through the regular write path. Under 1 MiB, nothing is worth a file.
+**Storages.** Slots go into the storage file in account order: a storage waits until it is complete and the accounts before it are done. A storage too large to wait gets files of its own. Whatever waits is capped at a twelfth of the heap, between 64 MiB and 2 GiB; past it, the waiting storages get files of their own, and the waiting account ranges go through the regular write path. What is under 1 MiB is not worth a file and goes through the regular write path.
 
-**Pivot moves** flush everything that waits, as the diff reads and overwrites the state, so a move writes it through the regular path.
+**Pivot moves** flush everything that waits, as the diff reads and overwrites the state, so a move writes it through the regular path, and those storages and ranges stay on it for the rest of their download.
 
 **The bulk load.** During the sync, RocksDB holds back the compaction of the account, slot and trie segments, so that the files stay where they are put. Bytecodes come in no key order, so their values go into blob files and compaction moves only their keys.
 
 **Before the final build,** the slot segment leaves the bulk load, and the build waits until its level 0 is merged. The slots that went through the regular write path pile up there, and the build opens a slot iterator per account, each of which would open every file of level 0.
 
-**The final build** writes the storage tries of each partition as one sorted file, and each partition's account nodes as files of their own. These files land in level 0, which already holds the storage tries the download wrote through the regular path, and are merged down with them after the sync. What they save is the write-ahead log and the memtable flushes of the regular path, which counts on a disk with little write bandwidth. The partitions built at the same time share the same memory cap for the account nodes they hold.
+**The final build** writes the storage tries of each partition as one sorted file, and each partition's account nodes as files of their own. A storage whose nodes pass 32 MiB gets files of its own too, and the partition's file ends before it. These files land in level 0, which already holds the storage tries the download wrote through the regular path, and are merged down with them after the sync. What they save is the write-ahead log and the memtable flushes of the regular path, which counts on a disk with little write bandwidth. The partitions built at the same time share the same memory cap for the account nodes they hold.
 
-**After the sync,** the bulk load ends: RocksDB merges level 0 down with its limits lifted and 2 extra background jobs, then merges the small files the load left at the bottom level.
+**Once the tries are built,** the bulk load ends, while the window may still download: RocksDB merges level 0 down with its limits lifted and 2 extra background jobs, then merges the small files the load left at the bottom level.
 
 ## Restarts and stops
 
@@ -185,9 +187,10 @@ A stop cancels the attempt, and `SyncStateStorage.abandonSync` ends the bulk loa
 | `snap2-persist-N` | one per core | writing verified answers |
 | `snap2-storage-trie-N` | a quarter of the cores, 1 to 4 | storage trie updates |
 | `snap2-trie-builder-N` | one per core | the final build's partitions |
-| `snap2-sorted-files` | 1 | adding sorted files to RocksDB |
+| `snap2-sorted-files` | 1 | adding the download's sorted files to RocksDB |
 | `snap2-window-N` | 4 | the window's bodies and receipts |
 | `snap2-backfill-N` | 8 | the back-fill |
+| `rocksdb-level0-drain` | 1 | waiting for level 0 of a segment to be merged down after the bulk load, then restoring its limits |
 
 ## Options
 
@@ -197,6 +200,7 @@ A stop cancels the attempt, and `SyncStateStorage.abandonSync` ends the bulk loa
 | `--Xsnap2-sorted-ingest-enabled` | true | writes the state as sorted files, on Bonsai |
 | `--Xsnap2-backfill-enabled` | true | downloads the bodies and receipts below the window after the sync |
 | `--snapsync-synchronizer-skip-pre-checkpoint-headers-enabled` | false | downloads the headers only down to the checkpoint |
+| `--snapsync-synchronizer-transaction-indexing-enabled` | false | indexes the transactions of the blocks the window and the back-fill store |
 | `--snapsync-server-enabled` | false | serves snap, and snap/2 on a SNAP2 node, after the sync |
 
 ## Tests
@@ -204,7 +208,7 @@ A stop cancels the attempt, and `SyncStateStorage.abandonSync` ends the bulk loa
 - `Snap2SyncControllerTest` and `SyncAttemptTest` run whole syncs on the test thread against `FakeSnapNetwork`, an in-memory snap server with real proofs and block access lists. `PivotMovesTest` and `SyncChainTest` test the pivot moves and the chain.
 - `StateSyncTest`, `StateWriterTest` and `StateDiffApplierTest` test the download, the writes and pivot moves.
 - `StorageTrieUpdaterTest` and `WorldStateTrieBuilderTest` test the tries, on Bonsai, Bonsai with sorted files and Forest.
-- `SortedStateIngestTest` tests the sorted files, and `RocksDBColumnarKeyValueStorageTest` the RocksDB side.
+- `SortedStateIngestTest` tests the sorted files of the download, `BonsaiSyncStateStorageTest` those of the final build, and `RocksDBColumnarKeyValueStorageTest` the RocksDB side.
 
 ```
 ./gradlew :ethereum:eth:test --tests 'org.hyperledger.besu.ethereum.eth.sync.snap2.*'
@@ -221,7 +225,7 @@ A stop cancels the attempt, and `SyncStateStorage.abandonSync` ends the bulk loa
 
 ## Glossary
 
-- **Pivot:** the block whose state the download writes. It trails the head by 64 blocks.
+- **Pivot:** the block whose state the download writes. It trails the head by 64 to 96 blocks.
 - **Epoch:** the number of the pivot; answers about an older epoch are dropped.
 - **Pivot move:** applying the block access lists of the blocks between the pivot and a newer one to the state already written.
 - **Stale pivot:** a pivot peers no longer serve, which forces a move.
