@@ -33,6 +33,7 @@ import org.hyperledger.besu.plugin.services.exception.StorageException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -41,6 +42,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -76,6 +78,10 @@ public final class StateSync {
   // a slot in an answer, its hash and its value with their encoding
   private static final int BYTES_PER_SLOT = 64;
   private static final long DISPATCH_PERIOD_MILLIS = 500;
+  // trie nodes asked in one heal request, below the lookups a geth server serves
+  private static final int TRIE_NODES_PER_REQUEST = 384;
+  // the nodes of the heals kept for a heal tried again at a newer pivot
+  private static final long HEAL_CACHE_BYTES = 256L * 1024 * 1024;
 
   /**
    * Sizes of the requests.
@@ -85,13 +91,26 @@ public final class StateSync {
    * @param storageBatchSize storages asked in one request
    * @param maxStorageChunks slot ranges a storage too large for one response is split into
    * @param codeBatchSize bytecodes asked in one request
+   * @param heals whether the moves heal the state from the trie nodes of peers rather than apply
+   *     block access lists, which needs the account trie written while downloading
    */
   public record Settings(
       int accountChunks,
       int responseBytes,
       int storageBatchSize,
       int maxStorageChunks,
-      int codeBatchSize) {
+      int codeBatchSize,
+      boolean heals) {
+
+    /** Sizes of a download whose moves apply block access lists. */
+    public Settings(
+        final int accountChunks,
+        final int responseBytes,
+        final int storageBatchSize,
+        final int maxStorageChunks,
+        final int codeBatchSize) {
+      this(accountChunks, responseBytes, storageBatchSize, maxStorageChunks, codeBatchSize, false);
+    }
 
     /** Checks the sizes: a zero would leave nothing to ask, or a queue that never drains. */
     @SuppressWarnings("MethodInputParametersMustBeFinal") // none is final in a compact constructor
@@ -128,6 +147,13 @@ public final class StateSync {
   private volatile int staleEpoch = NO_EPOCH;
   private volatile boolean stopped;
   private volatile boolean paused;
+  // set while a heal walks the state, which nothing may change meanwhile
+  private volatile boolean healing;
+  // guarded by drainLock: completes once the download fetched what a heal after its completion
+  // asked for
+  private final Object drainLock = new Object();
+  private CompletableFuture<Void> drained;
+  private final TrieNodeCache healCache = new TrieNodeCache(HEAL_CACHE_BYTES);
   // peers left out of state requests, a new set on each dispatch
   private volatile Set<EthPeer> excluded = Set.of();
 
@@ -200,7 +226,7 @@ public final class StateSync {
     this.loop = loop;
     this.persister = persister;
     this.nanoTime = nanoTime;
-    this.writer = new StateWriter(storage, coverage);
+    this.writer = new StateWriter(storage, coverage, settings.heals());
     this.codeQueue = new CodeQueue(storage);
     this.trieUpdater = newTrieUpdater.apply(this::withoutMoves, writer::isTrieLeft);
   }
@@ -250,6 +276,8 @@ public final class StateSync {
   public CompletableFuture<StateDiffApplier.Outcome> moveTo(
       final BlockHeader newPivot, final StateDiff diff) {
     checkState(pivot != null, "the state download moves once started");
+    // a diff changes the flat state without the account trie a heal compares against
+    checkState(!settings.heals(), "a download that heals takes no block access lists");
     return CompletableFuture.supplyAsync(
         () -> {
           try {
@@ -270,6 +298,80 @@ public final class StateSync {
         },
         scheduler.workers());
   }
+
+  /**
+   * Moves the download to a newer pivot without block access lists: the persisted state is healed
+   * to it from the trie nodes peers serve. While the heal walks the state no state is asked or
+   * written; bytecodes go on. Fails with a {@link HealAbortedException}, the state left at the
+   * current pivot, when peers do not serve the nodes; any other failure stops the download.
+   */
+  public CompletableFuture<HealOutcome> healTo(final BlockHeader target) {
+    checkState(pivot != null, "the state download moves once started");
+    checkState(settings.heals(), "a download that takes block access lists writes no account trie");
+    final Pivot from;
+    try {
+      from =
+          exclusively(
+              () -> {
+                healing = true;
+                return pivot;
+              });
+    } catch (final IllegalStateException e) {
+      return CompletableFuture.failedFuture(e);
+    }
+    final Set<EthPeer> lacking = ConcurrentHashMap.newKeySet();
+    final StateHealer healer =
+        new StateHealer(
+            storage,
+            coverage,
+            writer::isTrieLeft,
+            nodes -> fetchNodes(target, nodes, lacking),
+            healCache,
+            TRIE_NODES_PER_REQUEST,
+            scheduler.workers());
+    final Instant started = Instant.now();
+    LOG.info(
+        "SNAP2 heal started from {} to {} | {} of the accounts persisted",
+        ProgressFormat.block(from.header().getNumber()),
+        ProgressFormat.block(target.getNumber()),
+        ProgressFormat.percent(coverage.accounts().coverage()));
+    return healer
+        .heal(from.root(), Bytes32.wrap(target.getStateRoot().getBytes()))
+        .whenComplete(
+            (healed, error) -> {
+              if (error != null) {
+                // the state is still at the current pivot, the download goes on there
+                healing = false;
+                execute(this::dispatch);
+              }
+            })
+        .thenApplyAsync(healed -> applyHeal(target, healed, started), scheduler.workers())
+        .thenCompose(this::afterHeal);
+  }
+
+  /**
+   * What a heal changed.
+   *
+   * @param accounts accounts written
+   * @param removedAccounts accounts removed
+   * @param slots slots written or removed
+   * @param healedStorages storage tries walked
+   * @param newStorages storages left to download by ranges
+   * @param codes bytecodes left to download
+   * @param nodes trie nodes fetched
+   * @param bytes bytes of the trie nodes fetched
+   * @param elapsed the time the heal took
+   */
+  public record HealOutcome(
+      int accounts,
+      int removedAccounts,
+      long slots,
+      long healedStorages,
+      int newStorages,
+      int codes,
+      long nodes,
+      long bytes,
+      Duration elapsed) {}
 
   /** Stops asking for state while several pivot moves are applied in a row; bytecodes go on. */
   public void pause() {
@@ -380,8 +482,9 @@ public final class StateSync {
   private <T> T atPivot(final int epoch, final Supplier<T> write) {
     lock.readLock().lock();
     try {
-      // a stopped download must not touch a storage that may already be wiped for a new sync
-      return stopped || pivot.epoch() != epoch ? null : write.get();
+      // a stopped download must not touch a storage that may already be wiped for a new sync, and
+      // a heal walks a state that must not change
+      return stopped || healing || pivot.epoch() != epoch ? null : write.get();
     } finally {
       lock.readLock().unlock();
     }
@@ -437,7 +540,23 @@ public final class StateSync {
     // the requests the scheduler still holds no longer go out, before the wait for the updates
     submitted.forEach(request -> request.cancel(false));
     trieUpdater.stop();
-    sortedWrites.ifPresent(SyncStateStorage.SortedWrites::close);
+    // a complete download keeps what it wrote, the trie build reads it
+    sortedWrites.ifPresent(
+        sorted -> {
+          try {
+            if (completion.isDone() && !completion.isCompletedExceptionally()) {
+              sorted.flush();
+            }
+          } finally {
+            sorted.close();
+          }
+        });
+    synchronized (drainLock) {
+      if (drained != null) {
+        drained.completeExceptionally(cause);
+        drained = null;
+      }
+    }
     // last, as a callback may start a new download
     completion.completeExceptionally(cause);
   }
@@ -476,7 +595,9 @@ public final class StateSync {
   }
 
   private void dispatch() {
-    if (stopped || completion.isDone()) {
+    // a heal after the completion may leave storages and bytecodes to fetch, but a failed
+    // download asks nothing more
+    if (stopped || completion.isCompletedExceptionally()) {
       return;
     }
     if (!waitingForPeers) {
@@ -493,7 +614,15 @@ public final class StateSync {
     // after the sends, which may find every queued bytecode stored; outside the lock, as a
     // completion callback may stop the download
     if (isDownloaded()) {
-      complete();
+      if (!completion.isDone()) {
+        complete();
+      }
+      synchronized (drainLock) {
+        if (drained != null) {
+          drained.complete(null);
+          drained = null;
+        }
+      }
     }
   }
 
@@ -505,7 +634,7 @@ public final class StateSync {
     final int target = capacity + capacity / 4;
 
     // bytecodes do not depend on the pivot: they go on while it waits for a move
-    if (!isPivotStale() && !paused && !waitingForStatePeers) {
+    if (!isPivotStale() && !paused && !healing && !waitingForStatePeers) {
       sendRefreshes(current, target);
       sendAccountRanges(current, target);
       // bytecodes flow alongside the state
@@ -622,7 +751,12 @@ public final class StateSync {
     accountsInFlight++;
     final AccountRangeRequest request =
         new AccountRangeRequest(
-            current, task.next, task.limit, settings.responseBytes(), "account_range");
+            current,
+            task.next,
+            task.limit,
+            settings.responseBytes(),
+            "account_range",
+            settings.heals());
     send(
         request,
         current.epoch(),
@@ -871,6 +1005,121 @@ public final class StateSync {
           pivot.header().getNumber());
       staleEpoch = epoch;
     }
+  }
+
+  // the nodes of a heal, those a peer did not serve as null; a peer that lacked them is left out of
+  // the next requests of the heal, without counting against the state it serves
+  private CompletableFuture<List<Bytes>> fetchNodes(
+      final BlockHeader target,
+      final List<TrieNodesRequest.NodeRef> nodes,
+      final Set<EthPeer> lacking) {
+    final CompletableFuture<RequestSender.Response<List<Bytes>>> sent =
+        scheduler.submit(
+            new TrieNodesRequest(target, nodes, settings.responseBytes()), Set.copyOf(lacking));
+    submitted.add(sent);
+    return sent.handle(
+        (response, error) -> {
+          submitted.remove(sent);
+          if (error == null) {
+            return response.value();
+          }
+          final Optional<RequestFailedException> failure = RequestFailedException.from(error);
+          if (stopped
+              || failure.isEmpty()
+              || failure.get().reason() == RequestFailedException.Reason.STOPPED) {
+            // the heal would fail on any peer, or the download stopped
+            throw new CompletionException(error);
+          }
+          final RequestFailedException.Reason reason = failure.get().reason();
+          if (reason == RequestFailedException.Reason.EMPTY
+              || reason == RequestFailedException.Reason.INVALID) {
+            failure.get().peer().ifPresent(lacking::add);
+          }
+          return Collections.nCopies(nodes.size(), (Bytes) null);
+        });
+  }
+
+  // applies a heal at once, then moves to its pivot; a failure leaves the state partly healed
+  private HealOutcome applyHeal(
+      final BlockHeader target, final HealedState healed, final Instant started) {
+    try {
+      return exclusively(
+          () -> {
+            HealApplier.apply(healed, storage);
+            for (final Bytes32 account : healed.droppedStorages) {
+              coverage.removeStorageTask(account);
+            }
+            healed.rebases.forEach(
+                (account, rebase) -> {
+                  final StorageTask task = coverage.storageTask(account);
+                  if (task != null) {
+                    task.rebase(rebase.root(), rebase.rootNode());
+                  }
+                });
+            final List<StorageTask> tasks = new ArrayList<>();
+            healed.newStorages.forEach(
+                (account, root) -> {
+                  final StorageTask task = new StorageTask(account, root);
+                  coverage.addStorageTask(task);
+                  tasks.add(task);
+                });
+            final List<Bytes32> codes = List.copyOf(healed.codeHashes);
+            // the loop owns the queues
+            execute(
+                () -> {
+                  tasks.forEach(this::queueStorage);
+                  codes.forEach(codeQueue::add);
+                });
+            switchPivot(target);
+            healing = false;
+            return new HealOutcome(
+                healed.accounts.size(),
+                healed.removedAccounts.size(),
+                healed.slotCount(),
+                healed.healedStorages,
+                healed.newStorages.size(),
+                codes.size(),
+                healed.fetchedNodes,
+                healed.fetchedBytes,
+                Duration.between(started, Instant.now()));
+          });
+    } catch (final Throwable e) {
+      // the state is partly healed, the download cannot go on from it
+      stop(e);
+      throw e;
+    } finally {
+      execute(this::dispatch);
+    }
+  }
+
+  // once applied after the completion, the heal ends when what it asked for is downloaded too
+  private CompletableFuture<HealOutcome> afterHeal(final HealOutcome outcome) {
+    if (!completion.isDone() || (outcome.newStorages() == 0 && outcome.codes() == 0)) {
+      return CompletableFuture.completedFuture(outcome);
+    }
+    final CompletableFuture<Void> waiting = new CompletableFuture<>();
+    final Runnable wait =
+        () -> {
+          synchronized (drainLock) {
+            if (stopped) {
+              waiting.completeExceptionally(new CancellationException("state download stopped"));
+              return;
+            }
+            drained = waiting;
+          }
+          dispatch();
+        };
+    try {
+      loop.execute(() -> runGuarded(wait));
+    } catch (final RejectedExecutionException e) {
+      waiting.completeExceptionally(new CancellationException("state download stopped"));
+    }
+    // the trie build reads what the download fetched meanwhile
+    return waiting.thenApply(
+        unused -> {
+          sortedWrites.ifPresent(SyncStateStorage.SortedWrites::flush);
+          return outcome;
+        });
   }
 
   // every account, slot and bytecode of the pivot is persisted

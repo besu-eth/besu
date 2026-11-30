@@ -191,6 +191,12 @@ public final class BonsaiSyncStateStorage extends AbstractSyncStateStorage {
     };
   }
 
+  // an account trie node is keyed by its location alone
+  @Override
+  public Optional<Bytes> accountTrieNode(final Bytes location, final Bytes32 hash) {
+    return bonsai.getTrieNode(location, hash);
+  }
+
   @Override
   public Optional<Bytes> storageTrieNode(
       final Bytes32 accountHash, final Bytes location, final Bytes32 hash) {

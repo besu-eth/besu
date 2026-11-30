@@ -17,6 +17,8 @@ package org.hyperledger.besu.ethereum.eth.sync.snap2.state;
 import org.hyperledger.besu.ethereum.trie.RangeManager;
 
 import java.math.BigInteger;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.NavigableMap;
 import java.util.Optional;
@@ -31,6 +33,16 @@ final class KeyRangeSet {
   private static final double KEY_SPACE = Math.pow(2, 256);
 
   private final TreeMap<Bytes32, Bytes32> ranges = new TreeMap<>();
+
+  /** An inclusive key range. */
+  record Range(Bytes32 from, Bytes32 to) {}
+
+  /** Returns a set holding the whole key space. */
+  static KeyRangeSet full() {
+    final KeyRangeSet set = new KeyRangeSet();
+    set.add(RangeManager.MIN_RANGE, RangeManager.MAX_RANGE);
+    return set;
+  }
 
   /**
    * Returns the key right after {@code key}, as a plain {@link Bytes32}, or empty after the last.
@@ -86,6 +98,33 @@ final class KeyRangeSet {
   public synchronized boolean encloses(final Bytes32 start, final Bytes32 end) {
     final Map.Entry<Bytes32, Bytes32> floor = ranges.floorEntry(start);
     return floor != null && floor.getValue().compareTo(end) >= 0;
+  }
+
+  /** Returns whether some key of {@code [start, end]} is in the set. */
+  public synchronized boolean intersects(final Bytes32 start, final Bytes32 end) {
+    // the last range starting up to the end, the earlier ones end before it
+    final Map.Entry<Bytes32, Bytes32> floor = ranges.floorEntry(end);
+    return floor != null && floor.getValue().compareTo(start) >= 0;
+  }
+
+  /** Returns the parts of the set within {@code [start, end]}, in key order. */
+  public synchronized List<Range> within(final Bytes32 start, final Bytes32 end) {
+    final List<Range> parts = new ArrayList<>();
+    final Map.Entry<Bytes32, Bytes32> floor = ranges.floorEntry(start);
+    final Bytes32 first =
+        floor != null && floor.getValue().compareTo(start) >= 0 ? floor.getKey() : start;
+    for (final Map.Entry<Bytes32, Bytes32> range :
+        ranges.subMap(first, true, end, true).entrySet()) {
+      final Bytes32 from = range.getKey().compareTo(start) < 0 ? start : range.getKey();
+      final Bytes32 to = range.getValue().compareTo(end) > 0 ? end : range.getValue();
+      parts.add(new Range(from, to));
+    }
+    return parts;
+  }
+
+  /** Returns whether the set is empty. */
+  public synchronized boolean isEmpty() {
+    return ranges.isEmpty();
   }
 
   /** Returns whether the whole key space is covered. */

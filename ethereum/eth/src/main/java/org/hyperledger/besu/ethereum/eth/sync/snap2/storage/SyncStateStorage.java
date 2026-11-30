@@ -19,6 +19,7 @@ import org.hyperledger.besu.ethereum.core.BlockHeader;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
@@ -63,6 +64,16 @@ public interface SyncStateStorage {
    * root node: true only for a root the account still has, a failed update may leave the old one.
    */
   boolean hasStorageTrie(Bytes32 accountHash, Bytes32 storageRoot);
+
+  /**
+   * Visits the slots of an account with hash in {@code [from, to]} in key order; a value may come
+   * without its leading zeros.
+   */
+  void scanStorage(
+      Bytes32 accountHash, Bytes32 from, Bytes32 to, BiConsumer<Bytes32, Bytes> visitor);
+
+  /** Returns a node of the account trie, by its location and hash. */
+  Optional<Bytes> accountTrieNode(Bytes location, Bytes32 hash);
 
   /** Returns a node of the storage trie of an account, by its location and hash. */
   Optional<Bytes> storageTrieNode(Bytes32 accountHash, Bytes location, Bytes32 hash);
