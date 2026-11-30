@@ -44,6 +44,12 @@
 - An `engine_forkchoiceUpdated` call no longer waits for `engine_newPayload` calls that are still being validated once the blocks it names are stored, so a slow payload does not delay a fork choice update or the build of the next block. [#11954](https://github.com/besu-eth/besu/pull/11954)
 - Upgrade the stable reference tests to `tests@v21.0.3`. [#12046](https://github.com/besu-eth/besu/pull/12046)
 - Parallel block import recovers each transaction's sender and EIP-7702 authorities once. [#11922](https://github.com/besu-eth/besu/pull/11922)
+- Parallel transaction execution carries a balance or nonce change over to the block instead of executing the transaction again when the transaction did not depend on it. [#11809](https://github.com/besu-eth/besu/pull/11809)
+- Upgrade snappy from 1.1.10.9 to 1.1.10.12, which fixes a `SnappyFramedInputStream` bug where a failed allocation while reading an era1 file could leave two streams sharing the same pooled buffer. [#12083](https://github.com/besu-eth/besu/pull/12083)
+
+## 26.11.3
+
+### Additions and Improvements
 - Schedule the Amsterdam fork on Hoodi at timestamp `1797361944` (Tue, 15 Dec 2026, 19:12:24 UTC). [#12058](https://github.com/besu-eth/besu/pull/12058)
 
 ## 26.11.2
