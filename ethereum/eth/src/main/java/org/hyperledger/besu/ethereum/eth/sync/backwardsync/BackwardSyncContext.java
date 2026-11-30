@@ -52,6 +52,9 @@ public class BackwardSyncContext {
   private static final long MILLIS_DELAY_BETWEEN_PROGRESS_LOG = 10_000L;
   private static final long DEFAULT_MILLIS_BETWEEN_RETRIES = 5000;
   private static final int DEFAULT_MAX_CHAIN_EVENT_ENTRIES = BadBlockManager.MAX_BAD_CHAIN_SIZE;
+  // A trusted block's BAL stays in memory until the block is imported, so keeping the BALs of
+  // blocks far ahead of the chain head would fill the heap during a long sync.
+  static final long MAX_TRUSTED_BAL_DISTANCE = 64;
 
   protected final ProtocolContext protocolContext;
   private final ProtocolSchedule protocolSchedule;
@@ -172,12 +175,18 @@ public class BackwardSyncContext {
   public synchronized CompletableFuture<Void> syncBackwardsUntil(
       final Block newPivot, final Optional<BlockAccessList> blockAccessList) {
     if (!isTrusted(newPivot.getHash())) {
-      backwardChain.appendTrustedBlock(newPivot, blockAccessList);
+      backwardChain.appendTrustedBlock(
+          newPivot, blockAccessList.filter(bal -> isNearChainHead(newPivot.getHeader())));
     }
 
     final Status status = getOrStartSyncSession();
     status.updateTargetHeight(newPivot.getHeader().getNumber());
     return status.currentFuture;
+  }
+
+  private boolean isNearChainHead(final BlockHeader header) {
+    return header.getNumber() - protocolContext.getBlockchain().getChainHeadBlockNumber()
+        <= MAX_TRUSTED_BAL_DISTANCE;
   }
 
   private Status getOrStartSyncSession() {

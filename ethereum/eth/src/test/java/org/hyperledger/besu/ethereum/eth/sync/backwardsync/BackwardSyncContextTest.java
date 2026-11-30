@@ -399,6 +399,50 @@ public class BackwardSyncContextTest {
   }
 
   @Test
+  public void keepsBalOfTrustedBlockNearTheChainHead() {
+    keepSessionInFlight();
+    final BlockDataGenerator.BlockWithAccessList trusted =
+        trustedBlockWithAccessList(LOCAL_HEIGHT + BackwardSyncContext.MAX_TRUSTED_BAL_DISTANCE);
+
+    context.syncBackwardsUntil(trusted.getBlock(), trusted.getBlockAccessList());
+
+    assertThat(backwardChain.getTrustedBlockAccessList(trusted.getBlock().getHash()))
+        .isEqualTo(trusted.getBlockAccessList());
+  }
+
+  @Test
+  public void dropsBalOfTrustedBlockFarAheadOfTheChainHead() {
+    keepSessionInFlight();
+    final BlockDataGenerator.BlockWithAccessList trusted =
+        trustedBlockWithAccessList(LOCAL_HEIGHT + BackwardSyncContext.MAX_TRUSTED_BAL_DISTANCE + 1);
+    final Hash hash = trusted.getBlock().getHash();
+
+    context.syncBackwardsUntil(trusted.getBlock(), trusted.getBlockAccessList());
+
+    assertThat(backwardChain.isTrusted(hash)).isTrue();
+    assertThat(backwardChain.getTrustedBlockAccessList(hash)).isEmpty();
+  }
+
+  private void keepSessionInFlight() {
+    when(backwardSyncAlgorithmFactory.createBackwardSyncAlgorithm(context))
+        .thenReturn(backwardSyncAlgorithm);
+    when(backwardSyncAlgorithm.executeBackwardsSync(null)).thenReturn(new CompletableFuture<>());
+  }
+
+  private BlockDataGenerator.BlockWithAccessList trustedBlockWithAccessList(
+      final long blockNumber) {
+    final BlockDataGenerator.BlockWithAccessList trusted =
+        blockDataGenerator.blockWithAccessList(
+            new BlockDataGenerator.BlockOptions()
+                .setBlockNumber(blockNumber)
+                .setParentHash(getRemoteBlockByNumber(REMOTE_HEIGHT).getHash())
+                .withGeneratedBlockAccessList(2));
+    assertThat(trusted.getBlockAccessList()).isPresent();
+
+    return trusted;
+  }
+
+  @Test
   public void isSyncingReturnsFalseAfterBackwardSyncSessionCompletes() throws Exception {
     when(backwardSyncAlgorithmFactory.createBackwardSyncAlgorithm(context))
         .thenReturn(backwardSyncAlgorithm);
