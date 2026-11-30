@@ -6,6 +6,7 @@
 - Remove the unused `RunnableTimedCounter` from `metrics/core`. Its last internal caller was removed with fast sync. [#11554](https://github.com/besu-eth/besu/pull/11554)
 - `--rpc-tx-feecap` now treats a value of 0 as limiting fees to 0, so every transaction submitted through RPC with a positive gas price is rejected. Previously 0 meant "do not cap fees". To get the previous behaviour, set it to a suitably large value. This change was first announced as an upcoming breaking change in 26.7.0. [#11993](https://github.com/besu-eth/besu/pull/11993)
 - `eth_call`, `eth_estimateGas`, `eth_createAccessList`, `trace_call` and `debug_traceCall` now reject a request with a fourth parameter with `Invalid params` (`-32602`, message `Too many arguments: expected at most 3`), and `debug_traceCall` also rejects a `blockOverrides` member in its trace config (`-32602`, message `Block overrides are not supported in the trace config; use eth_simulateV1`). Block overrides are only supported by `eth_simulateV1`; these methods previously dropped them silently and returned a result for the unmodified block. Remove the fourth parameter or the `blockOverrides` member, or use `eth_simulateV1` for calls that need block overrides. [#11629](https://github.com/besu-eth/besu/pull/11629)
+- The derived RocksDB max open files now comes from the total memory minus the maximum heap, the block caches and a 12 GiB reserve for a consensus client and other memory, instead of the free memory at startup. 16 GiB hosts get 1,024, which makes block import slower and, on mainnet, logs a table cache warm-up warning at startup. Set `--Xplugin-rocksdb-max-open-files` higher on a host with memory to spare, or lower next to a consensus client that uses more than about 8 GiB. [#11762](https://github.com/besu-eth/besu/pull/11762)
 
 ### Upcoming Breaking Changes
 - Plugin API
@@ -48,6 +49,7 @@
 - Parallel transaction execution carries a balance or nonce change over to the block instead of executing the transaction again when the transaction did not depend on it. [#11809](https://github.com/besu-eth/besu/pull/11809)
 - Upgrade snappy from 1.1.10.9 to 1.1.10.12, which fixes a `SnappyFramedInputStream` bug where a failed allocation while reading an era1 file could leave two streams sharing the same pooled buffer. [#12083](https://github.com/besu-eth/besu/pull/12083)
 - A `--sync-mode=SNAP2` sync on Bonsai writes the state it downloads as sorted files that RocksDB adds as they are, instead of through its regular write path; `--Xsnap2-sorted-ingest-enabled=false` turns this off. [#11856](https://github.com/besu-eth/besu/pull/11856)
+- A warning is logged at startup when `--Xplugin-rocksdb-high-spec-enabled`, which `--profile=PERFORMANCE` and `PERFORMANCE_RPC` turn on, is used with less than 24 GiB of memory, where its block caches may not fit next to a consensus client. [#11762](https://github.com/besu-eth/besu/pull/11762)
 
 ## 26.11.3
 
