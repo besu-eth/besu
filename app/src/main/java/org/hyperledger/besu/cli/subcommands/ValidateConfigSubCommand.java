@@ -24,6 +24,7 @@ import org.hyperledger.besu.cli.util.VersionProvider;
 
 import java.io.PrintWriter;
 import java.nio.file.Path;
+import java.util.concurrent.Callable;
 
 import picocli.CommandLine;
 import picocli.CommandLine.Command;
@@ -36,7 +37,7 @@ import picocli.CommandLine.ParentCommand;
     description = "This command provides basic Besu config validation (syntax only).",
     mixinStandardHelpOptions = true,
     versionProvider = VersionProvider.class)
-public class ValidateConfigSubCommand implements Runnable {
+public class ValidateConfigSubCommand implements Callable<Integer> {
 
   /** The constant COMMAND_NAME. */
   public static final String COMMAND_NAME = "validate-config";
@@ -66,16 +67,17 @@ public class ValidateConfigSubCommand implements Runnable {
   }
 
   @Override
-  public void run() {
+  public Integer call() {
     checkNotNull(parentCommand);
     try {
       TomlConfigurationDefaultProvider.fromFile(commandLine, dataPath.toFile())
           .loadConfigurationIfNotLoaded();
     } catch (Exception e) {
       this.out.println(e);
-      return;
+      return CommandLine.ExitCode.USAGE;
     }
     this.out.println(
         "TOML config file is valid on basic inspection. Further dependencies between related options are checked when Besu starts.");
+    return CommandLine.ExitCode.OK;
   }
 }
