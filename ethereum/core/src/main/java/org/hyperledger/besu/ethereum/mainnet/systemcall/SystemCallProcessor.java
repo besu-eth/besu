@@ -15,6 +15,8 @@
 package org.hyperledger.besu.ethereum.mainnet.systemcall;
 
 import static org.hyperledger.besu.evm.frame.MessageFrame.DEFAULT_MAX_STACK_SIZE;
+import static org.hyperledger.besu.evm.worldstate.CodeDelegationHelper.getTarget;
+import static org.hyperledger.besu.evm.worldstate.CodeDelegationHelper.hasCodeDelegation;
 
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Wei;
@@ -26,9 +28,11 @@ import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
 import org.hyperledger.besu.evm.frame.ExceptionalHaltReason;
 import org.hyperledger.besu.evm.frame.MessageFrame;
+import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 import org.hyperledger.besu.evm.gascalculator.StateGasCostCalculator;
 import org.hyperledger.besu.evm.processor.AbstractMessageProcessor;
 import org.hyperledger.besu.evm.tracing.OperationTracer;
+import org.hyperledger.besu.evm.worldstate.CodeDelegationHelper;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 import org.hyperledger.besu.plugin.services.tracer.BlockAwareOperationTracer;
 
@@ -209,6 +213,11 @@ public class SystemCallProcessor {
 
     final AbstractMessageProcessor processor =
         mainnetTransactionProcessor.getMessageProcessor(MessageFrame.Type.MESSAGE_CALL);
+    final GasCalculator gasCalculator = mainnetTransactionProcessor.getGasCalculator();
+    final Account contract = worldUpdater.get(callAddress);
+    final Optional<CodeDelegationHelper.Target> delegationTarget =
+        delegationTarget(
+            worldUpdater, contract, processor, gasCalculator, maybeAccessLocationTracker);
 
     MessageFrame.Builder builder =
         MessageFrame.builder()
@@ -236,7 +245,10 @@ public class SystemCallProcessor {
             // Pre-Amsterdam storageSetStateGas() is 0, so this seeds an empty reservoir (no
             // effect).
             .initialStateGasReservoir(systemCallStateGasReservoir())
-            .code(getCode(worldUpdater.get(callAddress), processor));
+            .code(
+                delegationTarget
+                    .map(CodeDelegationHelper.Target::code)
+                    .orElseGet(() -> getCode(contract, processor)));
 
     maybeAccessLocationTracker.ifPresent(
         tracker -> {
@@ -244,7 +256,47 @@ public class SystemCallProcessor {
           tracker.addTouchedAccount(callAddress);
         });
 
-    return builder.build();
+    final MessageFrame frame = builder.build();
+    delegationTarget.ifPresent(
+        target -> accessDelegationTarget(frame, target.address(), gasCalculator));
+    return frame;
+  }
+
+  /**
+   * EIP-7702: from Prague a system call to an account holding a delegation designator runs the code
+   * of the delegation target, as a top-level call does. Before Prague the designator is ordinary
+   * code and the call halts on 0xef.
+   *
+   * @return the delegation target and its code, or empty if the call runs the account's own code
+   */
+  private static Optional<CodeDelegationHelper.Target> delegationTarget(
+      final WorldUpdater worldUpdater,
+      final Account contract,
+      final AbstractMessageProcessor processor,
+      final GasCalculator gasCalculator,
+      final Optional<AccessLocationTracker> accessLocationTracker) {
+    if (contract == null
+        || !processor.followsCodeDelegation()
+        || !hasCodeDelegation(contract.getCode())) {
+      return Optional.empty();
+    }
+    return Optional.of(
+        getTarget(worldUpdater, gasCalculator::isPrecompile, contract, accessLocationTracker));
+  }
+
+  /**
+   * Warms the delegation target. From Amsterdam (EIP-2780) the access is also charged, warm or
+   * cold, as for the recipient of a top-level call.
+   */
+  private static void accessDelegationTarget(
+      final MessageFrame frame, final Address target, final GasCalculator gasCalculator) {
+    final boolean wasWarm = frame.warmUpAddress(target) || gasCalculator.isPrecompile(target);
+    if (gasCalculator.stateGasCostCalculator().isActive()) {
+      frame.decrementRemainingGas(
+          wasWarm
+              ? gasCalculator.getWarmStorageReadCost()
+              : gasCalculator.getColdAccountAccessCost());
+    }
   }
 
   private long systemCallStateGasReservoir() {
