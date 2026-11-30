@@ -121,4 +121,52 @@ public class OptimisticTransactionDBRocksDBColumnarKeyValueStorageTest
     assertThat(store.get(TestSegment.FOO, key)).contains(bytesFromHexString("0FFF"));
     store.close();
   }
+
+  @Test
+  public void tableCacheWarmUpWarmsOnlyTheFilesTheTableCacheHolds() throws Exception {
+    // RocksDB raises max open files to at least 20, which leaves 10 for the table cache
+    final OptimisticRocksDBColumnarKeyValueStorage store = storeWithMaxOpenFiles(20);
+    writeLevel0Files(store);
+
+    assertThat(store.warmUpTableCache()).isEqualTo(10);
+    store.close();
+  }
+
+  @Test
+  public void tableCacheWarmUpWarmsAllFilesWhenTheTableCacheHoldsThem() throws Exception {
+    final OptimisticRocksDBColumnarKeyValueStorage store = storeWithMaxOpenFiles(1024);
+    final int files = writeLevel0Files(store);
+
+    assertThat(store.warmUpTableCache()).isEqualTo(files);
+    store.close();
+  }
+
+  private OptimisticRocksDBColumnarKeyValueStorage storeWithMaxOpenFiles(final int maxOpenFiles)
+      throws Exception {
+    return new OptimisticRocksDBColumnarKeyValueStorage(
+        new RocksDBConfigurationBuilder()
+            .databaseDir(getTempSubFolder(folder))
+            .maxOpenFiles(maxOpenFiles)
+            .build(),
+        Arrays.asList(TestSegment.values()),
+        List.of(),
+        new NoOpMetricsSystem(),
+        RocksDBMetricsFactory.PUBLIC_ROCKS_DB_METRICS);
+  }
+
+  /** Writes 3 files at level 0 of each segment, fewer than RocksDB compacts on its own. */
+  private int writeLevel0Files(final OptimisticRocksDBColumnarKeyValueStorage store)
+      throws Exception {
+    final int filesPerSegment = 3;
+    for (final TestSegment segment : TestSegment.values()) {
+      for (int i = 0; i < filesPerSegment; i++) {
+        final SegmentedKeyValueStorageTransaction tx = store.startTransaction();
+        tx.put(segment, bytesOf(10 * i), bytesOf(i));
+        tx.commit();
+        flush(store, segment);
+      }
+    }
+
+    return filesPerSegment * TestSegment.values().length;
+  }
 }

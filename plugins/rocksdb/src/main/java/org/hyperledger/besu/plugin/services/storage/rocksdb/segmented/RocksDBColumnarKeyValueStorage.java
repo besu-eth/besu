@@ -113,8 +113,11 @@ public abstract class RocksDBColumnarKeyValueStorage implements SegmentedKeyValu
   /** RocksDb Time to roll a log file (1 day = 3600 * 24 seconds) */
   private static final long TIME_TO_ROLL_LOG_FILE = 86_400L;
 
-  /** Number of threads used to parallelize table cache warm-up seeks */
+  /** Number of threads used to parallelize the table cache warm-up */
   private static final int TABLE_CACHE_WARMUP_THREAD_COUNT = 8;
+
+  /** Files RocksDB keeps out of the table cache, which holds max open files minus these */
+  private static final int NON_TABLE_CACHE_FILES = 10;
 
   /** Values from this size on go to blob files, in the column families that use them */
   static final long MIN_BLOB_SIZE = 100;
@@ -519,36 +522,50 @@ public abstract class RocksDBColumnarKeyValueStorage implements SegmentedKeyValu
   }
 
   /**
-   * Warms the RocksDB table cache by seeking to the smallest key of each live SST file, forcing
-   * RocksDB to open the table readers and load their footers, indexes and filters.
+   * Warms the RocksDB table cache, forcing RocksDB to open the table readers of the live SST files
+   * and load their footers, indexes and filters.
    *
-   * <p>Files are warmed deepest LSM level first (L0 last) so that if the LRU table cache
-   * self-evicts during the warm-up, the readers still cached at the end are the ones probed by
-   * every read. Seeks are parallelized: the table cache is thread-safe and reader opens are
-   * IO-bound. Best-effort: any failure is logged and never fails startup.
+   * <p>When the table cache holds all live files, it seeks to the smallest key of each file. When
+   * it doesn't, it warms only as many files as it holds, from the upper LSM levels, which every
+   * read probes, with a point lookup of their smallest key. A seek opens a file in every level, so
+   * the deep files it opens would evict the upper levels, while a lookup stops at the level where
+   * it finds the key. Seeks are kept when all files fit because a lookup stops at a newer version
+   * of the key in an upper level and never opens the file with the older one.
+   *
+   * <p>Files are warmed deepest level first (L0 last). The warm-up is parallelized: the table cache
+   * is thread-safe and reader opens are IO-bound. Best-effort: any failure is logged and never
+   * fails startup.
+   *
+   * @return the number of files warmed
    */
-  protected void warmUpTableCache() {
+  protected int warmUpTableCache() {
     ExecutorService pool = null;
     ReadOptions warmUpReadOptions = null;
+    final AtomicInteger warmed = new AtomicInteger();
     try {
       final long start = System.currentTimeMillis();
       final List<LiveFileMetaData> files = getDB().getLiveFilesMetaData();
       LOG.debug("Table cache warm-up starting: {} live files", files.size());
-      final int maxOpenFiles = configuration.getMaxOpenFiles();
-      if (maxOpenFiles > 0 && files.size() > maxOpenFiles) {
-        LOG.warn(
-            "Table cache warm-up: {} live files exceed max open files ({}), the table cache will self-evict during warm-up and only the most recently opened readers will stay cached",
-            files.size(),
-            maxOpenFiles);
-      }
-      // Deepest level first, L0 last: what remains in the LRU table cache at the end are the
-      // readers of the upper levels, which are probed by every read.
+      // Deepest level first, L0 last, so the files of the upper levels are at the end
       files.sort(Comparator.comparingInt(LiveFileMetaData::level).reversed());
+
+      final int maxOpenFiles = configuration.getMaxOpenFiles();
+      final int tableCacheCapacity = Math.max(0, maxOpenFiles - NON_TABLE_CACHE_FILES);
+      final boolean allFilesFit = maxOpenFiles <= 0 || files.size() <= tableCacheCapacity;
+      final List<LiveFileMetaData> filesToWarm =
+          allFilesFit ? files : files.subList(files.size() - tableCacheCapacity, files.size());
+      if (!allFilesFit) {
+        LOG.info(
+            "Table cache warm-up: {} live files and max open files {}, warming the {} files of the upper levels that fit in the table cache",
+            files.size(),
+            maxOpenFiles,
+            filesToWarm.size());
+      }
+
       final Map<Bytes, ColumnFamilyHandle> handlesByName = new HashMap<>();
       for (final ColumnFamilyHandle handle : columnHandles) {
         handlesByName.put(Bytes.of(handle.getName()), handle);
       }
-      final AtomicInteger seeks = new AtomicInteger();
       pool =
           Executors.newFixedThreadPool(
               TABLE_CACHE_WARMUP_THREAD_COUNT,
@@ -559,20 +576,25 @@ public abstract class RocksDBColumnarKeyValueStorage implements SegmentedKeyValu
               });
       warmUpReadOptions = new ReadOptions().setVerifyChecksums(false);
       final ReadOptions readOptionsForWarmup = warmUpReadOptions;
-      for (final LiveFileMetaData file : files) {
+      for (final LiveFileMetaData file : filesToWarm) {
         final ColumnFamilyHandle handle = handlesByName.get(Bytes.of(file.columnFamilyName()));
         if (handle == null) {
           continue;
         }
         pool.submit(
             () -> {
-              try (final RocksIterator it = getDB().newIterator(handle, readOptionsForWarmup)) {
-                it.seek(file.smallestKey());
+              if (allFilesFit) {
+                try (final RocksIterator it = getDB().newIterator(handle, readOptionsForWarmup)) {
+                  it.seek(file.smallestKey());
+                }
+              } else {
+                getDB().get(handle, readOptionsForWarmup, file.smallestKey());
               }
-              final int done = seeks.incrementAndGet();
+              final int done = warmed.incrementAndGet();
               if (done % 1000 == 0) {
-                LOG.debug("Table cache warm-up progress: {}/{} files", done, files.size());
+                LOG.debug("Table cache warm-up progress: {}/{} files", done, filesToWarm.size());
               }
+              return null;
             });
       }
       pool.shutdown();
@@ -581,7 +603,7 @@ public abstract class RocksDBColumnarKeyValueStorage implements SegmentedKeyValu
       } else {
         LOG.debug(
             "Table cache warm-up complete: {} files in {} ms; table readers mem: {}",
-            seeks.get(),
+            warmed.get(),
             System.currentTimeMillis() - start,
             getDB().getProperty("rocksdb.estimate-table-readers-mem"));
       }
@@ -598,6 +620,8 @@ public abstract class RocksDBColumnarKeyValueStorage implements SegmentedKeyValu
         warmUpReadOptions.close();
       }
     }
+
+    return warmed.get();
   }
 
   /**
