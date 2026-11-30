@@ -16,9 +16,9 @@ package org.hyperledger.besu.ethereum.mainnet.parallelization;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
 
 import org.hyperledger.besu.datatypes.Address;
+import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.StorageSlotKey;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.mainnet.parallelization.BlockReadWriteSets.Cell;
@@ -27,6 +27,8 @@ import org.hyperledger.besu.ethereum.mainnet.parallelization.BlockReadWriteSets.
 import org.hyperledger.besu.ethereum.mainnet.parallelization.BlockReadWriteSets.ReadWriteSet;
 import org.hyperledger.besu.ethereum.mainnet.parallelization.BlockReadWriteSets.Write;
 import org.hyperledger.besu.ethereum.processing.TransactionProcessingResult;
+import org.hyperledger.besu.ethereum.trie.common.MptStorageRootStrategy;
+import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.account.BonsaiAccount;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.code.BonsaiCodeCache;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.BonsaiWorldState;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.accumulator.BonsaiValue;
@@ -34,6 +36,7 @@ import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.accumulator
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.accumulator.preload.StorageConsumingMap;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -46,8 +49,6 @@ class BlockReadWriteSetsTest {
 
   private static final Address CONTRACT =
       Address.fromHexString("0x00000000000000000000000000000000000c0de");
-  private static final Address BENEFICIARY =
-      Address.fromHexString("0x000000000000000000000000000000000000beef");
   private static final UInt256 KEY = UInt256.ONE;
   private static final Cell SLOT = new Cell(CONTRACT, new StorageSlotKey(KEY));
   private static final Cell OTHER_SLOT = new Cell(CONTRACT, new StorageSlotKey(UInt256.valueOf(2)));
@@ -72,7 +73,7 @@ class BlockReadWriteSetsTest {
       final Write[] writes,
       final Set<Address> cleared,
       final boolean refreshed) {
-    return new ReadWriteSet(null, reads, writes, cleared, refreshed, true);
+    return new ReadWriteSet(null, reads, writes, cleared, refreshed);
   }
 
   @Test
@@ -123,10 +124,11 @@ class BlockReadWriteSetsTest {
   @Test
   void aTakenReadWriteSetKeepsItsPredictedWrites() {
     final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(3);
-    readWriteSets.store(0, readWrite(10, 10, 11), true);
+    final ReadWriteSet taken = readWrite(10, 10, 11);
+    readWriteSets.store(0, taken, true);
     readWriteSets.store(1, readWrite(10, 11, 12), true);
 
-    readWriteSets.reportTaken(0);
+    readWriteSets.reportTaken(0, taken);
     readWriteSets.applyReported();
 
     assertThat(readWriteSets.takeInvalidated(-1)).isEqualTo(-1);
@@ -261,6 +263,96 @@ class BlockReadWriteSetsTest {
   }
 
   @Test
+  void aRefreshStoredAfterTheTakeGivesWayToTheTakenWrites() {
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(3);
+    readWriteSets.store(0, readWrite(10, 10, 11), true);
+    final ReadWriteSet run = readWrite(10, 11, 12);
+    readWriteSets.store(1, run, true);
+    final ReadWriteSet reader = readWrite(10, 12, 13);
+    readWriteSets.store(2, reader, true);
+
+    // block processing takes the run while a refresh of it ends
+    readWriteSets.reportTaken(1, run);
+    readWriteSets.store(
+        1,
+        readWriteSet(
+            new Read[] {new Read(SLOT, v(11), v(10))},
+            new Write[] {new Write(SLOT, v(20))},
+            Set.of(),
+            true),
+        false);
+    readWriteSets.applyReported();
+
+    assertThat(readWriteSets.latest(1)).isNull();
+    // the reader read what the taken run left
+    assertThat(readWriteSets.seedsFor(2, reader)).isNull();
+  }
+
+  @Test
+  void readersPastTheCapAreNotInvalidatedButGetSeeds() {
+    final int readers = BlockReadWriteSets.MAX_INDEXED_PER_SLOT + 1;
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(readers + 1);
+    for (int i = 1; i <= readers; i++) {
+      readWriteSets.store(i, readWrite(10, 10, 10), true);
+    }
+
+    readWriteSets.store(0, readWrite(10, 10, 11), true);
+
+    final List<Integer> taken = new ArrayList<>();
+    int position;
+    while ((position = readWriteSets.takeInvalidated(-1)) >= 0) {
+      taken.add(position);
+    }
+
+    assertThat(taken).hasSize(BlockReadWriteSets.MAX_INDEXED_PER_SLOT).doesNotContain(readers);
+    assertThat(readWriteSets.seedsFor(readers, readWriteSets.latest(readers)))
+        .containsExactly(Map.entry(CONTRACT, Map.of(SLOT.slot(), v(11))));
+  }
+
+  @Test
+  void aPredictedWriteThatExecutionDoesNotMakeLeavesItsReadersOnTheParentsValue() {
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(3);
+    readWriteSets.store(0, readWrite(10, 10, 11), true);
+    final ReadWriteSet reader = readWrite(10, 11, 12);
+    readWriteSets.store(1, reader, true);
+
+    readWriteSets.reportExecuted(0, List.of(), Set.of());
+    readWriteSets.applyReported();
+
+    assertThat(readWriteSets.takeInvalidated(-1)).isEqualTo(1);
+    assertThat(readWriteSets.seedsFor(1, reader)).isEmpty();
+  }
+
+  @Test
+  void anAccountAnExecutedTransactionClearedIsNoLongerTracked() {
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(3);
+    readWriteSets.store(0, readWrite(10, 10, 11), true);
+    final ReadWriteSet reader = readWrite(10, 11, 12);
+    readWriteSets.store(2, reader, true);
+
+    readWriteSets.reportExecuted(0, List.of(new RawWrite(CONTRACT, KEY, v(50))), Set.of());
+    readWriteSets.reportExecuted(1, List.of(), Set.of(CONTRACT));
+    readWriteSets.applyReported();
+
+    // the write at 0 replaced the one the reader read before the clear untracked the account
+    assertThat(readWriteSets.takeInvalidated(-1)).isEqualTo(2);
+    assertThat(readWriteSets.seedsFor(2, reader)).isNull();
+  }
+
+  @Test
+  void writesToAnUntrackedAccountInvalidateNoReader() {
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(4);
+    readWriteSets.store(0, readWrite(10, 10, 11), true);
+    readWriteSets.store(3, readWrite(10, 11, 12), true);
+    readWriteSets.reportExecuted(1, List.of(), Set.of(CONTRACT));
+    readWriteSets.applyReported();
+
+    readWriteSets.store(0, readWrite(10, 10, 20), false);
+
+    assertThat(readWriteSets.takeInvalidated(-1)).isEqualTo(-1);
+  }
+
+  @Test
   void aBlockRunsAtMostItsRefreshes() {
     final int readers = BlockReadWriteSets.MAX_REFRESHES_PER_BLOCK + 1;
     final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(readers + 1);
@@ -272,9 +364,26 @@ class BlockReadWriteSetsTest {
     for (int i = 0; i < BlockReadWriteSets.MAX_REFRESHES_PER_BLOCK; i++) {
       final int position = readWriteSets.takeInvalidated(-1);
       assertThat(readWriteSets.seedsFor(position, readWriteSets.latest(position))).isNotNull();
+      readWriteSets.refreshStarts();
     }
 
     assertThat(readWriteSets.takeInvalidated(-1)).isEqualTo(-1);
+  }
+
+  @Test
+  void seedsAloneCountNoRefresh() {
+    final int readers = BlockReadWriteSets.MAX_REFRESHES_PER_BLOCK + 1;
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(readers + 1);
+    readWriteSets.store(0, readWrite(10, 10, 11), true);
+    for (int i = 1; i <= readers; i++) {
+      readWriteSets.store(i, readWrite(10, 10, 10), true);
+    }
+
+    // block processing reached each of them before its refresh started
+    for (int i = 1; i <= readers; i++) {
+      assertThat(readWriteSets.takeInvalidated(-1)).isEqualTo(i);
+      assertThat(readWriteSets.seedsFor(i, readWriteSets.latest(i))).isNotNull();
+    }
   }
 
   @Test
@@ -282,9 +391,8 @@ class BlockReadWriteSetsTest {
     final BonsaiWorldStateUpdateAccumulator run = accumulator();
     putSlot(run, CONTRACT, 1, 10, 10);
     putSlot(run, CONTRACT, 2, 5, 7);
-    putSlot(run, BENEFICIARY, 1, 0, 3);
 
-    final ReadWriteSet readWriteSet = ReadWriteSet.of(context(run, null, false), BENEFICIARY, null);
+    final ReadWriteSet readWriteSet = ReadWriteSet.of(context(run, null), null);
 
     assertThat(readWriteSet.reads)
         .containsExactlyInAnyOrder(new Read(cell(1), v(10), v(10)), new Read(cell(2), v(5), v(5)));
@@ -301,9 +409,7 @@ class BlockReadWriteSetsTest {
 
     final ReadWriteSet readWriteSet =
         ReadWriteSet.of(
-            context(run, null, false),
-            BENEFICIARY,
-            Map.of(CONTRACT, Map.of(slotKey(1), v(12), slotKey(2), v(4))));
+            context(run, null), Map.of(CONTRACT, Map.of(slotKey(1), v(12), slotKey(2), v(4))));
 
     assertThat(readWriteSet.reads)
         .containsExactlyInAnyOrder(new Read(cell(1), v(12), v(10)), new Read(cell(2), v(4), v(5)));
@@ -321,8 +427,7 @@ class BlockReadWriteSetsTest {
     putSlot(run, CONTRACT, 1, 10, 12);
     putSlot(run, CONTRACT, 2, 5, 5);
 
-    final ReadWriteSet readWriteSet =
-        ReadWriteSet.of(context(run, predecessor, false), BENEFICIARY, null);
+    final ReadWriteSet readWriteSet = ReadWriteSet.of(context(run, predecessor), null);
 
     assertThat(readWriteSet.reads)
         .containsExactlyInAnyOrder(new Read(cell(1), v(11), v(10)), new Read(cell(2), v(5), v(5)));
@@ -332,20 +437,73 @@ class BlockReadWriteSetsTest {
   @Test
   void aRunThatClearedStorageIsNotRefreshable() {
     final BonsaiWorldStateUpdateAccumulator run = accumulator();
-    run.getStorageToClear().add(CONTRACT);
+    clearStorage(run, CONTRACT, account(Hash.fromHexStringLenient("0x1234")));
 
-    final ReadWriteSet readWriteSet = ReadWriteSet.of(context(run, null, false), BENEFICIARY, null);
+    final ReadWriteSet readWriteSet = ReadWriteSet.of(context(run, null), null);
 
     assertThat(readWriteSet.cleared).containsExactly(CONTRACT);
     assertThat(readWriteSet.refreshable).isFalse();
   }
 
   @Test
-  void anInvalidRunIsNotRefreshable() {
-    final ReadWriteSet readWriteSet =
-        ReadWriteSet.of(context(accumulator(), null, true), BENEFICIARY, null);
+  void creatingAContractClearsNoStorage() {
+    final BonsaiWorldStateUpdateAccumulator run = accumulator();
+    clearStorage(run, CONTRACT, null);
+    putSlot(run, CONTRACT, 1, 0, 7);
 
-    assertThat(readWriteSet.refreshable).isFalse();
+    final ReadWriteSet readWriteSet = ReadWriteSet.of(context(run, null), null);
+
+    assertThat(readWriteSet.cleared).isEmpty();
+    assertThat(readWriteSet.refreshable).isTrue();
+    assertThat(readWriteSet.writes).containsExactly(new Write(cell(1), v(7)));
+  }
+
+  @Test
+  void creatingAContractAtAFundedAddressClearsNoStorage() {
+    final BonsaiWorldStateUpdateAccumulator run = accumulator();
+    clearStorage(run, CONTRACT, account(Hash.EMPTY_TRIE_HASH));
+
+    final ReadWriteSet readWriteSet = ReadWriteSet.of(context(run, null), null);
+
+    assertThat(readWriteSet.cleared).isEmpty();
+  }
+
+  @Test
+  void clearingStorageTheChainPredecessorWroteIsAClear() {
+    final BonsaiWorldStateUpdateAccumulator predecessor = accumulator();
+    putSlot(predecessor, CONTRACT, 1, 0, 11);
+
+    final BonsaiWorldStateUpdateAccumulator run = accumulator();
+    clearStorage(run, CONTRACT, null);
+
+    final ReadWriteSet readWriteSet = ReadWriteSet.of(context(run, predecessor), null);
+
+    assertThat(readWriteSet.cleared).containsExactly(CONTRACT);
+  }
+
+  @Test
+  void aSeedWinsOverTheChainPredecessorsValue() {
+    final BonsaiWorldStateUpdateAccumulator predecessor = accumulator();
+    putSlot(predecessor, CONTRACT, 1, 10, 11);
+
+    final BonsaiWorldStateUpdateAccumulator run = accumulator();
+    putSlot(run, CONTRACT, 1, 10, 12);
+
+    final ReadWriteSet readWriteSet =
+        ReadWriteSet.of(context(run, predecessor), Map.of(CONTRACT, Map.of(slotKey(1), v(15))));
+
+    assertThat(readWriteSet.reads).containsExactly(new Read(cell(1), v(15), v(10)));
+  }
+
+  @Test
+  void aSlotTheRunDeletedIsWrittenAsZero() {
+    final BonsaiWorldStateUpdateAccumulator run = accumulator();
+    storage(run, CONTRACT).put(slotKey(1), new BonsaiValue<>(v(5), null));
+
+    final ReadWriteSet readWriteSet = ReadWriteSet.of(context(run, null), null);
+
+    assertThat(readWriteSet.reads).containsExactly(new Read(cell(1), v(5), v(5)));
+    assertThat(readWriteSet.writes).containsExactly(new Write(cell(1), UInt256.ZERO));
   }
 
   private static Cell cell(final long slot) {
@@ -371,20 +529,46 @@ class BlockReadWriteSetsTest {
       final long slot,
       final long prior,
       final long updated) {
-    accumulator
+    storage(accumulator, address).put(slotKey(slot), new BonsaiValue<>(v(prior), v(updated)));
+  }
+
+  private static StorageConsumingMap<StorageSlotKey, BonsaiValue<UInt256>> storage(
+      final BonsaiWorldStateUpdateAccumulator accumulator, final Address address) {
+    return accumulator
         .getStorageToUpdate()
         .computeIfAbsent(
             address,
-            __ -> new StorageConsumingMap<>(address, new ConcurrentHashMap<>(), (___, ____) -> {}))
-        .put(slotKey(slot), new BonsaiValue<>(v(prior), v(updated)));
+            __ -> new StorageConsumingMap<>(address, new ConcurrentHashMap<>(), (___, ____) -> {}));
+  }
+
+  /** The run cleared the account's storage, which the parent holds as {@code prior}. */
+  private static void clearStorage(
+      final BonsaiWorldStateUpdateAccumulator accumulator,
+      final Address address,
+      final BonsaiAccount prior) {
+    accumulator
+        .getAccountsToUpdate()
+        .put(address, new BonsaiValue<>(prior, account(Hash.EMPTY_TRIE_HASH)));
+    accumulator.getStorageToClear().add(address);
+  }
+
+  private static BonsaiAccount account(final Hash storageRoot) {
+    return new BonsaiAccount(
+        mock(BonsaiWorldState.class),
+        CONTRACT,
+        Hash.hash(CONTRACT.getBytes()),
+        0,
+        Wei.ONE,
+        new MptStorageRootStrategy(storageRoot),
+        Hash.EMPTY,
+        false,
+        new BonsaiCodeCache());
   }
 
   private static ParallelizedTransactionContext context(
       final BonsaiWorldStateUpdateAccumulator run,
-      final BonsaiWorldStateUpdateAccumulator predecessor,
-      final boolean invalid) {
-    final TransactionProcessingResult result = mock(TransactionProcessingResult.class);
-    when(result.isInvalid()).thenReturn(invalid);
-    return new ParallelizedTransactionContext(run, result, false, Wei.ZERO, predecessor);
+      final BonsaiWorldStateUpdateAccumulator predecessor) {
+    return new ParallelizedTransactionContext(
+        run, mock(TransactionProcessingResult.class), false, Wei.ZERO, predecessor);
   }
 }

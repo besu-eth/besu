@@ -116,21 +116,24 @@ Without chains, block processing executes tx 5 and tx 9 as well, 8 of the 13 tra
 
 `BlockReadWriteSets` records what each speculative run of a block read and wrote, and finds the runs whose inputs changed before block processing reaches them. Running such a transaction again on the new values is a **refresh**. No processor uses `BlockReadWriteSets` yet.
 
-**Read/write sets.** When a run finishes, `BlockReadWriteSets.ReadWriteSet.of` records its **read/write set**. Every storage slot in the run's accumulator counts as read, with the value the run started from: its seed, the value its chain predecessor left, or the parent's value, in that order. Every slot whose value changed counts as written. Storage the run cleared is kept separately. The coinbase account's slots are left out, as in the collision check.
+**Read/write sets.** When a run finishes, `BlockReadWriteSets.ReadWriteSet.of` records its **read/write set**. Every storage slot in the run's accumulator counts as read, with the value the run started from: its seed, the value its chain predecessor left, or the parent's value, in that order. Every slot whose value changed counts as written. Storage the run cleared is kept separately. Creating a contract clears its storage too, which counts only where the account had storage when the run started.
 
-Block access lists and trie logs describe similar changes, but neither has what the index needs. A block access list names the slots a transaction read but not the values it read, and building one for every run before Amsterdam would track every slot access. A trie log keeps only the parent's value of a slot and leaves out slots read as empty. A read/write set keeps both the value a run started from and the parent's value, for every slot it read.
+Block access lists and trie logs describe similar changes. The writers side of the index is what a block access list's storage changes would be if every run's result held: for each slot, the value each transaction leaves. Finding the value before a position works like `BlockAccessListOverlay` finding the latest change before a transaction index. What a block access list lacks is the read side: it names the slots a transaction read but not the values it read, and building one for every run before Amsterdam would track every slot access. A trie log keeps only the parent's value of a slot and leaves out slots read as empty. The runs' accumulators hold a slot's parent and end values, but not the value a chained or refreshed run started from, and finding the value before a position from them would mean scanning every earlier run. A read/write set keeps both the value a run started from and the parent's value, for every slot it read. Positions here are transaction indexes, one lower than a block access list's index of the same transaction.
 
 **The index.** `BlockReadWriteSets` indexes the read/write sets by slot: for each slot, its writers and readers by position, plus the latest read/write set of each position. A stored read/write set is compared, read by read, with the value the read/write sets before it leave in that slot, which is the latest writer's value. A different value **invalidates** it, because the run read a value the block will not have at its turn. Its writes in turn invalidate the readers after it that read something else.
 
-**Reports from block processing.** Block processing reports each transaction it takes or executes (`reportTaken`, `reportExecuted`). An executed transaction's writes replace what its read/write set predicted, and a taken one keeps its predicted writes. Neither is invalidated again. The reports are queued and `applyReported` indexes them on another thread, so block processing never waits for the index's lock.
+**Reports from block processing.** Block processing reports each transaction it takes or executes (`reportTaken`, `reportExecuted`). The writes of the read/write set it took, or of the transaction it executed, replace what was indexed for the position, which can be a refresh stored after the take. Neither is invalidated again, and its read/write set is dropped. The reports are queued and `applyReported` indexes them on another thread, so block processing never waits for the index's lock.
 
-**Seeds.** `takeInvalidated` returns the invalidated positions after a given one, in block order. `seedsFor` returns the values the read/write sets before such a position leave in the slots its run read. These **seeds** are the values a refresh starts from.
+**Seeds.** `takeInvalidated` returns the invalidated positions after a given one, in block order. `seedsFor` returns the values the read/write sets before such a position leave in the slots its run read. These **seeds** are the values a refresh starts from. `refreshStarts` counts a refresh once it starts running.
 
 A few limits keep the index cheap:
 
-- A slot with more than 64 writers or readers is no longer tracked, and a run that read such a slot gets no seeds.
-- A read/write set whose run cleared storage, or whose transaction was invalid, is marked as not refreshable.
-- A block gets seeds for at most 128 refreshes.
+- A slot with more than 64 writers is no longer tracked, and a run that read such a slot gets no seeds.
+- A slot's readers past the 64th are not indexed. Later writes don't invalidate them, but they still get seeds.
+- A read/write set whose run cleared storage is marked as not refreshable.
+- A block starts at most 128 refreshes.
+
+The system calls before the block's first transaction (EIP-4788 beacon roots, EIP-2935 block hashes) write slots that the runs read at the parent's value. The index doesn't record those writes, so it doesn't invalidate the runs that read them, and their refreshes get no seeds for them. The take rejects such a run, as it does without the index.
 
 ## Threads
 
