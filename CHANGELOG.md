@@ -6,6 +6,7 @@
 - Remove the unused `RunnableTimedCounter` from `metrics/core`. Its last internal caller was removed with fast sync. [#11554](https://github.com/besu-eth/besu/pull/11554)
 - `--rpc-tx-feecap` now treats a value of 0 as limiting fees to 0, so every transaction submitted through RPC with a positive gas price is rejected. Previously 0 meant "do not cap fees". To get the previous behaviour, set it to a suitably large value. This change was first announced as an upcoming breaking change in 26.7.0. [#11993](https://github.com/besu-eth/besu/pull/11993)
 - `eth_call`, `eth_estimateGas`, `eth_createAccessList`, `trace_call` and `debug_traceCall` now reject a request with a fourth parameter with `Invalid params` (`-32602`, message `Too many arguments: expected at most 3`), and `debug_traceCall` also rejects a `blockOverrides` member in its trace config (`-32602`, message `Block overrides are not supported in the trace config; use eth_simulateV1`). Block overrides are only supported by `eth_simulateV1`; these methods previously dropped them silently and returned a result for the unmodified block. Remove the fourth parameter or the `blockOverrides` member, or use `eth_simulateV1` for calls that need block overrides. [#11629](https://github.com/besu-eth/besu/pull/11629)
+- The derived RocksDB max open files now comes from the total memory minus the maximum heap, the block caches and a 12 GiB reserve for a consensus client and other memory, instead of the free memory at startup. 16 GiB hosts get 1,024, which makes block import slower and, on mainnet, logs a table cache warm-up warning at startup. Set `--Xplugin-rocksdb-max-open-files` higher on a host with memory to spare, or lower next to a consensus client that uses more than about 8 GiB. [#11762](https://github.com/besu-eth/besu/pull/11762)
 
 ### Upcoming Breaking Changes
 - Plugin API
@@ -48,6 +49,7 @@
 - Parallel transaction execution carries a balance or nonce change over to the block instead of executing the transaction again when the transaction did not depend on it. [#11809](https://github.com/besu-eth/besu/pull/11809)
 - Upgrade snappy from 1.1.10.9 to 1.1.10.12, which fixes a `SnappyFramedInputStream` bug where a failed allocation while reading an era1 file could leave two streams sharing the same pooled buffer. [#12083](https://github.com/besu-eth/besu/pull/12083)
 - A `--sync-mode=SNAP2` sync on Bonsai writes the state it downloads as sorted files that RocksDB adds as they are, instead of through its regular write path; `--Xsnap2-sorted-ingest-enabled=false` turns this off. [#11856](https://github.com/besu-eth/besu/pull/11856)
+- A warning is logged at startup when `--Xplugin-rocksdb-high-spec-enabled`, which `--profile=PERFORMANCE` and `PERFORMANCE_RPC` turn on, is used with less than 24 GiB of memory, where its block caches may not fit next to a consensus client. [#11762](https://github.com/besu-eth/besu/pull/11762)
 
 ## 26.11.3
 
@@ -65,7 +67,6 @@
 - `trace_rawTransaction` returns the validation error for a signed transaction that fails validation, such as a nonce ahead of the sender's or a sender who cannot pay the up-front gas cost, instead of a successful response. It also applies the EIP-7825 transaction gas limit cap, the intrinsic gas limit cap and the EIP-3607 check against senders with deployed code, which it skipped, and rejects a gas limit above the RPC gas cap instead of clamping it. [#11395](https://github.com/besu-eth/besu/pull/11395)
 - The default opcode tracer of `debug_traceTransaction`, `debug_traceCall` and `debug_traceBlock*` now reports `memory`, `refund` and `returnData` as they were before the opcode executes, like `stack` and `gas`. `storage` appears only at `SLOAD` and `SSTORE`, and shows every slot the current contract has accessed so far in the transaction. Memory written by `EXTCODECOPY` is now captured in traces, as it is for `CODECOPY`. Tools that compare traces with output from earlier Besu versions will see differences. [#11636](https://github.com/besu-eth/besu/pull/11636)
 - Besu now fails at startup when a WebSocket RPC SSL password and its password file are both set, from the command line, the config file or a mix of the two: `--rpc-ws-ssl-keystore-password` with `--rpc-ws-ssl-keystore-password-file`, or `--rpc-ws-ssl-truststore-password` with `--rpc-ws-ssl-truststore-password-file`. Passing both on the command line was previously accepted, and the password was used. Remove one of the two options. These passwords and password files are also no longer ignored when set in the config file, including when other `--rpc-ws-*` options are passed on the command line. [#11839](https://github.com/besu-eth/besu/pull/11839)
-- The derived RocksDB max open files now comes from the total memory minus the maximum heap, the block caches and a 12 GiB reserve for a consensus client and other memory, instead of the free memory at startup. 16 GiB hosts get 1,024, which makes block import slower and, on mainnet, logs a table cache warm-up warning at startup. Set `--Xplugin-rocksdb-max-open-files` higher on a host with memory to spare, or lower next to a consensus client that uses more than about 8 GiB. [#11762](https://github.com/besu-eth/besu/pull/11762)
 
 ### Upcoming Breaking Changes
 - Plugin API
@@ -127,11 +128,6 @@
 - `eth_getLogs` no longer misses the logs of a block that replaced, in a reorg, a block at the end of an earlier log bloom cache segment. [#11969](https://github.com/besu-eth/besu/pull/11969)
 - `debug_storageRangeAt` and `debug_accountRange` resolve the `finalized` and `safe` block tags instead of returning an empty result. [#11978](https://github.com/besu-eth/besu/pull/11978)
 - DNS discovery now compares each linked ENR tree with its own previous sequence number, so a linked tree with a higher sequence number no longer stops the tree that links to it from being read, and each refresh reads a tree or subtree at most once and stops after 50,000 records or 5 minutes.
-- The derived RocksDB max open files no longer counts the heap the JVM has not committed yet as free memory. [#11762](https://github.com/besu-eth/besu/pull/11762)
-- The derived RocksDB max open files now comes from the total memory minus the maximum heap, instead of the free memory at startup. Nodes with a large heap get a lower value and may log a table cache warm-up warning at startup. [#11762](https://github.com/besu-eth/besu/pull/11762)
-- The derived RocksDB max open files now comes from the total memory minus the maximum heap, the block caches and 4 GiB for other processes, instead of the free memory at startup. Nodes with little memory beyond the heap get a lower value and may log a table cache warm-up warning at startup. [#11762](https://github.com/besu-eth/besu/pull/11762)
-- The derived RocksDB max open files now comes from the total memory minus the maximum heap, the block caches and 9 GiB for a consensus client and other memory, instead of the free memory at startup. Nodes with little memory beyond the heap get a lower value and may log a table cache warm-up warning at startup. [#11762](https://github.com/besu-eth/besu/pull/11762)
-- The derived RocksDB max open files now comes from the total memory minus the maximum heap, the block caches and 12 GiB for a consensus client and other memory, instead of the free memory at startup. Nodes with little memory beyond the heap get a lower value and may log a table cache warm-up warning at startup. [#11762](https://github.com/besu-eth/besu/pull/11762)
 
 ### Additions and Improvements
 - Upgrade snappy from 1.1.10.7 to 1.1.10.9, resolving CVE-2026-93451 and CVE-2026-108106 [#11841](https://github.com/besu-eth/besu/pull/11841)
@@ -164,8 +160,6 @@
 
 ### Bug fixes
 - Besu now starts with `-XX:-UseBASE64Intrinsics` to mitigate [CVE-2026-114938](https://www.aikido.dev/blog/java-17-rce-vulnerability-cve-2026-114938), a heap overflow in the JVM's Base64 decoder on x86-64 CPUs with AVX-512. Set `BESU_OPTS=-XX:+UseBASE64Intrinsics` to turn the intrinsic back on. [#11995](https://github.com/besu-eth/besu/pull/11995)
-- A warning is logged at startup when `--Xplugin-rocksdb-high-spec-enabled`, which `--profile=PERFORMANCE` and `PERFORMANCE_RPC` turn on, is used with less than 22 GiB of memory, where its block caches may not fit next to a consensus client. [#11762](https://github.com/besu-eth/besu/pull/11762)
-- A warning is logged at startup when `--Xplugin-rocksdb-high-spec-enabled`, which `--profile=PERFORMANCE` and `PERFORMANCE_RPC` turn on, is used with less than 24 GiB of memory, where its block caches may not fit next to a consensus client. [#11762](https://github.com/besu-eth/besu/pull/11762)
 
 ## 26.11.0
 
