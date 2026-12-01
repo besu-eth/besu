@@ -18,16 +18,21 @@ import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
+import org.hyperledger.besu.ethereum.core.Request;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.mainnet.BlockGasAccountingStrategy;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
 import org.hyperledger.besu.ethereum.mainnet.TransactionValidationParams;
 import org.hyperledger.besu.ethereum.mainnet.TransactionValidator;
 import org.hyperledger.besu.ethereum.mainnet.ValidationResult;
+import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
+import org.hyperledger.besu.ethereum.rlp.BytesValueRLPOutput;
 import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 
@@ -77,10 +82,63 @@ public class InclusionListValidator {
       final long cumulativeStateGasUsed,
       final Collection<Transaction> inclusionListTransactions,
       final Set<Hash> admittedCandidates) {
+    return toResult(
+        unjustifiedOmissions(
+            protocolSpec,
+            worldUpdater,
+            newBlockHeader,
+            cumulativeExecutionGasUsed,
+            cumulativeStateGasUsed,
+            inclusionListTransactions,
+            admittedCandidates));
+  }
 
-    if (inclusionListTransactions.isEmpty()) {
+  /**
+   * The result for the given unjustified omissions: unsatisfied naming the first one, valid when
+   * there is none.
+   *
+   * @param unjustifiedOmissions the unjustified omissions of the payload
+   * @return the inclusion list validation result
+   */
+  public static InclusionListValidationResult toResult(
+      final List<Transaction> unjustifiedOmissions) {
+    if (unjustifiedOmissions.isEmpty()) {
       return InclusionListValidationResult.valid();
     }
+    final Transaction tx = unjustifiedOmissions.getFirst();
+    return InclusionListValidationResult.unsatisfied(
+        String.format(
+            "inclusion list tx %s (sender %s, nonce %d) could have been included but was not",
+            tx.getHash(), tx.getSender(), tx.getNonce()));
+  }
+
+  /**
+   * Like {@link #validate}, but returns every transaction whose omission is unjustified at this
+   * point of the payload, so that the caller can also apply the excuses that need the complete
+   * payload, like its size.
+   *
+   * @param protocolSpec the protocol spec of the block
+   * @param worldUpdater the world state at the evaluation point
+   * @param newBlockHeader the header of the block
+   * @param cumulativeExecutionGasUsed the execution gas used before the evaluation point
+   * @param cumulativeStateGasUsed the state gas used before the evaluation point (EIP-8037)
+   * @param inclusionListTransactions the omitted inclusion list transactions to evaluate
+   * @param admittedCandidates the Profile 2 candidates admitted by the VERIFY budget fill
+   * @return the transactions whose omission is unjustified, possibly empty
+   */
+  public static List<Transaction> unjustifiedOmissions(
+      final ProtocolSpec protocolSpec,
+      final WorldUpdater worldUpdater,
+      final BlockHeader newBlockHeader,
+      final long cumulativeExecutionGasUsed,
+      final long cumulativeStateGasUsed,
+      final Collection<Transaction> inclusionListTransactions,
+      final Set<Hash> admittedCandidates) {
+
+    if (inclusionListTransactions.isEmpty()) {
+      return List.of();
+    }
+    final List<Transaction> unjustifiedOmissions = new ArrayList<>();
 
     LOG.atDebug()
         .setMessage("Validating {} inclusion list txs not in block {}")
@@ -162,18 +220,70 @@ public class InclusionListValidator {
       }
 
       // the tx passed all the checks: it could have been included, but it was not
-      final String unsatisfiedReason =
-          String.format(
-              "inclusion list tx %s (sender %s, nonce %d) could have been included but was not",
-              tx.getHash(), sender, tx.getNonce());
       LOG.atDebug()
-          .setMessage("Block {} does not satisfy its {}")
+          .setMessage("Block {} does not satisfy its inclusion lists: tx {} was omitted")
           .addArgument(newBlockHeader::toLogString)
-          .addArgument(unsatisfiedReason)
+          .addArgument(tx::getHash)
           .log();
-      return InclusionListValidationResult.unsatisfied(unsatisfiedReason);
+      unjustifiedOmissions.add(tx);
     }
 
-    return InclusionListValidationResult.valid();
+    return unjustifiedOmissions;
+  }
+
+  /**
+   * Applies the payload-size excuse to the unjustified omissions (EIP-7805): a transaction whose
+   * bytes do not fit the complete payload within {@code IL_PAYLOAD_SIZE_LIMIT} could not have been
+   * appended, so its omission is excused. The payload size is the byte length of its transactions
+   * with their framing, its block access list and its non-empty requests, the same for every
+   * omitted transaction.
+   *
+   * @param unjustifiedOmissions the transactions whose omission the gas and state checks found
+   *     unjustified
+   * @param payloadTransactions the transactions of the payload
+   * @param blockAccessList the block access list of the complete payload
+   * @param requests the requests of the complete payload
+   * @return the unjustified omissions that also fit the payload's remaining size capacity
+   */
+  public static List<Transaction> withoutPayloadSizeExcuse(
+      final List<Transaction> unjustifiedOmissions,
+      final List<Transaction> payloadTransactions,
+      final Optional<BlockAccessList> blockAccessList,
+      final Optional<List<Request>> requests) {
+    if (unjustifiedOmissions.isEmpty()) {
+      return unjustifiedOmissions;
+    }
+    final long payloadSize =
+        payloadTransactions.stream()
+                .mapToLong(
+                    tx ->
+                        tx.getSizeForBlockInclusion() + (long) InclusionListLimits.TX_FRAMING_BYTES)
+                .sum()
+            + blockAccessList.map(InclusionListValidator::encodedSize).orElse(0L)
+            + requests.orElse(List.of()).stream()
+                .mapToLong(request -> request.getEncodedRequest().size())
+                .sum();
+    return unjustifiedOmissions.stream()
+        .filter(
+            tx -> {
+              final boolean fits =
+                  payloadSize + tx.getSizeForBlockInclusion() + InclusionListLimits.TX_FRAMING_BYTES
+                      <= InclusionListLimits.IL_PAYLOAD_SIZE_LIMIT;
+              if (!fits) {
+                LOG.atDebug()
+                    .setMessage("Omitted IL tx {} does not fit the payload size {}, excused")
+                    .addArgument(tx::getHash)
+                    .addArgument(payloadSize)
+                    .log();
+              }
+              return fits;
+            })
+        .toList();
+  }
+
+  private static long encodedSize(final BlockAccessList blockAccessList) {
+    final BytesValueRLPOutput output = new BytesValueRLPOutput();
+    blockAccessList.writeTo(output);
+    return output.encodedSize();
   }
 }

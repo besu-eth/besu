@@ -286,23 +286,21 @@ public abstract class AbstractBlockProcessor implements BlockProcessor {
                               ? inclusionListTransactions.evaluationIndexOf(
                                   tx.getHash(), transactions.size())
                               : (long) transactions.size()));
-      InclusionListValidationResult inclusionListValidationResult =
-          InclusionListValidationResult.valid();
+      final List<Transaction> unjustifiedIlOmissions = new ArrayList<>();
 
       for (int i = 0; i < transactions.size(); i++) {
         // EIP-7805: evaluate the omissions claimed at this point of the payload, on the state
         // after the previous transactions
-        if (inclusionListValidationResult.isValid()
-            && omittedIlTransactionsByIndex.containsKey((long) i)) {
-          inclusionListValidationResult =
-              InclusionListValidator.validate(
+        if (omittedIlTransactionsByIndex.containsKey((long) i)) {
+          unjustifiedIlOmissions.addAll(
+              InclusionListValidator.unjustifiedOmissions(
                   protocolSpec,
                   worldState.updater(),
                   blockHeader,
                   cumulativeExecutionGasUsed,
                   cumulativeStateGasUsed,
                   omittedIlTransactionsByIndex.get((long) i),
-                  admittedIlCandidates);
+                  admittedIlCandidates));
         }
 
         final WorldUpdater blockUpdater = worldState.updater();
@@ -451,17 +449,16 @@ public abstract class AbstractBlockProcessor implements BlockProcessor {
 
       // EIP-7805: the omissions without a claim, and those claimed at the end of the payload, are
       // evaluated against the state after the block txs, before withdrawals
-      if (inclusionListValidationResult.isValid()
-          && omittedIlTransactionsByIndex.containsKey((long) transactions.size())) {
-        inclusionListValidationResult =
-            InclusionListValidator.validate(
+      if (omittedIlTransactionsByIndex.containsKey((long) transactions.size())) {
+        unjustifiedIlOmissions.addAll(
+            InclusionListValidator.unjustifiedOmissions(
                 protocolSpec,
                 worldState.updater(),
                 blockHeader,
                 cumulativeExecutionGasUsed,
                 cumulativeStateGasUsed,
                 omittedIlTransactionsByIndex.get((long) transactions.size()),
-                admittedIlCandidates);
+                admittedIlCandidates));
       }
 
       final Optional<AccessLocationTracker> postExecutionAccessLocationTracker =
@@ -575,6 +572,13 @@ public abstract class AbstractBlockProcessor implements BlockProcessor {
         resetWorldStateOnFailure(worldState);
         return new BlockProcessingResult(Optional.empty(), e);
       }
+
+      // EIP-7805: with the complete payload known, excuse the omitted inclusion list transactions
+      // whose bytes do not fit its remaining size capacity
+      final InclusionListValidationResult inclusionListValidationResult =
+          InclusionListValidator.toResult(
+              InclusionListValidator.withoutPayloadSizeExcuse(
+                  unjustifiedIlOmissions, transactions, maybeBlockAccessList, maybeRequests));
 
       LOG.trace("traceEndBlock for {}", blockHeader.getNumber());
       blockTracer.traceEndBlock(blockHeader, blockBody);

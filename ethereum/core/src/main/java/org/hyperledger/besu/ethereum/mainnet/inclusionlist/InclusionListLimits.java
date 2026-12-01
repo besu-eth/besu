@@ -23,6 +23,16 @@ public final class InclusionListLimits {
   /** The maximum total byte length of the transactions of one inclusion list. */
   public static final int MAX_TRANSACTIONS_BYTES_PER_INCLUSION_LIST = 8192;
 
+  /** The framing bytes a transaction adds around its own bytes in a payload (EIP-7805). */
+  public static final int TX_FRAMING_BYTES = 4;
+
+  /**
+   * The payload size over which an omitted inclusion list transaction no longer fits: EIP-7934's
+   * {@code MAX_RLP_BLOCK_SIZE} minus {@code 2**12} bytes for what {@code payload_size} does not
+   * count — the block header, the withdrawals and the encoding overhead.
+   */
+  public static final long IL_PAYLOAD_SIZE_LIMIT = 8 * 1024 * 1024 - 4096;
+
   /** The maximum number of omission claims of a payload. */
   public static final int MAX_OMISSION_CLAIMS = 4096;
 

@@ -344,6 +344,48 @@ class InclusionListValidatorTest {
         Frame.MODE_DEFAULT, 0, Optional.of(Address.ZERO), 21_000L, 0L, Wei.ZERO, Bytes.EMPTY);
   }
 
+  @Test
+  void payloadSizeExcusesATransactionThatDoesNotFit() {
+    // a payload one byte under the limit minus the framing: the transaction no longer fits
+    final long payloadSize =
+        InclusionListLimits.IL_PAYLOAD_SIZE_LIMIT
+            - ilTx.getSizeForBlockInclusion()
+            - InclusionListLimits.TX_FRAMING_BYTES
+            + 1;
+
+    assertThat(
+            InclusionListValidator.withoutPayloadSizeExcuse(
+                List.of(ilTx),
+                List.of(payloadFiller(payloadSize)),
+                Optional.empty(),
+                Optional.empty()))
+        .isEmpty();
+  }
+
+  @Test
+  void payloadSizeKeepsATransactionThatFitsExactly() {
+    final long payloadSize =
+        InclusionListLimits.IL_PAYLOAD_SIZE_LIMIT
+            - ilTx.getSizeForBlockInclusion()
+            - InclusionListLimits.TX_FRAMING_BYTES;
+
+    assertThat(
+            InclusionListValidator.withoutPayloadSizeExcuse(
+                List.of(ilTx),
+                List.of(payloadFiller(payloadSize)),
+                Optional.empty(),
+                Optional.empty()))
+        .containsExactly(ilTx);
+  }
+
+  /** A payload transaction whose size plus framing is the given payload size. */
+  private Transaction payloadFiller(final long payloadSize) {
+    final Transaction filler = mock(Transaction.class);
+    when(filler.getSizeForBlockInclusion())
+        .thenReturn((int) (payloadSize - InclusionListLimits.TX_FRAMING_BYTES));
+    return filler;
+  }
+
   private InclusionListValidationResult validate(
       final long cumulativeExecutionGasUsed, final long cumulativeStateGasUsed) {
     return InclusionListValidator.validate(
