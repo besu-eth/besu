@@ -522,19 +522,14 @@ public abstract class RocksDBColumnarKeyValueStorage implements SegmentedKeyValu
   }
 
   /**
-   * Warms the RocksDB table cache, forcing RocksDB to open the table readers of the live SST files
-   * and load their footers, indexes and filters.
+   * Warms the RocksDB table cache by opening the table readers of the live SST files.
    *
-   * <p>When the table cache holds all live files, it seeks to the smallest key of each file. When
-   * it doesn't, it warms only as many files as it holds, from the upper LSM levels, which every
-   * read probes, with a point lookup of their smallest key. A seek opens a file in every level, so
-   * the deep files it opens would evict the upper levels, while a lookup stops at the level where
-   * it finds the key. Seeks are kept when all files fit because a lookup stops at a newer version
-   * of the key in an upper level and never opens the file with the older one.
+   * <p>When they don't all fit, only the upper-level files that fit are warmed, with a point lookup
+   * instead of a seek: a seek opens a file in every level and would evict the upper levels again.
+   * When they all fit, seeks are kept, since a lookup stops at the newest version of a key and
+   * never opens the files with older ones.
    *
-   * <p>Files are warmed deepest level first (L0 last). The warm-up is parallelized: the table cache
-   * is thread-safe and reader opens are IO-bound. Best-effort: any failure is logged and never
-   * fails startup.
+   * <p>Best-effort: any failure is logged and never fails startup.
    *
    * @return the number of files warmed
    */
