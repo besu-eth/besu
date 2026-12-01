@@ -1616,6 +1616,7 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
     validateGraphQlOptions();
     validatePluginOptions();
     validateUnstableNetworkingOptions();
+    validateEvmOptions();
   }
 
   private void validatePluginOptions() {
@@ -1624,6 +1625,10 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
 
   private void validateUnstableNetworkingOptions() {
     unstableNetworkingOptions.validate(commandLine);
+  }
+
+  private void validateEvmOptions() {
+    unstableEvmOptions.validate(commandLine, genesisConfigOptionsSupplier.get());
   }
 
   private void validateApiOptions() {
@@ -1637,12 +1642,24 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
   private void validateDataStorageOptions() {
     dataStorageOptions.validate(commandLine);
     // the SNAP2 sync storage is on Bonsai and Forest, not on an archive
-    final DataStorageFormat format = dataStorageOptions.toDomainObject().getDataStorageFormat();
+    final DataStorageConfiguration storageConfig = dataStorageOptions.toDomainObject();
+    final DataStorageFormat format = storageConfig.getDataStorageFormat();
     if (getDefaultSyncModeIfNotSet() == SyncMode.SNAP2
         && format == DataStorageFormat.X_BONSAI_ARCHIVE) {
       throw new ParameterException(
           commandLine,
           "--sync-mode=SNAP2 needs --data-storage-format=BONSAI or FOREST, not " + format);
+    }
+    // proof history starts at genesis, which snap sync skips
+    if (getDefaultSyncModeIfNotSet() == SyncMode.SNAP
+        && format == DataStorageFormat.X_BONSAI_ARCHIVE
+        && storageConfig
+            .getExtraStorageConfiguration()
+            .getUnstable()
+            .getBonsaiArchiveStateProofsEnabled()) {
+      throw new ParameterException(
+          commandLine,
+          ExtraStorageOptions.STATE_PROOFS_ENABLED + " needs --sync-mode=FULL, not SNAP");
     }
   }
 
@@ -2069,6 +2086,8 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
           "--node-private-key-file",
           "--security-module=" + DEFAULT_SECURITY_MODULE);
     }
+
+    rocksDBPlugin.getHighSpecMemoryWarning().ifPresent(logger::warn);
   }
 
   private void configure() throws Exception {
@@ -3278,6 +3297,8 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
         .setBlobDBSettings(rocksDBPlugin.getBlobDBSettings())
         .setRocksDbMaxOpenFiles(
             rocksDBPlugin.getResolvedMaxOpenFiles(), rocksDBPlugin.isMaxOpenFilesExplicitlySet());
+
+    rocksDBPlugin.getMaxOpenFilesDerivation().ifPresent(builder::setRocksDbMaxOpenFilesDerivation);
 
     return framed ? builder.build() : builder.buildCompact();
   }
