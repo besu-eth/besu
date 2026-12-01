@@ -90,7 +90,6 @@ abstract class AbstractMessageProcessorTest<T extends AbstractMessageProcessor> 
 
     assertThatThrownBy(() -> getAbstractMessageProcessor().process(messageFrame, operationTracer))
         .isInstanceOf(IllegalStateException.class);
-    verify(operationTracer, never()).traceContextExit(any());
   }
 
   @Test
