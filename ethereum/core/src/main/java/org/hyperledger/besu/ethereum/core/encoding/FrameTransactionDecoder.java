@@ -20,7 +20,6 @@ import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.datatypes.VersionedHash;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.core.Frame;
-import org.hyperledger.besu.ethereum.core.FrameSignature;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.rlp.RLP;
 import org.hyperledger.besu.ethereum.rlp.RLPException;
@@ -34,10 +33,9 @@ import org.apache.tuweni.units.bigints.UInt256;
 /**
  * Decoder for EIP-8141 frame transactions.
  *
- * <p>Payload: {@code [chain_id, nonce_keys, nonce_seq, sender, frames, signatures, fees,
+ * <p>Payload: {@code [chain_id, nonce_keys, nonce_seq, sender, frames, fees,
  * blob_versioned_hashes]} with {@code frames = [[mode, flags, target, [execution, state], value,
- * data], ...]}, {@code signatures = [[scheme, signer, msg, signature], ...]} and {@code fees =
- * [max_fee, max_priority_fee_per_gas]}.
+ * data], ...]} and {@code fees = [max_fee, max_priority_fee_per_gas]}.
  */
 public class FrameTransactionDecoder {
 
@@ -69,8 +67,7 @@ public class FrameTransactionDecoder {
         .nonceKeys(input.readList(FrameTransactionDecoder::readNonceKey))
         .nonce(readBoundedLong(input, "nonce sequence"))
         .sender(readAddress(input, "Frame transaction sender"))
-        .frames(input.readList(FrameTransactionDecoder::decodeFrame))
-        .frameSignatures(input.readList(FrameTransactionDecoder::decodeSignature));
+        .frames(input.readList(FrameTransactionDecoder::decodeFrame));
     input.enterList();
     builder
         .maxFee(readBoundedWei(input, "max fee"))
@@ -140,21 +137,5 @@ public class FrameTransactionDecoder {
     final Bytes data = input.readBytes();
     input.leaveList();
     return new Frame(mode, flags, target, executionGasLimit, stateGasLimit, value, data);
-  }
-
-  private static FrameSignature decodeSignature(final RLPInput input) {
-    input.enterList();
-    final int scheme = input.readIntScalar();
-    final Bytes signer = input.readBytes();
-    if (!signer.isEmpty() && signer.size() != Address.SIZE) {
-      throw new RLPException("Frame signature signer must be empty or a 20-byte address");
-    }
-    final Bytes msg = input.readBytes();
-    if (!msg.isEmpty() && msg.size() != 32) {
-      throw new RLPException("Frame signature msg must be empty or a 32-byte digest");
-    }
-    final Bytes signature = input.readBytes();
-    input.leaveList();
-    return new FrameSignature(scheme, signer, msg, signature);
   }
 }

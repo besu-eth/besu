@@ -55,6 +55,9 @@ public class FrameTransactionContext {
    */
   public static final int MODE_ASSERT = 3;
 
+  /** PROOF frame mode: prove a claim with the verifier at the target, in the pure context. */
+  public static final int MODE_PROOF = 4;
+
   /** Approval scope bit for payment. */
   public static final int APPROVE_PAYMENT = 0x1;
 
@@ -67,14 +70,8 @@ public class FrameTransactionContext {
   /** Flag bit marking a frame as atomically batched with its successor. */
   public static final int ATOMIC_BATCH_FLAG = 0x4;
 
-  /** ARBITRARY signature scheme. */
-  public static final int SCHEME_ARBITRARY = 0x0;
-
-  /** SECP256K1 signature scheme. */
-  public static final int SCHEME_SECP256K1 = 0x1;
-
-  /** P256 signature scheme. */
-  public static final int SCHEME_P256 = 0x2;
+  /** Proof flag letting VERIFY frames read a proof frame's data. */
+  public static final int PROOF_READ_FLAG = 0x10;
 
   /** Frame receipt status: failure. */
   public static final int STATUS_FAILURE = 0;
@@ -91,8 +88,8 @@ public class FrameTransactionContext {
   /**
    * Immutable description of one frame, with the target already resolved against the sender.
    *
-   * @param mode the frame mode ({@link #MODE_DEFAULT}, {@link #MODE_VERIFY}, {@link #MODE_SENDER}
-   *     or {@link #MODE_ASSERT})
+   * @param mode the frame mode ({@link #MODE_DEFAULT}, {@link #MODE_VERIFY}, {@link #MODE_SENDER},
+   *     {@link #MODE_ASSERT} or {@link #MODE_PROOF})
    * @param flags the frame flags
    * @param resolvedTarget the target address, already defaulted to the sender when absent
    * @param executionGasLimit the frame execution gas budget
@@ -107,21 +104,20 @@ public class FrameTransactionContext {
       long executionGasLimit,
       long stateGasLimit,
       Wei value,
-      Bytes data) {}
+      Bytes data) {
 
-  /**
-   * Immutable description of one signature entry.
-   *
-   * @param scheme the signature scheme
-   * @param resolvedSigner the signer resolved against the sender, or null for ARBITRARY entries
-   * @param msg the explicit 32-byte digest, or null when the entry signs the canonical hash
-   * @param arbitraryBytes the raw signature bytes for ARBITRARY entries, null otherwise
-   */
-  public record SignatureInfo(
-      int scheme, Address resolvedSigner, Bytes32 msg, Bytes arbitraryBytes) {}
+    /**
+     * Whether this is a proof frame.
+     *
+     * @return true in {@link #MODE_PROOF}
+     */
+    public boolean isProof() {
+      return mode == MODE_PROOF;
+    }
+  }
 
   private final List<FrameInfo> frames;
-  private final List<SignatureInfo> signatures;
+  private final int proofCount;
   private final Address sender;
   private final Bytes32 signatureHash;
   private final long nonce;
@@ -156,7 +152,6 @@ public class FrameTransactionContext {
    * Creates the context.
    *
    * @param frames the transaction frames with resolved targets
-   * @param signatures the transaction signature entries
    * @param sender the transaction sender
    * @param signatureHash the canonical transaction signature hash
    * @param nonce the transaction nonce sequence (EIP-8250 {@code nonce_seq})
@@ -168,7 +163,6 @@ public class FrameTransactionContext {
    */
   public FrameTransactionContext(
       final List<FrameInfo> frames,
-      final List<SignatureInfo> signatures,
       final Address sender,
       final Bytes32 signatureHash,
       final long nonce,
@@ -178,7 +172,11 @@ public class FrameTransactionContext {
       final Wei maxFee,
       final Wei maxCost) {
     this.frames = frames;
-    this.signatures = signatures;
+    int leadingProofs = 0;
+    while (leadingProofs < frames.size() && frames.get(leadingProofs).isProof()) {
+      leadingProofs++;
+    }
+    this.proofCount = leadingProofs;
     this.sender = sender;
     this.signatureHash = signatureHash;
     this.nonce = nonce;
@@ -222,12 +220,40 @@ public class FrameTransactionContext {
   }
 
   /**
-   * The transaction signature entries.
+   * The number of proof frames, which are the first frames.
    *
-   * @return the signature entries
+   * @return the proof frame count
    */
-  public List<SignatureInfo> signatures() {
-    return signatures;
+  public int proofCount() {
+    return proofCount;
+  }
+
+  /**
+   * Whether frame data introspection may read a frame's data from the current frame: never from a
+   * proof frame, and a proof frame's data only from a VERIFY frame when the proof is readable.
+   *
+   * @param frameIndex the frame to read, already checked to be in range
+   * @return true if the read is allowed; false if it must halt
+   */
+  public boolean canReadFrameData(final int frameIndex) {
+    final FrameInfo current = currentFrame();
+    if (current.isProof()) {
+      return false;
+    }
+    final FrameInfo frame = frames.get(frameIndex);
+    return !frame.isProof()
+        || (current.mode() == MODE_VERIFY && (frame.flags() & PROOF_READ_FLAG) != 0);
+  }
+
+  /**
+   * Whether the currently executing frame is a proof frame, which runs in the pure context.
+   *
+   * @return true while a proof frame executes
+   */
+  public boolean isCurrentFrameProof() {
+    return currentFrameIndex >= 0
+        && currentFrameIndex < frames.size()
+        && frames.get(currentFrameIndex).isProof();
   }
 
   /**

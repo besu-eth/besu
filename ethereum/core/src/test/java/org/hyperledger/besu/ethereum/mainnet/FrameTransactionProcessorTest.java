@@ -17,7 +17,6 @@ package org.hyperledger.besu.ethereum.mainnet;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import org.hyperledger.besu.crypto.KeyPair;
-import org.hyperledger.besu.crypto.SECPSignature;
 import org.hyperledger.besu.crypto.SignatureAlgorithm;
 import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
 import org.hyperledger.besu.datatypes.Address;
@@ -29,9 +28,9 @@ import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.BlockHeaderTestFixture;
 import org.hyperledger.besu.ethereum.core.Frame;
 import org.hyperledger.besu.ethereum.core.FrameReceipt;
-import org.hyperledger.besu.ethereum.core.FrameSignature;
 import org.hyperledger.besu.ethereum.core.InMemoryKeyValueStorageProvider;
 import org.hyperledger.besu.ethereum.core.MiningConfiguration;
+import org.hyperledger.besu.ethereum.core.ProofFrames;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.AccessLocationTracker;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.PartialBlockAccessView;
@@ -47,12 +46,14 @@ import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
 
 import java.math.BigInteger;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.BiFunction;
 import java.util.stream.Stream;
 
 import org.apache.tuweni.bytes.Bytes;
+import org.apache.tuweni.bytes.Bytes32;
 import org.apache.tuweni.units.bigints.UInt256;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -153,14 +154,8 @@ class FrameTransactionProcessorTest {
   }
 
   private Transaction buildFrameTransaction(
-      final long nonce, final List<Frame> frames, final List<FrameSignature> signatures) {
-    return buildFrameTransaction(nonce, frames, signatures, MAX_FEE, PRIORITY_FEE);
-  }
-
-  private Transaction buildFrameTransaction(
       final long nonce,
       final List<Frame> frames,
-      final List<FrameSignature> signatures,
       final Wei maxFee,
       final Wei maxPriorityFeePerGas) {
     return Transaction.builder()
@@ -169,13 +164,15 @@ class FrameTransactionProcessorTest {
         .nonce(nonce)
         .sender(sender)
         .frames(frames)
-        .frameSignatures(signatures)
         .maxPriorityFeePerGas(maxPriorityFeePerGas)
         .maxFee(maxFee)
         .build();
   }
 
-  /** Builds and canonically signs a frame transaction with a single SECP256K1 entry. */
+  /**
+   * Builds a frame transaction whose first frame proves the sender's secp256k1 signature over the
+   * canonical signature hash, which {@link #selfVerifyFrame()} names.
+   */
   private Transaction signedFrameTransaction(final long nonce, final List<Frame> frames) {
     return signedFrameTransaction(nonce, frames, MAX_FEE, PRIORITY_FEE);
   }
@@ -185,30 +182,14 @@ class FrameTransactionProcessorTest {
       final List<Frame> frames,
       final Wei maxFee,
       final Wei maxPriorityFeePerGas) {
-    final FrameSignature placeholder =
-        new FrameSignature(
-            FrameSignature.SCHEME_SECP256K1, Bytes.EMPTY, Bytes.EMPTY, Bytes.repeat((byte) 0, 65));
-    final Transaction unsigned =
-        buildFrameTransaction(nonce, frames, List.of(placeholder), maxFee, maxPriorityFeePerGas);
-    final SECPSignature signature =
-        ALGO.sign(
-            org.apache.tuweni.bytes.Bytes32.wrap(unsigned.getFrameSignatureHash().getBytes()),
-            senderKeys);
-    final Bytes rawSignature =
-        Bytes.concatenate(
-            Bytes.of(signature.getRecId()),
-            UInt256.valueOf(signature.getR()),
-            UInt256.valueOf(signature.getS()));
-    return buildFrameTransaction(
-        nonce,
-        frames,
-        List.of(
-            new FrameSignature(
-                FrameSignature.SCHEME_SECP256K1, Bytes.EMPTY, Bytes.EMPTY, rawSignature)),
-        maxFee,
-        maxPriorityFeePerGas);
+    final List<Frame> withProof = new ArrayList<>();
+    withProof.add(ProofFrames.secp256k1(sender));
+    withProof.addAll(frames);
+    return ProofFrames.sign(
+        buildFrameTransaction(nonce, withProof, maxFee, maxPriorityFeePerGas), 0, senderKeys);
   }
 
+  /** A self_verify frame whose default code checks the proof frame at index 0. */
   private static Frame selfVerifyFrame() {
     return new Frame(
         Frame.MODE_VERIFY,
@@ -217,7 +198,7 @@ class FrameTransactionProcessorTest {
         EXEC_LIMIT,
         STATE_LIMIT,
         Wei.ZERO,
-        Bytes.EMPTY);
+        Bytes.of(0));
   }
 
   private static Frame senderFrame(final Address target, final Wei value) {
@@ -238,15 +219,15 @@ class FrameTransactionProcessorTest {
     assertThat(result.isSuccessful()).isTrue();
     final var outcome = result.getFrameTransactionOutcome().orElseThrow();
     assertThat(outcome.payer().getBytes()).isEqualTo(sender.getBytes());
-    assertThat(outcome.frameReceipts()).hasSize(2);
+    assertThat(outcome.frameReceipts()).hasSize(3);
 
-    final FrameReceipt verifyReceipt = outcome.frameReceipts().get(0);
+    final FrameReceipt verifyReceipt = outcome.frameReceipts().get(1);
     assertThat(verifyReceipt.status()).isEqualTo(FrameReceipt.STATUS_SUCCESS);
     // The sender is pre-warmed, so the default code's only charge is a warm entry access.
     assertThat(verifyReceipt.executionGasUsed()).isEqualTo(100L);
     assertThat(verifyReceipt.stateGasUsed()).isZero();
 
-    final FrameReceipt senderReceipt = outcome.frameReceipts().get(1);
+    final FrameReceipt senderReceipt = outcome.frameReceipts().get(2);
     assertThat(senderReceipt.status()).isEqualTo(FrameReceipt.STATUS_SUCCESS);
     // Cold entry access for the recipient.
     assertThat(senderReceipt.executionGasUsed()).isEqualTo(3000L);
@@ -294,7 +275,7 @@ class FrameTransactionProcessorTest {
             EXEC_LIMIT,
             STATE_LIMIT,
             Wei.ZERO,
-            Bytes.EMPTY);
+            Bytes.of(0));
     final Frame payFrame =
         new Frame(
             Frame.MODE_VERIFY,
@@ -357,11 +338,11 @@ class FrameTransactionProcessorTest {
 
     assertThat(result.isSuccessful()).isTrue();
     final var outcome = result.getFrameTransactionOutcome().orElseThrow();
-    assertThat(outcome.frameReceipts().get(1).status()).isEqualTo(FrameReceipt.STATUS_SUCCESS);
+    assertThat(outcome.frameReceipts().get(2).status()).isEqualTo(FrameReceipt.STATUS_SUCCESS);
     // The unrolled frame retains its execution gas but its state gas and logs are discarded.
-    assertThat(outcome.frameReceipts().get(1).executionGasUsed()).isGreaterThan(0L);
-    assertThat(outcome.frameReceipts().get(1).stateGasUsed()).isZero();
-    assertThat(outcome.frameReceipts().get(2).status()).isEqualTo(FrameReceipt.STATUS_FAILURE);
+    assertThat(outcome.frameReceipts().get(2).executionGasUsed()).isGreaterThan(0L);
+    assertThat(outcome.frameReceipts().get(2).stateGasUsed()).isZero();
+    assertThat(outcome.frameReceipts().get(3).status()).isEqualTo(FrameReceipt.STATUS_FAILURE);
 
     // The batched store was rolled back.
     assertThat(worldState.get(contractAddress).getStorageValue(UInt256.ZERO))
@@ -403,12 +384,12 @@ class FrameTransactionProcessorTest {
 
     assertThat(result.isSuccessful()).isTrue();
     final var outcome = result.getFrameTransactionOutcome().orElseThrow();
-    assertThat(outcome.frameReceipts().get(1).status()).isEqualTo(FrameReceipt.STATUS_SUCCESS);
     assertThat(outcome.frameReceipts().get(2).status()).isEqualTo(FrameReceipt.STATUS_SUCCESS);
+    assertThat(outcome.frameReceipts().get(3).status()).isEqualTo(FrameReceipt.STATUS_SUCCESS);
     // The cross-frame refill removed the outstanding SSTORE charge from frame 1's receipt without
     // crediting frame 2's pool.
-    assertThat(outcome.frameReceipts().get(1).stateGasUsed()).isZero();
     assertThat(outcome.frameReceipts().get(2).stateGasUsed()).isZero();
+    assertThat(outcome.frameReceipts().get(3).stateGasUsed()).isZero();
     assertThat(result.getStateGasUsed()).isZero();
     assertThat(worldState.get(contractAddress).getStorageValue(UInt256.ZERO))
         .isEqualTo(UInt256.ZERO);
@@ -441,9 +422,9 @@ class FrameTransactionProcessorTest {
     // TXPARAM(0x00) returns the frame transaction type.
     assertThat(worldState.get(contractAddress).getStorageValue(UInt256.ZERO))
         .isEqualTo(UInt256.valueOf(6));
-    // FRAMEPARAM(0, 0x02) returns frame 0's mode (VERIFY).
+    // FRAMEPARAM(0, 0x02) returns frame 0's mode (PROOF).
     assertThat(worldState.get(contractAddress).getStorageValue(UInt256.ONE))
-        .isEqualTo(UInt256.valueOf(Frame.MODE_VERIFY));
+        .isEqualTo(UInt256.valueOf(Frame.MODE_PROOF));
   }
 
   // GASPRICE; PUSH0; SSTORE; PUSH1 0x04; TXPARAM; PUSH1 1; SSTORE; STOP
@@ -460,8 +441,7 @@ class FrameTransactionProcessorTest {
    */
   private Transaction codeApprovedTransaction(
       final Frame body, final Wei maxFee, final Wei maxPriorityFeePerGas) {
-    return buildFrameTransaction(
-        0, List.of(selfVerifyFrame(), body), List.of(), maxFee, maxPriorityFeePerGas);
+    return buildFrameTransaction(0, List.of(selfVerifyFrame(), body), maxFee, maxPriorityFeePerGas);
   }
 
   /**
@@ -646,50 +626,40 @@ class FrameTransactionProcessorTest {
   }
 
   @Test
-  void malformedSignatureEntryInvalidatesTheTransaction() {
-    final FrameSignature badSignature =
-        new FrameSignature(
-            FrameSignature.SCHEME_SECP256K1,
-            Bytes.EMPTY,
-            Bytes.EMPTY,
-            Bytes.concatenate(Bytes.of(0), UInt256.valueOf(1), UInt256.valueOf(1)));
+  void aProofThatDoesNotHoldInvalidatesTheTransaction() {
+    // A proof of the same length keeps the signature hash, so only the claim changes outcome.
     final Transaction transaction =
-        buildFrameTransaction(0, List.of(selfVerifyFrame()), List.of(badSignature));
+        ProofFrames.withProof(
+            signedFrameTransaction(0, List.of(selfVerifyFrame())), 0, INVALID_SECP256K1_PROOF);
     final TransactionProcessingResult result = process(transaction);
     assertThat(result.isInvalid()).isTrue();
     assertThat(result.getValidationResult().getInvalidReason())
-        .isEqualTo(TransactionInvalidReason.INVALID_TRANSACTION_FORMAT);
+        .isEqualTo(TransactionInvalidReason.FRAME_VERIFICATION_FAILED);
   }
+
+  // r = s = 1 lies in range but recovers no signer.
+  private static final Bytes INVALID_SECP256K1_PROOF =
+      Bytes.concatenate(Bytes.of(0), UInt256.ONE, UInt256.ONE);
 
   /**
    * EIP-8141 with EIP-8250: a transaction invalid in two ways reports the failure the reference
-   * implementation checks first: the signature entries, then the fee budget, then the nonce.
+   * implementation checks first: the fee budget, then the nonce, then the claims, which only hold
+   * or fail once the proof frames execute.
    */
   @ParameterizedTest(name = "{0}")
   @MethodSource("twoFaults")
   void aTransactionWithTwoFaultsReportsTheOneCheckedFirst(
       final String name,
-      final boolean invalidSignature,
+      final boolean invalidProof,
       final boolean feeShortfall,
       final boolean nonceMismatch,
       final TransactionInvalidReason expectedReason) {
     final List<Frame> frames = List.of(selfVerifyFrame(), senderFrame(recipient, Wei.ZERO));
     final long nonce = nonceMismatch ? 5 : 0;
     final Wei maxFee = feeShortfall ? Wei.ONE : MAX_FEE;
+    final Transaction signed = signedFrameTransaction(nonce, frames, maxFee, PRIORITY_FEE);
     final Transaction transaction =
-        invalidSignature
-            ? buildFrameTransaction(
-                nonce,
-                frames,
-                List.of(
-                    new FrameSignature(
-                        FrameSignature.SCHEME_SECP256K1,
-                        Bytes.EMPTY,
-                        Bytes.EMPTY,
-                        Bytes.concatenate(Bytes.of(0), UInt256.ZERO, UInt256.ONE))),
-                maxFee,
-                PRIORITY_FEE)
-            : signedFrameTransaction(nonce, frames, maxFee, PRIORITY_FEE);
+        invalidProof ? ProofFrames.withProof(signed, 0, INVALID_SECP256K1_PROOF) : signed;
 
     final TransactionProcessingResult result = process(transaction);
 
@@ -700,17 +670,13 @@ class FrameTransactionProcessorTest {
   static Stream<Arguments> twoFaults() {
     return Stream.of(
         Arguments.of(
-            "signature before fee budget",
+            "fee budget before claim",
             true,
             true,
             false,
-            TransactionInvalidReason.INVALID_SIGNATURE),
+            TransactionInvalidReason.GAS_PRICE_BELOW_CURRENT_BASE_FEE),
         Arguments.of(
-            "signature before nonce",
-            true,
-            false,
-            true,
-            TransactionInvalidReason.INVALID_SIGNATURE),
+            "nonce before claim", true, false, true, TransactionInvalidReason.NONCE_TOO_HIGH),
         Arguments.of(
             "fee budget before nonce",
             false,
@@ -830,7 +796,6 @@ class FrameTransactionProcessorTest {
         .nonce(nonce)
         .sender(sender)
         .frames(List.of(selfVerifyFrame(), senderFrame(recipient, Wei.ZERO)))
-        .frameSignatures(List.of())
         .maxPriorityFeePerGas(PRIORITY_FEE)
         .maxFee(MAX_FEE)
         .build();
@@ -852,6 +817,131 @@ class FrameTransactionProcessorTest {
   private static final Bytes WRITE_AND_LOG_CODE = Bytes.fromHexString("0x60015f555f5fa000");
   private static final Bytes STOP_CODE = Bytes.fromHexString("0x00");
   private static final Bytes INVALID_CODE = Bytes.fromHexString("0xfe");
+
+  // EIP-8141 proof frames.
+
+  // PUSH0 PUSH0 RETURN: a verifier that accepts every claim, for 4 gas.
+  private static final Bytes ACCEPT_CODE = Bytes.fromHexString("0x5f5ff3");
+
+  private static final Bytes32 CLAIM_KEY = Bytes32.leftPad(Bytes.of(0x0c));
+
+  // An accepting verifier, which a delegation points to.
+  private static final Address DELEGATE =
+      Address.fromHexString("0x5000000000000000000000000000000000000005");
+
+  /** A proof frame proving a claim over the canonical signature hash with the given verifier. */
+  private static Frame proofFrame(final Address verifier, final long executionGasLimit) {
+    return new Frame(
+        Frame.MODE_PROOF,
+        0,
+        Optional.of(verifier),
+        executionGasLimit,
+        0L,
+        Wei.ZERO,
+        Bytes.concatenate(CLAIM_KEY, Bytes32.ZERO, Bytes.of(0x99)));
+  }
+
+  @Test
+  void aContractVerifierProvesAClaimAndIsChargedItsFullLimit() {
+    deploy(contractAddress, ACCEPT_CODE);
+    final Transaction transaction =
+        signedFrameTransaction(
+            0, List.of(proofFrame(contractAddress, EXEC_LIMIT), selfVerifyFrame()));
+
+    final TransactionProcessingResult result = process(transaction);
+
+    assertThat(result.isSuccessful()).isTrue();
+    assertThat(statuses(result)).containsExactly(1, 1, 1);
+    // Whatever the verifiers consume, a proof frame's usage is its limit.
+    assertThat(receipt(result, 0).executionGasUsed()).isEqualTo(ProofFrames.SECP256K1_PROOF_GAS);
+    assertThat(receipt(result, 1).executionGasUsed()).isEqualTo(EXEC_LIMIT);
+  }
+
+  /** A claim holds only if its verifier, code that cannot change, succeeds in the pure context. */
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("claimsThatDoNotHold")
+  void aClaimThatDoesNotHoldInvalidatesTheTransaction(final String name, final Bytes verifierCode) {
+    if (!verifierCode.isEmpty()) {
+      deploy(contractAddress, verifierCode);
+    }
+    deploy(DELEGATE, ACCEPT_CODE);
+    final Transaction transaction =
+        signedFrameTransaction(
+            0, List.of(proofFrame(contractAddress, EXEC_LIMIT), selfVerifyFrame()));
+
+    final TransactionProcessingResult result = process(transaction);
+
+    assertThat(result.isInvalid()).isTrue();
+    assertThat(result.getValidationResult().getInvalidReason())
+        .isEqualTo(TransactionInvalidReason.FRAME_VERIFICATION_FAILED);
+    assertThat(result.getValidationResult().getErrorMessage())
+        .isEqualTo("the claim of PROOF frame 1 does not hold");
+  }
+
+  static Stream<Arguments> claimsThatDoNotHold() {
+    return Stream.of(
+        Arguments.of("a reverting verifier", Bytes.fromHexString("0x5f5ffd")),
+        // PUSH0 SLOAD STOP
+        Arguments.of("a verifier reading storage", Bytes.fromHexString("0x5f5400")),
+        // CALLER STOP
+        Arguments.of("a verifier reading its context", Bytes.fromHexString("0x3300")),
+        Arguments.of("an account without code", Bytes.EMPTY),
+        // A delegation to an accepting contract: the delegated code could change.
+        Arguments.of(
+            "a delegation",
+            Bytes.concatenate(Bytes.fromHexString("0xef0100"), DELEGATE.getBytes())));
+  }
+
+  /**
+   * A proof frame has its own access sets, holding only the precompiles: the coinbase is warm from
+   * the start of the transaction, yet as a verifier it is charged the 3,000 gas of a cold access.
+   */
+  @Test
+  void aVerifierIsChargedAColdAccessEvenWhenItIsWarm() {
+    deploy(coinbase, ACCEPT_CODE);
+
+    final Transaction warmPriced =
+        signedFrameTransaction(0, List.of(proofFrame(coinbase, 3_003L), selfVerifyFrame()));
+    assertThat(process(warmPriced).isInvalid()).isTrue();
+
+    final Transaction coldPriced =
+        signedFrameTransaction(0, List.of(proofFrame(coinbase, 3_004L), selfVerifyFrame()));
+    assertThat(process(coldPriced).isSuccessful()).isTrue();
+  }
+
+  /**
+   * PROOFPARAM reads the claim of a proof frame: its key, its verifier, and its msg, zero for the
+   * canonical signature hash. FRAMEDATALOAD of a proof frame's data halts outside a VERIFY frame
+   * the proof lets read it.
+   */
+  @Test
+  void laterFramesReadTheClaimsButNotTheProofs() {
+    deploy(contractAddress, ACCEPT_CODE);
+    // SSTORE(i, PROOFPARAM(i, frame 1)) for the key, the verifier and the msg; STOP
+    deploy(
+        secondContractAddress,
+        Bytes.fromHexString("0x5f6001b45f5560016001b460015560026001b460025500"));
+    // PUSH0 PUSH1 1 FRAMEDATALOAD STOP
+    deploy(DELEGATE, Bytes.fromHexString("0x5f6001b100"));
+    final Transaction transaction =
+        signedFrameTransaction(
+            0,
+            List.of(
+                proofFrame(contractAddress, EXEC_LIMIT),
+                selfVerifyFrame(),
+                bodyFrame(Frame.MODE_DEFAULT, 0, secondContractAddress),
+                bodyFrame(Frame.MODE_DEFAULT, 0, DELEGATE)));
+
+    final TransactionProcessingResult result = process(transaction);
+
+    assertThat(result.isSuccessful()).isTrue();
+    assertThat(statuses(result)).containsExactly(1, 1, 1, 1, 0);
+    final var storage = worldState.get(secondContractAddress);
+    assertThat(storage.getStorageValue(UInt256.ZERO)).isEqualTo(UInt256.fromBytes(CLAIM_KEY));
+    assertThat(storage.getStorageValue(UInt256.ONE))
+        .isEqualTo(UInt256.fromBytes(Bytes32.leftPad(contractAddress.getBytes())));
+    assertThat(storage.getStorageValue(UInt256.valueOf(2))).isEqualTo(UInt256.ZERO);
+  }
 
   private void deploy(final Address address, final Bytes code) {
     final WorldUpdater setup = worldState.updater();
@@ -913,11 +1003,11 @@ class FrameTransactionProcessorTest {
     final TransactionProcessingResult result = process(transaction);
 
     assertThat(result.isSuccessful()).isTrue();
-    assertThat(statuses(result)).containsExactly(1, 1, 1, 1, 1);
+    assertThat(statuses(result)).containsExactly(1, 1, 1, 1, 1, 1);
     // a cold entry, then a warm one: a passing ASSERT frame keeps its warmth for the next
-    assertThat(receipt(result, 3).executionGasUsed()).isEqualTo(3000L);
-    assertThat(receipt(result, 4).executionGasUsed()).isEqualTo(100L);
-    assertThat(receipt(result, 3).stateGasUsed()).isZero();
+    assertThat(receipt(result, 4).executionGasUsed()).isEqualTo(3000L);
+    assertThat(receipt(result, 5).executionGasUsed()).isEqualTo(100L);
+    assertThat(receipt(result, 4).stateGasUsed()).isZero();
     assertThat(worldState.get(recipient).getBalance()).isEqualTo(Wei.of(1000));
     assertThat(worldState.get(contractAddress).getStorageValue(UInt256.ZERO))
         .isEqualTo(UInt256.ONE);
@@ -937,17 +1027,17 @@ class FrameTransactionProcessorTest {
     final TransactionProcessingResult result = process(transaction);
 
     assertThat(result.isSuccessful()).isTrue();
-    assertThat(statuses(result)).containsExactly(1, 1, 1, 0, 2);
+    assertThat(statuses(result)).containsExactly(1, 1, 1, 1, 0, 2);
     // the body keeps its status and execution gas, and loses its logs and state gas
-    assertThat(receipt(result, 1).executionGasUsed()).isEqualTo(3000L);
-    assertThat(receipt(result, 1).logs()).isEmpty();
-    assertThat(receipt(result, 1).stateGasUsed()).isZero();
+    assertThat(receipt(result, 2).executionGasUsed()).isEqualTo(3000L);
     assertThat(receipt(result, 2).logs()).isEmpty();
     assertThat(receipt(result, 2).stateGasUsed()).isZero();
+    assertThat(receipt(result, 3).logs()).isEmpty();
+    assertThat(receipt(result, 3).stateGasUsed()).isZero();
     // a cold entry, PUSH0, PUSH0 and a REVERT that keeps the rest of the budget
-    assertThat(receipt(result, 3).executionGasUsed()).isEqualTo(3004L);
-    assertThat(receipt(result, 4).executionGasUsed()).isZero();
-    assertThat(receipt(result, 4).stateGasUsed()).isZero();
+    assertThat(receipt(result, 4).executionGasUsed()).isEqualTo(3004L);
+    assertThat(receipt(result, 5).executionGasUsed()).isZero();
+    assertThat(receipt(result, 5).stateGasUsed()).isZero();
     assertThat(result.getLogs()).isEmpty();
     assertThat(result.getStateGasUsed()).isZero();
     // the body's transfer and write are gone; the prefix's nonce and the payment stay
@@ -969,8 +1059,8 @@ class FrameTransactionProcessorTest {
     final TransactionProcessingResult result = process(transaction);
 
     assertThat(result.isSuccessful()).isTrue();
-    assertThat(statuses(result)).containsExactly(1, 1, 1, 0);
-    assertThat(receipt(result, 3).executionGasUsed()).isEqualTo(EXEC_LIMIT);
+    assertThat(statuses(result)).containsExactly(1, 1, 1, 1, 0);
+    assertThat(receipt(result, 4).executionGasUsed()).isEqualTo(EXEC_LIMIT);
     assertThat(worldState.get(recipient)).isNull();
   }
 
@@ -986,8 +1076,8 @@ class FrameTransactionProcessorTest {
 
     final TransactionProcessingResult result = process(transaction);
 
-    assertThat(statuses(result)).containsExactly(1, 1, 1, 1, 0, 2);
-    assertThat(receipt(result, 3).executionGasUsed()).isEqualTo(3000L);
+    assertThat(statuses(result)).containsExactly(1, 1, 1, 1, 1, 0, 2);
+    assertThat(receipt(result, 4).executionGasUsed()).isEqualTo(3000L);
     assertThat(worldState.get(recipient)).isNull();
   }
 
@@ -1019,7 +1109,7 @@ class FrameTransactionProcessorTest {
 
     final TransactionProcessingResult result = process(transaction);
 
-    assertThat(statuses(result)).containsExactly(1, 1, 1, 0);
+    assertThat(statuses(result)).containsExactly(1, 1, 1, 1, 0);
     assertThat(worldState.get(contractAddress).getStorageValue(UInt256.ZERO))
         .isEqualTo(UInt256.ZERO);
     assertThat(worldState.get(recipient)).isNull();
@@ -1052,8 +1142,8 @@ class FrameTransactionProcessorTest {
     final TransactionProcessingResult result = process(transaction);
 
     assertThat(result.isSuccessful()).isTrue();
-    assertThat(statuses(result)).containsExactly(1, 1, 0, 1);
-    assertThat(receipt(result, 1).logs()).isEmpty();
+    assertThat(statuses(result)).containsExactly(1, 1, 1, 0, 1);
+    assertThat(receipt(result, 2).logs()).isEmpty();
     assertThat(worldState.get(recipient)).isNull();
   }
 
@@ -1064,8 +1154,8 @@ class FrameTransactionProcessorTest {
 
     final TransactionProcessingResult result = process(transaction);
 
-    assertThat(statuses(result)).containsExactly(1, 1, 1, 0);
-    assertThat(receipt(result, 3).executionGasUsed()).isEqualTo(EXEC_LIMIT);
+    assertThat(statuses(result)).containsExactly(1, 1, 1, 1, 0);
+    assertThat(receipt(result, 4).executionGasUsed()).isEqualTo(EXEC_LIMIT);
     assertThat(worldState.get(ASSERTION).getStorageValue(UInt256.ZERO)).isEqualTo(UInt256.ZERO);
     assertThat(worldState.get(contractAddress).getStorageValue(UInt256.ZERO))
         .isEqualTo(UInt256.ZERO);
@@ -1090,8 +1180,8 @@ class FrameTransactionProcessorTest {
 
     final TransactionProcessingResult result = process(transaction);
 
-    assertThat(statuses(result)).containsExactly(1, 1, 1, 0);
-    assertThat(receipt(result, 3).executionGasUsed()).isEqualTo(EXEC_LIMIT);
+    assertThat(statuses(result)).containsExactly(1, 1, 1, 1, 0);
+    assertThat(receipt(result, 4).executionGasUsed()).isEqualTo(EXEC_LIMIT);
     assertThat(result.getFrameTransactionOutcome().orElseThrow().payer()).isEqualTo(sender);
     assertThat(worldState.get(ASSERTION).getBalance()).isEqualTo(Wei.of(10).pow(18));
   }
@@ -1110,9 +1200,9 @@ class FrameTransactionProcessorTest {
 
     final TransactionProcessingResult result = process(transaction);
 
-    assertThat(statuses(result)).containsExactly(1, 1, 1, 1);
+    assertThat(statuses(result)).containsExactly(1, 1, 1, 1, 1);
     // the callee halted and used all 50000 it was given
-    assertThat(receipt(result, 3).executionGasUsed()).isGreaterThan(53_000L);
+    assertThat(receipt(result, 4).executionGasUsed()).isGreaterThan(53_000L);
   }
 
   @Test
@@ -1121,7 +1211,7 @@ class FrameTransactionProcessorTest {
     deploy(ASSERTION, Bytes.fromHexString("0x3360aa143260aa1416600f575f5ffd5b00"));
     final Transaction transaction = signedFrameTransaction(0, bodyThen(assertFrame(ASSERTION)));
 
-    assertThat(statuses(process(transaction))).containsExactly(1, 1, 1, 1);
+    assertThat(statuses(process(transaction))).containsExactly(1, 1, 1, 1, 1);
   }
 
   @Test
@@ -1131,8 +1221,8 @@ class FrameTransactionProcessorTest {
 
     final TransactionProcessingResult result = process(transaction);
 
-    assertThat(statuses(result)).containsExactly(1, 1, 1, 1);
-    assertThat(receipt(result, 3).executionGasUsed()).isEqualTo(3000L);
+    assertThat(statuses(result)).containsExactly(1, 1, 1, 1, 1);
+    assertThat(receipt(result, 4).executionGasUsed()).isEqualTo(3000L);
   }
 
   @Test
@@ -1147,11 +1237,11 @@ class FrameTransactionProcessorTest {
 
     final TransactionProcessingResult result = process(transaction);
 
-    assertThat(statuses(result)).containsExactly(1, 1, 1, 0);
+    assertThat(statuses(result)).containsExactly(1, 1, 1, 1, 0);
     // the body's clear refilled the prefix frame's charge; the revert restores it
-    assertThat(receipt(result, 0).stateGasUsed()).isGreaterThan(0L);
-    assertThat(receipt(result, 2).stateGasUsed()).isZero();
-    assertThat(result.getStateGasUsed()).isEqualTo(receipt(result, 0).stateGasUsed());
+    assertThat(receipt(result, 1).stateGasUsed()).isGreaterThan(0L);
+    assertThat(receipt(result, 3).stateGasUsed()).isZero();
+    assertThat(result.getStateGasUsed()).isEqualTo(receipt(result, 1).stateGasUsed());
     assertThat(worldState.get(contractAddress).getStorageValue(UInt256.ZERO))
         .isEqualTo(UInt256.ONE);
     assertThat(result.getEstimateGasUsedByTransaction())
@@ -1181,8 +1271,8 @@ class FrameTransactionProcessorTest {
     final TransactionProcessingResult result = process(transaction);
 
     assertThat(result.isSuccessful()).isTrue();
-    assertThat(statuses(result)).containsExactly(1, 1, 1);
-    assertThat(receipt(result, 2).executionGasUsed()).isEqualTo(3000L + 19L * 108L);
+    assertThat(statuses(result)).containsExactly(1, 1, 1, 1);
+    assertThat(receipt(result, 3).executionGasUsed()).isEqualTo(3000L + 19L * 108L);
     assertThat(worldState.get(dead).getBalance()).isEqualTo(Wei.ONE);
   }
 
@@ -1215,7 +1305,7 @@ class FrameTransactionProcessorTest {
 
     final TransactionProcessingResult result = process(transaction);
 
-    assertThat(statuses(result)).containsExactly(1, 1, 1, 1);
+    assertThat(statuses(result)).containsExactly(1, 1, 1, 1, 1);
     assertThat(worldState.get(contractAddress).getStorageValue(UInt256.ZERO))
         .isEqualTo(UInt256.ONE);
   }
@@ -1259,7 +1349,7 @@ class FrameTransactionProcessorTest {
                 Wei.ZERO,
                 Optional.of(new AccessLocationTracker(1, false)));
     assertThat(result.isInvalid() ? result.getValidationResult().getErrorMessage() : "").isEmpty();
-    assertThat(statuses(result)).containsExactly(1, 1, 1, 1);
+    assertThat(statuses(result)).containsExactly(1, 1, 1, 1, 1);
     return result.getPartialBlockAccessView();
   }
 }

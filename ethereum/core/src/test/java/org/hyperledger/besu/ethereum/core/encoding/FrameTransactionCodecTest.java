@@ -17,6 +17,9 @@ package org.hyperledger.besu.ethereum.core.encoding;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import org.hyperledger.besu.crypto.Hash;
+import org.hyperledger.besu.crypto.KeyPair;
+import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Log;
 import org.hyperledger.besu.datatypes.LogTopic;
@@ -25,19 +28,21 @@ import org.hyperledger.besu.datatypes.VersionedHash;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.core.Frame;
 import org.hyperledger.besu.ethereum.core.FrameReceipt;
-import org.hyperledger.besu.ethereum.core.FrameSignature;
+import org.hyperledger.besu.ethereum.core.ProofFrames;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.TransactionReceipt;
 import org.hyperledger.besu.ethereum.core.encoding.receipt.TransactionReceiptDecoder;
 import org.hyperledger.besu.ethereum.core.encoding.receipt.TransactionReceiptEncoder;
 import org.hyperledger.besu.ethereum.core.encoding.receipt.TransactionReceiptEncodingConfiguration;
-import org.hyperledger.besu.ethereum.mainnet.FrameTransactionSignatureValidator;
 import org.hyperledger.besu.ethereum.rlp.BytesValueRLPOutput;
 import org.hyperledger.besu.ethereum.rlp.RLP;
 import org.hyperledger.besu.ethereum.rlp.RLPException;
 import org.hyperledger.besu.ethereum.rlp.RLPOutput;
+import org.hyperledger.besu.evm.gascalculator.AmsterdamGasCalculator;
+import org.hyperledger.besu.evm.precompile.Secp256k1VerifierPrecompiledContract;
 
 import java.math.BigInteger;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.Consumer;
@@ -56,44 +61,66 @@ class FrameTransactionCodecTest {
   private static final Address TARGET =
       Address.fromHexString("0x2222222222222222222222222222222222222222");
 
+  private static final Address APP_VERIFIER =
+      Address.fromHexString("0x3333333333333333333333333333333333333333");
+
+  /** A proof frame with flags, a key, an explicit msg (zero for the signature hash) and a proof. */
+  private static Frame proofFrame(
+      final Address verifier, final int flags, final Bytes msg, final Bytes proof) {
+    return new Frame(
+        Frame.MODE_PROOF,
+        flags,
+        Optional.of(verifier),
+        20_000L,
+        0L,
+        Wei.ZERO,
+        Bytes.concatenate(Bytes32.leftPad(SENDER.getBytes()), Bytes32.leftPad(msg), proof));
+  }
+
   private Transaction sampleTransaction() {
-    final Frame verifyFrame =
-        new Frame(
-            Frame.MODE_VERIFY,
-            Frame.APPROVE_SCOPE_MASK,
-            Optional.empty(),
-            50_000L,
-            100_000L,
-            Wei.ZERO,
-            Bytes.EMPTY);
-    final Frame senderFrame =
-        new Frame(
-            Frame.MODE_SENDER,
-            0,
-            Optional.of(TARGET),
-            75_000L,
-            0L,
-            Wei.of(42),
-            Bytes.fromHexString("0xdeadbeef"));
-    final FrameSignature canonicalSignature =
-        new FrameSignature(
-            FrameSignature.SCHEME_SECP256K1, Bytes.EMPTY, Bytes.EMPTY, Bytes.repeat((byte) 7, 65));
-    final FrameSignature explicitDigestSignature =
-        new FrameSignature(
-            FrameSignature.SCHEME_ARBITRARY,
-            Bytes.EMPTY,
-            Bytes32.leftPad(Bytes.of(9)),
-            Bytes.fromHexString("0x0102030405"));
+    return frameTransaction(
+        List.of(
+            proofFrame(Address.SECP256K1_VERIFIER, 0, Bytes.EMPTY, Bytes.repeat((byte) 7, 65)),
+            proofFrame(
+                APP_VERIFIER,
+                Frame.PROOF_COMMIT_FLAG,
+                Bytes.of(9),
+                Bytes.fromHexString("0x0102030405")),
+            new Frame(
+                Frame.MODE_VERIFY,
+                Frame.APPROVE_SCOPE_MASK,
+                Optional.empty(),
+                50_000L,
+                100_000L,
+                Wei.ZERO,
+                Bytes.of(0)),
+            new Frame(
+                Frame.MODE_SENDER,
+                0,
+                Optional.of(TARGET),
+                75_000L,
+                0L,
+                Wei.of(42),
+                Bytes.fromHexString("0xdeadbeef"))));
+  }
+
+  private static Transaction frameTransaction(final List<Frame> frames) {
     return Transaction.builder()
         .type(TransactionType.FRAME)
         .chainId(BigInteger.ONE)
         .nonce(3)
         .sender(SENDER)
-        .frames(List.of(verifyFrame, senderFrame))
-        .frameSignatures(List.of(canonicalSignature, explicitDigestSignature))
+        .frames(frames)
         .maxPriorityFeePerGas(Wei.of(2))
         .maxFee(Wei.of(1_000_000))
         .build();
+  }
+
+  /** The sample transaction with frame {@code index} replaced. */
+  private Transaction withFrame(final int index, final Frame frame) {
+    final List<Frame> frames = new ArrayList<>(sampleTransaction().getFrames().orElseThrow());
+    frames.set(index, frame);
+    return frameTransaction(frames);
   }
 
   @Test
@@ -110,8 +137,6 @@ class FrameTransactionCodecTest {
     assertThat(decoded.getNonce()).isEqualTo(3);
     assertThat(decoded.getChainId()).contains(BigInteger.ONE);
     assertThat(decoded.getFrames().orElseThrow()).isEqualTo(transaction.getFrames().orElseThrow());
-    assertThat(decoded.getFrameSignatures().orElseThrow())
-        .isEqualTo(transaction.getFrameSignatures().orElseThrow());
     assertThat(decoded.getMaxFee()).contains(Wei.of(1_000_000));
     assertThat(decoded.getMaxPriorityFeePerGas()).contains(Wei.of(2));
 
@@ -154,94 +179,104 @@ class FrameTransactionCodecTest {
   }
 
   @Test
-  void signatureHashElidesOnlyCanonicalHashEntries() {
-    final Transaction transaction = sampleTransaction();
-    // Same transaction with different raw bytes in the canonical-hash entry: same signing hash.
-    final Transaction differentCanonicalSig =
-        Transaction.builder()
-            .type(TransactionType.FRAME)
-            .chainId(BigInteger.ONE)
-            .nonce(3)
-            .sender(SENDER)
-            .frames(transaction.getFrames().orElseThrow())
-            .frameSignatures(
-                List.of(
-                    new FrameSignature(
-                        FrameSignature.SCHEME_SECP256K1,
-                        Bytes.EMPTY,
-                        Bytes.EMPTY,
-                        Bytes.repeat((byte) 1, 65)),
-                    transaction.getFrameSignatures().orElseThrow().get(1)))
-            .maxPriorityFeePerGas(Wei.of(2))
-            .maxFee(Wei.of(1_000_000))
-            .build();
-    assertThat(differentCanonicalSig.getFrameSignatureHash())
-        .isEqualTo(transaction.getFrameSignatureHash());
+  void signatureHashElidesProofsButCommitsToCommittedDigests() {
+    final Bytes signatureHash = sampleTransaction().getFrameSignatureHash().getBytes();
 
-    // But changing the explicit-digest entry's raw bytes changes the signing hash.
-    final Transaction differentArbitrarySig =
-        Transaction.builder()
-            .type(TransactionType.FRAME)
-            .chainId(BigInteger.ONE)
-            .nonce(3)
-            .sender(SENDER)
-            .frames(transaction.getFrames().orElseThrow())
-            .frameSignatures(
-                List.of(
-                    transaction.getFrameSignatures().orElseThrow().get(0),
-                    new FrameSignature(
-                        FrameSignature.SCHEME_ARBITRARY,
-                        Bytes.EMPTY,
-                        Bytes32.leftPad(Bytes.of(9)),
-                        Bytes.fromHexString("0x99"))))
-            .maxPriorityFeePerGas(Wei.of(2))
-            .maxFee(Wei.of(1_000_000))
-            .build();
-    assertThat(differentArbitrarySig.getFrameSignatureHash())
-        .isNotEqualTo(transaction.getFrameSignatureHash());
+    // Another proof of the same length over the signature hash: same hash.
+    assertThat(
+            withFrame(
+                    0,
+                    proofFrame(
+                        Address.SECP256K1_VERIFIER, 0, Bytes.EMPTY, Bytes.repeat((byte) 1, 65)))
+                .getFrameSignatureHash()
+                .getBytes())
+        .isEqualTo(signatureHash);
+    // A proof of another length: another hash.
+    assertThat(
+            withFrame(
+                    0,
+                    proofFrame(
+                        Address.SECP256K1_VERIFIER, 0, Bytes.EMPTY, Bytes.repeat((byte) 7, 66)))
+                .getFrameSignatureHash()
+                .getBytes())
+        .isNotEqualTo(signatureHash);
+    // Other bytes for the committed proof: another hash, through its digest.
+    assertThat(
+            withFrame(
+                    1,
+                    proofFrame(
+                        APP_VERIFIER,
+                        Frame.PROOF_COMMIT_FLAG,
+                        Bytes.of(9),
+                        Bytes.fromHexString("0x0102030499")))
+                .getFrameSignatureHash()
+                .getBytes())
+        .isNotEqualTo(signatureHash);
+    // The same bytes without the commit flag: elided like any proof, so only the flag differs.
+    assertThat(
+            withFrame(
+                    1,
+                    proofFrame(APP_VERIFIER, 0, Bytes.of(9), Bytes.fromHexString("0x0102030499")))
+                .getFrameSignatureHash())
+        .isEqualTo(
+            withFrame(
+                    1,
+                    proofFrame(APP_VERIFIER, 0, Bytes.of(9), Bytes.fromHexString("0x0102030405")))
+                .getFrameSignatureHash());
   }
 
   /**
-   * tests-bogota-devnet@v2.0.0 test_elided_signatures.py::test_sig_hash_commits_to_elided_length
-   * [empty]: an ARBITRARY entry with an empty msg and an empty signature.
-   */
-  private static final Bytes ELIDED_LENGTH_TX =
-      Bytes.fromHexString(
-          "0x06f85d01c001942129976602d58c0b4bd97278eb25aeeec63a7e17f2ce010380c8830186a083061a8080"
-              + "80e280809472827d242864de08c238b847f4559b6677c21622c8830186a083061a808080c5c480808080"
-              + "ca880de0b6b3a764000080c0");
-
-  /**
-   * The canonical signature hash commits to the length of an empty-msg entry's signature, encoded
-   * as an RLP scalar, and not to its bytes. Each row is a test_sig_hash_commits_to_elided_length
-   * case: the fixture transaction carries the signature below, and the probe stores the hash.
+   * The signing payload carries {@code [claim, len(proof)]} in place of a proof frame's data, with
+   * {@code keccak(proof)} appended under {@code PROOF_COMMIT_FLAG}, the length as an RLP scalar.
+   * The expected preimage is written out here field by field.
    */
   @ParameterizedTest(name = "{0}")
   @CsvSource({
-    "empty, 0, 0x54, 0x1f6a56ca0be62f01bfb514c0676fd93ce8887f427861666582b667571c66ca00",
-    "zero_bytes, 5, 0xff, 0xb09f9e20aea66380752fcd27e4cf67beae67b3daa7a90c826110f569d62d6d87",
-    "nonzero_bytes, 5, 0x54, 0xb09f9e20aea66380752fcd27e4cf67beae67b3daa7a90c826110f569d62d6d87",
-    "two_byte_length, 256, 0x54, 0x366e22460cb756563c8f832cacf157e8fd372140d55b6bd0fa8dff407cafb3d8"
+    "empty, 0, 0",
+    "one_byte_length, 65, 0",
+    "two_byte_length, 256, 0",
+    "committed, 5, 8"
   })
-  void signatureHashCommitsToTheElidedSignatureLength(
-      final String name, final int length, final String fill, final String expectedHash) {
-    final Transaction base =
-        TransactionDecoder.decodeOpaqueBytes(ELIDED_LENGTH_TX, EncodingContext.BLOCK_BODY);
-    final FrameSignature entry = base.getFrameSignatures().orElseThrow().getFirst();
-    final Transaction carrying =
-        Transaction.builder()
-            .copiedFrom(base)
-            .frameSignatures(
-                List.of(
-                    new FrameSignature(
-                        entry.scheme(),
-                        entry.signer(),
-                        entry.msg(),
-                        Bytes.repeat(Bytes.fromHexString(fill).get(0), length))))
-            .build();
+  void signingPayloadReplacesTheProofWithItsLength(
+      final String name, final int length, final int flags) {
+    final Bytes msg = flags == 0 ? Bytes.EMPTY : Bytes.of(9);
+    final Frame proof = proofFrame(APP_VERIFIER, flags, msg, Bytes.repeat((byte) 0x54, length));
+    final Transaction transaction = frameTransaction(List.of(proof));
 
-    assertThat(carrying.getFrameSignatureHash().getBytes())
-        .isEqualTo(Bytes32.fromHexString(expectedHash));
+    final BytesValueRLPOutput out = new BytesValueRLPOutput();
+    out.startList();
+    out.writeBigIntegerScalar(BigInteger.ONE);
+    out.writeEmptyList();
+    out.writeLongScalar(3L);
+    out.writeBytes(SENDER.getBytes());
+    out.startList();
+    out.startList();
+    out.writeIntScalar(Frame.MODE_PROOF);
+    out.writeIntScalar(flags);
+    out.writeBytes(APP_VERIFIER.getBytes());
+    out.startList();
+    out.writeLongScalar(20_000L);
+    out.writeLongScalar(0L);
+    out.endList();
+    out.writeUInt256Scalar(Wei.ZERO);
+    out.startList();
+    out.writeBytes(proof.claim());
+    out.writeLongScalar(length);
+    if (flags != 0) {
+      out.writeBytes(Hash.keccak256(proof.proof()));
+    }
+    out.endList();
+    out.endList();
+    out.endList();
+    out.startList();
+    out.writeUInt256Scalar(Wei.of(1_000_000));
+    out.writeUInt256Scalar(Wei.of(2));
+    out.endList();
+    out.writeEmptyList();
+    out.endList();
+
+    assertThat(transaction.getFrameSignatureHash().getBytes())
+        .isEqualTo(Hash.keccak256(Bytes.concatenate(Bytes.of(0x06), out.encoded())));
   }
 
   @Test
@@ -250,7 +285,6 @@ class FrameTransactionCodecTest {
     final long expected =
         org.hyperledger.besu.ethereum.core.FrameTransactionGas.maxGas(
             transaction.getFrames().orElseThrow(),
-            transaction.getFrameSignatures().orElseThrow(),
             SENDER,
             transaction.getNonceKeys().orElseThrow(),
             transaction.getNonce());
@@ -278,7 +312,6 @@ class FrameTransactionCodecTest {
                         0L,
                         Wei.ZERO,
                         Bytes.EMPTY)))
-            .frameSignatures(List.of())
             .maxPriorityFeePerGas(Wei.of(2))
             .maxFee(Wei.of(1_000_000))
             .versionedHashes(List.of(versionedHash))
@@ -293,46 +326,48 @@ class FrameTransactionCodecTest {
     assertThat(decoded.getMaxFeePerBlobGas()).isEmpty();
   }
 
-  /**
-   * tests-bogota-devnet@v2.0.0 test_fee_budget.py::test_tip_settlement[full_tip]: {@code fees =
-   * [max_fee, max_priority_fee_per_gas]} = [0x04a3e8, 5].
-   */
-  private static final Bytes FULL_TIP_TX =
-      Bytes.fromHexString(
-          "0x06f8a601c08094d66f224cbd2fabb21b17bb53c56118f32f62ebd6e8c8010380c264808080de808094aa76"
-              + "e38b5dfe88030eb7336cec9941d9681a81a6c4821fa4808080f85cf85a0194d66f224cbd2fabb21b17bb"
-              + "53c56118f32f62ebd680b841004ff608a632982fb6881dd732dcbe01dae52a10d0de40127cab42b90488"
-              + "3b56d96aa9182a41f5442aa6309dd4f726514a35c20f1abbcd544b7b1949c5c372424fc58304a3e805c"
-              + "0");
-
+  /** The fees list is {@code [max_fee, max_priority_fee_per_gas]}, here [0x04a3e8, 5]. */
   @Test
   void decodesTheFeesListAsMaxFeeThenPriorityFee() {
+    final Bytes encoded =
+        frameTransactionWithFees(
+            out -> {
+              out.writeUInt256Scalar(UInt256.valueOf(0x04a3e8));
+              out.writeUInt256Scalar(UInt256.valueOf(5));
+            });
     final Transaction decoded =
-        TransactionDecoder.decodeOpaqueBytes(FULL_TIP_TX, EncodingContext.BLOCK_BODY);
+        TransactionDecoder.decodeOpaqueBytes(encoded, EncodingContext.BLOCK_BODY);
 
     assertThat(decoded.getMaxFee()).contains(Wei.of(0x04a3e8));
     assertThat(decoded.getMaxPriorityFeePerGas()).contains(Wei.of(5));
     assertThat(decoded.getMaxFeePerGas()).isEmpty();
     assertThat(TransactionEncoder.encodeOpaqueBytes(decoded, EncodingContext.BLOCK_BODY))
-        .isEqualTo(FULL_TIP_TX);
+        .isEqualTo(encoded);
   }
 
-  /**
-   * The fixture's SECP256K1 entry signs the canonical hash, which commits to its 65-byte length.
-   */
+  /** A proof signed over the signature hash holds at the secp256k1 verifier, and only that one. */
   @Test
-  void secp256k1EntryRecoversOverTheCanonicalSignatureHash() {
-    final Transaction decoded =
-        TransactionDecoder.decodeOpaqueBytes(FULL_TIP_TX, EncodingContext.BLOCK_BODY);
-    final FrameSignature entry = decoded.getFrameSignatures().orElseThrow().getFirst();
+  void signedSecp256k1ProofHoldsAtTheVerifierOverTheSignatureHash() {
+    final var algorithm = SignatureAlgorithmFactory.getInstance();
+    final KeyPair keys =
+        algorithm.createKeyPair(algorithm.createPrivateKey(BigInteger.valueOf(0x8141)));
+    final Address signer = Address.extract(keys.getPublicKey());
+    final Transaction unsigned =
+        Transaction.builder()
+            .copiedFrom(sampleTransaction())
+            .sender(signer)
+            .frames(List.of(ProofFrames.secp256k1(signer)))
+            .build();
+    final Transaction signed = ProofFrames.sign(unsigned, 0, keys);
+    final Bytes32 signatureHash = Bytes32.wrap(signed.getFrameSignatureHash().getBytes());
+    final Frame proof = signed.getFrames().orElseThrow().getFirst();
+    final Secp256k1VerifierPrecompiledContract verifier =
+        new Secp256k1VerifierPrecompiledContract(new AmsterdamGasCalculator());
 
-    assertThat(entry.signsCanonicalHash()).isTrue();
-    assertThat(
-            FrameTransactionSignatureValidator.validate(
-                entry,
-                decoded.getSender(),
-                Bytes32.wrap(decoded.getFrameSignatureHash().getBytes())))
-        .isEmpty();
+    assertThat(signatureHash.toArrayUnsafe())
+        .isEqualTo(unsigned.getFrameSignatureHash().getBytes().toArrayUnsafe());
+    assertThat(verifier.verify(proof.verifierInput(signatureHash))).isTrue();
+    assertThat(verifier.verify(proof.verifierInput(Bytes32.ZERO))).isFalse();
   }
 
   @Test
@@ -365,7 +400,7 @@ class FrameTransactionCodecTest {
         .isInstanceOf(RLPException.class);
   }
 
-  /** A frame transaction payload with no frames or signatures and the given fees list items. */
+  /** A frame transaction payload with one empty DEFAULT frame and the given fees list items. */
   private static Bytes frameTransactionWithFees(final Consumer<RLPOutput> fees) {
     final BytesValueRLPOutput out = new BytesValueRLPOutput();
     out.startList();
@@ -373,8 +408,19 @@ class FrameTransactionCodecTest {
     out.writeEmptyList();
     out.writeLongScalar(0L);
     out.writeBytes(SENDER.getBytes());
-    out.writeEmptyList();
-    out.writeEmptyList();
+    out.startList();
+    out.startList();
+    out.writeIntScalar(Frame.MODE_DEFAULT);
+    out.writeIntScalar(0);
+    out.writeBytes(Bytes.EMPTY);
+    out.startList();
+    out.writeLongScalar(0L);
+    out.writeLongScalar(0L);
+    out.endList();
+    out.writeUInt256Scalar(Wei.ZERO);
+    out.writeBytes(Bytes.EMPTY);
+    out.endList();
+    out.endList();
     out.startList();
     fees.accept(out);
     out.endList();

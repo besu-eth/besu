@@ -36,9 +36,11 @@ import org.hyperledger.besu.evm.frame.KeyedNonces;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 
 import java.math.BigInteger;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 
+import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -197,21 +199,25 @@ public class MainnetTransactionValidator implements TransactionValidator {
 
   private static final int MAX_FRAMES = 64;
 
-  /** EIP-8141 frame fields that must hold a defined value: frame modes, flags and schemes. */
+  // Flags each mode may set: the proof flags for a proof frame, approval scope and atomic batch
+  // for the others.
+  private static final int PROOF_FRAME_FLAGS =
+      org.hyperledger.besu.ethereum.core.Frame.PROOF_COMMIT_FLAG
+          | org.hyperledger.besu.ethereum.core.Frame.PROOF_READ_FLAG;
+  private static final int OTHER_FRAME_FLAGS =
+      org.hyperledger.besu.ethereum.core.Frame.APPROVE_SCOPE_MASK
+          | org.hyperledger.besu.ethereum.core.Frame.ATOMIC_BATCH_FLAG;
+
+  /** EIP-8141 frame fields that must hold a defined value: frame modes and flags. */
   private static ValidationResult<TransactionInvalidReason> validateFrameEncoding(
       final Transaction transaction) {
     for (final var frame : transaction.getFrames().orElseThrow()) {
-      if (frame.mode() < 0 || frame.mode() > org.hyperledger.besu.ethereum.core.Frame.MODE_ASSERT) {
+      if (frame.mode() < 0 || frame.mode() > org.hyperledger.besu.ethereum.core.Frame.MODE_PROOF) {
         return frameInvalid("unknown frame mode " + frame.mode());
       }
-      if (frame.flags() < 0 || frame.flags() > 7) {
-        return frameInvalid("reserved frame flag bits set: " + frame.flags());
-      }
-    }
-    for (final var signature : transaction.getFrameSignatures().orElse(java.util.List.of())) {
-      if (signature.scheme() < 0
-          || signature.scheme() > org.hyperledger.besu.ethereum.core.FrameSignature.SCHEME_P256) {
-        return frameInvalid("unknown signature scheme " + signature.scheme());
+      final int allowedFlags = frame.isProof() ? PROOF_FRAME_FLAGS : OTHER_FRAME_FLAGS;
+      if ((frame.flags() & ~allowedFlags) != 0) {
+        return frameInvalid("frame flags " + frame.flags() + " not valid in mode " + frame.mode());
       }
     }
     return ValidationResult.valid();
@@ -219,7 +225,7 @@ public class MainnetTransactionValidator implements TransactionValidator {
 
   /**
    * EIP-8141 static validity constraints, in the order the reference implementation checks them:
-   * the nonce key set, the blobs, the frame count, each signature entry in full, then the frames.
+   * the nonce key set, the blobs, the frame count, then the frames.
    */
   private ValidationResult<TransactionInvalidReason> validateFrameFields(
       final Transaction transaction,
@@ -240,16 +246,6 @@ public class MainnetTransactionValidator implements TransactionValidator {
     final var frames = transaction.getFrames().orElseThrow();
     if (frames.isEmpty() || frames.size() > MAX_FRAMES) {
       return frameInvalid("frame count must be between 1 and " + MAX_FRAMES);
-    }
-
-    final Bytes32 signatureHash = Bytes32.wrap(transaction.getFrameSignatureHash().getBytes());
-    for (final var signature : transaction.getFrameSignatures().orElse(java.util.List.of())) {
-      final Optional<FrameTransactionSignatureValidator.Invalidity> invalidity =
-          FrameTransactionSignatureValidator.validate(
-              signature, transaction.getSender(), signatureHash);
-      if (invalidity.isPresent()) {
-        return ValidationResult.invalid(invalidity.get().reason(), invalidity.get().message());
-      }
     }
 
     long totalFrameGas = 0L;
@@ -283,6 +279,13 @@ public class MainnetTransactionValidator implements TransactionValidator {
       if (frame.mode() != org.hyperledger.besu.ethereum.core.Frame.MODE_SENDER
           && !frame.value().isZero()) {
         return frameInvalid("frame " + i + " carries value outside SENDER mode");
+      }
+      if (frame.isProof()) {
+        final ValidationResult<TransactionInvalidReason> proofResult =
+            validateProofFrame(frames, i);
+        if (!proofResult.isValid()) {
+          return proofResult;
+        }
       }
       if ((frame.flags() & org.hyperledger.besu.ethereum.core.Frame.FLAG_APPROVE_EXECUTION) != 0
           && frame.target().isPresent()
@@ -327,6 +330,29 @@ public class MainnetTransactionValidator implements TransactionValidator {
           return frameInvalid("malformed expiry verifier frame " + i);
         }
       }
+    }
+    return ValidationResult.valid();
+  }
+
+  /** EIP-8141 rules of a proof frame, so that every claim is verified before any other frame. */
+  private static ValidationResult<TransactionInvalidReason> validateProofFrame(
+      final List<org.hyperledger.besu.ethereum.core.Frame> frames, final int i) {
+    final var frame = frames.get(i);
+    if (i > 0 && !frames.get(i - 1).isProof()) {
+      return frameInvalid("proof frame " + i + " does not lead the frames");
+    }
+    if (frame.stateGasLimit() != 0) {
+      return frameInvalid("proof frame " + i + " has a state gas limit");
+    }
+    final Bytes claim = frame.claim();
+    if (claim.size() < org.hyperledger.besu.ethereum.core.Frame.CLAIM_SIZE
+        || claim.slice(0, Bytes32.SIZE).isZero()) {
+      return frameInvalid("proof frame " + i + " has no claim or a zero key");
+    }
+    // A proof over the canonical signature hash cannot commit to itself.
+    if ((frame.flags() & org.hyperledger.besu.ethereum.core.Frame.PROOF_COMMIT_FLAG) != 0
+        && claim.slice(Bytes32.SIZE, Bytes32.SIZE).isZero()) {
+      return frameInvalid("proof frame " + i + " commits to a proof over the signature hash");
     }
     return ValidationResult.valid();
   }

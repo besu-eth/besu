@@ -108,6 +108,8 @@ import org.hyperledger.besu.evm.operation.PCOperation;
 import org.hyperledger.besu.evm.operation.PayOperation;
 import org.hyperledger.besu.evm.operation.PopOperation;
 import org.hyperledger.besu.evm.operation.PrevRanDaoOperation;
+import org.hyperledger.besu.evm.operation.ProofParamOperation;
+import org.hyperledger.besu.evm.operation.PureStaticCallOperation;
 import org.hyperledger.besu.evm.operation.Push0Operation;
 import org.hyperledger.besu.evm.operation.PushOperation;
 import org.hyperledger.besu.evm.operation.ReturnDataCopyOperation;
@@ -132,8 +134,6 @@ import org.hyperledger.besu.evm.operation.ShlOperation;
 import org.hyperledger.besu.evm.operation.ShlOperationOptimized;
 import org.hyperledger.besu.evm.operation.ShrOperation;
 import org.hyperledger.besu.evm.operation.ShrOperationOptimized;
-import org.hyperledger.besu.evm.operation.SigDataCopyOperation;
-import org.hyperledger.besu.evm.operation.SigParamOperation;
 import org.hyperledger.besu.evm.operation.SignExtendOperation;
 import org.hyperledger.besu.evm.operation.SlotNumOperation;
 import org.hyperledger.besu.evm.operation.StaticCallOperation;
@@ -150,6 +150,8 @@ import org.hyperledger.besu.evm.operation.XorOperation;
 import org.hyperledger.besu.evm.operation.XorOperationOptimized;
 
 import java.math.BigInteger;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
@@ -1246,8 +1248,7 @@ public class MainnetEVMs {
     registry.put(new FrameDataLoadOperation(gasCalculator));
     registry.put(new FrameDataCopyOperation(gasCalculator));
     registry.put(new FrameParamOperation(gasCalculator));
-    registry.put(new SigParamOperation(gasCalculator));
-    registry.put(new SigDataCopyOperation(gasCalculator));
+    registry.put(new ProofParamOperation(gasCalculator));
 
     // EIP-7906: transaction assertions, valid only in an ASSERT frame
     registry.put(new TxTraceOperation(gasCalculator));
@@ -1258,6 +1259,50 @@ public class MainnetEVMs {
 
     // EIP-8298: SETCODEFROM
     registry.put(new SetCodeFromOperation(gasCalculator));
+  }
+
+  // EIP-8141 pure context: what reads the call's context, other accounts, the chain, the block or
+  // the transaction, and CALL, CALLCODE and DELEGATECALL.
+  private static final int[] PURE_CONTEXT_HALTING_OPCODES =
+      Stream.of(
+              IntStream.rangeClosed(0x30, 0x33), // ADDRESS to CALLER
+              IntStream.rangeClosed(0x3A, 0x3C), // GASPRICE to EXTCODECOPY
+              IntStream.of(0x3F), // EXTCODEHASH
+              IntStream.rangeClosed(0x40, 0x4B), // BLOCKHASH to SLOTNUM
+              IntStream.of(0x54, 0x5C), // SLOAD, TLOAD
+              IntStream.of(0xF1, 0xF2, 0xF4)) // CALL, CALLCODE, DELEGATECALL
+          .flatMapToInt(range -> range)
+          .toArray();
+
+  /**
+   * The EVM of the EIP-8141 pure context, in which a proof frame's verifier computes a function of
+   * its input and gas limit. It starts from the Amsterdam operations, which predate frame
+   * transactions, so the operations of later EIPs halt, as none permits itself there. Among the
+   * Amsterdam ones, those reading context or state halt, and STATICCALL reaches only the active
+   * precompiles. It runs on EVM v1 only.
+   *
+   * @param evm the EVM of the fork the proof frame runs in
+   * @return the pure context EVM
+   */
+  public static EVM pureContext(final EVM evm) {
+    final GasCalculator gasCalculator = evm.getGasCalculator();
+    final EvmConfiguration fork = evm.getEvmConfiguration();
+    final EvmConfiguration v1Only =
+        new EvmConfiguration(
+            fork.jumpDestCacheWeightKB(),
+            fork.worldUpdaterMode(),
+            fork.enableOptimizedOpcodes(),
+            false,
+            fork.evmStackSize(),
+            fork.maxCodeSizeOverride(),
+            fork.maxInitcodeSizeOverride());
+    // CHAINID halts in the pure context, so the chain id is never read.
+    final OperationRegistry registry = amsterdamOperations(gasCalculator, DEV_NET_CHAIN_ID, v1Only);
+    for (final int opcode : PURE_CONTEXT_HALTING_OPCODES) {
+      registry.put(new InvalidOperation(opcode, gasCalculator));
+    }
+    registry.put(new PureStaticCallOperation(gasCalculator));
+    return new EVM(registry, gasCalculator, v1Only, evm.getEvmVersion());
   }
 
   /**

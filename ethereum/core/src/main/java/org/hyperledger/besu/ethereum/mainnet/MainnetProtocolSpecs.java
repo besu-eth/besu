@@ -1327,6 +1327,9 @@ public abstract class MainnetProtocolSpecs {
             isParallelTxProcessingEnabled,
             balConfiguration,
             metricsSystem)
+        // EIP-8141: the verifier precompiles extend the precompile range, so they start warm
+        .gasCalculator(
+            () -> new AmsterdamGasCalculator(Address.LEANSPHINCS_VERIFIER.getBytes().getInt(16)))
         // EIP-8141: frame transaction opcodes (APPROVE and introspection)
         .evmBuilder(
             (gasCalculator, __) ->
@@ -1376,7 +1379,7 @@ public abstract class MainnetProtocolSpecs {
                     .build())
         // EIP-8141: frame transaction receipts
         .transactionReceiptFactory(new BogotaTransactionReceiptFactory(enableRevertReason))
-        // EIP-8151: account code restricted ecrecover
+        // EIP-8151: account code restricted ecrecover; EIP-8141: verifier precompiles
         .precompileContractRegistryBuilder(MainnetPrecompiledContractRegistries::bogota)
         // EIP-8253: bump the zero-nonce storage accounts at the fork block
         .preExecutionProcessor(getBogotaPreExecutionProcessor(genesisConfigOptions))

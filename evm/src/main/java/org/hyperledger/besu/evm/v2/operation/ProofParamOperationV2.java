@@ -17,32 +17,31 @@ package org.hyperledger.besu.evm.v2.operation;
 import static org.hyperledger.besu.evm.v2.operation.StackUtil.readClampedIntAt;
 import static org.hyperledger.besu.evm.v2.operation.StackUtil.setAddress;
 import static org.hyperledger.besu.evm.v2.operation.StackUtil.setBytes32;
-import static org.hyperledger.besu.evm.v2.operation.StackUtil.setLong;
 
 import org.hyperledger.besu.evm.EVM;
 import org.hyperledger.besu.evm.frame.ExceptionalHaltReason;
 import org.hyperledger.besu.evm.frame.FrameTransactionContext;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
-import org.hyperledger.besu.evm.operation.SigParamOperation;
+import org.hyperledger.besu.evm.operation.ProofParamOperation;
 
-/** The EIP-8141 SIGPARAM operation (0xb4): signature-entry introspection. */
-public class SigParamOperationV2 extends AbstractOperationV2 {
+import org.apache.tuweni.bytes.Bytes32;
+
+/** The EIP-8141 PROOFPARAM operation (0xb4): reads the claim of a proof frame. */
+public class ProofParamOperationV2 extends AbstractOperationV2 {
 
   private static final long GAS_COST = 2L;
   private static final OperationResult SUCCESS = new OperationResult(GAS_COST, null);
   private static final OperationResult INVALID =
       new OperationResult(GAS_COST, ExceptionalHaltReason.INVALID_OPERATION);
-  private static final OperationResult OUT_OF_BOUNDS =
-      new OperationResult(GAS_COST, ExceptionalHaltReason.OUT_OF_BOUNDS);
 
   /**
    * Instantiates the operation.
    *
    * @param gasCalculator the gas calculator
    */
-  public SigParamOperationV2(final GasCalculator gasCalculator) {
-    super(SigParamOperation.OPCODE, "SIGPARAM", 2, 1, gasCalculator);
+  public ProofParamOperationV2(final GasCalculator gasCalculator) {
+    super(ProofParamOperation.OPCODE, "PROOFPARAM", 2, 1, gasCalculator);
   }
 
   @Override
@@ -55,32 +54,19 @@ public class SigParamOperationV2 extends AbstractOperationV2 {
     if (!frame.stackHasItemsV2(2)) return haltPoppingAll(frame, UNDERFLOW_RESPONSE);
     final long[] stack = frame.stackDataV2();
     final int top = frame.stackTopV2();
-    final int sigIndex = readClampedIntAt(stack, top, 0);
+    final int frameIndex = readClampedIntAt(stack, top, 0);
     final int param = readClampedIntAt(stack, top, 1);
 
-    if (sigIndex >= context.signatures().size()) {
-      return haltPopping(frame, 2, OUT_OF_BOUNDS);
+    // The proof frames are the first proofCount frames.
+    if (frameIndex >= context.proofCount()) {
+      return haltPopping(frame, 2, INVALID);
     }
-    final FrameTransactionContext.SignatureInfo signature = context.signatures().get(sigIndex);
-    final boolean isArbitrary = signature.scheme() == FrameTransactionContext.SCHEME_ARBITRARY;
+    final FrameTransactionContext.FrameInfo proofFrame = context.frames().get(frameIndex);
     final int slot = top - 2;
     switch (param) {
-      case 0x00 -> {
-        // ARBITRARY entries have no resolved signer.
-        if (isArbitrary) {
-          return haltPopping(frame, 2, INVALID);
-        }
-        setAddress(signature.resolvedSigner(), stack, slot);
-      }
-      case 0x01 -> setLong(signature.scheme(), stack, slot);
-      case 0x02 -> setBytes32(signature.msg(), stack, slot);
-      case 0x03 -> {
-        // The byte length of protocol-validated raw signatures is not introspectable.
-        if (!isArbitrary) {
-          return haltPopping(frame, 2, INVALID);
-        }
-        setLong(signature.arbitraryBytes().size(), stack, slot);
-      }
+      case 0x00 -> setBytes32(Bytes32.wrap(proofFrame.data().slice(0, 32)), stack, slot);
+      case 0x01 -> setAddress(proofFrame.resolvedTarget(), stack, slot);
+      case 0x02 -> setBytes32(Bytes32.wrap(proofFrame.data().slice(32, 32)), stack, slot);
       default -> {
         return haltPopping(frame, 2, INVALID);
       }

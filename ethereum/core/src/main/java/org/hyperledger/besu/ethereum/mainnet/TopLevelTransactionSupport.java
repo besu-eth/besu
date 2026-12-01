@@ -107,6 +107,25 @@ final class TopLevelTransactionSupport {
   }
 
   /**
+   * Charges an EIP-8141 proof frame's entry access to its verifier. A proof frame has its own
+   * access sets, holding only the precompiles, so a contract verifier is charged as cold whatever
+   * else is warm, and nothing is warmed for later frames.
+   *
+   * @return true if the charge was afforded, false on out-of-gas
+   */
+  boolean chargeProofFrameAccess(final MessageFrame frame, final Address verifier) {
+    final long cost =
+        gasCalculator.isPrecompile(verifier)
+            ? gasCalculator.getWarmStorageReadCost()
+            : gasCalculator.getColdAccountAccessCost();
+    if (frame.getRemainingGas() < cost) {
+      return false;
+    }
+    frame.decrementRemainingGas(cost);
+    return true;
+  }
+
+  /**
    * Charges the EIP-2780 dispatch-entry costs on a top-level call frame: NEW_ACCOUNT when value
    * materialises an empty recipient leaf, then the access to a delegated recipient's target. {@code
    * worldState} should already have the recipient cached from code resolution, so reading it

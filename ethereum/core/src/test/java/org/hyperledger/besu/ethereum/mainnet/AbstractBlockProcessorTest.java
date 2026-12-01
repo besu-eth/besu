@@ -42,7 +42,6 @@ import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.BlockHeaderTestFixture;
 import org.hyperledger.besu.ethereum.core.ChainId;
 import org.hyperledger.besu.ethereum.core.Frame;
-import org.hyperledger.besu.ethereum.core.FrameSignature;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.Withdrawal;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessListFactory;
@@ -58,13 +57,13 @@ import org.hyperledger.besu.plugin.services.tracer.BlockAwareOperationTracer;
 import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
 
 import java.math.BigInteger;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Stream;
 
 import org.apache.tuweni.bytes.Bytes;
-import org.apache.tuweni.units.bigints.UInt256;
 import org.apache.tuweni.units.bigints.UInt64;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -266,13 +265,13 @@ abstract class AbstractBlockProcessorTest {
 
   /**
    * EIP-8141: block import reports a frame transaction's first failure in the reference
-   * implementation's order. Its static rules, the signature entries included, come before the block
+   * implementation's order. Its static rules, the proof frames' included, come before the block
    * capacity, and the capacity comes before its fee budget.
    */
   @ParameterizedTest(name = "{0}")
   @MethodSource("frameTransactionsOverTheBlockCapacity")
   void frameTransactionFailuresAreReportedInTheReferenceOrder(
-      final String name, final List<FrameSignature> signatures, final String expectedError) {
+      final String name, final List<Frame> proofFrames, final String expectedError) {
     final GasCalculator gasCalculator = mock(GasCalculator.class);
     final StateGasCostCalculator stateGasCalc = mock(StateGasCostCalculator.class);
     lenient().when(gasCalculator.stateGasCostCalculator()).thenReturn(stateGasCalc);
@@ -292,23 +291,23 @@ abstract class AbstractBlockProcessorTest {
                 Set.of(TransactionType.FRAME),
                 Integer.MAX_VALUE));
     // A zero fee budget is short of any base fee, and one frame's gas exceeds the block's.
+    final List<Frame> frames = new ArrayList<>(proofFrames);
+    frames.add(
+        new Frame(
+            Frame.MODE_VERIFY,
+            Frame.APPROVE_SCOPE_MASK,
+            Optional.empty(),
+            50_000L,
+            0L,
+            Wei.ZERO,
+            Bytes.EMPTY));
     final Transaction transaction =
         Transaction.builder()
             .type(TransactionType.FRAME)
             .chainId(BigInteger.ONE)
             .nonce(0)
             .sender(Address.fromHexString("0x1111111111111111111111111111111111111111"))
-            .frames(
-                List.of(
-                    new Frame(
-                        Frame.MODE_VERIFY,
-                        Frame.APPROVE_SCOPE_MASK,
-                        Optional.empty(),
-                        50_000L,
-                        0L,
-                        Wei.ZERO,
-                        Bytes.EMPTY)))
-            .frameSignatures(signatures)
+            .frames(frames)
             .maxPriorityFeePerGas(Wei.ZERO)
             .maxFee(Wei.ZERO)
             .build();
@@ -332,21 +331,25 @@ abstract class AbstractBlockProcessorTest {
   }
 
   private static Stream<Arguments> frameTransactionsOverTheBlockCapacity() {
-    final FrameSignature outOfRange =
-        new FrameSignature(
-            FrameSignature.SCHEME_SECP256K1,
-            Bytes.EMPTY,
-            Bytes.EMPTY,
-            Bytes.concatenate(Bytes.of(0), UInt256.ZERO, UInt256.ONE));
+    // A zero key fails the static rules of a proof frame.
+    final Frame zeroKey =
+        new Frame(
+            Frame.MODE_PROOF,
+            0,
+            Optional.of(Address.SECP256K1_VERIFIER),
+            3_100L,
+            0L,
+            Wei.ZERO,
+            Bytes.wrap(new byte[129]));
     return Stream.of(
         Arguments.of(
             "block capacity before the fee budget",
             List.of(),
             BlockProcessingResult.INSUFFICIENT_BLOCK_GAS.errorMessage.orElseThrow()),
         Arguments.of(
-            "signature entry before the block capacity",
-            List.of(outOfRange),
-            "secp256k1 frame signature values out of range"));
+            "proof frame before the block capacity",
+            List.of(zeroKey),
+            "proof frame 0 has no claim or a zero key"));
   }
 
   private static class TestBlockProcessor extends AbstractBlockProcessor {

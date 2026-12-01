@@ -543,7 +543,7 @@ public class TransactionPool implements BlockAddedObserver {
     final ProtocolSpec chainHeadSpec = protocolSchedule.getByBlockHeader(chainHeadBlockHeader);
     final boolean isFrameTransaction = transaction.getType().supportsFrames();
     if (isFrameTransaction) {
-      // Runs before the transaction validator, which verifies every signature entry.
+      // Runs first: it reads no state and verifies no proof.
       final ValidationResult<TransactionInvalidReason> policyResult =
           FrameTransactionPoolPolicy.checkStatic(
               transaction,
@@ -618,6 +618,17 @@ public class TransactionPool implements BlockAddedObserver {
         && transaction.getBlobsWithCommitments().isEmpty()) {
       return ValidationResultAndAccount.invalid(
           TransactionInvalidReason.INVALID_BLOBS, "Blob transaction must have at least one blob");
+    }
+
+    // EIP-8141: a verifier precompile's claim holds or not whatever the state, so the claims are
+    // verified before any state is read.
+    if (isFrameTransaction) {
+      final ValidationResult<TransactionInvalidReason> claimsResult =
+          FrameTransactionPoolPolicy.checkClaims(
+              transaction, chainHeadSpec.getPrecompileContractRegistry());
+      if (!claimsResult.isValid()) {
+        return new ValidationResultAndAccount(claimsResult);
+      }
     }
 
     // Call the transaction validator plugin

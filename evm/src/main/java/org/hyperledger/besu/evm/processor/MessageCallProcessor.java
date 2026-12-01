@@ -31,6 +31,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.UnaryOperator;
 
 import com.google.common.annotations.VisibleForTesting;
 import org.apache.tuweni.bytes.Bytes;
@@ -107,6 +108,18 @@ public class MessageCallProcessor extends AbstractMessageProcessor {
         precompileContractRegistryAdapter.apply(precompiles),
         forceDeleteAccountsWhenEmpty,
         transferLogEmitter);
+  }
+
+  /**
+   * Returns a message call processor that differs from this one only in its EVM, as a frame that
+   * runs in a restricted context needs.
+   *
+   * @param evmAdapter maps this processor's EVM to the one the returned processor uses
+   * @return the message call processor
+   */
+  public MessageCallProcessor withEvm(final UnaryOperator<EVM> evmAdapter) {
+    return new MessageCallProcessor(
+        evmAdapter.apply(evm), precompiles, forceDeleteAccountsWhenEmpty, transferLogEmitter);
   }
 
   @Override

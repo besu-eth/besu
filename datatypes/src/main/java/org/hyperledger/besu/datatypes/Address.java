@@ -88,6 +88,23 @@ public final class Address extends BytesHolder implements Comparable<Address> {
   /** The constant BLS12_MAP_FP2_TO_G2. */
   public static final Address BLS12_MAP_FP2_TO_G2 = Address.precompiled(0x11);
 
+  /**
+   * EIP-8141 secp256k1 verifier precompile; the EIP leaves the address TBD, this one is
+   * provisional.
+   */
+  public static final Address SECP256K1_VERIFIER = Address.precompiled(0x12);
+
+  /**
+   * EIP-8141 P-256 verifier precompile; the EIP leaves the address TBD, this one is provisional.
+   */
+  public static final Address P256_VERIFIER = Address.precompiled(0x13);
+
+  /**
+   * EIP-8141 leanSPHINCS verifier precompile; the EIP leaves the address TBD, this one is
+   * provisional.
+   */
+  public static final Address LEANSPHINCS_VERIFIER = Address.precompiled(0x14);
+
   /** Precompile address for P256_VERIFY. */
   public static final Address P256_VERIFY = Address.precompiled(0x0100);
 

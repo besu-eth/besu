@@ -23,17 +23,17 @@ import static org.hyperledger.besu.ethereum.core.Frame.MODE_ASSERT;
 import static org.hyperledger.besu.ethereum.core.Frame.MODE_DEFAULT;
 import static org.hyperledger.besu.ethereum.core.Frame.MODE_SENDER;
 import static org.hyperledger.besu.ethereum.core.Frame.MODE_VERIFY;
-import static org.hyperledger.besu.ethereum.core.FrameSignature.SCHEME_ARBITRARY;
-import static org.hyperledger.besu.ethereum.core.FrameSignature.SCHEME_P256;
-import static org.hyperledger.besu.ethereum.core.FrameSignature.SCHEME_SECP256K1;
 
+import org.hyperledger.besu.crypto.KeyPair;
+import org.hyperledger.besu.crypto.SignatureAlgorithm;
+import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.datatypes.VersionedHash;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.core.Frame;
-import org.hyperledger.besu.ethereum.core.FrameSignature;
+import org.hyperledger.besu.ethereum.core.ProofFrames;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPoolConfiguration.Implementation;
 import org.hyperledger.besu.ethereum.mainnet.MainnetTransactionValidator;
@@ -43,6 +43,8 @@ import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.fluent.SimpleAccount;
 import org.hyperledger.besu.evm.gascalculator.AmsterdamGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
+import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
+import org.hyperledger.besu.evm.precompile.Secp256k1VerifierPrecompiledContract;
 import org.hyperledger.besu.evm.worldstate.CodeDelegationHelper;
 import org.hyperledger.besu.evm.worldstate.WorldView;
 
@@ -53,6 +55,7 @@ import java.util.OptionalLong;
 import java.util.stream.Stream;
 
 import org.apache.tuweni.bytes.Bytes;
+import org.apache.tuweni.bytes.Bytes32;
 import org.apache.tuweni.units.bigints.UInt256;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -71,8 +74,8 @@ class FrameTransactionPoolPolicyTest {
       Address.fromHexString("0x8272d9679689ea2f307140cdf9002d27dc00ffff");
   private static final long NONCE = 7L;
   private static final Wei MAX_FEE = Wei.fromEth(1);
-  // EIP-8141 MAX_VERIFY_GAS less the secp256k1 signature validation cost.
-  private static final long MAX_SELF_VERIFY_EXECUTION_GAS = 297_200L;
+  // EIP-8141 MAX_VERIFY_GAS less the 3,100 limit of the secp256k1 proof frame.
+  private static final long MAX_SELF_VERIFY_EXECUTION_GAS = 296_900L;
   private static final long HEAD_TIMESTAMP = 1_000L;
   private static final long MIN_DEADLINE = HEAD_TIMESTAMP + 24L;
   // The frame entry's cold access to the verifier, 3,000 since EIP-8038, plus the canonical
@@ -87,8 +90,7 @@ class FrameTransactionPoolPolicyTest {
   private static final Frame USER_OP = frame(MODE_SENDER, 0, Optional.of(OTHER), 50_000L);
   private static final Frame POST_OP = frame(MODE_DEFAULT, 0, Optional.of(OTHER), 50_000L);
   private static final Frame CHECK = frame(MODE_ASSERT, 0, Optional.of(OTHER), 50_000L);
-  private static final FrameSignature SENDER_SIGNATURE =
-      signature(SCHEME_SECP256K1, Bytes.EMPTY, Bytes.EMPTY);
+  private static final Frame SENDER_PROOF = ProofFrames.secp256k1(SENDER);
   private static final Frame EXPIRY_VERIFY = expiryVerify(5_000L, MIN_DEADLINE);
 
   static Stream<Arguments> admittedShapes() {
@@ -126,12 +128,13 @@ class FrameTransactionPoolPolicyTest {
   @ParameterizedTest(name = "{index}: {0}")
   @MethodSource("admittedShapes")
   void staticCheckAdmitsDirectlyEvaluableShape(final String name, final List<Frame> frames) {
-    assertThat(checkStatic(frameTx(frames, List.of(SENDER_SIGNATURE)))).isEqualTo(valid());
+    assertThat(checkStatic(frameTx(frames))).isEqualTo(valid());
   }
 
   static Stream<Arguments> rejectedShapes() {
     return Stream.of(
-        Arguments.of("expiry verifier not first", List.of(SELF_VERIFY, EXPIRY_VERIFY, USER_OP)),
+        Arguments.of(
+            "expiry verifier after self_verify", List.of(SELF_VERIFY, EXPIRY_VERIFY, USER_OP)),
         Arguments.of(
             "two expiry verifier frames", List.of(EXPIRY_VERIFY, EXPIRY_VERIFY, SELF_VERIFY)),
         Arguments.of("expiry verifier alone", List.of(EXPIRY_VERIFY)),
@@ -222,27 +225,27 @@ class FrameTransactionPoolPolicyTest {
   @ParameterizedTest(name = "{index}: {0}")
   @MethodSource("rejectedShapes")
   void staticCheckRejectsOtherShapes(final String name, final List<Frame> frames) {
-    assertViolation(checkStatic(frameTx(frames, List.of(SENDER_SIGNATURE))));
+    assertViolation(checkStatic(frameTx(frames)));
   }
 
-  // The expiry and self_verify execution limits plus the signature's 2,800 must not exceed
+  // The proof frame's 3,100 and the expiry and self_verify execution limits must not exceed
   // MAX_VERIFY_GAS, 300,000.
   static Stream<Arguments> prefixExecutionLimits() {
     return Stream.of(
         Arguments.of("expiry 5,000, self_verify 5,000", 5_000L, 5_000L, true),
-        Arguments.of("expiry 5,000, self_verify 292,200: at the cap", 5_000L, 292_200L, true),
-        Arguments.of("expiry 5,000, self_verify 292,201: 1 above", 5_000L, 292_201L, false),
-        Arguments.of("expiry 292,200, self_verify 5,000: at the cap", 292_200L, 5_000L, true),
-        Arguments.of("expiry 292,201, self_verify 5,000: 1 above", 292_201L, 5_000L, false),
+        Arguments.of("expiry 5,000, self_verify 291,900: at the cap", 5_000L, 291_900L, true),
+        Arguments.of("expiry 5,000, self_verify 291,901: 1 above", 5_000L, 291_901L, false),
+        Arguments.of("expiry 291,900, self_verify 5,000: at the cap", 291_900L, 5_000L, true),
+        Arguments.of("expiry 291,901, self_verify 5,000: 1 above", 291_901L, 5_000L, false),
         Arguments.of(
-            "expiry 3,051, self_verify 294,149: at the cap",
+            "expiry 3,051, self_verify 293,849: at the cap",
             MIN_EXPIRY_EXECUTION_GAS,
-            294_149L,
+            293_849L,
             true),
         Arguments.of(
-            "expiry 3,051, self_verify 294,150: 1 above",
+            "expiry 3,051, self_verify 293,850: 1 above",
             MIN_EXPIRY_EXECUTION_GAS,
-            294_150L,
+            293_850L,
             false),
         Arguments.of("expiry 2^64 - 1", -1L, 5_000L, false),
         Arguments.of("self_verify 2^64 - 1", 5_000L, -1L, false),
@@ -252,7 +255,7 @@ class FrameTransactionPoolPolicyTest {
 
   @ParameterizedTest(name = "{index}: {0}")
   @MethodSource("prefixExecutionLimits")
-  void staticCheckBoundsPrefixExecutionLimitsPlusSignatureByMaxVerifyGas(
+  void staticCheckBoundsPrefixExecutionLimitsByMaxVerifyGas(
       final String name,
       final long expiryExecutionGas,
       final long selfVerifyExecutionGas,
@@ -261,49 +264,144 @@ class FrameTransactionPoolPolicyTest {
         List.of(
             expiryVerify(expiryExecutionGas, MIN_DEADLINE),
             selfVerify(Optional.empty(), selfVerifyExecutionGas, 0L));
-    assertAdmitted(checkStatic(frameTx(frames, List.of(SENDER_SIGNATURE))), admitted);
+    assertAdmitted(checkStatic(frameTx(frames)), admitted);
   }
 
-  static Stream<Arguments> rejectedSignatures() {
-    final Bytes digest = Bytes.repeat((byte) 0x11, 32);
+  /** Every proof frame's verifier is a verifier precompile, whose claim needs no state. */
+  static Stream<Arguments> admittedProofs() {
     return Stream.of(
-        Arguments.of("no signature", List.of()),
-        Arguments.of("two signatures", List.of(SENDER_SIGNATURE, SENDER_SIGNATURE)),
-        Arguments.of("P256", List.of(signature(SCHEME_P256, Bytes.EMPTY, Bytes.EMPTY))),
-        Arguments.of("ARBITRARY", List.of(signature(SCHEME_ARBITRARY, Bytes.EMPTY, Bytes.EMPTY))),
         Arguments.of(
-            "signer other than the sender",
-            List.of(signature(SCHEME_SECP256K1, OTHER.getBytes(), Bytes.EMPTY))),
+            "a P-256 proof, then the sender's secp256k1 proof that self_verify names",
+            List.of(
+                proof(Address.P256_VERIFIER, SENDER, 7_000L, 128),
+                SENDER_PROOF,
+                selfVerify(Optional.empty(), 5_000L, 0L, 1))),
         Arguments.of(
-            "explicit message", List.of(signature(SCHEME_SECP256K1, Bytes.EMPTY, digest))));
+            "a leanSPHINCS proof",
+            List.of(
+                SENDER_PROOF,
+                proof(Address.LEANSPHINCS_VERIFIER, OTHER, 13_300L, 7_740),
+                SELF_VERIFY)),
+        Arguments.of(
+            "an expiry verifier after two proofs",
+            List.of(
+                SENDER_PROOF,
+                proof(Address.LEANSPHINCS_VERIFIER, OTHER, 13_300L, 7_740),
+                EXPIRY_VERIFY,
+                SELF_VERIFY)));
   }
 
   @ParameterizedTest(name = "{index}: {0}")
-  @MethodSource("rejectedSignatures")
-  void staticCheckRejectsSignaturesTheDefaultCodeCannotUse(
-      final String name, final List<FrameSignature> signatures) {
-    assertViolation(checkStatic(frameTx(List.of(SELF_VERIFY), signatures)));
+  @MethodSource("admittedProofs")
+  void staticCheckAdmitsProofsAtVerifierPrecompiles(final String name, final List<Frame> frames) {
+    assertThat(checkStatic(frameTxWithoutSenderProof(frames))).isEqualTo(valid());
+  }
+
+  /** The default code approves only with the sender's secp256k1 proof over the signature hash. */
+  static Stream<Arguments> rejectedProofs() {
+    return Stream.of(
+        Arguments.of("no proof frame", List.of(SELF_VERIFY)),
+        Arguments.of(
+            "the proof of another key",
+            List.of(proof(Address.SECP256K1_VERIFIER, OTHER, 3_100L, 65), SELF_VERIFY)),
+        Arguments.of(
+            "a proof over an explicit msg",
+            List.of(
+                new Frame(
+                    Frame.MODE_PROOF,
+                    0,
+                    Optional.of(Address.SECP256K1_VERIFIER),
+                    3_100L,
+                    0L,
+                    Wei.ZERO,
+                    Bytes.concatenate(
+                        Bytes32.leftPad(SENDER.getBytes()),
+                        Bytes32.leftPad(Bytes.of(1)),
+                        Bytes.wrap(new byte[65]))),
+                SELF_VERIFY)),
+        Arguments.of(
+            "a P-256 proof of the sender",
+            List.of(proof(Address.P256_VERIFIER, SENDER, 7_000L, 128), SELF_VERIFY)),
+        Arguments.of("a contract verifier", List.of(proof(OTHER, SENDER, 3_100L, 65), SELF_VERIFY)),
+        Arguments.of(
+            "a proof limit below the access and the verifier",
+            List.of(proof(Address.SECP256K1_VERIFIER, SENDER, 3_099L, 65), SELF_VERIFY)),
+        Arguments.of(
+            "self_verify naming a frame that is not a proof",
+            List.of(SENDER_PROOF, selfVerify(Optional.empty(), 5_000L, 0L, 1))),
+        Arguments.of(
+            "self_verify naming no frame",
+            List.of(
+                SENDER_PROOF,
+                new Frame(
+                    MODE_VERIFY,
+                    APPROVE_SCOPE_MASK,
+                    Optional.empty(),
+                    5_000L,
+                    0L,
+                    Wei.ZERO,
+                    Bytes.EMPTY))));
+  }
+
+  @ParameterizedTest(name = "{index}: {0}")
+  @MethodSource("rejectedProofs")
+  void staticCheckRejectsProofsTheDefaultCodeCannotUse(
+      final String name, final List<Frame> frames) {
+    assertViolation(checkStatic(frameTxWithoutSenderProof(frames)));
+  }
+
+  private static final SignatureAlgorithm SECP256K1 = SignatureAlgorithmFactory.getInstance();
+  private static final KeyPair KEYS =
+      SECP256K1.createKeyPair(SECP256K1.createPrivateKey(BigInteger.valueOf(0x8141)));
+
+  /** A transaction from the keys' address, with its proof frame signed by them. */
+  private static Transaction signedTransaction() {
+    final Address signer = Address.extract(KEYS.getPublicKey());
+    final Transaction unsigned =
+        Transaction.builder()
+            .type(TransactionType.FRAME)
+            .chainId(BigInteger.valueOf(1337))
+            .sender(signer)
+            .nonce(NONCE)
+            .maxPriorityFeePerGas(Wei.of(500))
+            .maxFee(MAX_FEE)
+            .frames(List.of(ProofFrames.secp256k1(signer), SELF_VERIFY))
+            .build();
+    return ProofFrames.sign(unsigned, 0, KEYS);
+  }
+
+  private static ValidationResult<TransactionInvalidReason> checkClaims(final Transaction tx) {
+    final PrecompileContractRegistry precompiles = new PrecompileContractRegistry();
+    precompiles.put(
+        Address.SECP256K1_VERIFIER, new Secp256k1VerifierPrecompiledContract(GAS_CALCULATOR));
+    return FrameTransactionPoolPolicy.checkClaims(tx, precompiles);
   }
 
   @Test
-  void staticCheckAdmitsSignatureNamingTheSender() {
+  void claimsCheckAdmitsASignatureOverTheSignatureHash() {
+    assertThat(checkClaims(signedTransaction())).isEqualTo(valid());
+  }
+
+  @Test
+  void claimsCheckRejectsASignatureOverAnotherHash() {
+    // The same signature, under fees that change the signature hash.
     final Transaction tx =
-        frameTx(
-            List.of(SELF_VERIFY),
-            List.of(signature(SCHEME_SECP256K1, SENDER.getBytes(), Bytes.EMPTY)));
-    assertThat(checkStatic(tx)).isEqualTo(valid());
+        Transaction.builder().copiedFrom(signedTransaction()).maxFee(MAX_FEE.add(1)).build();
+    final ValidationResult<TransactionInvalidReason> result = checkClaims(tx);
+
+    assertThat(result.getInvalidReason())
+        .isEqualTo(TransactionInvalidReason.FRAME_VERIFICATION_FAILED);
+    assertThat(result.getErrorMessage()).isEqualTo("the claim of proof frame 0 does not hold");
   }
 
   static Stream<Arguments> rejectedTransactions() {
     return Stream.of(
         Arguments.of(
             "keyed nonce",
-            frameTxBuilder(List.of(SELF_VERIFY), List.of(SENDER_SIGNATURE))
-                .nonceKeys(List.of(UInt256.ONE))
-                .build()),
+            frameTxBuilder(List.of(SELF_VERIFY)).nonceKeys(List.of(UInt256.ONE)).build()),
         Arguments.of(
             "blobs",
-            frameTxBuilder(List.of(SELF_VERIFY), List.of(SENDER_SIGNATURE))
+            frameTxBuilder(List.of(SELF_VERIFY))
                 .versionedHashes(
                     List.of(new VersionedHash(VersionedHash.SHA256_VERSION_ID, Hash.ZERO)))
                 .build()));
@@ -317,7 +415,7 @@ class FrameTransactionPoolPolicyTest {
 
   @Test
   void staticCheckRejectsSequencedPool() {
-    final Transaction tx = frameTx(List.of(SELF_VERIFY), List.of(SENDER_SIGNATURE));
+    final Transaction tx = frameTx(List.of(SELF_VERIFY));
     assertViolation(
         FrameTransactionPoolPolicy.checkStatic(
             tx, Implementation.SEQUENCED, GAS_CALCULATOR, HEAD_TIMESTAMP));
@@ -344,25 +442,24 @@ class FrameTransactionPoolPolicyTest {
     final WorldView worldView =
         address -> address.equals(MainnetTransactionValidator.EXPIRY_VERIFIER) ? verifier : null;
     assertAdmitted(
-        FrameTransactionPoolPolicy.checkExpiryVerifier(
-            frameTx(frames, List.of(SENDER_SIGNATURE)), worldView),
-        admitted);
+        FrameTransactionPoolPolicy.checkExpiryVerifier(frameTx(frames), worldView), admitted);
   }
 
   static Stream<Arguments> expiryDeadlines() {
     return Stream.of(
-        Arguments.of("expiry verifier first", List.of(EXPIRY_VERIFY, SELF_VERIFY), MIN_DEADLINE),
+        Arguments.of(
+            "expiry verifier after the proof", List.of(EXPIRY_VERIFY, SELF_VERIFY), MIN_DEADLINE),
         Arguments.of("unsigned deadline", List.of(expiryVerify(5_000L, -1L), SELF_VERIFY), -1L),
         Arguments.of("no expiry verifier frame", List.of(SELF_VERIFY), null),
-        Arguments.of("expiry verifier not first", List.of(SELF_VERIFY, EXPIRY_VERIFY), null));
+        Arguments.of(
+            "expiry verifier after self_verify", List.of(SELF_VERIFY, EXPIRY_VERIFY), null));
   }
 
   @ParameterizedTest(name = "{index}: {0}")
   @MethodSource("expiryDeadlines")
-  void expiryDeadlineReadsTheFirstFrame(
+  void expiryDeadlineReadsTheFirstFrameAfterTheProofs(
       final String name, final List<Frame> frames, final Long deadline) {
-    assertThat(
-            FrameTransactionPoolPolicy.expiryDeadline(frameTx(frames, List.of(SENDER_SIGNATURE))))
+    assertThat(FrameTransactionPoolPolicy.expiryDeadline(frameTx(frames)))
         .isEqualTo(deadline == null ? OptionalLong.empty() : OptionalLong.of(deadline));
   }
 
@@ -387,7 +484,7 @@ class FrameTransactionPoolPolicyTest {
   @MethodSource("senderStates")
   void senderCheckNeedsCodelessFundedSenderAtTheTransactionNonce(
       final String name, final Account senderAccount, final boolean admitted) {
-    final Transaction tx = frameTx(List.of(SELF_VERIFY), List.of(SENDER_SIGNATURE));
+    final Transaction tx = frameTx(List.of(SELF_VERIFY));
     final ValidationResult<TransactionInvalidReason> result =
         FrameTransactionPoolPolicy.checkSender(tx, senderAccount, GAS_CALCULATOR);
     assertAdmitted(result, admitted);
@@ -456,7 +553,7 @@ class FrameTransactionPoolPolicyTest {
                 prefix.stream(), Stream.of(selfVerify(Optional.empty(), 5_000L, stateGasLimit)))
             .toList();
     final Transaction tx =
-        frameTxBuilder(frames, List.of(SENDER_SIGNATURE))
+        frameTxBuilder(frames)
             .nonce(txNonce)
             .maxFee(Wei.ZERO)
             .maxPriorityFeePerGas(Wei.ZERO)
@@ -495,6 +592,15 @@ class FrameTransactionPoolPolicyTest {
 
   private static Frame selfVerify(
       final Optional<Address> target, final long executionGasLimit, final long stateGasLimit) {
+    return selfVerify(target, executionGasLimit, stateGasLimit, 0);
+  }
+
+  /** A self_verify frame naming the proof frame at {@code proofIndex}. */
+  private static Frame selfVerify(
+      final Optional<Address> target,
+      final long executionGasLimit,
+      final long stateGasLimit,
+      final int proofIndex) {
     return new Frame(
         MODE_VERIFY,
         APPROVE_SCOPE_MASK,
@@ -502,7 +608,21 @@ class FrameTransactionPoolPolicyTest {
         executionGasLimit,
         stateGasLimit,
         Wei.ZERO,
-        Bytes.EMPTY);
+        Bytes.of(proofIndex));
+  }
+
+  /** A proof frame over the signature hash, with a zero proof of the given size. */
+  private static Frame proof(
+      final Address verifier, final Address key, final long executionGasLimit, final int size) {
+    return new Frame(
+        Frame.MODE_PROOF,
+        0,
+        Optional.of(verifier),
+        executionGasLimit,
+        0L,
+        Wei.ZERO,
+        Bytes.concatenate(
+            Bytes32.leftPad(key.getBytes()), Bytes32.ZERO, Bytes.wrap(new byte[size])));
   }
 
   private static Frame expiryVerify(final long executionGasLimit, final long deadline) {
@@ -528,17 +648,21 @@ class FrameTransactionPoolPolicyTest {
     return new Frame(mode, flags, target, executionGas, 0L, Wei.ZERO, data);
   }
 
-  private static FrameSignature signature(final int scheme, final Bytes signer, final Bytes msg) {
-    return new FrameSignature(scheme, signer, msg, Bytes.repeat((byte) 0x01, 65));
+  /** A transaction with the sender's secp256k1 proof frame before the given frames. */
+  private static Transaction frameTx(final List<Frame> frames) {
+    return frameTxBuilder(frames).build();
   }
 
-  private static Transaction frameTx(
-      final List<Frame> frames, final List<FrameSignature> signatures) {
-    return frameTxBuilder(frames, signatures).build();
+  private static Transaction.Builder frameTxBuilder(final List<Frame> frames) {
+    return frameTxBuilderWithoutSenderProof(
+        Stream.concat(Stream.of(SENDER_PROOF), frames.stream()).toList());
   }
 
-  private static Transaction.Builder frameTxBuilder(
-      final List<Frame> frames, final List<FrameSignature> signatures) {
+  private static Transaction frameTxWithoutSenderProof(final List<Frame> frames) {
+    return frameTxBuilderWithoutSenderProof(frames).build();
+  }
+
+  private static Transaction.Builder frameTxBuilderWithoutSenderProof(final List<Frame> frames) {
     return Transaction.builder()
         .type(TransactionType.FRAME)
         .chainId(BigInteger.valueOf(1337))
@@ -546,7 +670,6 @@ class FrameTransactionPoolPolicyTest {
         .nonce(NONCE)
         .maxPriorityFeePerGas(Wei.of(500))
         .maxFee(MAX_FEE)
-        .frames(frames)
-        .frameSignatures(signatures);
+        .frames(frames);
   }
 }
