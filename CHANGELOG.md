@@ -40,6 +40,7 @@
 - Snap sync no longer loses trie nodes when writing them fails with a retryable error, which stalled the sync or left blocks after the pivot unable to import. [#12016](https://github.com/besu-eth/besu/pull/12016)
 - Keep `vmTrace` parent instructions, top-level and child bytecode and CALL resumption gas correct after omitted halted opcodes. [#11352](https://github.com/besu-eth/besu/pull/11352)
 - Omit `vmTrace` execution effects and subtraces for root out-of-gas steps, avoiding fabricated stack results and negative remaining gas, and keep them for the RETURN of a nested creation whose code deposit fails. [#11353](https://github.com/besu-eth/besu/pull/11353)
+- `eth_simulateV1` with Bonsai storage now applies a `state` override to the account's whole storage, so slots the override does not list read as zero, as with `eth_call` and Forest storage. Previously slots already stored on chain kept their values. Block processing had the same fault: after a transaction cleared an account's storage, for example by creating a contract at that address, a later transaction in the block could read a slot's old value, and that value was written back to state. [#11647](https://github.com/besu-eth/besu/pull/11647)
 - `besu validate-config` exits with a non-zero status when configuration validation fails, allowing scripts and CI jobs to detect the failure. [#12081](https://github.com/besu-eth/besu/pull/12081)
 
 ### Additions and Improvements
@@ -129,7 +130,6 @@
 - `eth_getLogs` no longer misses the logs of a block that replaced a cached block in a reorg while the log bloom cache was being generated. [#11932](https://github.com/besu-eth/besu/pull/11932)
 - `eth_getLogs` no longer misses the logs of a block that replaced, in a reorg, a block at the end of an earlier log bloom cache segment. [#11969](https://github.com/besu-eth/besu/pull/11969)
 - `debug_storageRangeAt` and `debug_accountRange` resolve the `finalized` and `safe` block tags instead of returning an empty result. [#11978](https://github.com/besu-eth/besu/pull/11978)
-- `eth_simulateV1` with Bonsai storage now applies a `state` override to the account's whole storage, so slots the override does not list read as zero, as with `eth_call` and Forest storage. Previously slots already stored on chain kept their values. Block processing had the same fault: after a transaction cleared an account's storage, for example by creating a contract at that address, a later transaction in the block could read a slot's old value, and that value was written back to state. [#11647](https://github.com/besu-eth/besu/pull/11647)
 - DNS discovery now compares each linked ENR tree with its own previous sequence number, so a linked tree with a higher sequence number no longer stops the tree that links to it from being read, and each refresh reads a tree or subtree at most once and stops after 50,000 records or 5 minutes.
 
 ### Additions and Improvements
