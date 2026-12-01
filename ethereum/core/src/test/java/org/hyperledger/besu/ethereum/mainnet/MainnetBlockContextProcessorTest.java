@@ -97,7 +97,7 @@ public class MainnetBlockContextProcessorTest {
               return null;
             })
         .when(mockMessageCallProcessor)
-        .process(any(), any());
+        .process(any());
     final MutableWorldState worldState = createWorldState(CALL_ADDRESS);
     Bytes actualOutput = processSystemCall(worldState);
     assertThat(actualOutput).isEqualTo(EXPECTED_OUTPUT);
@@ -113,7 +113,7 @@ public class MainnetBlockContextProcessorTest {
               return null;
             })
         .when(mockMessageCallProcessor)
-        .process(any(), any());
+        .process(any());
     final MutableWorldState worldState = createWorldState(CALL_ADDRESS);
     var exception = assertThrows(RuntimeException.class, () -> processSystemCall(worldState));
     assertThat(exception.getMessage()).isEqualTo("System call did not execute to completion");
@@ -131,7 +131,7 @@ public class MainnetBlockContextProcessorTest {
               return null;
             })
         .when(mockMessageCallProcessor)
-        .process(any(), any());
+        .process(any());
     final MutableWorldState worldState = createWorldState(CALL_ADDRESS);
     var exception = assertThrows(RuntimeException.class, () -> processSystemCall(worldState));
     assertThat(exception.getMessage()).isEqualTo("System call halted: Stack underflow");
@@ -166,9 +166,9 @@ public class MainnetBlockContextProcessorTest {
 
     processSystemCallWithTracer(worldState, tracer);
 
-    ArgumentCaptor<OperationTracer> tracerCaptor = ArgumentCaptor.forClass(OperationTracer.class);
-    verify(mockMessageCallProcessor).process(any(), tracerCaptor.capture());
-    assertThat(tracerCaptor.getValue()).isSameAs(OperationTracer.NO_TRACING);
+    ArgumentCaptor<MessageFrame> frameCaptor = ArgumentCaptor.forClass(MessageFrame.class);
+    verify(mockMessageCallProcessor).process(frameCaptor.capture());
+    assertThat(frameCaptor.getValue().getOperationTracer()).isSameAs(OperationTracer.NO_TRACING);
   }
 
   @Test
@@ -182,9 +182,9 @@ public class MainnetBlockContextProcessorTest {
 
     processSystemCallWithTracer(worldState, tracer);
 
-    ArgumentCaptor<OperationTracer> tracerCaptor = ArgumentCaptor.forClass(OperationTracer.class);
-    verify(mockMessageCallProcessor).process(any(), tracerCaptor.capture());
-    assertThat(tracerCaptor.getValue()).isSameAs(tracer);
+    ArgumentCaptor<MessageFrame> frameCaptor = ArgumentCaptor.forClass(MessageFrame.class);
+    verify(mockMessageCallProcessor).process(frameCaptor.capture());
+    assertThat(frameCaptor.getValue().getOperationTracer()).isSameAs(tracer);
   }
 
   @ParameterizedTest
@@ -293,7 +293,7 @@ public class MainnetBlockContextProcessorTest {
               return null;
             })
         .when(mockMessageCallProcessor)
-        .process(any(), any());
+        .process(any());
   }
 
   Bytes processSystemCall(final MutableWorldState worldState) {

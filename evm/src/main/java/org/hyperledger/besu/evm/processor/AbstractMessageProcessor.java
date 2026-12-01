@@ -23,7 +23,6 @@ import org.hyperledger.besu.evm.EVM;
 import org.hyperledger.besu.evm.ModificationNotAllowedException;
 import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.frame.MessageFrame;
-import org.hyperledger.besu.evm.tracing.OperationTracer;
 
 import java.util.ArrayList;
 import java.util.Set;
@@ -48,15 +47,15 @@ import org.slf4j.LoggerFactory;
  * </tr>
  * <tr>
  * <td>{@link MessageFrame.State#NOT_STARTED}</td>
- * <td>{@link AbstractMessageProcessor#start(MessageFrame, OperationTracer)}</td>
+ * <td>{@link AbstractMessageProcessor#start(MessageFrame)}</td>
  * </tr>
  * <tr>
  * <td>{@link MessageFrame.State#CODE_EXECUTING}</td>
- * <td>{@link AbstractMessageProcessor#codeExecute(MessageFrame, OperationTracer)}</td>
+ * <td>{@link AbstractMessageProcessor#codeExecute(MessageFrame)}</td>
  * </tr>
  * <tr>
  * <td>{@link MessageFrame.State#CODE_SUCCESS}</td>
- * <td>{@link AbstractMessageProcessor#codeSuccess(MessageFrame, OperationTracer)}</td>
+ * <td>{@link AbstractMessageProcessor#codeSuccess(MessageFrame)}</td>
  * </tr>
  * <tr>
  * <td>{@link MessageFrame.State#COMPLETED_FAILED}</td>
@@ -112,17 +111,15 @@ public abstract class AbstractMessageProcessor {
    * Start.
    *
    * @param frame the frame
-   * @param operationTracer the operation tracer
    */
-  protected abstract void start(MessageFrame frame, final OperationTracer operationTracer);
+  protected abstract void start(MessageFrame frame);
 
   /**
    * Gets called when the message frame code executes successfully.
    *
    * @param frame The message frame
-   * @param operationTracer The tracer recording execution
    */
-  protected abstract void codeSuccess(MessageFrame frame, final OperationTracer operationTracer);
+  protected abstract void codeSuccess(MessageFrame frame);
 
   private void clearAccumulatedStateBesidesGasAndOutput(final MessageFrame frame) {
     final var worldUpdater = frame.getWorldUpdater();
@@ -237,11 +234,10 @@ public abstract class AbstractMessageProcessor {
    * Executes the message frame code until it halts.
    *
    * @param frame The message frame
-   * @param operationTracer The tracer recording execution
    */
-  private void codeExecute(final MessageFrame frame, final OperationTracer operationTracer) {
+  private void codeExecute(final MessageFrame frame) {
     try {
-      evm.runToHalt(frame, operationTracer);
+      evm.runToHalt(frame);
     } catch (final ModificationNotAllowedException e) {
       frame.setState(MessageFrame.State.REVERT);
     }
@@ -251,31 +247,31 @@ public abstract class AbstractMessageProcessor {
    * Process.
    *
    * @param frame the frame
-   * @param operationTracer the operation tracer
    */
-  public void process(final MessageFrame frame, final OperationTracer operationTracer) {
+  public void process(final MessageFrame frame) {
     if (LOG.isTraceEnabled() && frame.getState() == MessageFrame.State.NOT_STARTED) {
       logFrameEnter(frame);
     }
-    if (operationTracer != null) {
-      if (frame.getState() == MessageFrame.State.NOT_STARTED) {
-        operationTracer.traceContextEnter(frame);
-        start(frame, operationTracer);
-      } else {
-        operationTracer.traceContextReEnter(frame);
+    final boolean isTracingEnabled = frame.isTracingEnabled();
+    if (frame.getState() == MessageFrame.State.NOT_STARTED) {
+      if (isTracingEnabled) {
+        frame.getOperationTracer().traceContextEnter(frame);
       }
+      start(frame);
+    } else if (isTracingEnabled) {
+      frame.getOperationTracer().traceContextReEnter(frame);
     }
 
     final boolean wasCodeExecuting = (frame.getState() == MessageFrame.State.CODE_EXECUTING);
     if (wasCodeExecuting) {
-      codeExecute(frame, operationTracer);
+      codeExecute(frame);
 
       if (frame.getState() == MessageFrame.State.CODE_SUSPENDED) {
         return;
       }
 
       if (frame.getState() == MessageFrame.State.CODE_SUCCESS) {
-        codeSuccess(frame, operationTracer);
+        codeSuccess(frame);
       }
     }
 
@@ -288,8 +284,8 @@ public abstract class AbstractMessageProcessor {
     }
 
     // at this stage there's no other frame state than not COMPLETED_*
-    if (operationTracer != null) {
-      operationTracer.traceContextExit(frame);
+    if (isTracingEnabled) {
+        frame.getOperationTracer().traceContextExit(frame);
     }
 
     if (frame.getState() == MessageFrame.State.COMPLETED_SUCCESS) {
@@ -307,10 +303,9 @@ public abstract class AbstractMessageProcessor {
    * and exit like any other failed call.
    *
    * @param frame the frame, not started and with its exceptional halt reason already set
-   * @param operationTracer the operation tracer
    * @throws IllegalStateException if the frame has started or has no exceptional halt reason
    */
-  public void haltBeforeStart(final MessageFrame frame, final OperationTracer operationTracer) {
+  public void haltBeforeStart(final MessageFrame frame) {
     checkState(
         frame.getState() == MessageFrame.State.NOT_STARTED,
         "Frame already started, state %s",
@@ -320,12 +315,13 @@ public abstract class AbstractMessageProcessor {
     if (LOG.isTraceEnabled()) {
       logFrameEnter(frame);
     }
-    if (operationTracer != null) {
-      operationTracer.traceContextEnter(frame);
+    boolean isTracingEnabled = frame.isTracingEnabled();
+    if (isTracingEnabled) {
+      frame.getOperationTracer().traceContextEnter(frame);
     }
     exceptionalHalt(frame);
-    if (operationTracer != null) {
-      operationTracer.traceContextExit(frame);
+    if (isTracingEnabled) {
+      frame.getOperationTracer().traceContextExit(frame);
     }
     completedFailed(frame);
   }

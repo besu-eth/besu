@@ -62,7 +62,10 @@ class ExtendedOperationTracerTest {
         new ContractCreationProcessor(evm, false, Collections.emptyList(), 0);
 
     final ExtendedOperationTracer tracer = new ExtendedOperationTracer();
-    contractCreationProcessor.codeSuccess(frame, tracer);
+    when(frame.isTracingEnabled()).thenReturn(true);
+    when(frame.isExtendedTracingEnabled()).thenReturn(true);
+    when(frame.getOperationTracer()).thenReturn(tracer);
+    contractCreationProcessor.codeSuccess(frame);
 
     // traceAccountCreationResult has been called and values have been set
     assertThat(tracer.frame).isNotNull();
@@ -76,7 +79,9 @@ class ExtendedOperationTracerTest {
         new ContractCreationProcessor(evm, false, Collections.emptyList(), 0);
 
     final DefaultOperationTracer tracer = new DefaultOperationTracer();
-    contractCreationProcessor.codeSuccess(frame, tracer);
+    when(frame.isTracingEnabled()).thenReturn(true);
+    when(frame.isExtendedTracingEnabled()).thenReturn(false);
+    contractCreationProcessor.codeSuccess(frame);
 
     // traceAccountCreationResult has not been called and values are still null
     assertThat(tracer.frame).isNull();

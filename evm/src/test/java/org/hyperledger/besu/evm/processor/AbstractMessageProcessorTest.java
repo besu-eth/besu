@@ -66,8 +66,10 @@ abstract class AbstractMessageProcessorTest<T extends AbstractMessageProcessor> 
     when(messageFrame.getWorldUpdater()).thenReturn(new ToyWorld());
     when(messageFrame.getState()).thenReturn(MessageFrame.State.COMPLETED_SUCCESS);
     when(messageFrame.getMessageFrameStack()).thenReturn(messageFrameStack);
+    when(messageFrame.isTracingEnabled()).thenReturn(true);
+    when(messageFrame.getOperationTracer()).thenReturn(operationTracer);
 
-    getAbstractMessageProcessor().process(messageFrame, operationTracer);
+    getAbstractMessageProcessor().process(messageFrame);
 
     // As the only MessageFrame state will be COMPLETED_SUCCESS, only a contextExit is expected
     verify(operationTracer, times(1)).traceContextExit(messageFrame);
@@ -77,8 +79,10 @@ abstract class AbstractMessageProcessorTest<T extends AbstractMessageProcessor> 
   void shouldTraceExitEvenIfContextFailed() {
     when(messageFrame.getState()).thenReturn(MessageFrame.State.COMPLETED_FAILED);
     when(messageFrame.getMessageFrameStack()).thenReturn(messageFrameStack);
+    when(messageFrame.isTracingEnabled()).thenReturn(true);
+    when(messageFrame.getOperationTracer()).thenReturn(operationTracer);
 
-    getAbstractMessageProcessor().process(messageFrame, operationTracer);
+    getAbstractMessageProcessor().process(messageFrame);
 
     // As the only MessageFrame state will be COMPLETED_FAILED, only a contextExit is expected
     verify(operationTracer, times(1)).traceContextExit(messageFrame);
@@ -99,8 +103,10 @@ abstract class AbstractMessageProcessorTest<T extends AbstractMessageProcessor> 
         .thenReturn(Optional.of(ExceptionalHaltReason.INSUFFICIENT_GAS));
     when(messageFrame.getWorldUpdater()).thenReturn(new ToyWorld());
     when(messageFrame.getMessageFrameStack()).thenReturn(messageFrameStack);
+    when(messageFrame.isTracingEnabled()).thenReturn(true);
+    when(messageFrame.getOperationTracer()).thenReturn(operationTracer);
 
-    getAbstractMessageProcessor().haltBeforeStart(messageFrame, operationTracer);
+    getAbstractMessageProcessor().haltBeforeStart(messageFrame);
 
     // Tracers pair every exit with an earlier enter, so this is the one order that matters.
     final InOrder inOrder = inOrder(operationTracer);
@@ -118,8 +124,7 @@ abstract class AbstractMessageProcessorTest<T extends AbstractMessageProcessor> 
   void haltBeforeStartRejectsStartedFrame() {
     when(messageFrame.getState()).thenReturn(MessageFrame.State.CODE_SUSPENDED);
 
-    assertThatThrownBy(
-            () -> getAbstractMessageProcessor().haltBeforeStart(messageFrame, operationTracer))
+    assertThatThrownBy(() -> getAbstractMessageProcessor().haltBeforeStart(messageFrame))
         .isInstanceOf(IllegalStateException.class);
     verifyNoInteractions(operationTracer);
   }
@@ -129,8 +134,7 @@ abstract class AbstractMessageProcessorTest<T extends AbstractMessageProcessor> 
     when(messageFrame.getState()).thenReturn(MessageFrame.State.NOT_STARTED);
     when(messageFrame.getExceptionalHaltReason()).thenReturn(Optional.empty());
 
-    assertThatThrownBy(
-            () -> getAbstractMessageProcessor().haltBeforeStart(messageFrame, operationTracer))
+    assertThatThrownBy(() -> getAbstractMessageProcessor().haltBeforeStart(messageFrame))
         .isInstanceOf(IllegalStateException.class);
     verifyNoInteractions(operationTracer);
   }

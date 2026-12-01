@@ -31,6 +31,7 @@ import org.hyperledger.besu.evm.internal.OperandStack;
 import org.hyperledger.besu.evm.internal.StorageEntry;
 import org.hyperledger.besu.evm.internal.UnderflowException;
 import org.hyperledger.besu.evm.operation.Operation;
+import org.hyperledger.besu.evm.tracing.OperationTracer;
 import org.hyperledger.besu.evm.v2.operation.StackUtil;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 
@@ -1575,6 +1576,49 @@ public class MessageFrame {
     return txValues.blockValues();
   }
 
+  /**
+   * Returns the tracer observing the transaction this frame belongs to. Every frame of a
+   * transaction shares it.
+   *
+   * @return the tracer, {@link OperationTracer#NO_TRACING} when the transaction is not traced
+   */
+  public OperationTracer getOperationTracer() {
+    return txValues.operationTracer();
+  }
+
+  /**
+   * Returns whether the tracer is enabled. Read once when the transaction started, so this costs no
+   * call on the tracer itself.
+   *
+   * @return true if the tracer is enabled
+   * @see OperationTracer#isEnabled()
+   */
+  public boolean isTracingEnabled() {
+    return txValues.isTracingEnabled();
+  }
+
+  /**
+   * Returns whether the tracer asks for extended tracing. Read once when the transaction started,
+   * so this costs no call on the tracer itself.
+   *
+   * @return true if extended tracing is enabled
+   * @see OperationTracer#isExtendedTracing()
+   */
+  public boolean isExtendedTracingEnabled() {
+    return txValues.isExtendedTracingEnabled();
+  }
+
+  /**
+   * Returns whether the tracer wants the per-operation calls. Read once when the transaction
+   * started, so this costs no call on the tracer itself.
+   *
+   * @return true if the tracer needs the per-operation calls
+   * @see OperationTracer#tracesOperations()
+   */
+  public boolean traceOperations() {
+    return txValues.traceOperations();
+  }
+
   /** Performs updates based on the message frame's execution. */
   public void notifyCompletion() {
     completer.accept(this);
@@ -1814,6 +1858,8 @@ public class MessageFrame {
     private long initialStateGasReservoir = 0L;
 
     private boolean enableEvmV2 = false;
+
+    private OperationTracer operationTracer = OperationTracer.NO_TRACING;
 
     /** Instantiates a new Builder. */
     public Builder() {
@@ -2134,6 +2180,19 @@ public class MessageFrame {
       return this;
     }
 
+    /**
+     * Sets the tracer observing the transaction this frame belongs to. Ignored for child frames:
+     * they inherit the parent's {@link TxValues}, which holds the tracer for the whole transaction.
+     * Defaults to {@link OperationTracer#NO_TRACING}.
+     *
+     * @param operationTracer the tracer, never null
+     * @return the builder
+     */
+    public Builder operationTracer(final OperationTracer operationTracer) {
+      this.operationTracer = operationTracer;
+      return this;
+    }
+
     private void validate() {
       if (parentMessageFrame == null) {
         checkState(worldUpdater != null, "Missing message frame world updater");
@@ -2143,6 +2202,7 @@ public class MessageFrame {
         checkState(blockValues != null, "Missing message frame block header");
         checkState(miningBeneficiary != null, "Missing mining beneficiary");
         checkState(blockHashLookup != null, "Missing block hash lookup");
+        checkState(operationTracer != null, "Missing operation tracer");
       }
       checkState(type != null, "Missing message frame type");
       checkState(initialGas != null, "Missing message frame initial getGasRemaining");
@@ -2183,7 +2243,8 @@ public class MessageFrame {
                 blockValues,
                 miningBeneficiary,
                 versionedHashes,
-                initialStateGasReservoir);
+                initialStateGasReservoir,
+                operationTracer);
         updater = worldUpdater;
         newStatic = isStatic;
         newEnableEvmV2 = enableEvmV2;
