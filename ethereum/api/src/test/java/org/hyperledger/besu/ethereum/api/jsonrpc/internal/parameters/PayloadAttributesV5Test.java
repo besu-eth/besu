@@ -15,19 +15,16 @@
 package org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
+import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 import static org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.JsonRpcParameter.Configuration.FAIL_ON_UNKNOWN_BUT_NULL;
 
 import org.hyperledger.besu.crypto.KeyPair;
 import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
-import org.hyperledger.besu.datatypes.AccessListEntry;
-import org.hyperledger.besu.datatypes.Address;
-import org.hyperledger.besu.datatypes.TransactionType;
-import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.JsonRpcParameter.JsonRpcParameterException;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.TransactionTestFixture;
 import org.hyperledger.besu.ethereum.core.encoding.EncodingContext;
 import org.hyperledger.besu.ethereum.core.encoding.TransactionEncoder;
+import org.hyperledger.besu.ethereum.mainnet.inclusionlist.InclusionListLimits;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -44,67 +41,66 @@ class PayloadAttributesV5Test {
   private final JsonRpcParameter parameterAccessor = new JsonRpcParameter();
 
   @Test
-  void skipsInclusionListTransactionsThatCannotBeDecoded() throws Exception {
+  void inclusionListsAreNullWhenAbsent() throws Exception {
+    assertThat(deserialize(null).getInclusionLists()).isNull();
+  }
+
+  @Test
+  void readsTheTransactionsOfTheInclusionLists() throws Exception {
     final Transaction tx1 = new TransactionTestFixture().nonce(0).createTransaction(KEY_PAIR);
     final Transaction tx2 = new TransactionTestFixture().nonce(1).createTransaction(KEY_PAIR);
-    final String encodedTx1 = encode(tx1);
+    final List<List<String>> inclusionLists = committeeInclusionLists();
+    inclusionLists.set(0, List.of(encode(tx1)));
+    // an entry that does not decode to a transaction is tolerated and skipped
+    inclusionLists.set(5, List.of(encode(tx2), "0x0102"));
 
-    final List<Object> inclusionList = new ArrayList<>();
-    inclusionList.add(encode(tx2));
-    inclusionList.add("0xnot-hex");
-    // truncated encoding of a valid transaction
-    inclusionList.add(encodedTx1.substring(0, encodedTx1.length() - 10));
-    inclusionList.add(null);
-    inclusionList.add(Map.of("not", "a transaction"));
-    inclusionList.add(encodedTx1);
-    inclusionList.add(encode(tx2));
+    final PayloadAttributesV5 attributes = deserialize(inclusionLists);
 
-    final PayloadAttributesV5 attributes = deserialize(inclusionList);
-
-    assertThat(attributes.getInclusionListTransactions())
+    assertThat(InclusionListsParameter.readTransactions(attributes.getInclusionLists()))
         .extracting(Transaction::getHash)
-        .containsExactlyInAnyOrder(tx1.getHash(), tx2.getHash());
+        .containsExactly(tx1.getHash(), tx2.getHash());
   }
 
   @Test
-  void keepsInclusionListTransactionsThatDifferOnlyInTheirAccessList() throws Exception {
-    final Transaction tx =
-        new TransactionTestFixture().type(TransactionType.EIP1559).createTransaction(KEY_PAIR);
-    final Transaction txWithAccessList =
-        Transaction.builder()
-            .copiedFrom(tx)
-            .accessList(List.of(new AccessListEntry(Address.ZERO, List.of())))
-            .sender(null)
-            .build();
-    // Transaction.equals ignores the access list, but they are different transactions
-    assertThat(txWithAccessList).isEqualTo(tx);
+  void rejectsInclusionListsWithoutTheCommitteeSize() throws Exception {
+    final PayloadAttributesV5 attributes = deserialize(List.of(List.of()));
 
-    final PayloadAttributesV5 attributes =
-        deserialize(List.of(encode(tx), encode(txWithAccessList)));
-
-    assertThat(attributes.getInclusionListTransactions())
-        .extracting(Transaction::getHash)
-        .containsExactlyInAnyOrder(tx.getHash(), txWithAccessList.getHash());
+    assertThatIllegalArgumentException()
+        .isThrownBy(() -> InclusionListsParameter.readTransactions(attributes.getInclusionLists()))
+        .withMessage("expected 16 inclusion lists, got 1");
   }
 
   @Test
-  void deserializesEmptyInclusionList() throws Exception {
-    assertThat(deserialize(List.of()).getInclusionListTransactions()).isEmpty();
+  void rejectsAnInclusionListThatIsNotAList() throws Exception {
+    final List<Object> inclusionLists = new ArrayList<>(committeeInclusionLists());
+    inclusionLists.set(2, "0x01");
+    final PayloadAttributesV5 attributes = deserialize(inclusionLists);
+
+    assertThatIllegalArgumentException()
+        .isThrownBy(() -> InclusionListsParameter.readTransactions(attributes.getInclusionLists()))
+        .withMessage("inclusion list 2 is not a list");
   }
 
   @Test
-  void inclusionListIsNullWhenAbsent() throws Exception {
-    assertThat(deserialize(null).getInclusionListTransactions()).isNull();
+  void rejectsAnInclusionListWithAnEmptyEntry() throws Exception {
+    final List<List<String>> inclusionLists = committeeInclusionLists();
+    inclusionLists.set(0, List.of("0x"));
+    final PayloadAttributesV5 attributes = deserialize(inclusionLists);
+
+    assertThatIllegalArgumentException()
+        .isThrownBy(() -> InclusionListsParameter.readTransactions(attributes.getInclusionLists()))
+        .withMessage("inclusion list 0 has an empty entry");
   }
 
-  @Test
-  void failsWhenInclusionListIsNotAnArray() {
-    assertThatExceptionOfType(JsonRpcParameterException.class)
-        .isThrownBy(
-            () -> deserialize(encode(new TransactionTestFixture().createTransaction(KEY_PAIR))));
+  private static List<List<String>> committeeInclusionLists() {
+    final List<List<String>> inclusionLists = new ArrayList<>();
+    while (inclusionLists.size() < InclusionListLimits.INCLUSION_LIST_COMMITTEE_SIZE) {
+      inclusionLists.add(List.of());
+    }
+    return inclusionLists;
   }
 
-  private PayloadAttributesV5 deserialize(final Object inclusionList) throws Exception {
+  private PayloadAttributesV5 deserialize(final Object inclusionLists) throws Exception {
     final Map<String, Object> attributes = new LinkedHashMap<>();
     attributes.put("timestamp", "0x1");
     attributes.put(
@@ -116,8 +112,8 @@ class PayloadAttributesV5Test {
         "0x0000000000000000000000000000000000000000000000000000000000000000");
     attributes.put("slotNumber", "0x1");
     attributes.put("targetGasLimit", "0x1c9c380");
-    if (inclusionList != null) {
-      attributes.put("inclusionListTransactions", inclusionList);
+    if (inclusionLists != null) {
+      attributes.put("inclusionLists", inclusionLists);
     }
     return parameterAccessor
         .optional(new Object[] {attributes}, 0, PayloadAttributesV5.class, FAIL_ON_UNKNOWN_BUT_NULL)

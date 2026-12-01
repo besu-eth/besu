@@ -14,19 +14,22 @@
  */
 package org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters;
 
-import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.Withdrawal;
 
 import java.util.List;
-import java.util.Set;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
-import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 
+/**
+ * The payload attributes of {@code engine_forkchoiceUpdatedV5} (Bogota, EIP-7805): the attributes
+ * of V4 with the {@code inclusionLists} the payload must satisfy. The value is kept raw and read
+ * with {@link InclusionListsParameter}, so that a value without its structure is answered with an
+ * invalid-payload-attributes error rather than a request parsing error.
+ */
 public final class PayloadAttributesV5 extends PayloadAttributesV4 {
 
-  private final Set<Transaction> inclusionListTransactions;
+  private final List<Object> inclusionLists;
 
   @JsonCreator
   public PayloadAttributesV5(
@@ -37,9 +40,7 @@ public final class PayloadAttributesV5 extends PayloadAttributesV4 {
       @JsonProperty("parentBeaconBlockRoot") final String parentBeaconBlockRoot,
       @JsonProperty("slotNumber") final String slotNumber,
       @JsonProperty("targetGasLimit") final String targetGasLimit,
-      @JsonProperty("inclusionListTransactions")
-          @JsonDeserialize(using = LenientTransactionSetDeserializer.class)
-          final Set<Transaction> inclusionListTransactions) {
+      @JsonProperty("inclusionLists") final List<Object> inclusionLists) {
     super(
         timestamp,
         prevRandao,
@@ -48,10 +49,10 @@ public final class PayloadAttributesV5 extends PayloadAttributesV4 {
         parentBeaconBlockRoot,
         slotNumber,
         targetGasLimit);
-    this.inclusionListTransactions = inclusionListTransactions;
+    this.inclusionLists = inclusionLists;
   }
 
-  public Set<Transaction> getInclusionListTransactions() {
-    return inclusionListTransactions;
+  public List<Object> getInclusionLists() {
+    return inclusionLists;
   }
 }

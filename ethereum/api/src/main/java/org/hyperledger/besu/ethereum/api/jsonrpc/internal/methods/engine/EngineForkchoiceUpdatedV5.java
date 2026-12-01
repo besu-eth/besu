@@ -25,6 +25,7 @@ import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.ethereum.api.jsonrpc.RpcMethod;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.ForkchoiceStateV1;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.ForkchoiceUpdatedRequestParametersV2;
+import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.InclusionListsParameter;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.PayloadAttributesV5;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.ForkchoiceUpdatedResultV1;
@@ -33,12 +34,10 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.PayloadStatusV
 import org.hyperledger.besu.ethereum.chain.InclusionListStatus;
 import org.hyperledger.besu.ethereum.chain.MutableBlockchain;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
-import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPool;
 import org.hyperledger.besu.ethereum.mainnet.ValidationResult;
 import org.hyperledger.besu.ethereum.mainnet.inclusionlist.InclusionListTransactions;
 
-import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
 import org.slf4j.Logger;
@@ -99,10 +98,15 @@ public final class EngineForkchoiceUpdatedV5<
 
   private ValidationResult<RpcErrorType> validatePayloadAttributesV5(
       final PayloadAttributesV5 attrs) {
-    if (attrs.getInclusionListTransactions() == null) {
+    if (attrs.getInclusionLists() == null) {
       return ValidationResult.invalid(
-          RpcErrorType.INVALID_INCLUSION_LIST_TRANSACTIONS_PARAMS,
-          "Missing inclusionListTransactions");
+          RpcErrorType.INVALID_PAYLOAD_ATTRIBUTES, "Missing inclusionLists");
+    }
+    try {
+      InclusionListsParameter.readTransactions(attrs.getInclusionLists());
+    } catch (final IllegalArgumentException e) {
+      return ValidationResult.invalid(
+          RpcErrorType.INVALID_PAYLOAD_ATTRIBUTES, "Invalid inclusionLists: " + e.getMessage());
     }
     return ValidationResult.valid();
   }
@@ -111,15 +115,20 @@ public final class EngineForkchoiceUpdatedV5<
   protected void setPreparePayloadArgs(
       final PreparePayloadArgsBuilder preparePayloadArgsBuilder, final PA attrs) {
     super.setPreparePayloadArgs(preparePayloadArgsBuilder, attrs);
-    final Set<Transaction> inclusionListTransactions = attrs.getInclusionListTransactions();
+    // validated by validatePayloadAttributes before the payload build is prepared
+    final InclusionListTransactions inclusionListTransactions =
+        new InclusionListTransactions(
+            InclusionListsParameter.readTransactions(attrs.getInclusionLists()));
     logger()
-        .info("Received {} unique inclusion list transactions", inclusionListTransactions.size());
-    preparePayloadArgsBuilder.inclusionListTransactions(
-        new InclusionListTransactions(inclusionListTransactions));
+        .atDebug()
+        .setMessage("Received {} unique inclusion list transactions")
+        .addArgument(inclusionListTransactions.getTransactions()::size)
+        .log();
+    preparePayloadArgsBuilder.inclusionListTransactions(inclusionListTransactions);
     CompletableFuture.runAsync(
         () -> {
           final var ilTxsAddedResult =
-              transactionPool.addRemoteTransactions(inclusionListTransactions);
+              transactionPool.addRemoteTransactions(inclusionListTransactions.getTransactions());
           logger()
               .trace("Inclusion list transactions added to txpool, result {}", ilTxsAddedResult);
         });

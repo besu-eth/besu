@@ -105,7 +105,6 @@ import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -267,7 +266,11 @@ public class InclusionListWorkflowIntegrationTest {
             MOCK_PBSR.toHexString(),
             "0x01",
             "0x1c9c380",
-            new LinkedHashSet<>(ilTxList));
+            inclusionListsParam(
+                    ilTxList.stream().map(InclusionListWorkflowIntegrationTest::encode).toList())
+                .stream()
+                .map(il -> (Object) il)
+                .toList());
 
     final PayloadIdentifier mockPayloadId = new PayloadIdentifier(1L);
 
@@ -713,6 +716,34 @@ public class InclusionListWorkflowIntegrationTest {
     assertThat(errorResponse.getErrorType())
         .isEqualTo(RpcErrorType.INVALID_ENGINE_NEW_PAYLOAD_PARAMS);
     assertThat(errorResponse.getError().getData()).asString().contains(detail);
+  }
+
+  @Test
+  public void forkchoiceUpdated_rejectsPayloadAttributesWithInvalidInclusionLists() {
+    final BlockHeader parentHeader = createParentBlockHeader();
+    when(blockchain.getBlockHeader(parentHeader.getHash())).thenReturn(Optional.of(parentHeader));
+    final BlockHeader childHeader = createChildBlockHeader(parentHeader);
+    setupValidForkchoiceUpdate(childHeader, parentHeader);
+
+    final PayloadAttributesV5 payloadAttrs =
+        new PayloadAttributesV5(
+            String.valueOf(childHeader.getTimestamp() + 1),
+            Bytes32.fromHexStringLenient("0xDEADBEEF").toHexString(),
+            Address.ECREC.toString(),
+            null,
+            MOCK_PBSR.toHexString(),
+            "0x01",
+            "0x1c9c380",
+            // not the committee size
+            List.of(List.of()));
+
+    final JsonRpcResponse response = callForkchoiceUpdated(childHeader, parentHeader, payloadAttrs);
+
+    assertThat(response.getType()).isEqualTo(RpcResponseType.ERROR);
+    final JsonRpcErrorResponse errorResponse = (JsonRpcErrorResponse) response;
+    assertThat(errorResponse.getErrorType()).isEqualTo(RpcErrorType.INVALID_PAYLOAD_ATTRIBUTES);
+    verify(mergeCoordinator, never())
+        .preparePayload(any(MergeMiningCoordinator.PreparePayloadArgs.class));
   }
 
   private static String encode(final Transaction transaction) {

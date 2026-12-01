@@ -24,6 +24,7 @@ import org.hyperledger.besu.ethereum.BlockProcessingResult;
 import org.hyperledger.besu.ethereum.api.jsonrpc.RpcMethod;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.JsonRpcRequestContext;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.ExecutionPayloadV4;
+import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.InclusionListsParameter;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.JsonRpcParameter.JsonRpcParameterException;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.NewPayloadRequestParametersV3;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.NewPayloadRequestParametersV4;
@@ -34,19 +35,15 @@ import org.hyperledger.besu.ethereum.chain.InclusionListStatus;
 import org.hyperledger.besu.ethereum.chain.MutableBlockchain;
 import org.hyperledger.besu.ethereum.core.Block;
 import org.hyperledger.besu.ethereum.core.Transaction;
-import org.hyperledger.besu.ethereum.core.encoding.EncodingContext;
-import org.hyperledger.besu.ethereum.core.encoding.TransactionDecoder;
 import org.hyperledger.besu.ethereum.mainnet.inclusionlist.InclusionListLimits;
 import org.hyperledger.besu.ethereum.mainnet.inclusionlist.InclusionListTransactions;
 import org.hyperledger.besu.ethereum.mainnet.inclusionlist.InclusionListValidationResult;
 import org.hyperledger.besu.ethereum.mainnet.inclusionlist.OmissionClaim;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 
-import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -101,7 +98,7 @@ public final class EngineNewPayloadV6<
     final List<Transaction> inclusionListTransactions;
     try {
       inclusionListTransactions =
-          readInclusionLists(requestContext.getRequiredList(4, Object.class));
+          InclusionListsParameter.readTransactions(requestContext.getRequiredList(4, Object.class));
     } catch (JsonRpcParameterException | IllegalArgumentException e) {
       throw new InvalidRequestParametersException(
           requestParameters.payloadParameter(),
@@ -139,67 +136,6 @@ public final class EngineNewPayloadV6<
         .log();
 
     return (NPRP) new NewPayloadRequestParametersV4<>(requestParameters, inclusionLists);
-  }
-
-  /**
-   * Reads the {@code inclusionLists} parameter: exactly {@code INCLUSION_LIST_COMMITTEE_SIZE}
-   * inclusion lists, each one empty or a list of nonempty {@code DATA} entries of at most {@code
-   * MAX_TRANSACTIONS_BYTES_PER_INCLUSION_LIST} bytes in total. A structurally valid entry that does
-   * not decode to a transaction is tolerated and skipped, as EIP-7805 requires.
-   */
-  private List<Transaction> readInclusionLists(final List<Object> rawInclusionLists) {
-    if (rawInclusionLists.size() != InclusionListLimits.INCLUSION_LIST_COMMITTEE_SIZE) {
-      throw new IllegalArgumentException(
-          "expected "
-              + InclusionListLimits.INCLUSION_LIST_COMMITTEE_SIZE
-              + " inclusion lists, got "
-              + rawInclusionLists.size());
-    }
-    final List<Transaction> transactions = new ArrayList<>();
-    for (int i = 0; i < rawInclusionLists.size(); i++) {
-      if (!(rawInclusionLists.get(i) instanceof List<?> rawInclusionList)) {
-        throw new IllegalArgumentException("inclusion list " + i + " is not a list");
-      }
-      long inclusionListBytes = 0;
-      for (final Object rawTransaction : rawInclusionList) {
-        if (!(rawTransaction instanceof String hexTransaction)) {
-          throw new IllegalArgumentException(
-              "inclusion list " + i + " has an entry that is not a DATA value");
-        }
-        final Bytes transactionBytes;
-        try {
-          transactionBytes = Bytes.fromHexString(hexTransaction);
-        } catch (IllegalArgumentException e) {
-          throw new IllegalArgumentException(
-              "inclusion list " + i + " has an entry that is not a DATA value", e);
-        }
-        if (transactionBytes.isEmpty()) {
-          throw new IllegalArgumentException("inclusion list " + i + " has an empty entry");
-        }
-        inclusionListBytes += transactionBytes.size();
-        if (inclusionListBytes > InclusionListLimits.MAX_TRANSACTIONS_BYTES_PER_INCLUSION_LIST) {
-          throw new IllegalArgumentException(
-              "inclusion list "
-                  + i
-                  + " exceeds "
-                  + InclusionListLimits.MAX_TRANSACTIONS_BYTES_PER_INCLUSION_LIST
-                  + " bytes");
-        }
-        try {
-          transactions.add(
-              TransactionDecoder.decodeOpaqueBytes(transactionBytes, EncodingContext.BLOCK_BODY));
-        } catch (final RuntimeException e) {
-          // an inclusion list transaction that cannot be decoded is tolerated and skipped: it
-          // cannot make the whole parameter, or the payload, invalid
-          logger()
-              .atTrace()
-              .setMessage("Skipping inclusion list transaction that cannot be decoded: {}")
-              .addArgument(e::getMessage)
-              .log();
-        }
-      }
-    }
-    return transactions;
   }
 
   /**
