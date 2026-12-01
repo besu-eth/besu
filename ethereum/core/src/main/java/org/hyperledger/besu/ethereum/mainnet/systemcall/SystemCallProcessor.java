@@ -179,9 +179,16 @@ public class SystemCallProcessor {
       mainnetTransactionProcessor.getMessageProcessor(current.getType()).process(current, tracer);
     }
 
+    final boolean succeeded = frame.getState() == MessageFrame.State.COMPLETED_SUCCESS;
+    if (succeeded) {
+      // EIP-161: like a transaction, a system call leaves no empty account behind, such as the
+      // recipient of a zero-value CALL that did not exist.
+      systemCallUpdater.clearAccountsThatAreEmpty();
+    }
+
     applyAccessLocationTracker(accessLocationTracker, context, systemCallUpdater);
 
-    if (frame.getState() == MessageFrame.State.COMPLETED_SUCCESS) {
+    if (succeeded) {
       systemCallUpdater.commit();
       blockUpdater.commit();
     }

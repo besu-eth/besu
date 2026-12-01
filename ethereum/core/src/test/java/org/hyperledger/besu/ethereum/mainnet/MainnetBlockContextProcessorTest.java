@@ -67,6 +67,8 @@ import org.mockito.ArgumentCaptor;
 public class MainnetBlockContextProcessorTest {
   private static final Address CALL_ADDRESS = Address.fromHexString("0x1");
   private static final Bytes EXPECTED_OUTPUT = Bytes.fromHexString("0x01");
+  // PUSH0 PUSH0 PUSH0 PUSH0 PUSH0 PUSH2 0x1234 PUSH2 0x2710 CALL POP STOP
+  private static final String ZERO_VALUE_CALL_TO_0X1234 = "0x5f5f5f5f5f611234612710f15000";
   private ProcessableBlockHeader mockBlockHeader;
   private MainnetTransactionProcessor mockTransactionProcessor;
   private BlockHashLookup mockBlockHashLookup;
@@ -249,6 +251,31 @@ public class MainnetBlockContextProcessorTest {
 
     assertThrows(RuntimeException.class, () -> processSystemCall(worldState));
     assertThat(worldState.get(CALL_ADDRESS).getStorageValue(UInt256.ZERO)).isEqualTo(UInt256.ZERO);
+  }
+
+  @Test
+  void systemCallLeavesNoEmptyAccountAfterZeroValueCall() {
+    useRealMessageCallProcessor();
+    final MutableWorldState worldState =
+        createWorldState(CALL_ADDRESS, Bytes.fromHexString(ZERO_VALUE_CALL_TO_0X1234));
+
+    processSystemCall(worldState);
+
+    assertThat(worldState.get(Address.fromHexString("0x1234"))).isNull();
+  }
+
+  @Test
+  void uncheckedSystemCallLeavesNoEmptyAccountAfterZeroValueCall() {
+    useRealMessageCallProcessor();
+    final MutableWorldState worldState =
+        createWorldState(CALL_ADDRESS, Bytes.fromHexString(ZERO_VALUE_CALL_TO_0X1234));
+    final BlockAccessListBuilder balBuilder = BlockAccessList.builder();
+
+    processUncheckedSystemCall(worldState, balBuilder);
+
+    assertThat(worldState.get(Address.fromHexString("0x1234"))).isNull();
+    assertThat(balBuilder.build().accountChanges())
+        .allSatisfy(accountChanges -> assertThat(accountChanges.hasAnyChange()).isFalse());
   }
 
   private void useRealMessageCallProcessor() {
