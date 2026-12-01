@@ -85,6 +85,7 @@ import org.rocksdb.RocksDBException;
 import org.rocksdb.RocksIterator;
 import org.rocksdb.Statistics;
 import org.rocksdb.Status;
+import org.rocksdb.TickerType;
 import org.rocksdb.TransactionDBOptions;
 import org.rocksdb.WriteOptions;
 import org.slf4j.Logger;
@@ -524,43 +525,43 @@ public abstract class RocksDBColumnarKeyValueStorage implements SegmentedKeyValu
   /**
    * Warms the RocksDB table cache by opening the table readers of the live SST files.
    *
-   * <p>When they don't all fit, only the upper-level files that fit are warmed, with a point lookup
-   * instead of a seek: a seek opens a file in every level and would evict the upper levels again.
-   * When they all fit, seeks are kept, since a lookup stops at the newest version of a key and
-   * never opens the files with older ones.
+   * <p>When they don't all fit, only as many upper-level files as the table cache holds are warmed,
+   * with a point lookup instead of a seek: a seek opens a file in every level and would evict the
+   * upper levels again. When they all fit, seeks are kept, since a lookup stops at the newest
+   * version of a key and never opens the files with older ones.
    *
    * <p>Best-effort: any failure is logged and never fails startup.
    *
-   * @return the number of files warmed
+   * @return the number of files opened during the warm-up
    */
-  protected int warmUpTableCache() {
+  protected long warmUpTableCache() {
+    final long fileOpensBefore = stats.getTickerCount(TickerType.NO_FILE_OPENS);
     ExecutorService pool = null;
     ReadOptions warmUpReadOptions = null;
-    final AtomicInteger warmed = new AtomicInteger();
     try {
       final long start = System.currentTimeMillis();
       final List<LiveFileMetaData> files = getDB().getLiveFilesMetaData();
       LOG.debug("Table cache warm-up starting: {} live files", files.size());
-      // Deepest level first, L0 last, so the files of the upper levels are at the end
-      files.sort(Comparator.comparingInt(LiveFileMetaData::level).reversed());
 
-      final int maxOpenFiles = configuration.getMaxOpenFiles();
-      final int tableCacheCapacity = Math.max(0, maxOpenFiles - NON_TABLE_CACHE_FILES);
-      final boolean allFilesFit = maxOpenFiles <= 0 || files.size() <= tableCacheCapacity;
-      final List<LiveFileMetaData> filesToWarm =
-          allFilesFit ? files : files.subList(files.size() - tableCacheCapacity, files.size());
+      // RocksDB raises the configured value to at least 20 and caps it at the open-file limit
+      final int maxOpenFiles = getDB().getDBOptions().maxOpenFiles();
+      final List<LiveFileMetaData> filesToWarm = filesToWarmUp(files, maxOpenFiles);
+      final boolean allFilesFit = filesToWarm.size() == files.size();
       if (!allFilesFit) {
         LOG.info(
-            "Table cache warm-up: {} live files and max open files {}, warming the {} files of the upper levels that fit in the table cache",
+            "Table cache warm-up: {} live files and max open files {}, warming only the {} files of the upper levels, as many as the table cache holds",
             files.size(),
             maxOpenFiles,
             filesToWarm.size());
       }
 
+      // A segment reset closes the handle that columnHandles still holds
       final Map<Bytes, ColumnFamilyHandle> handlesByName = new HashMap<>();
-      for (final ColumnFamilyHandle handle : columnHandles) {
-        handlesByName.put(Bytes.of(handle.getName()), handle);
-      }
+      getColumnHandlesBySegmentIdentifier()
+          .forEach(
+              (segment, handle) -> handlesByName.put(Bytes.wrap(segment.getId()), handle.get()));
+
+      final AtomicInteger processed = new AtomicInteger();
       pool =
           Executors.newFixedThreadPool(
               TABLE_CACHE_WARMUP_THREAD_COUNT,
@@ -585,7 +586,7 @@ public abstract class RocksDBColumnarKeyValueStorage implements SegmentedKeyValu
               } else {
                 getDB().get(handle, readOptionsForWarmup, file.smallestKey());
               }
-              final int done = warmed.incrementAndGet();
+              final int done = processed.incrementAndGet();
               if (done % 1000 == 0) {
                 LOG.debug("Table cache warm-up progress: {}/{} files", done, filesToWarm.size());
               }
@@ -597,8 +598,8 @@ public abstract class RocksDBColumnarKeyValueStorage implements SegmentedKeyValu
         LOG.warn("Table cache warm-up did not complete in time, continuing startup");
       } else {
         LOG.debug(
-            "Table cache warm-up complete: {} files in {} ms; table readers mem: {}",
-            warmed.get(),
+            "Table cache warm-up complete: {} files opened in {} ms; table readers mem: {}",
+            stats.getTickerCount(TickerType.NO_FILE_OPENS) - fileOpensBefore,
             System.currentTimeMillis() - start,
             getDB().getProperty("rocksdb.estimate-table-readers-mem"));
       }
@@ -616,7 +617,31 @@ public abstract class RocksDBColumnarKeyValueStorage implements SegmentedKeyValu
       }
     }
 
-    return warmed.get();
+    return stats.getTickerCount(TickerType.NO_FILE_OPENS) - fileOpensBefore;
+  }
+
+  /**
+   * Returns the live files the warm-up opens, deepest level first: all of them when the table cache
+   * holds them, otherwise as many of the upper levels as it holds.
+   *
+   * @param files the live files
+   * @param maxOpenFiles the max open files RocksDB uses, -1 for no limit
+   * @return the files to warm up
+   */
+  static List<LiveFileMetaData> filesToWarmUp(
+      final List<LiveFileMetaData> files, final int maxOpenFiles) {
+    final List<LiveFileMetaData> sorted = new ArrayList<>(files);
+    // Deepest level first, L0 last, so the files of the upper levels are at the end
+    sorted.sort(Comparator.comparingInt(LiveFileMetaData::level).reversed());
+
+    final int tableCacheCapacity = maxOpenFiles - NON_TABLE_CACHE_FILES;
+    if (maxOpenFiles < 0 || sorted.size() <= tableCacheCapacity) {
+      return sorted;
+    }
+
+    // The cache's shards evict on their own, so a few of these are evicted again, but warming
+    // fewer would leave fewer of them cached
+    return sorted.subList(sorted.size() - tableCacheCapacity, sorted.size());
   }
 
   /**
