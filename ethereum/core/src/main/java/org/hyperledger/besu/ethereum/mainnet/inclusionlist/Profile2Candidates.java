@@ -121,6 +121,29 @@ public final class Profile2Candidates {
     return admitted;
   }
 
+  /**
+   * The omission claims of a payload the builder creates (EIP-7805): one claim per omitted Profile
+   * 2 candidate that the VERIFY budget fill of some committee position admits, evaluated at the end
+   * of the payload, where the builder found it could not be included. Unadmitted candidates and
+   * Profile 1 transactions are left unclaimed: a claim binds the builder, and only applies to a
+   * candidate.
+   *
+   * @param inclusionLists the inclusion lists the payload was built with
+   * @param payloadTransactions the transactions of the built payload
+   * @return the omission claims of the payload
+   */
+  public static List<OmissionClaim> omissionClaims(
+      final InclusionListTransactions inclusionLists, final List<Transaction> payloadTransactions) {
+    if (inclusionLists.isEmpty()) {
+      return List.of();
+    }
+    final Set<Hash> admitted = admittedCandidates(inclusionLists);
+    return inclusionLists.notIncludedIn(payloadTransactions).stream()
+        .filter(omitted -> admitted.contains(omitted.getHash()))
+        .map(omitted -> new OmissionClaim(omitted.getHash(), payloadTransactions.size()))
+        .toList();
+  }
+
   private static long signatureGas(final Transaction tx) {
     return tx.getFrameSignatures().orElse(List.of()).stream()
         .mapToLong(signature -> FrameTransactionGas.signatureGas(signature.scheme()))

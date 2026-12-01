@@ -49,6 +49,7 @@ import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
 import org.hyperledger.besu.ethereum.mainnet.inclusionlist.InclusionListTransactions;
 import org.hyperledger.besu.ethereum.mainnet.inclusionlist.OmissionClaim;
+import org.hyperledger.besu.ethereum.mainnet.inclusionlist.Profile2Candidates;
 import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
 
 import java.io.PrintWriter;
@@ -62,7 +63,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
-import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -336,11 +336,8 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
             preparePayloadArgs.parentHeader(),
             Optional.ofNullable(preparePayloadArgs.feeRecipient()));
 
-    final Set<Transaction> inclusionListTransactions =
-        preparePayloadArgs
-            .inclusionListTransactions()
-            .map(InclusionListTransactions::getTransactions)
-            .orElse(Set.of());
+    final InclusionListTransactions inclusionListTransactions =
+        preparePayloadArgs.inclusionListTransactions().orElse(InclusionListTransactions.EMPTY);
 
     // put the empty block in first
     final BlockCreationResult minimalBlockResult =
@@ -353,7 +350,7 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
             preparePayloadArgs.slotNumber(),
             preparePayloadArgs.targetGasLimit(),
             preparePayloadArgs.parentHeader(),
-            inclusionListTransactions);
+            inclusionListTransactions.getTransactions());
     final Block minimalBlock = minimalBlockResult.getBlock();
 
     BlockProcessingResult result =
@@ -529,7 +526,7 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
       final PayloadIdentifier payloadIdentifier,
       final MergeBlockCreator mergeBlockCreator,
       final PreparePayloadArgs preparePayloadArgs,
-      final Set<Transaction> inclusionListTransactions) {
+      final InclusionListTransactions inclusionListTransactions) {
 
     final BlockHeader parentHeader = preparePayloadArgs.parentHeader();
     final Supplier<BlockCreationResult> blockCreator =
@@ -543,7 +540,7 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
                 preparePayloadArgs.slotNumber(),
                 preparePayloadArgs.targetGasLimit(),
                 parentHeader,
-                inclusionListTransactions);
+                inclusionListTransactions.getTransactions());
 
     LOG.debug(
         "Block creation started for payload id {}, remaining time is {}ms",
@@ -596,7 +593,7 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
   private Void retryBlockCreationUntilUseful(
       final PayloadIdentifier payloadIdentifier,
       final Supplier<BlockCreationResult> blockCreator,
-      final Set<Transaction> inclusionListTransactions) {
+      final InclusionListTransactions inclusionListTransactions) {
 
     long lastStartAt;
 
@@ -656,7 +653,7 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
       final PayloadIdentifier payloadIdentifier,
       final Supplier<BlockCreationResult> blockCreator,
       final long startedAt,
-      final Set<Transaction> inclusionListTransactions) {
+      final InclusionListTransactions inclusionListTransactions) {
 
     try {
       evaluateNewBlock(blockCreator.get(), payloadIdentifier, startedAt, inclusionListTransactions);
@@ -676,27 +673,21 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
   }
 
   /**
-   * The omission claims of the inclusion list transactions the payload leaves out (EIP-7805): one
-   * claim per omitted transaction, evaluated at the end of the payload, where the builder found it
+   * The omission claims of the payload (EIP-7805): one claim per omitted Profile 2 candidate some
+   * committee position admits, evaluated at the end of the payload, where the builder found it
    * could not be included.
    */
   private static List<OmissionClaim> omissionClaims(
-      final Set<Transaction> inclusionListTransactions, final Block block) {
-    if (inclusionListTransactions.isEmpty()) {
-      return List.of();
-    }
-    final List<Transaction> blockTransactions = block.getBody().getTransactions();
-    return new InclusionListTransactions(inclusionListTransactions)
-        .notIncludedIn(blockTransactions).stream()
-            .map(omitted -> new OmissionClaim(omitted.getHash(), blockTransactions.size()))
-            .toList();
+      final InclusionListTransactions inclusionListTransactions, final Block block) {
+    return Profile2Candidates.omissionClaims(
+        inclusionListTransactions, block.getBody().getTransactions());
   }
 
   private void evaluateNewBlock(
       final BlockCreationResult blockCreationResult,
       final PayloadIdentifier payloadIdentifier,
       final long startedAt,
-      final Set<Transaction> inclusionListTransactions) {
+      final InclusionListTransactions inclusionListTransactions) {
     final var bestBlock = blockCreationResult.getBlock();
     final var resultBest =
         validateProposedBlock(bestBlock, blockCreationResult.getBlockAccessList());

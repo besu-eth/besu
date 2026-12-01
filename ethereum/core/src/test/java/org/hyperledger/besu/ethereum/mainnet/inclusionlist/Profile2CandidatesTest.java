@@ -180,6 +180,41 @@ class Profile2CandidatesTest {
         .containsExactly(signed.getHash());
   }
 
+  @Test
+  void builderClaimsOnlyOmittedAdmittedCandidates() {
+    final Transaction admittedCandidate = signedCandidate(0, 5_000L);
+    final Transaction unadmittedCandidate = frameTransaction(1, selfVerify(5_000L));
+    final Transaction profile1 =
+        new TransactionTestFixture()
+            .to(Optional.of(Address.ZERO))
+            .type(TransactionType.FRONTIER)
+            .chainId(Optional.of(BigInteger.valueOf(42)))
+            .gasPrice(Wei.of(100))
+            .gasLimit(21_000)
+            .createTransaction(SignatureAlgorithmFactory.getInstance().generateKeyPair());
+
+    final List<OmissionClaim> claims =
+        Profile2Candidates.omissionClaims(
+            new InclusionListTransactions(
+                List.of(List.of(admittedCandidate, unadmittedCandidate, profile1)), List.of()),
+            // the payload includes the Profile 1 transaction and omits both candidates
+            List.of(profile1));
+
+    // the omitted unadmitted candidate and the included Profile 1 transaction are not claimed
+    assertThat(claims).containsExactly(new OmissionClaim(admittedCandidate.getHash(), 1));
+  }
+
+  @Test
+  void builderDoesNotClaimAnIncludedCandidate() {
+    final Transaction candidate = signedCandidate(0, 5_000L);
+
+    assertThat(
+            Profile2Candidates.omissionClaims(
+                new InclusionListTransactions(List.of(List.of(candidate)), List.of()),
+                List.of(candidate)))
+        .isEmpty();
+  }
+
   /**
    * A self-paid candidate signed by its sender over the canonical signature hash, which depends on
    * the signature lengths rather than the signature bytes: the transaction is built with a
