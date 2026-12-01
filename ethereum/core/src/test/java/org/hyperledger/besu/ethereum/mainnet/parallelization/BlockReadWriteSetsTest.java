@@ -473,12 +473,26 @@ class BlockReadWriteSetsTest {
     final BonsaiWorldStateUpdateAccumulator predecessor = accumulator();
     putSlot(predecessor, CONTRACT, 1, 0, 11);
 
-    final BonsaiWorldStateUpdateAccumulator run = accumulator();
+    final BonsaiWorldStateUpdateAccumulator run = chainedOn(predecessor);
     clearStorage(run, CONTRACT, null);
 
     final ReadWriteSet readWriteSet = ReadWriteSet.of(context(run, predecessor), null);
 
     assertThat(readWriteSet.cleared).containsExactly(CONTRACT);
+  }
+
+  @Test
+  void aChainedRunDoesNotRepeatTheClearOfAContractItsPredecessorCreated() {
+    final BonsaiWorldStateUpdateAccumulator predecessor = accumulator();
+    clearStorage(predecessor, CONTRACT, null);
+    putSlot(predecessor, CONTRACT, 1, 0, 11);
+
+    final BonsaiWorldStateUpdateAccumulator run = chainedOn(predecessor);
+
+    final ReadWriteSet readWriteSet = ReadWriteSet.of(context(run, predecessor), null);
+
+    assertThat(readWriteSet.cleared).isEmpty();
+    assertThat(readWriteSet.refreshable).isTrue();
   }
 
   @Test
@@ -521,6 +535,14 @@ class BlockReadWriteSetsTest {
         (__, ___) -> {},
         EvmConfiguration.DEFAULT,
         new BonsaiCodeCache());
+  }
+
+  /** A chained run's accumulator, which starts from its predecessor's state as in a chain. */
+  private static BonsaiWorldStateUpdateAccumulator chainedOn(
+      final BonsaiWorldStateUpdateAccumulator predecessor) {
+    final BonsaiWorldStateUpdateAccumulator run = accumulator();
+    run.importStateChangesFromSource(predecessor);
+    return run;
   }
 
   private static void putSlot(

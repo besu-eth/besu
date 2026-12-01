@@ -153,13 +153,18 @@ final class BlockReadWriteSets {
     }
 
     // Creating a contract clears its storage as well, which removes nothing where the account had
-    // no storage when the run started.
+    // no storage when the run started. A chained run holds its predecessor's clears too, which the
+    // predecessor's read/write set reports where they matter.
     private static Set<Address> clearedStorage(
         final PathBasedWorldStateUpdateAccumulator<?> accumulator,
         final @Nullable PathBasedWorldStateUpdateAccumulator<?> predecessor) {
       final Set<Address> cleared = new HashSet<>();
 
       for (final Address address : accumulator.getStorageToClear()) {
+        if (predecessor != null && predecessor.getStorageToClear().contains(address)) {
+          continue;
+        }
+
         final BonsaiValue<? extends BonsaiAccount> account =
             accumulator.getAccountsToUpdate().get(address);
         final boolean inParent = account == null || hasStorage(account.getPrior());
