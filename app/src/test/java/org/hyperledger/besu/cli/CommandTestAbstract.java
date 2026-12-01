@@ -398,13 +398,14 @@ public abstract class CommandTestAbstract {
     }
 
     // parse using Ansi.OFF to be able to assert on non-formatted output results
-    besuCommand.parse(
-        new RunLast(),
-        besuCommand.parameterExceptionHandler(),
-        besuCommand.executionExceptionHandler(),
-        in,
-        mockBesuComponent,
-        argsList.toArray(new String[0]));
+    besuCommand.exitCode =
+        besuCommand.parse(
+            new RunLast(),
+            besuCommand.parameterExceptionHandler(),
+            besuCommand.executionExceptionHandler(),
+            in,
+            mockBesuComponent,
+            argsList.toArray(new String[0]));
     return besuCommand;
   }
 
@@ -515,6 +516,7 @@ public abstract class CommandTestAbstract {
   public static class TestBesuCommand extends BesuCommand {
 
     @CommandLine.Spec CommandLine.Model.CommandSpec spec;
+    private int exitCode;
     private Vertx vertx;
 
     TestBesuCommand(
@@ -566,6 +568,10 @@ public abstract class CommandTestAbstract {
 
     public CommandSpec getSpec() {
       return spec;
+    }
+
+    public int getExitCode() {
+      return exitCode;
     }
 
     public Supplier<GenesisConfigOptions> getGenesisConfigOptionsSupplier() {

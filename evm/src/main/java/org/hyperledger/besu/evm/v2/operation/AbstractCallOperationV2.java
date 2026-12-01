@@ -248,8 +248,12 @@ public abstract class AbstractCallOperationV2 extends AbstractOperationV2 {
     // If the call is sending more value than the account has or the message frame is too deep
     // return a failed call. A call without value needs no balance, and the caller's account is
     // already in the BAL.
-    final boolean insufficientBalance =
-        !transferValue.isZero() && transferValue.compareTo(callerBalance(frame)) > 0;
+    boolean insufficientBalance = false;
+    if (!transferValue.isZero()) {
+      final Wei balance = callerBalance(frame);
+      frame.getWorldUpdater().observeSpending(frame.getRecipientAddress(), balance, transferValue);
+      insufficientBalance = transferValue.compareTo(balance) > 0;
+    }
     final boolean isFrameDepthTooDeep = frame.getDepth() >= 1024;
     if (insufficientBalance || isFrameDepthTooDeep) {
       // EIP-8037: no child frame runs, so no account is created — undo the charge above.
