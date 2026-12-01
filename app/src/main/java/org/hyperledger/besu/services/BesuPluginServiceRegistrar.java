@@ -48,6 +48,7 @@ import org.hyperledger.besu.plugin.services.metrics.MetricCategoryRegistry;
 import org.hyperledger.besu.plugin.services.mining.MiningService;
 import org.hyperledger.besu.plugin.services.p2p.P2PService;
 import org.hyperledger.besu.plugin.services.p2p.PeerEventService;
+import org.hyperledger.besu.plugin.services.p2p.SubProtocolService;
 import org.hyperledger.besu.plugin.services.rlp.RlpConverterService;
 import org.hyperledger.besu.plugin.services.sync.SyncEventService;
 import org.hyperledger.besu.plugin.services.sync.SynchronizationService;
@@ -92,6 +93,7 @@ public final class BesuPluginServiceRegistrar {
    * @param transactionPoolValidatorService the transaction pool validator service
    * @param transactionValidatorService the transaction validator service
    * @param healthCheckService the health check service
+   * @param subProtocolService the sub-protocol service
    */
   public static void registerRegistrationServices(
       final BesuPluginContextImpl pluginContext,
@@ -103,7 +105,8 @@ public final class BesuPluginServiceRegistrar {
       final TransactionSelectionService transactionSelectionService,
       final TransactionPoolValidatorService transactionPoolValidatorService,
       final TransactionValidatorService transactionValidatorService,
-      final HealthCheckService healthCheckService) {
+      final HealthCheckService healthCheckService,
+      final SubProtocolService subProtocolService) {
 
     pluginContext.addService(SecurityModuleService.class, securityModuleService);
     pluginContext.addService(StorageService.class, storageService);
@@ -115,6 +118,7 @@ public final class BesuPluginServiceRegistrar {
         TransactionPoolValidatorService.class, transactionPoolValidatorService);
     pluginContext.addService(TransactionValidatorService.class, transactionValidatorService);
     pluginContext.addService(HealthCheckService.class, healthCheckService);
+    pluginContext.addService(SubProtocolService.class, subProtocolService);
   }
 
   /**

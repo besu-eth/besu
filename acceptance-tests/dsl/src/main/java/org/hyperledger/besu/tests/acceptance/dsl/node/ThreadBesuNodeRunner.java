@@ -90,6 +90,7 @@ import org.hyperledger.besu.services.BesuPluginContextImpl;
 import org.hyperledger.besu.services.BesuPluginServiceRegistrar;
 import org.hyperledger.besu.services.PicoCLIOptionsImpl;
 import org.hyperledger.besu.services.StorageServiceImpl;
+import org.hyperledger.besu.services.SubProtocolServiceImpl;
 import org.hyperledger.besu.services.kvstore.InMemoryStoragePlugin;
 import org.hyperledger.besu.util.io.OutputStreamFactory;
 import org.hyperledger.besu.util.snappy.SnappyFactory;
@@ -387,6 +388,14 @@ public class ThreadBesuNodeRunner implements BesuNodeRunner {
 
     @Provides
     @Singleton
+    SubProtocolServiceImpl provideSubProtocolService(
+        final BesuPluginContextImpl besuPluginContext) {
+      return new SubProtocolServiceImpl(
+          besuPluginContext::isRegistering, besuPluginContext::currentRegistrant);
+    }
+
+    @Provides
+    @Singleton
     StorageServiceImpl provideStorageService(final BesuPluginContextImpl besuPluginContext) {
       return new StorageServiceImpl(
           besuPluginContext::isRegistering, besuPluginContext::currentRegistrant);
@@ -572,7 +581,8 @@ public class ThreadBesuNodeRunner implements BesuNodeRunner {
         final KeyValueStorageProvider storageProvider,
         final MiningConfiguration miningConfiguration,
         final ApiConfiguration apiConfiguration,
-        final DataStorageConfiguration dataStorageConfiguration) {
+        final DataStorageConfiguration dataStorageConfiguration,
+        final SubProtocolServiceImpl subProtocolService) {
 
       builder
           .synchronizerConfiguration(synchronizerConfiguration)
@@ -586,7 +596,8 @@ public class ThreadBesuNodeRunner implements BesuNodeRunner {
           .maxRemotelyInitiatedPeers(15)
           .miningParameters(miningConfiguration)
           .randomPeerPriority(false)
-          .apiConfiguration(apiConfiguration);
+          .apiConfiguration(apiConfiguration)
+          .pluginSubProtocols(subProtocolService.getSubProtocols());
       return builder.build();
     }
 
@@ -630,6 +641,7 @@ public class ThreadBesuNodeRunner implements BesuNodeRunner {
         final TransactionValidatorServiceImpl transactionValidatorServiceImpl,
         final MetricsConfiguration metricsConfiguration,
         final MetricCategoryRegistryImpl metricCategoryRegistry,
+        final SubProtocolServiceImpl subProtocolService,
         final @Named("ExtraCLIOptions") List<String> extraCLIOptions,
         final @Named("RequestedPlugins") List<String> requestedPlugins,
         final BesuPluginContextImpl besuPluginContext) {
@@ -650,7 +662,8 @@ public class ThreadBesuNodeRunner implements BesuNodeRunner {
           transactionSelectionServiceImpl,
           transactionPoolValidatorServiceImpl,
           transactionValidatorServiceImpl,
-          healthCheckService);
+          healthCheckService,
+          subProtocolService);
       final Path pluginsPath;
       final String pluginDir = System.getProperty("besu.plugins.dir");
       if (pluginDir == null || pluginDir.isEmpty()) {

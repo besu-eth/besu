@@ -784,6 +784,7 @@ public class BesuCommandTest extends CommandTestAbstract {
   @Test
   public void subProtocolsRegisteredByPluginsReachTheControllerBuilder() {
     final SubProtocolDefinition definition = mock(SubProtocolDefinition.class);
+    when(definition.getName()).thenReturn("abc");
     lenient()
         .doAnswer(
             invocation -> {

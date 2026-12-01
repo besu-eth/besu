@@ -14,22 +14,25 @@
  */
 package org.hyperledger.besu.plugin.services.p2p;
 
+import org.hyperledger.besu.plugin.RegistrationService;
 import org.hyperledger.besu.plugin.Unstable;
-import org.hyperledger.besu.plugin.services.BesuService;
 
 /**
- * Lets plugins add their own RLPx sub-protocols. Their messages are sent and received through
- * {@link P2PService}. A sub-protocol runs on top of eth: a peer that negotiates it without eth is
- * disconnected.
+ * Lets plugins add their own RLPx sub-protocols. A plugin receives their messages through {@link
+ * PeerEventService} and sends them through {@link P2PService}. A sub-protocol runs on top of eth: a
+ * peer that negotiates it without eth is disconnected.
  */
 @Unstable
-public interface SubProtocolService extends BesuService {
+public interface SubProtocolService extends RegistrationService {
 
   /**
-   * Registers a sub-protocol to advertise to peers. Call it from {@code BesuPlugin.register}: the
-   * node's sub-protocols are fixed before the later lifecycle phases.
+   * Registers a sub-protocol to advertise to peers.
    *
    * @param subProtocol the sub-protocol to add
+   * @throws org.hyperledger.besu.plugin.RegistrationClosedException if called after registration
+   *     has closed
+   * @throws IllegalStateException if another plugin already registered that name, compared ignoring
+   *     case
    */
   void registerSubProtocol(SubProtocolDefinition subProtocol);
 }

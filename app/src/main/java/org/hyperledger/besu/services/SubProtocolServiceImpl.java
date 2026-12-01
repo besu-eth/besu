@@ -14,32 +14,58 @@
  */
 package org.hyperledger.besu.services;
 
+import org.hyperledger.besu.plugin.RegistrationClosedException;
 import org.hyperledger.besu.plugin.services.p2p.SubProtocolDefinition;
 import org.hyperledger.besu.plugin.services.p2p.SubProtocolService;
+import org.hyperledger.besu.util.KeyedRegistrations;
 
-import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 
-/** Collects the sub-protocols registered by plugins. */
+/** Collects the sub-protocols registered by plugins, one per name. */
 public class SubProtocolServiceImpl implements SubProtocolService {
 
-  private final List<SubProtocolDefinition> subProtocols = new ArrayList<>();
+  private final BooleanSupplier registrationOpen;
+  private final KeyedRegistrations<SubProtocolDefinition> subProtocols;
 
-  /** Default constructor. */
-  public SubProtocolServiceImpl() {}
+  /**
+   * Creates the service.
+   *
+   * @param registrationOpen whether plugin registration is currently open; registrations made while
+   *     it is closed are rejected
+   * @param currentRegistrant the id of the plugin whose register() is running, empty when Besu
+   *     itself is registering
+   */
+  public SubProtocolServiceImpl(
+      final BooleanSupplier registrationOpen, final Supplier<Optional<String>> currentRegistrant) {
+    this.registrationOpen = registrationOpen;
+    // ignoring case, as the check against the built-in sub-protocols does
+    this.subProtocols =
+        new KeyedRegistrations<>(
+            "sub-protocol", currentRegistrant, name -> name.toLowerCase(Locale.ROOT));
+  }
 
   @Override
   public void registerSubProtocol(final SubProtocolDefinition subProtocol) {
-    subProtocols.add(subProtocol);
+    if (!registrationOpen.getAsBoolean()) {
+      throw new RegistrationClosedException("SubProtocolService", "registerSubProtocol");
+    }
+    subProtocols.register(subProtocol.getName(), subProtocol);
   }
 
   /**
    * Returns the registered sub-protocols.
    *
-   * @return a read-only view of the sub-protocols, in registration order
+   * @return the sub-protocols, sorted by name
    */
   public List<SubProtocolDefinition> getSubProtocols() {
-    return Collections.unmodifiableList(subProtocols);
+    return subProtocols.byName().entrySet().stream()
+        .sorted(Map.Entry.comparingByKey())
+        .map(Map.Entry::getValue)
+        .toList();
   }
 }

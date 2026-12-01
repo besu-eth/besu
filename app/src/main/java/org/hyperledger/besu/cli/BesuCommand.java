@@ -178,7 +178,6 @@ import org.hyperledger.besu.plugin.services.MetricsSystem;
 import org.hyperledger.besu.plugin.services.exception.StorageException;
 import org.hyperledger.besu.plugin.services.health.LivenessCheckPlugin;
 import org.hyperledger.besu.plugin.services.health.ReadinessCheckPlugin;
-import org.hyperledger.besu.plugin.services.p2p.SubProtocolService;
 import org.hyperledger.besu.plugin.services.securitymodule.SecurityModule;
 import org.hyperledger.besu.plugin.services.storage.DataStorageFormat;
 import org.hyperledger.besu.plugin.services.storage.SegmentIdentifier;
@@ -341,7 +340,7 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
 
   private final Map<String, String> environment;
   private final MetricCategoryRegistryImpl metricCategoryRegistry;
-  private final SubProtocolServiceImpl subProtocolService = new SubProtocolServiceImpl();
+  private final SubProtocolServiceImpl subProtocolService;
 
   private final PreSynchronizationTaskRunner preSynchronizationTaskRunner =
       new PreSynchronizationTaskRunner();
@@ -858,6 +857,9 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
             besuPluginContext::isRegistering, besuPluginContext::currentRegistrant);
     this.healthCheckService =
         new HealthCheckServiceImpl(
+            besuPluginContext::isRegistering, besuPluginContext::currentRegistrant);
+    this.subProtocolService =
+        new SubProtocolServiceImpl(
             besuPluginContext::isRegistering, besuPluginContext::currentRegistrant);
     this.pluginCommonConfiguration = new BesuConfigurationImpl();
     besuPluginContext.addService(BesuConfiguration.class, this.pluginCommonConfiguration);
@@ -1478,7 +1480,6 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
 
   private void preparePlugins() {
     picoCLIOptions = new PicoCLIOptionsImpl(commandLine);
-    besuPluginContext.addService(SubProtocolService.class, subProtocolService);
 
     metricCategoryRegistry.addCategories(BesuMetricCategory.class);
     metricCategoryRegistry.addCategories(StandardMetricCategory.class);
@@ -1493,7 +1494,8 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
         transactionSelectionServiceImpl,
         transactionPoolValidatorServiceImpl,
         transactionValidatorServiceImpl,
-        healthCheckService);
+        healthCheckService,
+        subProtocolService);
 
     // the built-in plugins go through the context like the external ones, ahead of them; their
     // options and registration run later from the execution strategy chain, the remaining phases

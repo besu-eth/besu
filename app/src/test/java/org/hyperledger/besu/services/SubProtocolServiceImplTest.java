@@ -15,23 +15,70 @@
 package org.hyperledger.besu.services;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
+import org.hyperledger.besu.plugin.RegistrationClosedException;
 import org.hyperledger.besu.plugin.services.p2p.SubProtocolDefinition;
+
+import java.util.Optional;
 
 import org.junit.jupiter.api.Test;
 
 class SubProtocolServiceImplTest {
 
+  private boolean registrationOpen = true;
+  private String registrant = "first";
+  private final SubProtocolServiceImpl service =
+      new SubProtocolServiceImpl(() -> registrationOpen, () -> Optional.of(registrant));
+
   @Test
-  void returnsRegisteredSubProtocolsInRegistrationOrder() {
-    final SubProtocolServiceImpl service = new SubProtocolServiceImpl();
-    final SubProtocolDefinition first = mock(SubProtocolDefinition.class);
-    final SubProtocolDefinition second = mock(SubProtocolDefinition.class);
+  void returnsRegisteredSubProtocolsSortedByName() {
+    final SubProtocolDefinition xyz = definition("xyz");
+    final SubProtocolDefinition abc = definition("abc");
 
+    service.registerSubProtocol(xyz);
+    service.registerSubProtocol(abc);
+
+    assertThat(service.getSubProtocols()).containsExactly(abc, xyz);
+  }
+
+  @Test
+  void rejectsRegistrationOnceTheWindowIsClosed() {
+    registrationOpen = false;
+
+    assertThatThrownBy(() -> service.registerSubProtocol(definition("abc")))
+        .isInstanceOf(RegistrationClosedException.class);
+    assertThat(service.getSubProtocols()).isEmpty();
+  }
+
+  @Test
+  void rejectsANameAnotherPluginRegisteredIgnoringCase() {
+    final SubProtocolDefinition first = definition("ABC");
     service.registerSubProtocol(first);
-    service.registerSubProtocol(second);
+    registrant = "second";
 
-    assertThat(service.getSubProtocols()).containsExactly(first, second);
+    assertThatThrownBy(() -> service.registerSubProtocol(definition("abc")))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("plugin first already registered it");
+    assertThat(service.getSubProtocols()).containsExactly(first);
+  }
+
+  @Test
+  void samePluginRegisteringAgainReplacesItsEntry() {
+    service.registerSubProtocol(definition("abc"));
+    final SubProtocolDefinition again = definition("abc");
+
+    // what an Ephemery restart does
+    service.registerSubProtocol(again);
+
+    assertThat(service.getSubProtocols()).containsExactly(again);
+  }
+
+  private static SubProtocolDefinition definition(final String name) {
+    final SubProtocolDefinition definition = mock(SubProtocolDefinition.class);
+    when(definition.getName()).thenReturn(name);
+    return definition;
   }
 }
