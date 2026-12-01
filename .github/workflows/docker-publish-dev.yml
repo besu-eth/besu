@@ -1,0 +1,145 @@
+name: docker-publish-dev
+
+# Builds a Besu image from a development branch of this repository and pushes it to
+# GHCR as ghcr.io/besu-eth/besu:<tag>, for devnets and other testing.
+#
+# Run it from main ("Use workflow from: main") and name the branch to build in the
+# `branch` input, so the branch itself doesn't need to contain this workflow:
+#
+#   gh workflow run docker-publish-dev.yml -R besu-eth/besu --ref main \
+#     -f branch=<dev-branch> -f tag=<image-tag>
+#
+# Only branches in besu-eth/besu can be built. main, tags, commit SHAs and pull request
+# refs (including PRs from forks) are rejected. Re-running with the same tag overwrites it.
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: "Branch in besu-eth/besu to build (not main)"
+        required: true
+        type: string
+      tag:
+        description: "Image tag, for example frames-focil-devnet-0"
+        required: true
+        type: string
+
+permissions: {}
+
+# Serialise pushes to the same tag, so the last run dispatched is the one that wins
+concurrency:
+  group: docker-publish-dev-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  publishDevImage:
+    if: github.repository == 'besu-eth/besu'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Validate inputs
+        id: inputs
+        env:
+          BRANCH: ${{ inputs.branch }}
+          TAG: ${{ inputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          if ! git check-ref-format --branch "$BRANCH" > /dev/null 2>&1 || [[ "$BRANCH" == refs/* ]]; then
+            echo "::error::'$BRANCH' is not a branch name. Give the bare name, for example my-devnet-branch."
+            exit 1
+          fi
+          if [[ "$BRANCH" == "main" ]]; then
+            echo "::error::Images from main are published as 'develop' by ci.yml. This workflow only builds development branches."
+            exit 1
+          fi
+          # Docker tag grammar: up to 128 characters from [A-Za-z0-9_.-], not starting with '.' or '-'
+          if [[ ! "$TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
+            echo "::error::'$TAG' is not a valid image tag."
+            exit 1
+          fi
+          # Keep the names that official images use, so a dev image can't be mistaken for one
+          if [[ "$TAG" == "latest" || "$TAG" == "develop" || "$TAG" =~ ^[0-9]+\.[0-9]+ ]]; then
+            echo "::error::'$TAG' is reserved for official images. Choose a descriptive tag, for example frames-focil-devnet-0."
+            exit 1
+          fi
+          # ls-remote --heads only lists branches of this repository, so pull request refs
+          # (refs/pull/*), tags and SHAs can't resolve. Build the SHA resolved here, so a push
+          # to the branch during the run can't change what gets built.
+          SHA=$(git ls-remote --heads "https://github.com/$REPO" "refs/heads/$BRANCH" \
+            | awk -v ref="refs/heads/$BRANCH" '$2 == ref { print $1 }')
+          if [[ -z "$SHA" ]]; then
+            echo "::error::Branch '$BRANCH' doesn't exist in $REPO."
+            exit 1
+          fi
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "image=ghcr.io/${REPO,,}:$TAG" >> "$GITHUB_OUTPUT"
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ steps.inputs.outputs.sha }}
+          submodules: 'recursive'
+          # The branch's build scripts run next; don't leave the token in .git/config for them
+          persist-credentials: false
+      - name: Set up Java
+        uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 # v5.2.0
+        with:
+          distribution: temurin
+          java-version: 25
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        env:
+          # Restore the build job's entry from ci.yml
+          GRADLE_BUILD_ACTION_CACHE_KEY_JOB: build
+        with:
+          cache-read-only: true # only the build job in ci.yml writes the Gradle cache
+      - name: Stage Docker build context
+        # No version override, so the distribution reports <date>-develop-<commit>
+        run: ./gradlew --no-daemon distDockerCopy
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd # v4.0.0
+      - name: Login to GHCR
+        uses: docker/login-action@b45d80f862d83dbcd57f89517bcf500b2ab88fb2 # v4.0.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Build and push multi-arch image
+        id: dockerBuildPush
+        uses: docker/build-push-action@d08e5c354a6adb9ed34480a06d141179aa583294 # v7.0.0
+        env:
+          DOCKER_BUILD_SUMMARY: false
+        with:
+          context: build/docker-besu
+          platforms: linux/amd64,linux/arm64
+          provenance: false
+          push: true
+          build-args: |
+            VERSION=${{ inputs.tag }}
+            VCS_REF=${{ steps.inputs.outputs.sha }}
+          # GHCR links the package to the repository through this label. The Dockerfile's
+          # value ends in .git, which GHCR doesn't match.
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          tags: ${{ steps.inputs.outputs.image }}
+      - name: Summary
+        env:
+          IMAGE: ${{ steps.inputs.outputs.image }}
+          DIGEST: ${{ steps.dockerBuildPush.outputs.digest }}
+          BRANCH: ${{ inputs.branch }}
+          SHA: ${{ steps.inputs.outputs.sha }}
+        run: |
+          {
+            echo "### Published \`$IMAGE\`"
+            echo ""
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Branch | \`$BRANCH\` |"
+            echo "| Commit | \`$SHA\` |"
+            echo "| Digest | \`$DIGEST\` |"
+            echo ""
+            echo "\`docker pull $IMAGE\`"
+          } >> "$GITHUB_STEP_SUMMARY"
