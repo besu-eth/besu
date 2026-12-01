@@ -54,6 +54,7 @@
 - A `--sync-mode=SNAP2` sync on Bonsai writes the state it downloads as sorted files that RocksDB adds as they are, instead of through its regular write path; `--Xsnap2-sorted-ingest-enabled=false` turns this off. [#11856](https://github.com/besu-eth/besu/pull/11856)
 - A warning is logged at startup when `--Xplugin-rocksdb-high-spec-enabled`, which `--profile=PERFORMANCE` and `PERFORMANCE_RPC` turn on, is used with less than 24 GiB of memory, where its block caches may not fit next to a consensus client. [#11762](https://github.com/besu-eth/besu/pull/11762)
 - Block import hashes the transactions and receipts roots of a large block in parallel. [#11925](https://github.com/besu-eth/besu/pull/11925)
+- Block import encodes and hashes the transactions and receipts roots of a block with 32 or more transactions in parallel. [#12108](https://github.com/besu-eth/besu/pull/12108)
 
 ## 26.11.3
 
