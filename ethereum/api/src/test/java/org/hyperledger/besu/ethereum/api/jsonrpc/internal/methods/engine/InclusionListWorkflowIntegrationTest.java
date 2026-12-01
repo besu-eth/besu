@@ -311,7 +311,7 @@ public class InclusionListWorkflowIntegrationTest {
   }
 
   @Test
-  public void forkchoiceUpdated_reportsNoInclusionVerdict() {
+  public void forkchoiceUpdated_reportsTheUnsatisfiedVerdictStoredForTheHead() {
     final BlockHeader payloadHeader = setupValidPayloadHeader();
     stubBlockProcessingResult(InclusionListValidationResult.unsatisfied("unsatisfied"));
     final Transaction ilTx = createLegacyTransaction(0, Wei.of(100));
@@ -325,10 +325,10 @@ public class InclusionListWorkflowIntegrationTest {
     verify(mergeCoordinator)
         .rememberBlock(any(), any(), eq(committeeInclusionListTransactions(ilTx)), any());
 
-    // the verdict comes only from newPayloadV6: a forkchoice response never reports one
+    // the forkchoice response reports the verdict newPayloadV6 last stored for the head
     final PayloadStatusV2 fcuStatus = callForkchoiceUpdatedWithoutAttributes(payloadHeader);
     assertThat(fcuStatus.getStatus()).isEqualTo(VALID);
-    assertThat(fcuStatus.getInclusionListSatisfied()).isNull();
+    assertThat(fcuStatus.getInclusionListSatisfied()).isFalse();
   }
 
   @Test
@@ -364,12 +364,23 @@ public class InclusionListWorkflowIntegrationTest {
   }
 
   @Test
-  public void forkchoiceUpdated_reportsNoInclusionVerdictForASatisfiedHead() {
+  public void forkchoiceUpdated_reportsTheSatisfiedVerdictStoredForTheHead() {
     final BlockHeader payloadHeader = setupValidPayloadHeader();
 
     final PayloadStatusV2 newPayloadStatus =
         (PayloadStatusV2) fromSuccessResp(callNewPayload(payloadHeader, emptyList(), emptyList()));
     assertThat(newPayloadStatus.getInclusionListSatisfied()).isTrue();
+
+    final PayloadStatusV2 fcuStatus = callForkchoiceUpdatedWithoutAttributes(payloadHeader);
+    assertThat(fcuStatus.getStatus()).isEqualTo(VALID);
+    assertThat(fcuStatus.getInclusionListSatisfied()).isTrue();
+  }
+
+  @Test
+  public void forkchoiceUpdated_reportsNoVerdictForAHeadNeverChecked() {
+    // a valid head that was never checked against an inclusion list, e.g. imported by sync, has
+    // no verdict: null is never read as satisfied by the consensus layer
+    final BlockHeader payloadHeader = setupValidPayloadHeader();
 
     final PayloadStatusV2 fcuStatus = callForkchoiceUpdatedWithoutAttributes(payloadHeader);
     assertThat(fcuStatus.getStatus()).isEqualTo(VALID);
@@ -520,7 +531,7 @@ public class InclusionListWorkflowIntegrationTest {
     assertThat(resentStatus.getStatus()).isEqualTo(VALID);
     assertThat(resentStatus.getInclusionListSatisfied()).isFalse();
     assertThat(callForkchoiceUpdatedWithoutAttributes(payloadHeader).getInclusionListSatisfied())
-        .isNull();
+        .isFalse();
 
     // the block was processed only the first time
     verify(mergeCoordinator, times(1)).rememberBlock(any(), any(), any(), any());
@@ -551,8 +562,9 @@ public class InclusionListWorkflowIntegrationTest {
                 callNewPayload(payloadHeader, emptyList(), List.of(encode(includableTx))));
     assertThat(resentStatus.getStatus()).isEqualTo(VALID);
     assertThat(resentStatus.getInclusionListSatisfied()).isFalse();
+    // the forkchoice response reports the last stored verdict
     assertThat(callForkchoiceUpdatedWithoutAttributes(payloadHeader).getInclusionListSatisfied())
-        .isNull();
+        .isFalse();
 
     verify(mergeCoordinator)
         .rememberBlock(
@@ -579,7 +591,7 @@ public class InclusionListWorkflowIntegrationTest {
     assertThat(status.getStatus()).isEqualTo(VALID);
     assertThat(status.getInclusionListSatisfied()).isFalse();
     assertThat(callForkchoiceUpdatedWithoutAttributes(payloadHeader).getInclusionListSatisfied())
-        .isNull();
+        .isFalse();
 
     verify(mergeCoordinator, times(1)).rememberBlock(any(), any(), any(), any());
   }
