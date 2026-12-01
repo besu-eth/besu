@@ -15,8 +15,9 @@
 package org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters;
 
 import org.hyperledger.besu.datatypes.Hash;
-import org.hyperledger.besu.datatypes.parameters.UnsignedLongParameter;
 import org.hyperledger.besu.ethereum.mainnet.inclusionlist.OmissionClaim;
+
+import java.util.regex.Pattern;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
@@ -25,9 +26,13 @@ import com.fasterxml.jackson.annotation.JsonProperty;
  * An {@code OmissionClaimV1} of the Bogota engine API (EIP-7805): the claim that the inclusion list
  * transaction {@code transactionHash} could not be included in the payload, evaluated at the index
  * {@code evaluationIndex} of its transactions. An element that does not match the structure — a
- * hash that is not 32 bytes, or an index that is not a 64-bit quantity — is rejected.
+ * hash that is not 32 bytes, or an index that does not follow the {@code QUANTITY} encoding or
+ * exceeds {@code 2**64 - 1}, like {@code "0x01"}, {@code "0x"} or {@code "0x10000000000000000"} —
+ * is rejected.
  */
 public class OmissionClaimParameter {
+
+  private static final Pattern QUANTITY = Pattern.compile("0x(0|[1-9a-f][0-9a-f]*)");
 
   private final Hash transactionHash;
   private final long evaluationIndex;
@@ -37,7 +42,14 @@ public class OmissionClaimParameter {
       @JsonProperty(value = "transactionHash", required = true) final String transactionHash,
       @JsonProperty(value = "evaluationIndex", required = true) final String evaluationIndex) {
     this.transactionHash = Hash.fromHexString(transactionHash);
-    this.evaluationIndex = new UnsignedLongParameter(evaluationIndex).getValue();
+    // strict QUANTITY: a 0x prefix, no leading zeros, lower case, at most 64 bits
+    if (evaluationIndex == null
+        || !QUANTITY.matcher(evaluationIndex).matches()
+        || evaluationIndex.length() > 2 + 16) {
+      throw new IllegalArgumentException(
+          "evaluationIndex is not a 64-bit QUANTITY: " + evaluationIndex);
+    }
+    this.evaluationIndex = Long.parseUnsignedLong(evaluationIndex.substring(2), 16);
   }
 
   public OmissionClaim toOmissionClaim() {

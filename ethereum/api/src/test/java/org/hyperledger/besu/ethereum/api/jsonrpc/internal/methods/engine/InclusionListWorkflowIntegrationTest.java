@@ -682,6 +682,27 @@ public class InclusionListWorkflowIntegrationTest {
   }
 
   @Test
+  public void newPayload_rejectsAnOmissionClaimIndexThatIsNotAStrictQuantity() {
+    final BlockHeader payloadHeader = setupValidPayloadHeader();
+
+    for (final String invalidIndex : List.of("0x01", "0x", "0x10000000000000000", "2")) {
+      final JsonRpcResponse response =
+          callNewPayload(
+              payloadHeader,
+              emptyList(),
+              inclusionListsParam(emptyList()),
+              List.of(
+                  Map.of(
+                      "transactionHash",
+                      Hash.ZERO.toHexString(),
+                      "evaluationIndex",
+                      invalidIndex)));
+
+      assertInvalidParams(response, "Invalid omission claims parameter (index 5)");
+    }
+  }
+
+  @Test
   public void newPayload_processesAgainAlreadyPresentPayloadWithOtherOmissionClaims() {
     final BlockHeader payloadHeader = setupValidPayloadHeader();
     final Transaction ilTx = createLegacyTransaction(0, Wei.of(100));
@@ -862,7 +883,8 @@ public class InclusionListWorkflowIntegrationTest {
         "transactionHash",
         transactionHash,
         "evaluationIndex",
-        Bytes.ofUnsignedLong(evaluationIndex).toHexString());
+        // a strict QUANTITY: no leading zeros
+        "0x" + Long.toUnsignedString(evaluationIndex, 16));
   }
 
   private Map<String, Object> mockEnginePayloadParam(
