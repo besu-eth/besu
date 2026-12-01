@@ -63,7 +63,9 @@ import org.hyperledger.besu.plugin.services.worldstate.StateRootCommitter;
 import java.text.MessageFormat;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Collectors;
 
 import com.google.common.annotations.VisibleForTesting;
 import org.slf4j.Logger;
@@ -258,7 +260,37 @@ public abstract class AbstractBlockProcessor implements BlockProcessor {
       boolean parallelizedTxFound = false;
       int nbParallelTx = 0;
 
+      // EIP-7805: the omitted inclusion list transactions, grouped by the index of the payload at
+      // which their omission is evaluated: the index of their omission claim, or the end of the
+      // payload without one. The omission of a transaction is valid if it could not have been
+      // included at that point of the payload.
+      final InclusionListTransactions inclusionListTransactions =
+          context.getInclusionListTransactions();
+      final Map<Long, List<Transaction>> omittedIlTransactionsByIndex =
+          inclusionListTransactions.notIncludedIn(transactions).stream()
+              .collect(
+                  Collectors.groupingBy(
+                      tx ->
+                          inclusionListTransactions.evaluationIndexOf(
+                              tx.getHash(), transactions.size())));
+      InclusionListValidationResult inclusionListValidationResult =
+          InclusionListValidationResult.valid();
+
       for (int i = 0; i < transactions.size(); i++) {
+        // EIP-7805: evaluate the omissions claimed at this point of the payload, on the state
+        // after the previous transactions
+        if (inclusionListValidationResult.isValid()
+            && omittedIlTransactionsByIndex.containsKey((long) i)) {
+          inclusionListValidationResult =
+              InclusionListValidator.validate(
+                  protocolSpec,
+                  worldState.updater(),
+                  blockHeader,
+                  cumulativeExecutionGasUsed,
+                  cumulativeStateGasUsed,
+                  omittedIlTransactionsByIndex.get((long) i));
+        }
+
         final WorldUpdater blockUpdater = worldState.updater();
         final Transaction transaction = transactions.get(i);
         WorldUpdater transactionUpdater = blockUpdater.updater();
@@ -403,19 +435,19 @@ public abstract class AbstractBlockProcessor implements BlockProcessor {
         }
       }
 
-      // EIP-7805: validated against the state after the block txs, before withdrawals
-      final InclusionListTransactions inclusionListTransactions =
-          context.getInclusionListTransactions();
-      final InclusionListValidationResult inclusionListValidationResult =
-          inclusionListTransactions.isEmpty()
-              ? InclusionListValidationResult.valid()
-              : InclusionListValidator.validate(
-                  protocolSpec,
-                  worldState.updater(),
-                  blockHeader,
-                  cumulativeExecutionGasUsed,
-                  cumulativeStateGasUsed,
-                  inclusionListTransactions.notIncludedIn(transactions));
+      // EIP-7805: the omissions without a claim, and those claimed at the end of the payload, are
+      // evaluated against the state after the block txs, before withdrawals
+      if (inclusionListValidationResult.isValid()
+          && omittedIlTransactionsByIndex.containsKey((long) transactions.size())) {
+        inclusionListValidationResult =
+            InclusionListValidator.validate(
+                protocolSpec,
+                worldState.updater(),
+                blockHeader,
+                cumulativeExecutionGasUsed,
+                cumulativeStateGasUsed,
+                omittedIlTransactionsByIndex.get((long) transactions.size()));
+      }
 
       final Optional<AccessLocationTracker> postExecutionAccessLocationTracker =
           blockAccessListBuilder.map(

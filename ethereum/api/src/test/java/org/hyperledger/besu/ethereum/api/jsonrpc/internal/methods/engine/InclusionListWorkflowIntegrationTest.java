@@ -56,8 +56,10 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.internal.JsonRpcRequestContext;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods.ConstructorArgumentsBuilder;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.ForkchoiceStateV1;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.PayloadAttributesV5;
+import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcErrorResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcSuccessResponse;
+import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.ForkchoiceUpdatedResultV1;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.PayloadStatusV1;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.PayloadStatusV2;
@@ -89,6 +91,7 @@ import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList.N
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList.SlotChanges;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList.SlotRead;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList.StorageChange;
+import org.hyperledger.besu.ethereum.mainnet.inclusionlist.InclusionListLimits;
 import org.hyperledger.besu.ethereum.mainnet.inclusionlist.InclusionListTransactions;
 import org.hyperledger.besu.ethereum.mainnet.inclusionlist.InclusionListValidationResult;
 import org.hyperledger.besu.ethereum.mainnet.requests.MainnetRequestsValidator;
@@ -99,6 +102,7 @@ import org.hyperledger.besu.metrics.StubMetricsSystem;
 import org.hyperledger.besu.plugin.services.rpc.RpcResponseType;
 
 import java.math.BigInteger;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
@@ -577,6 +581,140 @@ public class InclusionListWorkflowIntegrationTest {
     verify(mergeCoordinator, times(1)).rememberBlock(any(), any(), any(), any());
   }
 
+  @Test
+  public void newPayload_rejectsInclusionListsWithoutTheCommitteeSize() {
+    final BlockHeader payloadHeader = setupValidPayloadHeader();
+
+    final JsonRpcResponse response =
+        callNewPayload(payloadHeader, emptyList(), List.of(emptyList()), emptyList());
+
+    assertInvalidParams(response, "expected 16 inclusion lists");
+  }
+
+  @Test
+  public void newPayload_rejectsAnInclusionListThatIsNotAList() {
+    final BlockHeader payloadHeader = setupValidPayloadHeader();
+    final List<Object> inclusionLists = new ArrayList<>(inclusionListsParam(emptyList()));
+    inclusionLists.set(3, "0x01");
+
+    final JsonRpcResponse response =
+        callNewPayload(payloadHeader, emptyList(), inclusionLists, emptyList());
+
+    assertInvalidParams(response, "inclusion list 3 is not a list");
+  }
+
+  @Test
+  public void newPayload_rejectsAnInclusionListWithAnEmptyEntry() {
+    final BlockHeader payloadHeader = setupValidPayloadHeader();
+
+    final JsonRpcResponse response =
+        callNewPayload(payloadHeader, emptyList(), inclusionListsParam(List.of("0x")), emptyList());
+
+    assertInvalidParams(response, "inclusion list 0 has an empty entry");
+  }
+
+  @Test
+  public void newPayload_rejectsAnInclusionListOverTheByteLimit() {
+    final BlockHeader payloadHeader = setupValidPayloadHeader();
+    // two entries of 4096 bytes fit exactly, a third does not
+    final String bigEntry = Bytes.repeat((byte) 1, 4096).toHexString();
+
+    final JsonRpcResponse response =
+        callNewPayload(
+            payloadHeader,
+            emptyList(),
+            inclusionListsParam(List.of(bigEntry, bigEntry, "0x01")),
+            emptyList());
+
+    assertInvalidParams(response, "inclusion list 0 exceeds 8192 bytes");
+  }
+
+  @Test
+  public void newPayload_toleratesInclusionListTransactionsThatCannotBeDecoded() {
+    final BlockHeader payloadHeader = setupValidPayloadHeader();
+    final Transaction ilTx = createLegacyTransaction(0, Wei.of(100));
+
+    final PayloadStatusV2 status =
+        (PayloadStatusV2)
+            fromSuccessResp(
+                callNewPayload(
+                    payloadHeader,
+                    emptyList(),
+                    // a nonempty DATA entry that is not a transaction is tolerated and skipped
+                    List.of("0x010203", encode(ilTx))));
+    assertThat(status.getStatus()).isEqualTo(VALID);
+
+    verify(mergeCoordinator)
+        .rememberBlock(any(), any(), eq(new InclusionListTransactions(List.of(ilTx))), any());
+  }
+
+  @Test
+  public void newPayload_rejectsTooManyOmissionClaims() {
+    final BlockHeader payloadHeader = setupValidPayloadHeader();
+    final List<Map<String, String>> omissionClaims = new ArrayList<>();
+    for (int i = 0; i <= InclusionListLimits.MAX_OMISSION_CLAIMS; i++) {
+      omissionClaims.add(omissionClaimParam(Hash.ZERO.toHexString(), i));
+    }
+
+    final JsonRpcResponse response =
+        callNewPayload(
+            payloadHeader, emptyList(), inclusionListsParam(emptyList()), omissionClaims);
+
+    assertInvalidParams(response, "more than 4096 omission claims");
+  }
+
+  @Test
+  public void newPayload_rejectsAMalformedOmissionClaim() {
+    final BlockHeader payloadHeader = setupValidPayloadHeader();
+
+    final JsonRpcResponse response =
+        callNewPayload(
+            payloadHeader,
+            emptyList(),
+            inclusionListsParam(emptyList()),
+            // the transaction hash of a claim must be 32 bytes
+            List.of(omissionClaimParam("0x0102", 0)));
+
+    assertInvalidParams(response, "Invalid omission claims parameter (index 5)");
+  }
+
+  @Test
+  public void newPayload_processesAgainAlreadyPresentPayloadWithOtherOmissionClaims() {
+    final BlockHeader payloadHeader = setupValidPayloadHeader();
+    final Transaction ilTx = createLegacyTransaction(0, Wei.of(100));
+    final List<String> inclusionListTxs = List.of(encode(ilTx));
+
+    fromSuccessResp(
+        callNewPayload(
+            payloadHeader,
+            emptyList(),
+            inclusionListsParam(inclusionListTxs),
+            List.of(omissionClaimParam(ilTx.getHash().toHexString(), 0))));
+
+    // the payload is now part of the chain
+    when(blockchain.getBlockByHash(payloadHeader.getHash()))
+        .thenReturn(Optional.of(mock(Block.class)));
+
+    // sent again with other omission claims, it is processed again: the claims are part of the
+    // checksum the stored status is for
+    fromSuccessResp(
+        callNewPayload(
+            payloadHeader,
+            emptyList(),
+            inclusionListsParam(inclusionListTxs),
+            List.of(omissionClaimParam(ilTx.getHash().toHexString(), 1))));
+
+    verify(mergeCoordinator, times(2)).rememberBlock(any(), any(), any(), any());
+  }
+
+  private static void assertInvalidParams(final JsonRpcResponse response, final String detail) {
+    assertThat(response.getType()).isEqualTo(RpcResponseType.ERROR);
+    final JsonRpcErrorResponse errorResponse = (JsonRpcErrorResponse) response;
+    assertThat(errorResponse.getErrorType())
+        .isEqualTo(RpcErrorType.INVALID_ENGINE_NEW_PAYLOAD_PARAMS);
+    assertThat(errorResponse.getError().getData()).asString().contains(detail);
+  }
+
   private static String encode(final Transaction transaction) {
     return TransactionEncoder.encodeOpaqueBytes(transaction, EncodingContext.BLOCK_BODY)
         .toHexString();
@@ -634,6 +772,14 @@ public class InclusionListWorkflowIntegrationTest {
       final BlockHeader header,
       final List<String> payloadTxs,
       final List<String> inclusionListTxs) {
+    return callNewPayload(header, payloadTxs, inclusionListsParam(inclusionListTxs), emptyList());
+  }
+
+  private JsonRpcResponse callNewPayload(
+      final BlockHeader header,
+      final List<String> payloadTxs,
+      final Object inclusionLists,
+      final Object omissionClaims) {
     final Map<String, Object> payload = mockEnginePayloadParam(header, payloadTxs);
     final List<String> requestsWithoutRequestId =
         VALID_REQUESTS.stream()
@@ -646,11 +792,35 @@ public class InclusionListWorkflowIntegrationTest {
 
     final Object[] params =
         new Object[] {
-          payload, emptyList(), MOCK_PBSR.toHexString(), requestsWithoutRequestId, inclusionListTxs
+          payload,
+          emptyList(),
+          MOCK_PBSR.toHexString(),
+          requestsWithoutRequestId,
+          inclusionLists,
+          omissionClaims
         };
     return newPayloadStrictMethod.response(
         new JsonRpcRequestContext(
             new JsonRpcRequest("2.0", newPayloadStrictMethod.getName(), params)));
+  }
+
+  /** The committee's inclusion lists: the given transactions in the first one, the others empty. */
+  private static List<List<String>> inclusionListsParam(final List<String> inclusionListTxs) {
+    final List<List<String>> inclusionLists = new ArrayList<>();
+    inclusionLists.add(inclusionListTxs);
+    while (inclusionLists.size() < InclusionListLimits.INCLUSION_LIST_COMMITTEE_SIZE) {
+      inclusionLists.add(emptyList());
+    }
+    return inclusionLists;
+  }
+
+  private static Map<String, String> omissionClaimParam(
+      final String transactionHash, final long evaluationIndex) {
+    return Map.of(
+        "transactionHash",
+        transactionHash,
+        "evaluationIndex",
+        Bytes.ofUnsignedLong(evaluationIndex).toHexString());
   }
 
   private Map<String, Object> mockEnginePayloadParam(

@@ -108,6 +108,62 @@ class InclusionListTransactionsTest {
   }
 
   @Test
+  void checksumDependsOnTheOmissionClaims() {
+    final InclusionListTransactions withoutClaims = new InclusionListTransactions(List.of(tx1));
+    final InclusionListTransactions withClaim =
+        new InclusionListTransactions(List.of(tx1), List.of(new OmissionClaim(tx1.getHash(), 0)));
+    final InclusionListTransactions withOtherClaim =
+        new InclusionListTransactions(List.of(tx1), List.of(new OmissionClaim(tx1.getHash(), 1)));
+
+    assertThat(withClaim.getChecksum())
+        .isNotEqualTo(withoutClaims.getChecksum())
+        .isNotEqualTo(withOtherClaim.getChecksum());
+  }
+
+  @Test
+  void checksumDoesNotDependOnTheOrderOfTheOmissionClaims() {
+    final OmissionClaim claim1 = new OmissionClaim(tx1.getHash(), 1);
+    final OmissionClaim claim2 = new OmissionClaim(tx2.getHash(), 2);
+
+    assertThat(
+            new InclusionListTransactions(List.of(tx1, tx2), List.of(claim1, claim2)).getChecksum())
+        .isEqualTo(
+            new InclusionListTransactions(List.of(tx1, tx2), List.of(claim2, claim1))
+                .getChecksum());
+  }
+
+  @Test
+  void omissionIsEvaluatedAtTheIndexOfTheFirstClaimOfItsTransaction() {
+    final InclusionListTransactions inclusionLists =
+        new InclusionListTransactions(
+            List.of(tx1),
+            List.of(new OmissionClaim(tx1.getHash(), 2), new OmissionClaim(tx1.getHash(), 4)));
+
+    assertThat(inclusionLists.evaluationIndexOf(tx1.getHash(), 10)).isEqualTo(2);
+  }
+
+  @Test
+  void omissionWithoutAClaimIsEvaluatedAtTheEndOfThePayload() {
+    assertThat(new InclusionListTransactions(List.of(tx1)).evaluationIndexOf(tx1.getHash(), 7))
+        .isEqualTo(7);
+  }
+
+  @Test
+  void claimedEvaluationIndexIsBoundedByTheEndOfThePayload() {
+    assertThat(
+            new InclusionListTransactions(
+                    List.of(tx1), List.of(new OmissionClaim(tx1.getHash(), 12)))
+                .evaluationIndexOf(tx1.getHash(), 7))
+        .isEqualTo(7);
+    // the index is an unsigned 64-bit quantity: a value over Long.MAX_VALUE is still over the end
+    assertThat(
+            new InclusionListTransactions(
+                    List.of(tx1), List.of(new OmissionClaim(tx1.getHash(), -1L)))
+                .evaluationIndexOf(tx1.getHash(), 7))
+        .isEqualTo(7);
+  }
+
+  @Test
   void notIncludedInDropsTheTransactionsOfTheBlock() {
     final Transaction ilTx = new TransactionTestFixture().nonce(0).createTransaction(KEY_PAIR);
     final Transaction otherIlTx = new TransactionTestFixture().nonce(1).createTransaction(KEY_PAIR);
