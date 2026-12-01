@@ -73,6 +73,7 @@ import org.rocksdb.CompressionType;
 import org.rocksdb.ConfigOptions;
 import org.rocksdb.DBOptions;
 import org.rocksdb.Env;
+import org.rocksdb.FlushOptions;
 import org.rocksdb.IngestExternalFileOptions;
 import org.rocksdb.LRUCache;
 import org.rocksdb.LiveFileMetaData;
@@ -105,9 +106,6 @@ public abstract class RocksDBColumnarKeyValueStorage implements SegmentedKeyValu
   /** Max total size of all WAL file, after which a flush is triggered */
   protected static final long WAL_MAX_TOTAL_SIZE = 1_073_741_824L;
 
-  /** Expected size of a single WAL file, to determine how many WAL files to keep around */
-  protected static final long EXPECTED_WAL_FILE_SIZE = 67_108_864L;
-
   /** RocksDb number of log files to keep on disk */
   private static final long NUMBER_OF_LOG_FILES_TO_KEEP = 7;
 
@@ -122,6 +120,8 @@ public abstract class RocksDBColumnarKeyValueStorage implements SegmentedKeyValu
 
   /** Values from this size on go to blob files, in the column families that use them */
   static final long MIN_BLOB_SIZE = 100;
+
+  private static final String IMMUTABLE_MEMTABLES_PROPERTY = "rocksdb.num-immutable-mem-table";
 
   static {
     RocksDbUtil.loadNativeLibrary();
@@ -400,7 +400,8 @@ public abstract class RocksDBColumnarKeyValueStorage implements SegmentedKeyValu
         .setKeepLogFileNum(NUMBER_OF_LOG_FILES_TO_KEEP)
         .setEnv(Env.getDefault().setBackgroundThreads(configuration.getBackgroundThreadCount()))
         .setMaxTotalWalSize(WAL_MAX_TOTAL_SIZE)
-        .setRecycleLogFileNum(WAL_MAX_TOTAL_SIZE / EXPECTED_WAL_FILE_SIZE);
+        // RocksDB refuses the writes of unlogged batch transactions while it reuses log files
+        .setRecycleLogFileNum(0);
   }
 
   /**
@@ -880,13 +881,48 @@ public abstract class RocksDBColumnarKeyValueStorage implements SegmentedKeyValu
   // writes that never conflict skip the conflict checks of a transaction
   @Override
   public SegmentedKeyValueStorageTransaction startBatchTransaction() throws StorageException {
+    return startBatchTransaction(false);
+  }
+
+  @Override
+  public SegmentedKeyValueStorageTransaction startUnloggedBatchTransaction()
+      throws StorageException {
+    return startBatchTransaction(true);
+  }
+
+  private SegmentedKeyValueStorageTransaction startBatchTransaction(final boolean unlogged) {
     throwIfClosed();
     final WriteOptions writeOptions = new WriteOptions();
     writeOptions.setIgnoreMissingColumnFamilies(true);
+    writeOptions.setDisableWAL(unlogged);
     return new SegmentedKeyValueStorageTransactionValidatorDecorator(
         new RocksDBWriteBatchTransaction(
             this::safeColumnHandle, getDB(), writeOptions, getMetrics()),
         this.closed::get);
+  }
+
+  @Override
+  public void flush(final SegmentIdentifier segmentIdentifier) throws StorageException {
+    throwIfClosed();
+    try (FlushOptions options = new FlushOptions().setWaitForFlush(true)) {
+      getDB().flush(options, safeColumnHandle(segmentIdentifier));
+    } catch (final RocksDBException e) {
+      throw new StorageException(e);
+    }
+  }
+
+  // a full memtable waits in memory until it is flushed; once the next one fills up as well,
+  // RocksDB stops the writes to the whole database
+  @Override
+  public boolean isWriteBufferWaitingForFlush(final SegmentIdentifier segmentIdentifier) {
+    throwIfClosed();
+    try {
+      return getDB()
+              .getLongProperty(safeColumnHandle(segmentIdentifier), IMMUTABLE_MEMTABLES_PROPERTY)
+          > 0;
+    } catch (final RocksDBException e) {
+      throw new StorageException(e);
+    }
   }
 
   @Override

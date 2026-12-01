@@ -35,6 +35,7 @@ import org.hyperledger.besu.plugin.services.metrics.Counter;
 import org.hyperledger.besu.plugin.services.metrics.LabelledMetric;
 import org.hyperledger.besu.plugin.services.metrics.OperationTimer;
 import org.hyperledger.besu.plugin.services.storage.KeyValueStorage;
+import org.hyperledger.besu.plugin.services.storage.KeyValueStorageTransaction;
 import org.hyperledger.besu.plugin.services.storage.SegmentBulkLoad;
 import org.hyperledger.besu.plugin.services.storage.SegmentIdentifier;
 import org.hyperledger.besu.plugin.services.storage.SegmentedKeyValueStorage;
@@ -52,6 +53,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
+import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -512,6 +514,80 @@ public abstract class RocksDBColumnarKeyValueStorageTest extends AbstractKeyValu
     assertThatThrownBy(
             () -> tx.put(TestSegment.FOO, bytesFromHexString("0001"), bytesFromHexString("0FFF")))
         .isInstanceOf(IllegalStateException.class);
+    store.close();
+  }
+
+  @Test
+  public void unloggedWritesSurviveACrashOnceTheirSegmentIsFlushed(@TempDir final Path testPath)
+      throws Exception {
+    final Path path = testPath.resolve("db");
+    final byte[] logged = bytesFromHexString("01");
+    final byte[] unlogged = bytesFromHexString("02");
+    final byte[] value = bytesFromHexString("0FFF");
+    try (RocksDBColumnarKeyValueStorage store = openStore(path)) {
+      final SegmentedKeyValueStorageTransaction loggedTx = store.startTransaction();
+      loggedTx.put(TestSegment.FOO, logged, value);
+      loggedTx.commit();
+      final KeyValueStorage foo = new SegmentedKeyValueStorageAdapter(TestSegment.FOO, store);
+      final KeyValueStorageTransaction unloggedTx = foo.startUnloggedBatchTransaction();
+      unloggedTx.put(unlogged, value);
+      unloggedTx.commit();
+      assertThat(store.get(TestSegment.FOO, unlogged)).contains(value);
+
+      // what a crash leaves: the log brings the logged write back, the other one is gone
+      try (RocksDBColumnarKeyValueStorage crashed =
+          openStore(copyOfTheFiles(path, testPath.resolve("crashed")))) {
+        assertThat(crashed.get(TestSegment.FOO, logged)).contains(value);
+        assertThat(crashed.get(TestSegment.FOO, unlogged)).isEmpty();
+      }
+
+      foo.flush();
+      try (RocksDBColumnarKeyValueStorage crashed =
+          openStore(copyOfTheFiles(path, testPath.resolve("crashedAfterTheFlush")))) {
+        assertThat(crashed.get(TestSegment.FOO, logged)).contains(value);
+        assertThat(crashed.get(TestSegment.FOO, unlogged)).contains(value);
+      }
+    }
+  }
+
+  // the files of an open database, as a crash leaves them
+  private static Path copyOfTheFiles(final Path from, final Path to) throws IOException {
+    Files.createDirectories(to);
+    try (Stream<Path> files = Files.list(from)) {
+      for (final Path file : files.toList()) {
+        if (!file.getFileName().toString().equals("LOCK")) {
+          Files.copy(file, to.resolve(file.getFileName()));
+        }
+      }
+    }
+    return to;
+  }
+
+  @Test
+  public void aWriteBufferWaitsForItsFlushOnceItIsFull() throws Exception {
+    final SegmentedKeyValueStorage store = createSegmentedStore();
+    final KeyValueStorage foo = new SegmentedKeyValueStorageAdapter(TestSegment.FOO, store);
+    assertThat(foo.isWriteBufferWaitingForFlush()).isFalse();
+
+    // a megabyte at a time until a full write buffer waits to be flushed
+    final byte[] value = new byte[1024 * 1024];
+    final Random random = new Random(1);
+    boolean waiting = false;
+    for (int i = 0; i < 256 && !waiting; i++) {
+      random.nextBytes(value);
+      final SegmentedKeyValueStorageTransaction tx = store.startTransaction();
+      tx.put(TestSegment.FOO, intKey(i), value);
+      tx.commit();
+      waiting = foo.isWriteBufferWaitingForFlush();
+    }
+
+    assertThat(waiting).isTrue();
+    assertThat(store.isWriteBufferWaitingForFlush(TestSegment.BAR)).isFalse();
+    final long deadline = System.nanoTime() + Duration.ofSeconds(60).toNanos();
+    while (foo.isWriteBufferWaitingForFlush() && System.nanoTime() < deadline) {
+      Thread.sleep(10);
+    }
+    assertThat(foo.isWriteBufferWaitingForFlush()).isFalse();
     store.close();
   }
 

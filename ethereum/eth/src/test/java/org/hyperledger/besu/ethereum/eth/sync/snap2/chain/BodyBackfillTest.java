@@ -20,6 +20,7 @@ import static org.hyperledger.besu.ethereum.eth.sync.snap2.chain.StorageFailures
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
@@ -333,6 +334,36 @@ class BodyBackfillTest {
     assertThat(backfill.done()).isCompleted();
     assertThat(blockchain.getBodiesFrom()).contains(1L);
     assertThat(pauses).containsExactly(20L);
+  }
+
+  @Test
+  void holdsBackWhileAWriteBufferOfTheBlocksWaitsToBeFlushed() {
+    blockchain = spy(chain(51));
+    // waiting for two polls before the first range is stored
+    doReturn(true, true, false).when(blockchain).isBlockStorageWaitingForFlush();
+    final BodyBackfill backfill = backfill();
+
+    runToEnd(backfill);
+
+    assertThat(backfill.done()).isCompleted();
+    assertBodiesStored(1, HEAD);
+    // then as long again
+    assertThat(pauses).containsExactly(10L, 10L, 20L);
+  }
+
+  @Test
+  void storesAfterHoldingBackForThirtySecondsAtMost() {
+    blockchain = spy(chain(51));
+    doReturn(true).when(blockchain).isBlockStorageWaitingForFlush();
+    // one range, 46 to 50
+    final BodyBackfill backfill = backfill(head -> 46);
+
+    runToEnd(backfill);
+
+    assertThat(backfill.done()).isCompleted();
+    assertBodiesStored(46, HEAD);
+    assertThat(pauses.stream().mapToLong(Long::longValue).sum()).isEqualTo(60_000);
+    assertThat(pauses.getLast()).isEqualTo(30_000);
   }
 
   @Test

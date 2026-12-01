@@ -78,7 +78,11 @@ public final class BodyBackfill {
   private static final Duration LOG_INTERVAL = Duration.ofMinutes(1);
   private static final Duration POLL_INTERVAL = Duration.ofSeconds(1);
   private static final Duration RETRY_DELAY = Duration.ofSeconds(5);
-  private static final long RECORD_BYTES = 64L * 1024 * 1024;
+  // each record flushes the blocks stored before it to disk
+  private static final long RECORD_BYTES = 256L * 1024 * 1024;
+  private static final long FLUSH_POLL_MILLIS = 10;
+  // a write buffer of the blocks that waits to be flushed holds a worker back this long at most
+  private static final long MAX_FLUSH_WAIT_MILLIS = 30_000;
   // peers cap a body or receipt response around 2 MiB
   private static final double RESPONSE_BYTES = 2 * 1024 * 1024;
   private static final int MIN_RANGE_BLOCKS = 8;
@@ -160,6 +164,8 @@ public final class BodyBackfill {
   private final CompletableFuture<Void> done = new CompletableFuture<>();
   private final AtomicLong blocksStored = new AtomicLong();
   private final AtomicLong bytesStored = new AtomicLong();
+  // summed over the workers
+  private final AtomicLong flushWaitMillis = new AtomicLong();
   private final AtomicLong lastLogNanos = new AtomicLong();
   // the lowest block at the start, which the share done counts from
   private final long initialLowest;
@@ -181,6 +187,7 @@ public final class BodyBackfill {
 
   private volatile Instant started = Instant.now();
   private volatile long loggedBytes;
+  private volatile long loggedFlushWaitMillis;
 
   /**
    * Creates the back-fill.
@@ -214,7 +221,10 @@ public final class BodyBackfill {
         Thread::sleep);
   }
 
-  /** Creates the back-fill whose last record waits {@code pause} between two tries. */
+  /**
+   * Creates the back-fill that waits with {@code pause} between two tries of its last record and
+   * while the storage flushes.
+   */
   @VisibleForTesting
   BodyBackfill(
       final MutableBlockchain blockchain,
@@ -376,6 +386,10 @@ public final class BodyBackfill {
     try {
       final List<SyncBlockWithReceipts> blocks = receipts(bodies(headers(range)));
       updateAverages(blocks);
+      // the window runs before the node imports blocks
+      if (settings.background()) {
+        awaitFlushes();
+      }
       store(range, blocks);
     } catch (final RuntimeException e) {
       if (e instanceof StorageException storage
@@ -394,6 +408,22 @@ public final class BodyBackfill {
       }
     } finally {
       release(range);
+    }
+  }
+
+  // RocksDB stops every write to the database, the commit of an imported block included, once the
+  // write buffers of the blocks fill up faster than they are flushed. A worker stores nothing while
+  // one waits to be flushed, then stays away as long again, so that the back-fill is never what
+  // stops an import and leaves the disk to the flushes while they are behind.
+  private void awaitFlushes() throws InterruptedException {
+    long waited = 0;
+    while (waited < MAX_FLUSH_WAIT_MILLIS && blockchain.isBlockStorageWaitingForFlush()) {
+      pause.sleep(FLUSH_POLL_MILLIS);
+      waited += FLUSH_POLL_MILLIS;
+    }
+    if (waited > 0) {
+      pause.sleep(waited);
+      flushWaitMillis.addAndGet(2 * waited);
     }
   }
 
@@ -672,11 +702,20 @@ public final class BodyBackfill {
     line.append(" | ")
         .append(settings.label())
         .append(' ')
-        .append(mibPerSecond((bytes - loggedBytes) / seconds))
-        .append(" | ")
-        .append(doing);
+        .append(mibPerSecond((bytes - loggedBytes) / seconds));
+    final long flushWait = flushWaitMillis.get();
+    if (flushWait > loggedFlushWaitMillis) {
+      // the share of the workers' time
+      line.append(", held back for flushes ")
+          .append(
+              percent(
+                  flushWait - loggedFlushWaitMillis,
+                  (long) (seconds * 1000 * settings.parallelism())));
+    }
+    line.append(" | ").append(doing);
     LOG.info("{}", line);
     loggedBytes = bytes;
+    loggedFlushWaitMillis = flushWait;
   }
 
   private void registerMetrics(final MetricsSystem metricsSystem) {

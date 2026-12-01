@@ -151,6 +151,35 @@ public interface KeyValueStorage extends Closeable {
   }
 
   /**
+   * Begins a batch transaction whose writes skip the write-ahead log, see {@link
+   * SegmentedKeyValueStorage#startUnloggedBatchTransaction()}.
+   *
+   * @return transaction to sequence key-value operations.
+   * @throws StorageException problem encountered when starting a new transaction.
+   */
+  default KeyValueStorageTransaction startUnloggedBatchTransaction() throws StorageException {
+    return startBatchTransaction();
+  }
+
+  /**
+   * Writes what the storage holds in memory to disk, and returns once it is there, see {@link
+   * SegmentedKeyValueStorage#flush}.
+   *
+   * @throws StorageException problem encountered while flushing.
+   */
+  default void flush() throws StorageException {}
+
+  /**
+   * Returns whether a write buffer of the storage is full and waits to be flushed, see {@link
+   * SegmentedKeyValueStorage#isWriteBufferWaitingForFlush}.
+   *
+   * @return true if a write buffer of the storage waits to be flushed
+   */
+  default boolean isWriteBufferWaitingForFlush() {
+    return false;
+  }
+
+  /**
    * Return Whether the underlying storage is closed.
    *
    * @return boolean indicating whether the storage is closed.
