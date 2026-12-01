@@ -1,8 +1,8 @@
 name: docker-publish-dev
 
 # Builds a Besu image from a development branch of this repository and pushes it to
-# GHCR as ghcr.io/besu-eth/besu-dev:<tag>, for devnets and other testing. Dev images get
-# their own besu-dev package, so nobody pulls one thinking it's a release.
+# GHCR as ghcr.io/besu-eth/devel:<tag>, for devnets and other testing. Dev images get
+# their own devel package, so nobody pulls one thinking it's a release.
 #
 # Run it from main ("Use workflow from: main") and name the branch to build in the
 # `branch` input, so the branch itself doesn't need to contain this workflow:
@@ -61,7 +61,7 @@ jobs:
             echo "::error::'$TAG' is not a valid image tag."
             exit 1
           fi
-          # Without a latest tag, pulling besu-dev with no tag fails instead of fetching
+          # Without a latest tag, pulling devel with no tag fails instead of fetching
           # whichever branch was pushed last
           if [[ "$TAG" == "latest" ]]; then
             echo "::error::'latest' isn't allowed. Name the tag after what it's for, for example frames-focil-devnet-0."
@@ -78,7 +78,7 @@ jobs:
           fi
           {
             echo "sha=$SHA"
-            echo "image=ghcr.io/${OWNER,,}/besu-dev:$TAG"
+            echo "image=ghcr.io/${OWNER,,}/devel:$TAG"
           } >> "$GITHUB_OUTPUT"
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
