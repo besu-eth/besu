@@ -178,7 +178,7 @@ public abstract class AbstractMessageProcessor {
     handleStateGasOnFrameFailure(frame);
 
     frame.setState(MessageFrame.State.COMPLETED_FAILED);
-    traceFrameExit(frame, "HALT");
+    logFrameExit(frame, "HALT");
     frame.clearGasRemaining();
     frame.clearOutputData();
   }
@@ -192,7 +192,7 @@ public abstract class AbstractMessageProcessor {
     handleStateGasOnFrameFailure(frame);
 
     frame.setState(MessageFrame.State.COMPLETED_FAILED);
-    traceFrameExit(frame, "REVERT");
+    logFrameExit(frame, "REVERT");
   }
 
   /**
@@ -202,13 +202,13 @@ public abstract class AbstractMessageProcessor {
    */
   private void completedSuccess(final MessageFrame frame) {
     frame.getWorldUpdater().commit();
-    traceFrameExit(frame, "SUCCESS");
+    logFrameExit(frame, "SUCCESS");
     frame.getMessageFrameStack().removeFirst();
     frame.notifyCompletion();
     frame.releaseStackV2();
   }
 
-  private static void traceFrameExit(final MessageFrame frame, final String status) {
+  private static void logFrameExit(final MessageFrame frame, final String status) {
     if (LOG.isTraceEnabled()) {
       final var contractAddress = frame.getContractAddress();
       LOG.trace(
@@ -255,7 +255,7 @@ public abstract class AbstractMessageProcessor {
    */
   public void process(final MessageFrame frame, final OperationTracer operationTracer) {
     if (LOG.isTraceEnabled() && frame.getState() == MessageFrame.State.NOT_STARTED) {
-      traceFrameEnter(frame);
+      logFrameEnter(frame);
     }
     if (operationTracer != null) {
       if (frame.getState() == MessageFrame.State.NOT_STARTED) {
@@ -319,7 +319,7 @@ public abstract class AbstractMessageProcessor {
     checkState(
         frame.getExceptionalHaltReason().isPresent(), "Frame has no exceptional halt reason");
     if (LOG.isTraceEnabled()) {
-      traceFrameEnter(frame);
+      logFrameEnter(frame);
     }
     if (operationTracer != null) {
       operationTracer.traceContextEnter(frame);
@@ -331,7 +331,7 @@ public abstract class AbstractMessageProcessor {
     completedFailed(frame);
   }
 
-  private static void traceFrameEnter(final MessageFrame frame) {
+  private static void logFrameEnter(final MessageFrame frame) {
     final var contractAddress = frame.getContractAddress();
     LOG.trace(
         "EIP-8037 FRAME_ENTER depth={} contractAddress={} gasLimit={} reservoir={} stateGasUsed={}",
