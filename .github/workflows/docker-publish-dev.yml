@@ -12,6 +12,12 @@ name: docker-publish-dev
 #
 # Only branches in besu-eth/besu can be built. main, tags, commit SHAs and pull request
 # refs (including PRs from forks) are rejected. Re-running with the same tag overwrites it.
+#
+# The branch's code is untrusted here, so the work is split across three jobs:
+#   validate  checks the inputs and resolves the branch to a commit. Runs no branch code.
+#   build     builds the image from that commit into an OCI archive. Has no write access.
+#   publish   pushes the archive on a fresh runner. Runs no branch code, so nothing the
+#             build did can reach the package-write token or change the target tag.
 
 on:
   workflow_dispatch:
@@ -24,6 +30,10 @@ on:
         description: "Image tag, for example frames-focil-devnet-0"
         required: true
         type: string
+      java_version:
+        description: "JDK to build with. Leave empty to use the branch's gradle/gradle-daemon-jvm.properties"
+        required: false
+        type: string
 
 permissions: {}
 
@@ -33,18 +43,22 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  publishDevImage:
+  validate:
     if: github.repository == 'besu-eth/besu'
     runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-      packages: write
+    permissions: {}
+    outputs:
+      sha: ${{ steps.inputs.outputs.sha }}
+      tag: ${{ steps.inputs.outputs.tag }}
+      image: ${{ steps.inputs.outputs.image }}
+      java_version: ${{ steps.inputs.outputs.java_version }}
     steps:
       - name: Validate inputs
         id: inputs
         env:
           BRANCH: ${{ inputs.branch }}
           TAG: ${{ inputs.tag }}
+          JAVA_VERSION: ${{ inputs.java_version }}
           REPO: ${{ github.repository }}
           OWNER: ${{ github.repository_owner }}
         run: |
@@ -67,6 +81,10 @@ jobs:
             echo "::error::'latest' isn't allowed. Name the tag after what it's for, for example frames-focil-devnet-0."
             exit 1
           fi
+          if [[ -n "$JAVA_VERSION" && ! "$JAVA_VERSION" =~ ^[0-9]+$ ]]; then
+            echo "::error::java_version must be a major version such as 21, or empty."
+            exit 1
+          fi
           # ls-remote --heads only lists branches of this repository, so pull request refs
           # (refs/pull/*), tags and SHAs can't resolve. Build the SHA resolved here, so a push
           # to the branch during the run can't change what gets built.
@@ -78,20 +96,44 @@ jobs:
           fi
           {
             echo "sha=$SHA"
+            echo "tag=$TAG"
             echo "image=ghcr.io/${OWNER,,}/devel:$TAG"
+            echo "java_version=$JAVA_VERSION"
           } >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: validate
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          ref: ${{ steps.inputs.outputs.sha }}
+          ref: ${{ needs.validate.outputs.sha }}
           submodules: 'recursive'
-          # The branch's build scripts run next; don't leave the token in .git/config for them
           persist-credentials: false
+      - name: Choose JDK
+        id: jdk
+        env:
+          JAVA_VERSION: ${{ needs.validate.outputs.java_version }}
+        run: |
+          # Branches from before gradle-daemon-jvm.properties existed (June 2026) need java_version
+          PROPS=gradle/gradle-daemon-jvm.properties
+          if [[ -z "$JAVA_VERSION" && -f "$PROPS" ]]; then
+            JAVA_VERSION=$(sed -n 's/^toolchainVersion=\([0-9]*\).*/\1/p' "$PROPS")
+          fi
+          if [[ -z "$JAVA_VERSION" ]]; then
+            echo "::error::This branch has no $PROPS. Re-run with java_version set to the JDK it builds with."
+            exit 1
+          fi
+          echo "Building with JDK $JAVA_VERSION"
+          echo "version=$JAVA_VERSION" >> "$GITHUB_OUTPUT"
       - name: Set up Java
         uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 # v5.2.0
         with:
           distribution: temurin
-          java-version: 25
+          java-version: ${{ steps.jdk.outputs.version }}
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         env:
@@ -106,14 +148,7 @@ jobs:
         uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd # v4.0.0
-      - name: Login to GHCR
-        uses: docker/login-action@b45d80f862d83dbcd57f89517bcf500b2ab88fb2 # v4.0.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ github.token }}
-      - name: Build and push multi-arch image
-        id: dockerBuildPush
+      - name: Build multi-arch image
         uses: docker/build-push-action@d08e5c354a6adb9ed34480a06d141179aa583294 # v7.0.0
         env:
           DOCKER_BUILD_SUMMARY: false
@@ -121,23 +156,54 @@ jobs:
           context: build/docker-besu
           platforms: linux/amd64,linux/arm64
           provenance: false
-          push: true
+          push: false
+          outputs: type=oci,dest=${{ runner.temp }}/image.tar
           build-args: |
-            VERSION=${{ inputs.tag }}
-            VCS_REF=${{ steps.inputs.outputs.sha }}
+            VERSION=${{ needs.validate.outputs.tag }}
+            VCS_REF=${{ needs.validate.outputs.sha }}
           # GHCR links the package to the repository through this label. The Dockerfile's
           # value ends in .git, which GHCR doesn't match.
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.description=Development build of Besu. Not a release; don't run it in production.
-          tags: ${{ steps.inputs.outputs.image }}
+      - name: Upload image archive
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: devel-image
+          path: ${{ runner.temp }}/image.tar
+          retention-days: 1
+          compression-level: 0 # the layers are already compressed
+
+  publish:
+    needs: [validate, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: write
+    steps:
+      - name: Download image archive
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: devel-image
+          path: ${{ runner.temp }}/image
+      - name: Push to GHCR
+        env:
+          IMAGE: ${{ needs.validate.outputs.image }}
+          ACTOR: ${{ github.actor }}
+          TOKEN: ${{ github.token }}
+        run: |
+          command -v skopeo > /dev/null || { sudo apt-get update -q && sudo apt-get install -y -q skopeo; }
+          echo "$TOKEN" | skopeo login ghcr.io --username "$ACTOR" --password-stdin
+          # --preserve-digests fails the push if the registry would get a different image than the build made
+          skopeo copy --all --preserve-digests --digestfile "$RUNNER_TEMP/digest" \
+            "oci-archive:$RUNNER_TEMP/image/image.tar" "docker://$IMAGE"
+          skopeo logout ghcr.io
       - name: Summary
         env:
-          IMAGE: ${{ steps.inputs.outputs.image }}
-          DIGEST: ${{ steps.dockerBuildPush.outputs.digest }}
+          IMAGE: ${{ needs.validate.outputs.image }}
           BRANCH: ${{ inputs.branch }}
-          SHA: ${{ steps.inputs.outputs.sha }}
+          SHA: ${{ needs.validate.outputs.sha }}
         run: |
+          DIGEST=$(cat "$RUNNER_TEMP/digest")
           {
             echo "### Published \`$IMAGE\`"
             echo ""
