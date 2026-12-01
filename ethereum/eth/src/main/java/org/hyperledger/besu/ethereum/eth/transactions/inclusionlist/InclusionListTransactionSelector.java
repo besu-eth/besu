@@ -14,7 +14,11 @@
  */
 package org.hyperledger.besu.ethereum.eth.transactions.inclusionlist;
 
+import org.hyperledger.besu.ethereum.core.Frame;
+import org.hyperledger.besu.ethereum.core.FrameTransactionGas;
+import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.eth.transactions.PendingTransaction;
+import org.hyperledger.besu.ethereum.mainnet.inclusionlist.InclusionListLimits;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -26,11 +30,17 @@ import org.slf4j.LoggerFactory;
  * Default implementation of {@link InclusionListTransactionSelector} that selects transactions for
  * inclusion lists per EIP-7805. Transactions are prioritized by effective gas price (highest
  * first), time in pool (older first for ties), and nonce sequentiality per sender is enforced.
+ *
+ * <p>Besides the byte limit, the selection fits the VERIFY budgets of the FOCIL-and-Frames engine
+ * API: an EIP-8141 frame transaction consumes its signature validation gas plus the execution
+ * limits of its VERIFY frames, at most {@code MAX_VERIFY_GAS_PER_TX} per transaction and {@code
+ * MAX_VERIFY_GAS_PER_IL} for the whole list. Other transaction types consume no VERIFY gas.
  */
 public class InclusionListTransactionSelector {
 
   private static final Logger LOG = LoggerFactory.getLogger(InclusionListTransactionSelector.class);
-  public static final int MAX_BYTES_PER_INCLUSION_LIST = 8192;
+  public static final int MAX_BYTES_PER_INCLUSION_LIST =
+      InclusionListLimits.MAX_TRANSACTIONS_BYTES_PER_INCLUSION_LIST;
 
   public List<PendingTransaction> selectTransactions(
       final List<List<PendingTransaction>> pendingTransactionsBySender, final int maxBytes) {
@@ -38,12 +48,29 @@ public class InclusionListTransactionSelector {
     final List<PendingTransaction> selected = new ArrayList<>();
 
     int totalBytes = 0;
+    long totalVerifyGas = 0;
     boolean maxSizeReached = false;
 
     goToNextSender:
     for (List<PendingTransaction> senderPendingTransactions : pendingTransactionsBySender) {
       for (PendingTransaction pendingTransaction : senderPendingTransactions) {
-        if (pendingTransaction.getTransaction().getType().supportsBlob()) {
+        // EIP-7805: an inclusion list should not carry blobs. An EIP-8141 frame transaction
+        // without blobs is a blob-capable type carrying none, so test the blobs, not the type.
+        if (pendingTransaction.getTransaction().getBlobCount() > 0) {
+          continue goToNextSender;
+        }
+
+        final long txVerifyGas = verifyGas(pendingTransaction.getTransaction());
+        if (txVerifyGas > InclusionListLimits.MAX_VERIFY_GAS_PER_TX
+            || totalVerifyGas + txVerifyGas > InclusionListLimits.MAX_VERIFY_GAS_PER_IL) {
+          LOG.atDebug()
+              .setMessage(
+                  "Prioritized tx {} does not fit the inclusion list VERIFY budgets: {} gas, {} already used")
+              .addArgument(pendingTransaction::toTraceLog)
+              .addArgument(txVerifyGas)
+              .addArgument(totalVerifyGas)
+              .log();
+          // the sender's later transactions need this one first
           continue goToNextSender;
         }
 
@@ -63,6 +90,7 @@ public class InclusionListTransactionSelector {
 
         selected.add(pendingTransaction);
         totalBytes += txSize;
+        totalVerifyGas += txVerifyGas;
 
         LOG.info(
             "Prioritized tx {}, which encoded size is {} bytes added to the inclusion list which new total size is {} bytes",
@@ -85,5 +113,23 @@ public class InclusionListTransactionSelector {
         .log();
 
     return selected;
+  }
+
+  /**
+   * The VERIFY gas an EIP-8141 frame transaction consumes from the inclusion list budgets: its
+   * signature validation gas plus the execution limits of its VERIFY frames, which form its
+   * validation prefix. Other transaction types consume none.
+   */
+  private static long verifyGas(final Transaction transaction) {
+    return transaction
+        .getFrames()
+        .map(
+            frames ->
+                frames.stream()
+                        .filter(frame -> frame.mode() == Frame.MODE_VERIFY)
+                        .mapToLong(Frame::executionGasLimit)
+                        .sum()
+                    + FrameTransactionGas.SECP256K1_SIGNATURE_GAS)
+        .orElse(0L);
   }
 }
