@@ -276,6 +276,15 @@ public class CallParameterTest {
   }
 
   @Test
+  public void nullAuthorizationListIsAbsent() throws JsonProcessingException {
+    final CallParameter callParameter =
+        objectMapper.readValue("{\"authorizationList\": null}", CallParameter.class);
+
+    assertThat(callParameter.getAuthorizationList()).isEmpty();
+    assertThat(callParameter.getCodeDelegationAuthorizations()).isEmpty();
+  }
+
+  @Test
   public void emptyAuthorizationListIsPresent() throws JsonProcessingException {
     final CallParameter callParameter =
         objectMapper.readValue("{\"authorizationList\": []}", CallParameter.class);

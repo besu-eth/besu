@@ -48,6 +48,7 @@ import org.hyperledger.besu.ethereum.transaction.exceptions.BlockStateCallExcept
 import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
 import org.hyperledger.besu.evm.tracing.OperationTracer;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -313,6 +314,30 @@ public class EthSimulateV1Test {
             e -> assertThat(e.getRpcErrorType()).isEqualTo(RpcErrorType.INVALID_PARAMS))
         .hasMessage("set-code transaction needs at least one authorization");
     verifyNoInteractions(blockSimulator);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  public void shouldAcceptNullAuthorizationListInAnyCall(final boolean validation) {
+    setupMethodWithMockSimulator();
+    setupBlockchainForLatest();
+    when(blockSimulator.process(any(BlockHeader.class), any(), any(OperationTracer.class)))
+        .thenReturn(List.of());
+
+    final Map<String, Object> nullAuthorizationListCall = new HashMap<>();
+    nullAuthorizationListCall.put("from", "0xc000000000000000000000000000000000000000");
+    nullAuthorizationListCall.put("to", "0xd000000000000000000000000000000000000000");
+    nullAuthorizationListCall.put("authorizationList", null);
+    final Map<String, Object> simulateParam =
+        Map.of(
+            "blockStateCalls",
+            List.of(Map.of("calls", List.of(nullAuthorizationListCall))),
+            "validation",
+            validation);
+
+    assertThat(method.response(simulateRequest(simulateParam)))
+        .isNotInstanceOf(JsonRpcErrorResponse.class);
+    verify(blockSimulator).process(any(BlockHeader.class), any(), any(OperationTracer.class));
   }
 
   @ParameterizedTest

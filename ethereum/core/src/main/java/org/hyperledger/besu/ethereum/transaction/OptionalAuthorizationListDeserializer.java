@@ -29,8 +29,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 /**
  * Deserializes {@code authorizationList} so that a present empty array is distinct from an omitted
- * field. {@link java.util.Optional#empty()} means the field was absent; {@code Optional.of} wraps
- * the list that was provided, including an empty one.
+ * field. {@link java.util.Optional#empty()} means the field was absent or explicitly {@code null};
+ * {@code Optional.of} wraps the list that was provided, including an empty one.
  */
 public class OptionalAuthorizationListDeserializer
     extends JsonDeserializer<Optional<List<CodeDelegation>>> {
@@ -44,7 +44,7 @@ public class OptionalAuthorizationListDeserializer
     final ObjectMapper mapper = (ObjectMapper) p.getCodec();
     final JsonNode node = mapper.readTree(p);
     if (node == null || node.isNull()) {
-      return Optional.of(List.of());
+      return Optional.empty();
     }
     if (!node.isArray()) {
       ctxt.reportInputMismatch(
@@ -63,6 +63,6 @@ public class OptionalAuthorizationListDeserializer
 
   @Override
   public Optional<List<CodeDelegation>> getNullValue(final DeserializationContext ctxt) {
-    return Optional.of(List.of());
+    return Optional.empty();
   }
 }
