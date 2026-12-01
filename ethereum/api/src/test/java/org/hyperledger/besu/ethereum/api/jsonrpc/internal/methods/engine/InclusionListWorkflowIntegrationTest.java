@@ -714,6 +714,9 @@ public class InclusionListWorkflowIntegrationTest {
             emptyList(),
             inclusionListsParam(inclusionListTxs),
             List.of(omissionClaimParam(ilTx.getHash().toHexString(), 0))));
+    // run the writes queued after the newPayload reply before stubbing, so they cannot touch the
+    // blockchain mock while Mockito is in stubbing mode
+    callForkchoiceUpdatedWithoutAttributes(payloadHeader);
 
     // the payload is now part of the chain
     when(blockchain.getBlockByHash(payloadHeader.getHash()))

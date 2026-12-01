@@ -1318,8 +1318,6 @@ public abstract class MainnetProtocolSpecs {
       final boolean isParallelTxProcessingEnabled,
       final BalConfiguration balConfiguration,
       final MetricsSystem metricsSystem) {
-    final long londonForkBlockNumber = genesisConfigOptions.getLondonBlockNumber().orElse(0L);
-
     return bpo5Definition(
             chainId,
             enableRevertReason,
@@ -1333,23 +1331,8 @@ public abstract class MainnetProtocolSpecs {
         .evmBuilder(
             (gasCalculator, __) ->
                 MainnetEVMs.bogota(gasCalculator, evmChainId(chainId), evmConfiguration))
-        // EIP-8198: the max change of the base fee per block derives from the block spacing
-        .feeMarketBuilder(
-            createFeeMarket(
-                londonForkBlockNumber,
-                genesisConfigOptions.isZeroBaseFee(),
-                genesisConfigOptions.isFixedBaseFee(),
-                true,
-                miningConfiguration.getMinTransactionGasPrice(),
-                (blobSchedule) ->
-                    FeeMarket.bogota(
-                        londonForkBlockNumber,
-                        genesisConfigOptions.getBaseFeePerGas(),
-                        blobSchedule)))
-        // EIP-8198: the slot number must increase, since the base fee derives from it
-        .blockHeaderValidatorBuilder(
-            MainnetBlockHeaderValidator::slotNumberIncreasingBlockHeaderValidator)
-        .slotNumberIncreaseRequired(true)
+        // focil-frames-devnet-0 keeps Amsterdam's fee market: EIP-8198 (Quick Slots) is not part
+        // of this devnet's Bogota fork and stays on the heze devnet branch
         // EIP-8141: accept the frame transaction type
         .transactionValidatorFactoryBuilder(
             (evm, gasLimitCalculator, feeMarket) ->

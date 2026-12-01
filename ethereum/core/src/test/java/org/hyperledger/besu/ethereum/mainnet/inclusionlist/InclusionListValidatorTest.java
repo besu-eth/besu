@@ -345,6 +345,43 @@ class InclusionListValidatorTest {
   }
 
   @Test
+  void aClaimChangesTheVerdictWhenTheCandidateIsOnlyInvalidAtItsIndex() {
+    // the devnet disagreement case: a candidate whose sender is drained mid-payload and refunded
+    // later is not includable at the claimed index, but is at the end of the payload
+    final Transaction candidate = frameTransaction(List.of(selfVerify(), defaultFrame()));
+
+    // at the claimed index the sender cannot pay: the omission is justified
+    when(transactionValidator.validateForSender(any(), any(), any()))
+        .thenReturn(
+            ValidationResult.invalid(TransactionInvalidReason.UPFRONT_GAS_COST_EXCEEDS_BALANCE));
+    assertThat(
+            InclusionListValidator.unjustifiedOmissions(
+                protocolSpec,
+                worldUpdater,
+                blockHeader,
+                0,
+                0,
+                Set.of(candidate),
+                Set.of(candidate.getHash())))
+        .isEmpty();
+
+    // without the claim it would be evaluated at the end, where the sender is refunded: the same
+    // omission is unjustified there, so the claim changes the verdict
+    when(transactionValidator.validateForSender(any(), any(), any()))
+        .thenReturn(ValidationResult.valid());
+    assertThat(
+            InclusionListValidator.unjustifiedOmissions(
+                protocolSpec,
+                worldUpdater,
+                blockHeader,
+                0,
+                0,
+                Set.of(candidate),
+                Set.of(candidate.getHash())))
+        .containsExactly(candidate);
+  }
+
+  @Test
   void payloadSizeExcusesATransactionThatDoesNotFit() {
     // a payload one byte under the limit minus the framing: the transaction no longer fits
     final long payloadSize =

@@ -127,21 +127,17 @@ class ProtocolScheduleBuilderTest {
   }
 
   @Test
-  void onlyBogotaDerivesTheBaseFeeFromTheBlockSpacing() {
+  void bogotaKeepsAmsterdamsFeeMarket() {
+    // focil-frames-devnet-0: EIP-8198 (Quick Slots) is not part of this devnet's Bogota fork
     when(configOptions.getMergeNetSplitBlockNumber()).thenReturn(OptionalLong.of(15L));
     stubTimestampForks();
     final ProtocolSchedule protocolSchedule = builder.createProtocolSchedule();
 
     assertThat(
             protocolSchedule
-                .getByBlockHeader(blockHeader(61, PRE_SHANGHAI_TIMESTAMP + 19))
-                .getFeeMarket())
-        .isNotInstanceOf(BogotaFeeMarket.class);
-    assertThat(
-            protocolSchedule
                 .getByBlockHeader(blockHeader(63, PRE_SHANGHAI_TIMESTAMP + 21))
                 .getFeeMarket())
-        .isInstanceOf(BogotaFeeMarket.class);
+        .isNotInstanceOf(BogotaFeeMarket.class);
   }
 
   @Test
