@@ -59,8 +59,9 @@ class EthServerGetCellsRoundTripTest extends TrustedSetupClassLoaderExtension {
     final TransactionPool transactionPool = mock(TransactionPool.class);
     when(transactionPool.getTransactionByHash(tx.getHash())).thenReturn(Optional.of(tx));
 
-    // a partial request, so selecting a subset in blob-major order is what is round-tripped
-    final CellMask requested = range(0, 64);
+    // A partial, non-contiguous request: a contiguous run could survive ordering mistakes that
+    // an interleaved selection cannot, since each served cell must land on its own index.
+    final CellMask requested = oddIndexes();
     final MessageData response =
         EthServer.constructGetCellsResponse(
             transactionPool,
@@ -78,9 +79,11 @@ class EthServerGetCellsRoundTripTest extends TrustedSetupClassLoaderExtension {
         .isEqualTo(PeerTaskValidationResponse.RESULTS_VALID_AND_GOOD);
   }
 
-  private static CellMask range(final int fromInclusive, final int toExclusive) {
+  private static CellMask oddIndexes() {
     final BitSet bits = new BitSet(CELLS_PER_EXT_BLOB);
-    bits.set(fromInclusive, toExclusive);
+    for (int i = 1; i < CELLS_PER_EXT_BLOB; i += 2) {
+      bits.set(i);
+    }
     final byte[] bytes = new byte[CellMask.BYTE_LENGTH];
     final byte[] set = bits.toByteArray();
     System.arraycopy(set, 0, bytes, 0, set.length);
