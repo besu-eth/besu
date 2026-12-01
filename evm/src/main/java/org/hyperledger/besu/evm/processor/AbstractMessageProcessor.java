@@ -288,17 +288,19 @@ public abstract class AbstractMessageProcessor {
     }
 
     final MessageFrame.State state = frame.getState();
-    if (state == MessageFrame.State.COMPLETED_SUCCESS
-        || state == MessageFrame.State.COMPLETED_FAILED) {
-      if (operationTracer != null) {
-        operationTracer.traceContextExit(frame);
-      }
+    checkState(
+        state == MessageFrame.State.COMPLETED_SUCCESS
+            || state == MessageFrame.State.COMPLETED_FAILED,
+        "Frame not completed, state %s",
+        state);
+    if (operationTracer != null) {
+      operationTracer.traceContextExit(frame);
+    }
 
-      if (state == MessageFrame.State.COMPLETED_SUCCESS) {
-        completedSuccess(frame);
-      } else {
-        completedFailed(frame);
-      }
+    if (state == MessageFrame.State.COMPLETED_SUCCESS) {
+      completedSuccess(frame);
+    } else {
+      completedFailed(frame);
     }
   }
 

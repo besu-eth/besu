@@ -85,6 +85,15 @@ abstract class AbstractMessageProcessorTest<T extends AbstractMessageProcessor> 
   }
 
   @Test
+  void processRejectsFrameThatDidNotComplete() {
+    when(messageFrame.getState()).thenReturn(MessageFrame.State.CODE_SUSPENDED);
+
+    assertThatThrownBy(() -> getAbstractMessageProcessor().process(messageFrame, operationTracer))
+        .isInstanceOf(IllegalStateException.class);
+    verify(operationTracer, never()).traceContextExit(any());
+  }
+
+  @Test
   void haltBeforeStartFailsFrameWithoutExecutingIt() {
     when(messageFrame.getState()).thenReturn(MessageFrame.State.NOT_STARTED);
     when(messageFrame.getExceptionalHaltReason())
