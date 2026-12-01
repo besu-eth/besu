@@ -57,6 +57,7 @@ import java.util.TreeMap;
 import java.util.function.BiFunction;
 import java.util.function.BinaryOperator;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -263,7 +264,8 @@ public abstract class AbstractTransactionsLayer implements TransactionsLayer {
           nextLayer.promoteFor(
               pendingTransaction.getSender(),
               pendingTransaction.getNonce(),
-              remainingPromotionsPerType);
+              remainingPromotionsPerType,
+              this::promotionFilter);
       if (promotedTx != null) {
         processAdded(promotedTx, AddReason.PROMOTED);
         if (!maybeFull()) {
@@ -303,7 +305,10 @@ public abstract class AbstractTransactionsLayer implements TransactionsLayer {
 
   @Override
   public PendingTransaction promoteFor(
-      final Address sender, final long nonce, final int[] remainingPromotionsPerType) {
+      final Address sender,
+      final long nonce,
+      final int[] remainingPromotionsPerType,
+      final Predicate<PendingTransaction> promotionFilter) {
     final var senderTxs = txsBySender.get(sender);
     if (senderTxs != null) {
       long expectedNonce = nonce + 1;
@@ -311,7 +316,7 @@ public abstract class AbstractTransactionsLayer implements TransactionsLayer {
         final var candidateTx = senderTxs.firstEntry().getValue();
         final var txType = candidateTx.getTransaction().getType();
 
-        if (remainingPromotionsPerType[txType.ordinal()] > 0) {
+        if (promotionFilter.test(candidateTx) && remainingPromotionsPerType[txType.ordinal()] > 0) {
           senderTxs.pollFirstEntry();
           processRemove(
               senderTxs,
@@ -328,7 +333,7 @@ public abstract class AbstractTransactionsLayer implements TransactionsLayer {
         return null;
       }
     }
-    return nextLayer.promoteFor(sender, nonce, remainingPromotionsPerType);
+    return nextLayer.promoteFor(sender, nonce, remainingPromotionsPerType, promotionFilter);
   }
 
   private TransactionAddedResult addToNextLayer(
