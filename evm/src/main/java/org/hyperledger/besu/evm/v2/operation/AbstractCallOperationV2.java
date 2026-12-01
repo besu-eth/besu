@@ -248,6 +248,9 @@ public abstract class AbstractCallOperationV2 extends AbstractOperationV2 {
     final Account account = getAccount(frame.getRecipientAddress(), frame);
 
     final Wei balance = account == null ? Wei.ZERO : account.getBalance();
+    if (!transferValue.isZero()) {
+      frame.getWorldUpdater().observeSpending(frame.getRecipientAddress(), balance, transferValue);
+    }
 
     // If the call is sending more value than the account has or the message frame is too deep
     // return a failed call
@@ -292,7 +295,8 @@ public abstract class AbstractCallOperationV2 extends AbstractOperationV2 {
       builder.eip7928AccessList(frame.getEip7928AccessList().get());
     }
 
-    builder.build();
+    // the callee reads its call data straight from this frame's memory, without copying it
+    builder.build().inputDataFromCallerMemoryV2(frame, inputDataOffset, inputDataLength);
     // see note in stack depth check about incrementing cost
     frame.incrementRemainingGas(cost);
 
