@@ -55,13 +55,25 @@ class InclusionListTransactionsTest {
   }
 
   @Test
-  void checksumIsTheHashOfTheSortedTransactionHashes() {
+  void checksumIsTheHashOfThePerPositionHashesOfTheSortedTransactionHashes() {
     final InclusionListTransactions inclusionList =
         new InclusionListTransactions(List.of(tx1, tx2));
 
     final List<Bytes> sortedHashes =
         inclusionList.getTransactions().stream().map(tx -> tx.getHash().getBytes()).toList();
-    assertThat(inclusionList.getChecksum()).isEqualTo(keccak256(Bytes.concatenate(sortedHashes)));
+    assertThat(inclusionList.getChecksum())
+        .isEqualTo(keccak256(keccak256(Bytes.concatenate(sortedHashes))));
+  }
+
+  @Test
+  void checksumDependsOnThePositionOfTheTransactions() {
+    assertThat(
+            new InclusionListTransactions(List.of(List.of(tx1), List.of(tx2)), List.of())
+                .getChecksum())
+        .isNotEqualTo(
+            new InclusionListTransactions(List.of(List.of(tx2), List.of(tx1)), List.of())
+                .getChecksum())
+        .isNotEqualTo(new InclusionListTransactions(List.of(tx1, tx2)).getChecksum());
   }
 
   @Test
@@ -133,13 +145,22 @@ class InclusionListTransactionsTest {
   }
 
   @Test
-  void omissionIsEvaluatedAtTheIndexOfTheFirstClaimOfItsTransaction() {
+  void omissionIsEvaluatedAtTheIndexOfTheClaimOfItsTransaction() {
+    final InclusionListTransactions inclusionLists =
+        new InclusionListTransactions(List.of(tx1), List.of(new OmissionClaim(tx1.getHash(), 2)));
+
+    assertThat(inclusionLists.evaluationIndexOf(tx1.getHash(), 10)).isEqualTo(2);
+  }
+
+  @Test
+  void claimsOfATransactionHashThatAppearsInSeveralClaimsAreIgnored() {
     final InclusionListTransactions inclusionLists =
         new InclusionListTransactions(
             List.of(tx1),
             List.of(new OmissionClaim(tx1.getHash(), 2), new OmissionClaim(tx1.getHash(), 4)));
 
-    assertThat(inclusionLists.evaluationIndexOf(tx1.getHash(), 10)).isEqualTo(2);
+    // without a remaining claim, the omission is evaluated at the end of the payload
+    assertThat(inclusionLists.evaluationIndexOf(tx1.getHash(), 10)).isEqualTo(10);
   }
 
   @Test

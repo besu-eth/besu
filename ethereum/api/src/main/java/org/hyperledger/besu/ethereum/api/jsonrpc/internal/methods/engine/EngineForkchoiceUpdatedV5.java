@@ -36,6 +36,7 @@ import org.hyperledger.besu.ethereum.eth.transactions.TransactionPool;
 import org.hyperledger.besu.ethereum.mainnet.ValidationResult;
 import org.hyperledger.besu.ethereum.mainnet.inclusionlist.InclusionListTransactions;
 
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
 import org.slf4j.Logger;
@@ -99,7 +100,7 @@ public final class EngineForkchoiceUpdatedV5<
           RpcErrorType.INVALID_PAYLOAD_ATTRIBUTES, "Missing inclusionLists");
     }
     try {
-      InclusionListsParameter.readTransactions(attrs.getInclusionLists());
+      InclusionListsParameter.readInclusionLists(attrs.getInclusionLists());
     } catch (final IllegalArgumentException e) {
       return ValidationResult.invalid(
           RpcErrorType.INVALID_PAYLOAD_ATTRIBUTES, "Invalid inclusionLists: " + e.getMessage());
@@ -114,7 +115,7 @@ public final class EngineForkchoiceUpdatedV5<
     // validated by validatePayloadAttributes before the payload build is prepared
     final InclusionListTransactions inclusionListTransactions =
         new InclusionListTransactions(
-            InclusionListsParameter.readTransactions(attrs.getInclusionLists()));
+            InclusionListsParameter.readInclusionLists(attrs.getInclusionLists()), List.of());
     logger()
         .atDebug()
         .setMessage("Received {} unique inclusion list transactions")

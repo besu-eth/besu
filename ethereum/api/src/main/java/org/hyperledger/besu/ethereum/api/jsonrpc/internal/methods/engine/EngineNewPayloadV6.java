@@ -95,10 +95,11 @@ public final class EngineNewPayloadV6<
     final NewPayloadRequestParametersV3<? extends EP> requestParameters =
         super.readRequestParameters(requestContext);
 
-    final List<Transaction> inclusionListTransactions;
+    final List<List<Transaction>> inclusionListsTransactions;
     try {
-      inclusionListTransactions =
-          InclusionListsParameter.readTransactions(requestContext.getRequiredList(4, Object.class));
+      inclusionListsTransactions =
+          InclusionListsParameter.readInclusionLists(
+              requestContext.getRequiredList(4, Object.class));
     } catch (JsonRpcParameterException | IllegalArgumentException e) {
       throw new InvalidRequestParametersException(
           requestParameters.payloadParameter(),
@@ -125,9 +126,9 @@ public final class EngineNewPayloadV6<
           e);
     }
 
-    // deduplicated and sorted by hash by InclusionListTransactions
+    // deduplicated and sorted by hash per position by InclusionListTransactions
     final InclusionListTransactions inclusionLists =
-        new InclusionListTransactions(inclusionListTransactions, omissionClaims);
+        new InclusionListTransactions(inclusionListsTransactions, omissionClaims);
     logger()
         .atDebug()
         .setMessage("Received {} unique inclusion list transactions and {} omission claims")

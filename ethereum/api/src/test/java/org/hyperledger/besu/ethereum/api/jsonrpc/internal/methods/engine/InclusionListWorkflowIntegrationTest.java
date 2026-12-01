@@ -323,7 +323,7 @@ public class InclusionListWorkflowIntegrationTest {
     assertThat(newPayloadStatus.getInclusionListSatisfied()).isFalse();
     // the inclusion list transactions are validated during block processing
     verify(mergeCoordinator)
-        .rememberBlock(any(), any(), eq(new InclusionListTransactions(List.of(ilTx))), any());
+        .rememberBlock(any(), any(), eq(committeeInclusionListTransactions(ilTx)), any());
 
     // the verdict comes only from newPayloadV6: a forkchoice response never reports one
     final PayloadStatusV2 fcuStatus = callForkchoiceUpdatedWithoutAttributes(payloadHeader);
@@ -556,10 +556,9 @@ public class InclusionListWorkflowIntegrationTest {
 
     verify(mergeCoordinator)
         .rememberBlock(
-            any(), any(), eq(new InclusionListTransactions(List.of(notIncludableTx))), any());
+            any(), any(), eq(committeeInclusionListTransactions(notIncludableTx)), any());
     verify(mergeCoordinator)
-        .rememberBlock(
-            any(), any(), eq(new InclusionListTransactions(List.of(includableTx))), any());
+        .rememberBlock(any(), any(), eq(committeeInclusionListTransactions(includableTx)), any());
   }
 
   @Test
@@ -649,7 +648,7 @@ public class InclusionListWorkflowIntegrationTest {
     assertThat(status.getStatus()).isEqualTo(VALID);
 
     verify(mergeCoordinator)
-        .rememberBlock(any(), any(), eq(new InclusionListTransactions(List.of(ilTx))), any());
+        .rememberBlock(any(), any(), eq(committeeInclusionListTransactions(ilTx)), any());
   }
 
   @Test
@@ -834,6 +833,17 @@ public class InclusionListWorkflowIntegrationTest {
     return newPayloadStrictMethod.response(
         new JsonRpcRequestContext(
             new JsonRpcRequest("2.0", newPayloadStrictMethod.getName(), params)));
+  }
+
+  /** The inclusion lists the engine method builds: the given transactions in the first position. */
+  private static InclusionListTransactions committeeInclusionListTransactions(
+      final Transaction... transactions) {
+    final List<List<Transaction>> positions = new ArrayList<>();
+    positions.add(List.of(transactions));
+    while (positions.size() < InclusionListLimits.INCLUSION_LIST_COMMITTEE_SIZE) {
+      positions.add(List.of());
+    }
+    return new InclusionListTransactions(positions, List.of());
   }
 
   /** The committee's inclusion lists: the given transactions in the first one, the others empty. */

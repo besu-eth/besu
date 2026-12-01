@@ -25,10 +25,10 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.NavigableSet;
 import java.util.SequencedMap;
 import java.util.Set;
 import java.util.SortedMap;
-import java.util.SortedSet;
 import java.util.TreeMap;
 import java.util.TreeSet;
 
@@ -36,19 +36,22 @@ import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
 
 /**
- * The transactions of the inclusion lists of a payload (EIP-7805), with the payload's omission
- * claims and a checksum that identifies them both.
+ * The transactions of the inclusion lists of a payload (EIP-7805), one list per committee position,
+ * with the payload's omission claims and a checksum that identifies them all.
  *
  * <p>The transactions have no particular order, and a transaction is identified by its exact bytes,
- * so they are deduplicated and sorted by hash: {@link Transaction#equals} ignores some fields, like
- * the access list and the authorization list. The checksum is the hash of the sorted transaction
- * hashes followed by the sorted omission claims, so it does not depend on the order of the
- * transactions or the claims, and it cannot be steered by grinding transaction hashes, as a sum of
- * them could.
+ * so each position's list is deduplicated and sorted by hash: {@link Transaction#equals} ignores
+ * some fields, like the access list and the authorization list, and for both legacy and typed
+ * transactions the hash is the keccak of the envelope bytes, so the hash order is the deterministic
+ * fill order of EIP-7805's per-position VERIFY budget. The checksum is the hash of the per-position
+ * hashes of the sorted transaction hashes, followed by the sorted omission claims, so it does not
+ * depend on the order of the transactions or the claims within a position, and it cannot be steered
+ * by grinding transaction hashes, as a sum of them could.
  *
  * <p>An omission claim names the index of the payload at which the omission of its transaction is
- * evaluated. A transaction with several claims keeps the first one, and a transaction without a
- * claim is evaluated at the end of the payload.
+ * evaluated. Claims whose transaction hash appears in more than one claim are ignored, and a
+ * transaction without a remaining claim is evaluated at the end of the payload. Claims only apply
+ * to Profile 2 candidates, which the block processing decides.
  */
 public final class InclusionListTransactions {
   /** Orders and deduplicates inclusion list transactions by hash. */
@@ -58,45 +61,85 @@ public final class InclusionListTransactions {
   /** An empty inclusion list. */
   public static final InclusionListTransactions EMPTY = new InclusionListTransactions(List.of());
 
-  private final SortedSet<Transaction> transactions;
+  private final List<NavigableSet<Transaction>> transactionsByPosition;
+  private final NavigableSet<Transaction> transactions;
   private final SequencedMap<Hash, Transaction> transactionsByHash;
   private final SortedMap<Hash, Long> evaluationIndexByHash;
   private final Bytes32 checksum;
 
   /**
-   * Instantiates the inclusion list with the given transactions, deduplicating them by hash, and no
-   * omission claims.
+   * Instantiates the inclusion lists with the transactions of a single position, deduplicating them
+   * by hash, and no omission claims.
    *
    * @param transactions the transactions of the inclusion list, in any order
    */
   public InclusionListTransactions(final Collection<Transaction> transactions) {
-    this(transactions, List.of());
+    this(List.of(transactions), List.of());
   }
 
   /**
-   * Instantiates the inclusion lists with the given transactions, deduplicating them by hash, and
-   * the given omission claims, keeping the first claim of a transaction.
+   * Instantiates the inclusion lists with the transactions of a single position, deduplicating them
+   * by hash, and the given omission claims.
    *
    * @param transactions the transactions of the inclusion lists, in any order
    * @param omissionClaims the omission claims of the payload, in any order
    */
   public InclusionListTransactions(
       final Collection<Transaction> transactions, final Collection<OmissionClaim> omissionClaims) {
-    final SortedSet<Transaction> sortedTransactions = new TreeSet<>(HASH_ORDER);
-    sortedTransactions.addAll(transactions);
-    this.transactions = Collections.unmodifiableSortedSet(sortedTransactions);
+    this(List.of(transactions), omissionClaims);
+  }
+
+  /**
+   * Instantiates the inclusion lists with one transaction list per committee position, each
+   * deduplicated by hash, and the given omission claims, ignoring claims whose transaction hash
+   * appears in more than one claim.
+   *
+   * @param inclusionLists the transactions of the inclusion lists, one list per committee position
+   * @param omissionClaims the omission claims of the payload, in any order
+   */
+  public InclusionListTransactions(
+      final List<? extends Collection<Transaction>> inclusionLists,
+      final Collection<OmissionClaim> omissionClaims) {
+    this.transactionsByPosition =
+        inclusionLists.stream()
+            .map(
+                positionTransactions -> {
+                  final NavigableSet<Transaction> sorted = new TreeSet<>(HASH_ORDER);
+                  sorted.addAll(positionTransactions);
+                  return Collections.unmodifiableNavigableSet(sorted);
+                })
+            .toList();
+    final NavigableSet<Transaction> sortedTransactions = new TreeSet<>(HASH_ORDER);
+    transactionsByPosition.forEach(sortedTransactions::addAll);
+    this.transactions = Collections.unmodifiableNavigableSet(sortedTransactions);
     final SequencedMap<Hash, Transaction> byHash = new LinkedHashMap<>();
     sortedTransactions.forEach(tx -> byHash.put(tx.getHash(), tx));
     this.transactionsByHash = Collections.unmodifiableSequencedMap(byHash);
+    // a transaction hash that appears in more than one claim invalidates all its claims
+    final Map<Hash, Long> claimCountByHash = new LinkedHashMap<>();
+    omissionClaims.forEach(claim -> claimCountByHash.merge(claim.transactionHash(), 1L, Long::sum));
     final SortedMap<Hash, Long> indexByHash = new TreeMap<>(Comparator.comparing(Hash::getBytes));
     omissionClaims.forEach(
-        claim -> indexByHash.putIfAbsent(claim.transactionHash(), claim.evaluationIndex()));
+        claim -> {
+          if (claimCountByHash.get(claim.transactionHash()) == 1L) {
+            indexByHash.put(claim.transactionHash(), claim.evaluationIndex());
+          }
+        });
     this.evaluationIndexByHash = Collections.unmodifiableSortedMap(indexByHash);
     this.checksum =
         keccak256(
             Bytes.concatenate(
                 Bytes.concatenate(
-                    sortedTransactions.stream().map(tx -> tx.getHash().getBytes()).toList()),
+                    transactionsByPosition.stream()
+                        .map(
+                            positionTransactions ->
+                                (Bytes)
+                                    keccak256(
+                                        Bytes.concatenate(
+                                            positionTransactions.stream()
+                                                .map(tx -> tx.getHash().getBytes())
+                                                .toList())))
+                        .toList()),
                 Bytes.concatenate(
                     indexByHash.entrySet().stream()
                         .map(
@@ -104,6 +147,16 @@ public final class InclusionListTransactions {
                                 Bytes.concatenate(
                                     e.getKey().getBytes(), Bytes.ofUnsignedLong(e.getValue())))
                         .toList())));
+  }
+
+  /**
+   * Returns the transactions of each committee position, deduplicated and sorted by hash within the
+   * position: the deterministic fill order of the position's VERIFY budget.
+   *
+   * @return one sorted transaction set per committee position
+   */
+  public List<NavigableSet<Transaction>> getTransactionsByPosition() {
+    return transactionsByPosition;
   }
 
   /**

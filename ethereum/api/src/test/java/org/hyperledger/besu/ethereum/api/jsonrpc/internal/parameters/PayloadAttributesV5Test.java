@@ -56,7 +56,7 @@ class PayloadAttributesV5Test {
 
     final PayloadAttributesV5 attributes = deserialize(inclusionLists);
 
-    assertThat(InclusionListsParameter.readTransactions(attributes.getInclusionLists()))
+    assertThat(flatten(InclusionListsParameter.readInclusionLists(attributes.getInclusionLists())))
         .extracting(Transaction::getHash)
         .containsExactly(tx1.getHash(), tx2.getHash());
   }
@@ -66,7 +66,9 @@ class PayloadAttributesV5Test {
     final PayloadAttributesV5 attributes = deserialize(List.of(List.of()));
 
     assertThatIllegalArgumentException()
-        .isThrownBy(() -> InclusionListsParameter.readTransactions(attributes.getInclusionLists()))
+        .isThrownBy(
+            () ->
+                flatten(InclusionListsParameter.readInclusionLists(attributes.getInclusionLists())))
         .withMessage("expected 16 inclusion lists, got 1");
   }
 
@@ -77,7 +79,9 @@ class PayloadAttributesV5Test {
     final PayloadAttributesV5 attributes = deserialize(inclusionLists);
 
     assertThatIllegalArgumentException()
-        .isThrownBy(() -> InclusionListsParameter.readTransactions(attributes.getInclusionLists()))
+        .isThrownBy(
+            () ->
+                flatten(InclusionListsParameter.readInclusionLists(attributes.getInclusionLists())))
         .withMessage("inclusion list 2 is not a list");
   }
 
@@ -88,8 +92,14 @@ class PayloadAttributesV5Test {
     final PayloadAttributesV5 attributes = deserialize(inclusionLists);
 
     assertThatIllegalArgumentException()
-        .isThrownBy(() -> InclusionListsParameter.readTransactions(attributes.getInclusionLists()))
+        .isThrownBy(
+            () ->
+                flatten(InclusionListsParameter.readInclusionLists(attributes.getInclusionLists())))
         .withMessage("inclusion list 0 has an empty entry");
+  }
+
+  private static List<Transaction> flatten(final List<List<Transaction>> inclusionLists) {
+    return inclusionLists.stream().flatMap(List::stream).toList();
   }
 
   private static List<List<String>> committeeInclusionLists() {

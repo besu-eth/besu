@@ -37,6 +37,7 @@ import org.hyperledger.besu.ethereum.mainnet.block.access.list.PartialBlockAcces
 import org.hyperledger.besu.ethereum.mainnet.inclusionlist.InclusionListTransactions;
 import org.hyperledger.besu.ethereum.mainnet.inclusionlist.InclusionListValidationResult;
 import org.hyperledger.besu.ethereum.mainnet.inclusionlist.InclusionListValidator;
+import org.hyperledger.besu.ethereum.mainnet.inclusionlist.Profile2Candidates;
 import org.hyperledger.besu.ethereum.mainnet.parallelization.ParallelBlockTransactionProcessor;
 import org.hyperledger.besu.ethereum.mainnet.requests.RequestProcessingContext;
 import org.hyperledger.besu.ethereum.mainnet.requests.RequestProcessorCoordinator;
@@ -62,9 +63,11 @@ import org.hyperledger.besu.plugin.services.worldstate.StateRootCommitter;
 
 import java.text.MessageFormat;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -261,18 +264,28 @@ public abstract class AbstractBlockProcessor implements BlockProcessor {
       int nbParallelTx = 0;
 
       // EIP-7805: the omitted inclusion list transactions, grouped by the index of the payload at
-      // which their omission is evaluated: the index of their omission claim, or the end of the
-      // payload without one. The omission of a transaction is valid if it could not have been
-      // included at that point of the payload.
+      // which their omission is evaluated. A claim names the index, applies only to a Profile 2
+      // candidate, and is bounded by the end of the payload; every other omission is evaluated at
+      // the end. The omission of a transaction is valid if it could not have been included at
+      // that point of the payload, and the VERIFY budget fill excuses the omission of the
+      // candidates no committee position admits.
       final InclusionListTransactions inclusionListTransactions =
           context.getInclusionListTransactions();
+      final Collection<Transaction> omittedIlTransactions =
+          inclusionListTransactions.notIncludedIn(transactions);
+      final Set<Hash> admittedIlCandidates =
+          omittedIlTransactions.isEmpty()
+              ? Set.of()
+              : Profile2Candidates.admittedCandidates(inclusionListTransactions);
       final Map<Long, List<Transaction>> omittedIlTransactionsByIndex =
-          inclusionListTransactions.notIncludedIn(transactions).stream()
+          omittedIlTransactions.stream()
               .collect(
                   Collectors.groupingBy(
                       tx ->
-                          inclusionListTransactions.evaluationIndexOf(
-                              tx.getHash(), transactions.size())));
+                          Profile2Candidates.isCandidate(tx)
+                              ? inclusionListTransactions.evaluationIndexOf(
+                                  tx.getHash(), transactions.size())
+                              : (long) transactions.size()));
       InclusionListValidationResult inclusionListValidationResult =
           InclusionListValidationResult.valid();
 
@@ -288,7 +301,8 @@ public abstract class AbstractBlockProcessor implements BlockProcessor {
                   blockHeader,
                   cumulativeExecutionGasUsed,
                   cumulativeStateGasUsed,
-                  omittedIlTransactionsByIndex.get((long) i));
+                  omittedIlTransactionsByIndex.get((long) i),
+                  admittedIlCandidates);
         }
 
         final WorldUpdater blockUpdater = worldState.updater();
@@ -446,7 +460,8 @@ public abstract class AbstractBlockProcessor implements BlockProcessor {
                 blockHeader,
                 cumulativeExecutionGasUsed,
                 cumulativeStateGasUsed,
-                omittedIlTransactionsByIndex.get((long) transactions.size()));
+                omittedIlTransactionsByIndex.get((long) transactions.size()),
+                admittedIlCandidates);
       }
 
       final Optional<AccessLocationTracker> postExecutionAccessLocationTracker =

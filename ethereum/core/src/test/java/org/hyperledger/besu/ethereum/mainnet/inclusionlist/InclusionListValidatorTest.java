@@ -111,7 +111,7 @@ class InclusionListValidatorTest {
     // the case of every block until an inclusion list is passed by the engine API
     assertThat(
             InclusionListValidator.validate(
-                    protocolSpec, worldUpdater, blockHeader, 0, 0, List.of())
+                    protocolSpec, worldUpdater, blockHeader, 0, 0, List.of(), Set.of())
                 .isValid())
         .isTrue();
 
@@ -192,7 +192,13 @@ class InclusionListValidatorTest {
 
     assertThat(
             InclusionListValidator.validate(
-                    protocolSpec, worldUpdater, blockHeader, 0, 0, Set.of(unrecoverableTx))
+                    protocolSpec,
+                    worldUpdater,
+                    blockHeader,
+                    0,
+                    0,
+                    Set.of(unrecoverableTx),
+                    Set.of())
                 .isValid())
         .isTrue();
     // skipped by the signature check, before its sender is needed
@@ -223,15 +229,16 @@ class InclusionListValidatorTest {
 
     assertThat(
             InclusionListValidator.validate(
-                    protocolSpec, worldUpdater, blockHeader, 0, 0, Set.of(blobTx))
+                    protocolSpec, worldUpdater, blockHeader, 0, 0, Set.of(blobTx), Set.of())
                 .isValid())
         .isTrue();
     verifyNoInteractions(worldUpdater);
   }
 
   @Test
-  void unsatisfiedWhenASelfPaidFrameTransactionFitsAndIsValid() {
+  void unsatisfiedWhenAnAdmittedSelfPaidFrameTransactionFitsAndIsValid() {
     // a frame transaction is a blob-capable type: one without blobs still counts
+    final Transaction selfPaidFrameTx = frameTransaction(List.of(selfVerify(), defaultFrame()));
     assertThat(
             InclusionListValidator.validate(
                     protocolSpec,
@@ -239,13 +246,16 @@ class InclusionListValidatorTest {
                     blockHeader,
                     0,
                     0,
-                    Set.of(frameTransaction(List.of(selfVerify(), defaultFrame()))))
+                    Set.of(selfPaidFrameTx),
+                    Set.of(selfPaidFrameTx.getHash()))
                 .getStatus())
         .isEqualTo(InclusionListValidationResult.Status.UNSATISFIED);
   }
 
   @Test
   void unsatisfiedWhenASelfPaidFrameTransactionWithAnExpiryVerifierFitsAndIsValid() {
+    final Transaction selfPaidFrameTx =
+        frameTransaction(List.of(expiryVerify(), selfVerify(), defaultFrame()));
     assertThat(
             InclusionListValidator.validate(
                     protocolSpec,
@@ -253,14 +263,17 @@ class InclusionListValidatorTest {
                     blockHeader,
                     0,
                     0,
-                    Set.of(frameTransaction(List.of(expiryVerify(), selfVerify(), defaultFrame()))))
+                    Set.of(selfPaidFrameTx),
+                    Set.of(selfPaidFrameTx.getHash()))
                 .getStatus())
         .isEqualTo(InclusionListValidationResult.Status.UNSATISFIED);
   }
 
   @Test
-  void satisfiedWhenTheFrameTransactionIsNotSelfPaid() {
-    // paid through a separate pay frame: its omission is excused, though it is valid in a block
+  void satisfiedWhenTheFrameTransactionIsNotAdmitted() {
+    // a frame transaction no committee position admits, e.g. one paid through a separate pay
+    // frame, which is not a Profile 2 candidate: its omission is excused, though it is valid in a
+    // block
     final Frame pay =
         new Frame(
             Frame.MODE_VERIFY,
@@ -278,7 +291,8 @@ class InclusionListValidatorTest {
                     blockHeader,
                     0,
                     0,
-                    Set.of(frameTransaction(List.of(pay, defaultFrame()))))
+                    Set.of(frameTransaction(List.of(pay, defaultFrame()))),
+                    Set.of())
                 .isValid())
         .isTrue();
     verifyNoInteractions(worldUpdater);
@@ -338,7 +352,8 @@ class InclusionListValidatorTest {
         blockHeader,
         cumulativeExecutionGasUsed,
         cumulativeStateGasUsed,
-        Set.of(ilTx));
+        Set.of(ilTx),
+        Set.of());
   }
 
   private void verifyNotExecuted() {

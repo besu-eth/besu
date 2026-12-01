@@ -41,14 +41,15 @@ public final class InclusionListsParameter {
   private InclusionListsParameter() {}
 
   /**
-   * Reads the transactions of the given raw {@code inclusionLists} value.
+   * Reads the transactions of the given raw {@code inclusionLists} value, one list per committee
+   * position.
    *
    * @param rawInclusionLists the raw JSON value of the parameter, a list of inclusion lists
-   * @return the transactions of the inclusion lists that decode, in order, with duplicates
+   * @return the transactions of each inclusion list that decode, in order, with duplicates
    * @throws IllegalArgumentException if the value does not have the structure of {@code
    *     inclusionLists}
    */
-  public static List<Transaction> readTransactions(final List<?> rawInclusionLists) {
+  public static List<List<Transaction>> readInclusionLists(final List<?> rawInclusionLists) {
     if (rawInclusionLists.size() != InclusionListLimits.INCLUSION_LIST_COMMITTEE_SIZE) {
       throw new IllegalArgumentException(
           "expected "
@@ -56,11 +57,13 @@ public final class InclusionListsParameter {
               + " inclusion lists, got "
               + rawInclusionLists.size());
     }
-    final List<Transaction> transactions = new ArrayList<>();
+    final List<List<Transaction>> inclusionLists = new ArrayList<>();
     for (int i = 0; i < rawInclusionLists.size(); i++) {
       if (!(rawInclusionLists.get(i) instanceof List<?> rawInclusionList)) {
         throw new IllegalArgumentException("inclusion list " + i + " is not a list");
       }
+      final List<Transaction> transactions = new ArrayList<>();
+      inclusionLists.add(transactions);
       long inclusionListBytes = 0;
       for (final Object rawTransaction : rawInclusionList) {
         if (!(rawTransaction instanceof String hexTransaction)) {
@@ -99,6 +102,6 @@ public final class InclusionListsParameter {
         }
       }
     }
-    return transactions;
+    return inclusionLists;
   }
 }
