@@ -17,8 +17,10 @@ package org.hyperledger.besu.ethereum.mainnet.inclusionlist;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
+import org.hyperledger.besu.ethereum.core.Frame;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.mainnet.BlockGasAccountingStrategy;
+import org.hyperledger.besu.ethereum.mainnet.MainnetTransactionValidator;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
 import org.hyperledger.besu.ethereum.mainnet.TransactionValidationParams;
 import org.hyperledger.besu.ethereum.mainnet.TransactionValidator;
@@ -27,6 +29,7 @@ import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 
 import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
 
 import org.slf4j.Logger;
@@ -91,9 +94,22 @@ public class InclusionListValidator {
         protocolSpec.getGasCalculator().stateGasCostCalculator().transactionExecutionGasLimit();
 
     for (final Transaction tx : inclusionListTransactions) {
-      // blob txs are not allowed in inclusion lists
-      if (tx.getType().supportsBlob()) {
+      // the omission of a transaction that carries blobs is excused: inclusion lists must not
+      // carry them. Tested on the blobs, not the type: an EIP-8141 frame transaction is a
+      // blob-capable type, and one without blobs still counts.
+      if (tx.getBlobCount() > 0) {
         LOG.atDebug().setMessage("Skipping IL blob tx {}").addArgument(tx::toTraceLog).log();
+        continue;
+      }
+
+      // EIP-8141 frame transactions count only when self-paid: after an optional expiry verifier
+      // frame, a self_verify frame of the sender approves execution and payment. The omission of
+      // any other frame transaction is excused, even though it is valid in a block.
+      if (tx.getType().supportsFrames() && !isSelfPaid(tx)) {
+        LOG.atDebug()
+            .setMessage("Skipping IL frame tx {} that is not self-paid")
+            .addArgument(tx::toTraceLog)
+            .log();
         continue;
       }
 
@@ -156,5 +172,29 @@ public class InclusionListValidator {
     }
 
     return InclusionListValidationResult.valid();
+  }
+
+  /**
+   * Whether the frame transaction pays for itself: after an optional expiry verifier frame, its
+   * first frame is a {@code self_verify} frame of the sender, approving execution and payment. A
+   * transaction paid by a separate {@code pay} frame is not self-paid.
+   */
+  private static boolean isSelfPaid(final Transaction tx) {
+    final List<Frame> frames = tx.getFrames().orElse(List.of());
+    final int selfVerifyIndex = !frames.isEmpty() && isExpiryVerifier(frames.getFirst()) ? 1 : 0;
+    return frames.size() > selfVerifyIndex
+        && isSelfVerify(frames.get(selfVerifyIndex), tx.getSender());
+  }
+
+  private static boolean isExpiryVerifier(final Frame frame) {
+    // EIP-8141 identifies the frame by its explicit target; a null target resolves to the sender
+    return frame.mode() == Frame.MODE_VERIFY
+        && frame.target().filter(MainnetTransactionValidator.EXPIRY_VERIFIER::equals).isPresent();
+  }
+
+  private static boolean isSelfVerify(final Frame frame, final Address sender) {
+    return frame.mode() == Frame.MODE_VERIFY
+        && frame.flags() == Frame.APPROVE_SCOPE_MASK
+        && frame.resolvedTarget(sender).equals(sender);
   }
 }

@@ -25,10 +25,15 @@ import static org.mockito.Mockito.when;
 import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.BlobType;
+import org.hyperledger.besu.datatypes.Hash;
+import org.hyperledger.besu.datatypes.TransactionType;
+import org.hyperledger.besu.datatypes.VersionedHash;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.GasLimitCalculator;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.BlockHeaderTestFixture;
+import org.hyperledger.besu.ethereum.core.Frame;
+import org.hyperledger.besu.ethereum.core.FrameSignature;
 import org.hyperledger.besu.ethereum.core.ProcessableBlockHeader;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.TransactionTestFixture;
@@ -53,10 +58,13 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 
+import org.apache.tuweni.bytes.Bytes;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 class InclusionListValidatorTest {
+
+  private static final Address FRAME_SENDER = Address.fromHexString("0x1234");
 
   private static final long BLOCK_GAS_LIMIT = 30_000_000L;
   private static final long TX_EXECUTION_GAS_LIMIT = 16_777_216L;
@@ -198,6 +206,128 @@ class InclusionListValidatorTest {
                 .getInvalidReason())
         .isEqualTo(TransactionInvalidReason.INVALID_SIGNATURE);
     verifyNoInteractions(worldUpdater);
+  }
+
+  @Test
+  void satisfiedWhenTheTransactionCarriesBlobs() {
+    final Transaction blobTx =
+        new TransactionTestFixture()
+            .to(Optional.of(Address.ZERO))
+            .type(TransactionType.BLOB)
+            .maxFeePerGas(Optional.of(Wei.of(100)))
+            .maxPriorityFeePerGas(Optional.of(Wei.ONE))
+            .maxFeePerBlobGas(Optional.of(Wei.ONE))
+            .versionedHashes(
+                Optional.of(List.of(new VersionedHash((byte) 1, Hash.hash(Bytes.of(1))))))
+            .createTransaction(SignatureAlgorithmFactory.getInstance().generateKeyPair());
+
+    assertThat(
+            InclusionListValidator.validate(
+                    protocolSpec, worldUpdater, blockHeader, 0, 0, Set.of(blobTx))
+                .isValid())
+        .isTrue();
+    verifyNoInteractions(worldUpdater);
+  }
+
+  @Test
+  void unsatisfiedWhenASelfPaidFrameTransactionFitsAndIsValid() {
+    // a frame transaction is a blob-capable type: one without blobs still counts
+    assertThat(
+            InclusionListValidator.validate(
+                    protocolSpec,
+                    worldUpdater,
+                    blockHeader,
+                    0,
+                    0,
+                    Set.of(frameTransaction(List.of(selfVerify(), defaultFrame()))))
+                .getStatus())
+        .isEqualTo(InclusionListValidationResult.Status.UNSATISFIED);
+  }
+
+  @Test
+  void unsatisfiedWhenASelfPaidFrameTransactionWithAnExpiryVerifierFitsAndIsValid() {
+    assertThat(
+            InclusionListValidator.validate(
+                    protocolSpec,
+                    worldUpdater,
+                    blockHeader,
+                    0,
+                    0,
+                    Set.of(frameTransaction(List.of(expiryVerify(), selfVerify(), defaultFrame()))))
+                .getStatus())
+        .isEqualTo(InclusionListValidationResult.Status.UNSATISFIED);
+  }
+
+  @Test
+  void satisfiedWhenTheFrameTransactionIsNotSelfPaid() {
+    // paid through a separate pay frame: its omission is excused, though it is valid in a block
+    final Frame pay =
+        new Frame(
+            Frame.MODE_VERIFY,
+            Frame.APPROVE_SCOPE_MASK,
+            Optional.of(Address.fromHexString("0x1000")),
+            5_000L,
+            0L,
+            Wei.ZERO,
+            Bytes.EMPTY);
+
+    assertThat(
+            InclusionListValidator.validate(
+                    protocolSpec,
+                    worldUpdater,
+                    blockHeader,
+                    0,
+                    0,
+                    Set.of(frameTransaction(List.of(pay, defaultFrame()))))
+                .isValid())
+        .isTrue();
+    verifyNoInteractions(worldUpdater);
+  }
+
+  private static Transaction frameTransaction(final List<Frame> frames) {
+    return Transaction.builder()
+        .type(TransactionType.FRAME)
+        .chainId(BigInteger.valueOf(42))
+        .sender(FRAME_SENDER)
+        .nonce(0)
+        .maxPriorityFeePerGas(Wei.ONE)
+        .maxFee(Wei.of(1_000_000))
+        .frames(frames)
+        .frameSignatures(
+            List.of(
+                new FrameSignature(
+                    FrameSignature.SCHEME_SECP256K1,
+                    FRAME_SENDER.getBytes(),
+                    Bytes.EMPTY,
+                    Bytes.repeat((byte) 0x01, 65))))
+        .build();
+  }
+
+  private static Frame selfVerify() {
+    return new Frame(
+        Frame.MODE_VERIFY,
+        Frame.APPROVE_SCOPE_MASK,
+        Optional.empty(),
+        5_000L,
+        0L,
+        Wei.ZERO,
+        Bytes.EMPTY);
+  }
+
+  private static Frame expiryVerify() {
+    return new Frame(
+        Frame.MODE_VERIFY,
+        0,
+        Optional.of(MainnetTransactionValidator.EXPIRY_VERIFIER),
+        5_000L,
+        0L,
+        Wei.ZERO,
+        Bytes.ofUnsignedLong(Long.MAX_VALUE));
+  }
+
+  private static Frame defaultFrame() {
+    return new Frame(
+        Frame.MODE_DEFAULT, 0, Optional.of(Address.ZERO), 21_000L, 0L, Wei.ZERO, Bytes.EMPTY);
   }
 
   private InclusionListValidationResult validate(

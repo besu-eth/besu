@@ -311,7 +311,7 @@ public class InclusionListWorkflowIntegrationTest {
   }
 
   @Test
-  public void forkchoiceUpdated_reportsUnsatisfiedInclusionListOfHead() {
+  public void forkchoiceUpdated_reportsNoInclusionVerdict() {
     final BlockHeader payloadHeader = setupValidPayloadHeader();
     stubBlockProcessingResult(InclusionListValidationResult.unsatisfied("unsatisfied"));
     final Transaction ilTx = createLegacyTransaction(0, Wei.of(100));
@@ -325,9 +325,10 @@ public class InclusionListWorkflowIntegrationTest {
     verify(mergeCoordinator)
         .rememberBlock(any(), any(), eq(new InclusionListTransactions(List.of(ilTx))), any());
 
+    // the verdict comes only from newPayloadV6: a forkchoice response never reports one
     final PayloadStatusV2 fcuStatus = callForkchoiceUpdatedWithoutAttributes(payloadHeader);
     assertThat(fcuStatus.getStatus()).isEqualTo(VALID);
-    assertThat(fcuStatus.getInclusionListSatisfied()).isFalse();
+    assertThat(fcuStatus.getInclusionListSatisfied()).isNull();
   }
 
   @Test
@@ -363,7 +364,7 @@ public class InclusionListWorkflowIntegrationTest {
   }
 
   @Test
-  public void forkchoiceUpdated_reportsSatisfiedInclusionListOfHead() {
+  public void forkchoiceUpdated_reportsNoInclusionVerdictForASatisfiedHead() {
     final BlockHeader payloadHeader = setupValidPayloadHeader();
 
     final PayloadStatusV2 newPayloadStatus =
@@ -372,7 +373,7 @@ public class InclusionListWorkflowIntegrationTest {
 
     final PayloadStatusV2 fcuStatus = callForkchoiceUpdatedWithoutAttributes(payloadHeader);
     assertThat(fcuStatus.getStatus()).isEqualTo(VALID);
-    assertThat(fcuStatus.getInclusionListSatisfied()).isTrue();
+    assertThat(fcuStatus.getInclusionListSatisfied()).isNull();
   }
 
   @Test
@@ -519,7 +520,7 @@ public class InclusionListWorkflowIntegrationTest {
     assertThat(resentStatus.getStatus()).isEqualTo(VALID);
     assertThat(resentStatus.getInclusionListSatisfied()).isFalse();
     assertThat(callForkchoiceUpdatedWithoutAttributes(payloadHeader).getInclusionListSatisfied())
-        .isFalse();
+        .isNull();
 
     // the block was processed only the first time
     verify(mergeCoordinator, times(1)).rememberBlock(any(), any(), any(), any());
@@ -551,7 +552,7 @@ public class InclusionListWorkflowIntegrationTest {
     assertThat(resentStatus.getStatus()).isEqualTo(VALID);
     assertThat(resentStatus.getInclusionListSatisfied()).isFalse();
     assertThat(callForkchoiceUpdatedWithoutAttributes(payloadHeader).getInclusionListSatisfied())
-        .isFalse();
+        .isNull();
 
     verify(mergeCoordinator)
         .rememberBlock(
@@ -579,7 +580,7 @@ public class InclusionListWorkflowIntegrationTest {
     assertThat(status.getStatus()).isEqualTo(VALID);
     assertThat(status.getInclusionListSatisfied()).isFalse();
     assertThat(callForkchoiceUpdatedWithoutAttributes(payloadHeader).getInclusionListSatisfied())
-        .isFalse();
+        .isNull();
 
     verify(mergeCoordinator, times(1)).rememberBlock(any(), any(), any(), any());
   }
