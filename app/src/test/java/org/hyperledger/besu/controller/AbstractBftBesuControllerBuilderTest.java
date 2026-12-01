@@ -15,6 +15,7 @@
 package org.hyperledger.besu.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
@@ -36,6 +37,7 @@ import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.BlockHeaderFunctions;
 import org.hyperledger.besu.ethereum.core.Difficulty;
 import org.hyperledger.besu.ethereum.core.MiningConfiguration;
+import org.hyperledger.besu.ethereum.eth.EthProtocol;
 import org.hyperledger.besu.ethereum.eth.EthProtocolConfiguration;
 import org.hyperledger.besu.ethereum.eth.sync.SyncMode;
 import org.hyperledger.besu.ethereum.eth.sync.SynchronizerConfiguration;
@@ -43,6 +45,8 @@ import org.hyperledger.besu.ethereum.eth.sync.snapsync.SnapSyncConfiguration;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPoolConfiguration;
 import org.hyperledger.besu.ethereum.mainnet.MainnetBlockHeaderFunctions;
 import org.hyperledger.besu.ethereum.p2p.config.NetworkingConfiguration;
+import org.hyperledger.besu.ethereum.p2p.config.SubProtocolConfiguration;
+import org.hyperledger.besu.ethereum.p2p.rlpx.wire.Capability;
 import org.hyperledger.besu.ethereum.storage.StorageProvider;
 import org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueStoragePrefixedKeyBlockchainStorage;
 import org.hyperledger.besu.ethereum.storage.keyvalue.VariablesKeyValueStorage;
@@ -52,6 +56,7 @@ import org.hyperledger.besu.ethereum.worldstate.WorldStateStorageCoordinator;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.metrics.ObservableMetricsSystem;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
+import org.hyperledger.besu.plugin.services.p2p.SubProtocolDefinition;
 import org.hyperledger.besu.plugin.services.storage.WorldStatePreimageStorage;
 import org.hyperledger.besu.services.kvstore.InMemoryKeyValueStorage;
 
@@ -237,6 +242,37 @@ public abstract class AbstractBftBesuControllerBuilderTest {
             miningConfiguration.getBlockTxsSelectionMaxTime(
                 protocolSchedule.getByBlockHeader(header1).isPoS()))
         .isEqualTo(Duration.ofMillis(2000 * 75 / 100));
+  }
+
+  @Test
+  public void pluginSubProtocolIsAddedAfterTheBuiltInOnes() {
+    final SubProtocolConfiguration subProtocolConfiguration =
+        bftBesuControllerBuilder
+            .pluginSubProtocols(List.of(pluginSubProtocol("abc")))
+            .build()
+            .getSubProtocolConfiguration();
+
+    assertThat(subProtocolConfiguration.getSubProtocols().getFirst().getName())
+        .isEqualTo(EthProtocol.NAME);
+    assertThat(subProtocolConfiguration.getSubProtocols().getLast().getName()).isEqualTo("abc");
+    assertThat(subProtocolConfiguration.getProtocolManagers().getLast().getSupportedCapabilities())
+        .containsExactly(Capability.create("abc", 1));
+  }
+
+  @Test
+  public void pluginSubProtocolCannotTakeABuiltInName() {
+    bftBesuControllerBuilder.pluginSubProtocols(List.of(pluginSubProtocol("ETH")));
+
+    assertThatThrownBy(bftBesuControllerBuilder::build)
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage("Sub-protocol ETH is already registered");
+  }
+
+  private static SubProtocolDefinition pluginSubProtocol(final String name) {
+    final SubProtocolDefinition definition = mock(SubProtocolDefinition.class);
+    lenient().when(definition.getName()).thenReturn(name);
+    lenient().when(definition.getVersions()).thenReturn(List.of(1));
+    return definition;
   }
 
   protected abstract BlockHeaderFunctions getBlockHeaderFunctions();

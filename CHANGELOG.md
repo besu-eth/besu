@@ -44,6 +44,7 @@
 - An `engine_forkchoiceUpdated` call no longer waits for `engine_newPayload` calls that are still being validated once the blocks it names are stored, so a slow payload does not delay a fork choice update or the build of the next block. [#11954](https://github.com/besu-eth/besu/pull/11954)
 - Upgrade the stable reference tests to `tests@v21.0.3`. [#12046](https://github.com/besu-eth/besu/pull/12046)
 - Parallel block import recovers each transaction's sender and EIP-7702 authorities once. [#11922](https://github.com/besu-eth/besu/pull/11922)
+- Plugin API: plugins can register their own P2P sub-protocol from `register()` with the new unstable `SubProtocolService`, receive its messages through `PeerEventService` and send them through `P2PService`. The sub-protocol runs on top of `eth`: a peer that negotiates it without `eth` is disconnected. Peers without the plugin are not affected. [#12088](https://github.com/besu-eth/besu/pull/12088)
 
 ## 26.11.2
 

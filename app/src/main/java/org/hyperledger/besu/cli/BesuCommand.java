@@ -188,6 +188,7 @@ import org.hyperledger.besu.services.BesuPluginContextImpl;
 import org.hyperledger.besu.services.BesuPluginServiceRegistrar;
 import org.hyperledger.besu.services.PicoCLIOptionsImpl;
 import org.hyperledger.besu.services.StorageServiceImpl;
+import org.hyperledger.besu.services.SubProtocolServiceImpl;
 import org.hyperledger.besu.services.kvstore.InMemoryStoragePlugin;
 import org.hyperledger.besu.util.BesuVersionUtils;
 import org.hyperledger.besu.util.EphemeryGenesisUpdater;
@@ -339,6 +340,7 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
 
   private final Map<String, String> environment;
   private final MetricCategoryRegistryImpl metricCategoryRegistry;
+  private final SubProtocolServiceImpl subProtocolService;
 
   private final PreSynchronizationTaskRunner preSynchronizationTaskRunner =
       new PreSynchronizationTaskRunner();
@@ -855,6 +857,9 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
             besuPluginContext::isRegistering, besuPluginContext::currentRegistrant);
     this.healthCheckService =
         new HealthCheckServiceImpl(
+            besuPluginContext::isRegistering, besuPluginContext::currentRegistrant);
+    this.subProtocolService =
+        new SubProtocolServiceImpl(
             besuPluginContext::isRegistering, besuPluginContext::currentRegistrant);
     this.pluginCommonConfiguration = new BesuConfigurationImpl();
     besuPluginContext.addService(BesuConfiguration.class, this.pluginCommonConfiguration);
@@ -1489,7 +1494,8 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
         transactionSelectionServiceImpl,
         transactionPoolValidatorServiceImpl,
         transactionValidatorServiceImpl,
-        healthCheckService);
+        healthCheckService,
+        subProtocolService);
 
     // the built-in plugins go through the context like the external ones, ahead of them; their
     // options and registration run later from the execution strategy chain, the remaining phases
@@ -2355,6 +2361,7 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
             .nodeKey(new NodeKey(securityModule()))
             .metricsSystem((ObservableMetricsSystem) besuComponent.getMetricsSystem())
             .messagePermissioningProviders(permissioningService.getMessagePermissioningProviders())
+            .pluginSubProtocols(subProtocolService.getSubProtocols())
             .clock(Clock.systemUTC())
             .storageProvider(storageProvider)
             .isEarlyRoundChangeEnabled(unstableQbftOptions.isEarlyRoundChangeEnabled())
