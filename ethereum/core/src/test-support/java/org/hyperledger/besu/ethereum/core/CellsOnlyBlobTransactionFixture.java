@@ -34,6 +34,7 @@ import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.OptionalLong;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes48;
@@ -48,10 +49,12 @@ import org.apache.tuweni.bytes.Bytes48;
  */
 public class CellsOnlyBlobTransactionFixture {
 
-  private final KeyPair keys = SignatureAlgorithmFactory.getInstance().generateKeyPair();
+  private KeyPair keys = SignatureAlgorithmFactory.getInstance().generateKeyPair();
   private byte byteValue = 0x00;
   private Wei maxFeePerGas = Wei.of(10);
   private Wei maxPriorityFeePerGas = Wei.of(1);
+  private Wei maxFeePerBlobGas = Wei.of(10);
+  private OptionalLong nonce = OptionalLong.empty();
 
   /**
    * Sets the execution fees of the transactions this fixture builds, for tests whose subject is fee
@@ -66,6 +69,45 @@ public class CellsOnlyBlobTransactionFixture {
       final Wei maxFeePerGas, final Wei maxPriorityFeePerGas) {
     this.maxFeePerGas = maxFeePerGas;
     this.maxPriorityFeePerGas = maxPriorityFeePerGas;
+    return this;
+  }
+
+  /**
+   * As {@link #fees(Wei, Wei)}, additionally setting the blob fee, which a test about replacing one
+   * blob transaction with another needs to clear the blob price bump.
+   *
+   * @param maxFeePerGas the max fee per gas
+   * @param maxPriorityFeePerGas the max priority fee per gas
+   * @param maxFeePerBlobGas the max fee per blob gas
+   * @return this fixture
+   */
+  public CellsOnlyBlobTransactionFixture fees(
+      final Wei maxFeePerGas, final Wei maxPriorityFeePerGas, final Wei maxFeePerBlobGas) {
+    this.maxFeePerBlobGas = maxFeePerBlobGas;
+    return fees(maxFeePerGas, maxPriorityFeePerGas);
+  }
+
+  /**
+   * Signs the transactions with the given keys instead of this fixture's own, for tests that need
+   * the blob transaction to share its sender with transactions built elsewhere.
+   *
+   * @param keys the key pair to sign with
+   * @return this fixture
+   */
+  public CellsOnlyBlobTransactionFixture signedBy(final KeyPair keys) {
+    this.keys = keys;
+    return this;
+  }
+
+  /**
+   * Fixes the nonce instead of deriving it from this fixture's internal counter, for tests about
+   * nonce gaps or same-nonce replacement.
+   *
+   * @param nonce the nonce to use
+   * @return this fixture
+   */
+  public CellsOnlyBlobTransactionFixture nonce(final long nonce) {
+    this.nonce = OptionalLong.of(nonce);
     return this;
   }
 
@@ -121,10 +163,10 @@ public class CellsOnlyBlobTransactionFixture {
     return Transaction.builder()
         .type(TransactionType.BLOB)
         .chainId(BigInteger.ONE)
-        .nonce(seed)
+        .nonce(nonce.orElse(seed))
         .maxPriorityFeePerGas(maxPriorityFeePerGas)
         .maxFeePerGas(maxFeePerGas)
-        .maxFeePerBlobGas(Wei.of(10))
+        .maxFeePerBlobGas(maxFeePerBlobGas)
         .gasLimit(100_000)
         .to(Address.ZERO)
         .value(Wei.ZERO)
