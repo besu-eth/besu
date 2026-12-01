@@ -50,6 +50,24 @@ public class CellsOnlyBlobTransactionFixture {
 
   private final KeyPair keys = SignatureAlgorithmFactory.getInstance().generateKeyPair();
   private byte byteValue = 0x00;
+  private Wei maxFeePerGas = Wei.of(10);
+  private Wei maxPriorityFeePerGas = Wei.of(1);
+
+  /**
+   * Sets the execution fees of the transactions this fixture builds, for tests whose subject is fee
+   * based, such as promotion to a prioritized layer, where the defaults would fail the fee checks
+   * before the behaviour under test is reached.
+   *
+   * @param maxFeePerGas the max fee per gas
+   * @param maxPriorityFeePerGas the max priority fee per gas
+   * @return this fixture
+   */
+  public CellsOnlyBlobTransactionFixture fees(
+      final Wei maxFeePerGas, final Wei maxPriorityFeePerGas) {
+    this.maxFeePerGas = maxFeePerGas;
+    this.maxPriorityFeePerGas = maxPriorityFeePerGas;
+    return this;
+  }
 
   /**
    * A transaction holding the cells that {@code cellMask} selects, and no blob payloads.
@@ -104,8 +122,8 @@ public class CellsOnlyBlobTransactionFixture {
         .type(TransactionType.BLOB)
         .chainId(BigInteger.ONE)
         .nonce(seed)
-        .maxPriorityFeePerGas(Wei.of(1))
-        .maxFeePerGas(Wei.of(10))
+        .maxPriorityFeePerGas(maxPriorityFeePerGas)
+        .maxFeePerGas(maxFeePerGas)
         .maxFeePerBlobGas(Wei.of(10))
         .gasLimit(100_000)
         .to(Address.ZERO)
