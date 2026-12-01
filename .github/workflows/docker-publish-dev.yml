@@ -1,8 +1,8 @@
 name: docker-publish-dev
 
 # Builds a Besu image from a development branch of this repository and pushes it to
-# GHCR as ghcr.io/besu-eth/besu:<tag>-notarelease, for devnets and other testing. The
-# suffix is always added, so nobody pulls a dev image thinking it's a release.
+# GHCR as ghcr.io/besu-eth/besu-dev:<tag>, for devnets and other testing. Dev images get
+# their own besu-dev package, so nobody pulls one thinking it's a release.
 #
 # Run it from main ("Use workflow from: main") and name the branch to build in the
 # `branch` input, so the branch itself doesn't need to contain this workflow:
@@ -12,9 +12,6 @@ name: docker-publish-dev
 #
 # Only branches in besu-eth/besu can be built. main, tags, commit SHAs and pull request
 # refs (including PRs from forks) are rejected. Re-running with the same tag overwrites it.
-#
-# Example: branch=frames-focil-devnet-0 tag=frames-focil-devnet-0 publishes
-# ghcr.io/besu-eth/besu:frames-focil-devnet-0-notarelease
 
 on:
   workflow_dispatch:
@@ -24,7 +21,7 @@ on:
         required: true
         type: string
       tag:
-        description: "Image tag, for example frames-focil-devnet-0. -notarelease is appended."
+        description: "Image tag, for example frames-focil-devnet-0"
         required: true
         type: string
 
@@ -49,6 +46,7 @@ jobs:
           BRANCH: ${{ inputs.branch }}
           TAG: ${{ inputs.tag }}
           REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
         run: |
           if ! git check-ref-format --branch "$BRANCH" > /dev/null 2>&1 || [[ "$BRANCH" == refs/* ]]; then
             echo "::error::'$BRANCH' is not a branch name. Give the bare name, for example my-devnet-branch."
@@ -58,12 +56,15 @@ jobs:
             echo "::error::Images from main are published as 'develop' by ci.yml. This workflow only builds development branches."
             exit 1
           fi
-          # Mark every image as a non-release. Don't double the suffix if the caller added it.
-          SUFFIX="-notarelease"
-          TAG="${TAG%"$SUFFIX"}$SUFFIX"
           # Docker tag grammar: up to 128 characters from [A-Za-z0-9_.-], not starting with '.' or '-'
           if [[ ! "$TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
-            echo "::error::'$TAG' is not a valid image tag. Tags can be up to $((128 - ${#SUFFIX})) characters before the suffix."
+            echo "::error::'$TAG' is not a valid image tag."
+            exit 1
+          fi
+          # Without a latest tag, pulling besu-dev with no tag fails instead of fetching
+          # whichever branch was pushed last
+          if [[ "$TAG" == "latest" ]]; then
+            echo "::error::'latest' isn't allowed. Name the tag after what it's for, for example frames-focil-devnet-0."
             exit 1
           fi
           # ls-remote --heads only lists branches of this repository, so pull request refs
@@ -77,8 +78,7 @@ jobs:
           fi
           {
             echo "sha=$SHA"
-            echo "tag=$TAG"
-            echo "image=ghcr.io/${REPO,,}:$TAG"
+            echo "image=ghcr.io/${OWNER,,}/besu-dev:$TAG"
           } >> "$GITHUB_OUTPUT"
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -123,7 +123,7 @@ jobs:
           provenance: false
           push: true
           build-args: |
-            VERSION=${{ steps.inputs.outputs.tag }}
+            VERSION=${{ inputs.tag }}
             VCS_REF=${{ steps.inputs.outputs.sha }}
           # GHCR links the package to the repository through this label. The Dockerfile's
           # value ends in .git, which GHCR doesn't match.
