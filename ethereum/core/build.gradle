@@ -108,6 +108,7 @@ dependencies {
   testSupportImplementation project(':ethereum:eth')
   testSupportImplementation project(':testutil')
 
+  testSupportImplementation 'io.github.crate-crypto:lean-pq'
   testSupportImplementation 'org.junit.jupiter:junit-jupiter'
   testSupportImplementation 'org.assertj:assertj-core'
   testSupportImplementation 'org.mockito:mockito-core'

@@ -59,6 +59,7 @@ import org.hyperledger.besu.ethereum.trie.MerkleTrieException;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.BonsaiWorldState;
 import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.plugin.data.AddedBlockContext.EventType;
+import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
 
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
@@ -656,15 +657,11 @@ public class TransactionPool implements BlockAddedObserver {
               .validateForSender(
                   transaction, senderAccount, TransactionValidationParams.transactionPool());
       if (isFrameTransaction && senderResult.isValid()) {
-        final ValidationResult<TransactionInvalidReason> senderPolicyResult =
-            FrameTransactionPoolPolicy.checkSender(
-                transaction, senderAccount, chainHeadSpec.getGasCalculator());
         return new ValidationResultAndAccount(
             senderAccount,
             chainHeadBlockHeader.getHash(),
-            senderPolicyResult.isValid()
-                ? FrameTransactionPoolPolicy.checkExpiryVerifier(transaction, worldState)
-                : senderPolicyResult);
+            checkFramePolicyAtHead(
+                transaction, senderAccount, chainHeadSpec, worldState, chainHeadBlockHeader));
       }
       return new ValidationResultAndAccount(
           senderAccount, chainHeadBlockHeader.getHash(), senderResult);
@@ -676,6 +673,33 @@ public class TransactionPool implements BlockAddedObserver {
     } catch (Exception ex) {
       return ValidationResultAndAccount.invalid(CHAIN_HEAD_WORLD_STATE_NOT_AVAILABLE);
     }
+  }
+
+  // EIP-8141 mempool checks that read the chain head state, the validation prefix last.
+  private static ValidationResult<TransactionInvalidReason> checkFramePolicyAtHead(
+      final Transaction transaction,
+      final Account senderAccount,
+      final ProtocolSpec chainHeadSpec,
+      final MutableWorldState worldState,
+      final BlockHeader chainHeadBlockHeader) {
+    final ValidationResult<TransactionInvalidReason> senderResult =
+        FrameTransactionPoolPolicy.checkSender(
+            transaction, senderAccount, chainHeadSpec.getGasCalculator());
+    if (!senderResult.isValid()) {
+      return senderResult;
+    }
+    final ValidationResult<TransactionInvalidReason> expiryResult =
+        FrameTransactionPoolPolicy.checkExpiryVerifier(transaction, worldState);
+    if (!expiryResult.isValid()) {
+      return expiryResult;
+    }
+    return FrameTransactionPoolPolicy.checkValidationPrefix(
+        transaction,
+        senderAccount,
+        chainHeadSpec.getTransactionProcessor(),
+        chainHeadSpec.getGasCalculator(),
+        worldState.updater(),
+        chainHeadBlockHeader);
   }
 
   private TransactionInvalidReason validatePrice(

@@ -20,7 +20,9 @@ import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.core.Frame;
+import org.hyperledger.besu.ethereum.core.ProcessableBlockHeader;
 import org.hyperledger.besu.ethereum.core.Transaction;
+import org.hyperledger.besu.ethereum.mainnet.MainnetTransactionProcessor;
 import org.hyperledger.besu.ethereum.mainnet.MainnetTransactionValidator;
 import org.hyperledger.besu.ethereum.mainnet.ValidationResult;
 import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
@@ -32,6 +34,7 @@ import org.hyperledger.besu.evm.precompile.LeanSphincsVerifierPrecompiledContrac
 import org.hyperledger.besu.evm.precompile.P256VerifierPrecompiledContract;
 import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
 import org.hyperledger.besu.evm.precompile.Secp256k1VerifierPrecompiledContract;
+import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 import org.hyperledger.besu.evm.worldstate.WorldView;
 
 import java.util.List;
@@ -43,21 +46,23 @@ import org.apache.tuweni.bytes.Bytes32;
 import org.jspecify.annotations.Nullable;
 
 /**
- * The EIP-8141 public-mempool policy for frame transactions, limited to the transactions whose
- * validation prefix a node can evaluate directly, without running the EVM (EIP-8141, "Direct
- * Evaluation of Protocol-Defined Frames").
+ * The EIP-8141 public-mempool policy for frame transactions.
  *
  * <p>The admitted class is {@code [proof+, expiry_verify?, self_verify, (SENDER|DEFAULT|ASSERT)*]}:
- * proof frames whose verifiers are verifier precompiles, one of them proving the sender's secp256k1
- * signature over the canonical signature hash; a sender with the empty code hash, so its {@code
- * self_verify} frame runs the protocol default code, which checks that proof frame; a legacy nonce
- * equal to the sender's account nonce; and no blobs. An optional expiry verifier frame after the
- * proof frames calls the canonical code at {@link MainnetTransactionValidator#EXPIRY_VERIFIER},
- * whose deadline must be at least {@link #EXPIRY_ADMISSION_MARGIN_SECONDS} after the chain head.
- * The prefix then depends only on transaction fields, the sender's code hash, nonce and balance,
- * the expiry verifier's code hash and the block timestamp. Frames after it run once payment is
- * approved and are outside mempool validation. Every other shape is rejected with {@link
- * TransactionInvalidReason#FRAME_MEMPOOL_POLICY_VIOLATION}.
+ * proof frames whose verifiers are verifier precompiles, a legacy nonce equal to the sender's
+ * account nonce, and no blobs. An optional expiry verifier frame after the proof frames calls the
+ * canonical code at {@link MainnetTransactionValidator#EXPIRY_VERIFIER}, whose deadline must be at
+ * least {@link #EXPIRY_ADMISSION_MARGIN_SECONDS} after the chain head. Frames after {@code
+ * self_verify} run once payment is approved and are outside mempool validation. Every other shape
+ * is rejected with {@link TransactionInvalidReason#FRAME_MEMPOOL_POLICY_VIOLATION}.
+ *
+ * <p>A sender with the empty code hash runs the protocol default code, which needs a proof frame
+ * proving the sender's secp256k1 signature over the canonical signature hash. The policy evaluates
+ * that prefix directly, without running the EVM (EIP-8141, "Direct Evaluation of Protocol-Defined
+ * Frames"). The prefix of a sender with code or a delegation is simulated at the chain head under
+ * the validation trace rules (EIP-8141, "Validation Trace Rules"), with {@link
+ * FrameValidationTracer}. The pool does not simulate a pending transaction again when the sender's
+ * storage changes; block creation drops it if its prefix no longer holds.
  *
  * <p>Direct evaluation applies the same limits as simulation (EIP-8141, structural rule 6): the
  * validation prefix's execution limits, its proof frames' and an expiry verifier frame's included,
@@ -86,7 +91,7 @@ public final class FrameTransactionPoolPolicy {
   private static final int EXPIRY_DATA_LENGTH = 8;
 
   // The canonical expiry verifier runtime code from EIP-8141, "Expiry Verifier Frame".
-  private static final Hash EXPIRY_VERIFIER_CODE_HASH =
+  static final Hash EXPIRY_VERIFIER_CODE_HASH =
       Hash.hash(Bytes.fromHexString("0x60083614600a575f5ffd5b5f3560c01c4211601657005b5f5ffd"));
 
   // Gas the canonical expiry verifier code uses on its success path.
@@ -137,11 +142,7 @@ public final class FrameTransactionPoolPolicy {
       final Frame proof = frames.get(i);
       final Long verifierGas = VERIFIER_GAS.get(proof.resolvedTarget(sender));
       if (verifierGas == null) {
-        return violation(
-            "the verifier of proof frame "
-                + i
-                + " is not a verifier precompile, so its"
-                + " validation needs simulation");
+        return violation("the verifier of proof frame " + i + " is not a verifier precompile");
       }
       // The frame entry charges the warm access to the precompile, then the verifier runs.
       final long minExecutionGas = gasCalculator.getWarmStorageReadCost() + verifierGas;
@@ -166,13 +167,6 @@ public final class FrameTransactionPoolPolicy {
               + " self_verify frame targeting the sender");
     }
     final Frame selfVerify = frames.get(selfVerifyIndex);
-    // The default code approves only with a proof of the sender's secp256k1 signature over the
-    // canonical signature hash, which its one byte of data names.
-    if (!provesSenderSignature(frames, proofCount, selfVerify.data(), sender)) {
-      return violation(
-          "the self_verify data must name a proof frame proving the sender's secp256k1 signature"
-              + " over the canonical signature hash");
-    }
     // The frame entry charges the warm access to the sender, so a smaller limit halts the frame
     // and invalidates the transaction.
     final long minExecutionGas = gasCalculator.getWarmStorageReadCost();
@@ -237,20 +231,16 @@ public final class FrameTransactionPoolPolicy {
    * @param transaction the frame transaction, which passed {@link #checkStatic}
    * @param senderAccount the sender's account, or null if it does not exist
    * @param gasCalculator the gas calculator of the chain head's protocol spec
-   * @return valid if the sender has no code, the transaction nonce is the account nonce, the
-   *     balance covers the transaction's max fee, and a sender that does not exist or is empty
-   *     leaves a state limit that covers its creation
+   * @return valid if the transaction nonce is the account nonce, the balance covers the
+   *     transaction's max fee, and a sender that does not exist or is empty leaves a state limit
+   *     that covers its creation
    */
   static ValidationResult<TransactionInvalidReason> checkSender(
       final Transaction transaction,
       final @Nullable Account senderAccount,
       final GasCalculator gasCalculator) {
-    final Hash codeHash = senderAccount == null ? Hash.EMPTY : senderAccount.getCodeHash();
     final long accountNonce = senderAccount == null ? 0L : senderAccount.getNonce();
     final Wei balance = senderAccount == null ? Wei.ZERO : senderAccount.getBalance();
-    if (!Hash.EMPTY.equals(codeHash)) {
-      return violation("the sender has code or a delegation, so its validation needs simulation");
-    }
     if (transaction.getNonce() != accountNonce) {
       return violation(
           "frame transaction nonce "
@@ -300,6 +290,62 @@ public final class FrameTransactionPoolPolicy {
     if (verifier == null || !EXPIRY_VERIFIER_CODE_HASH.equals(verifier.getCodeHash())) {
       return violation(
           "the code at the expiry verifier address is not the canonical expiry verifier");
+    }
+    return ValidationResult.valid();
+  }
+
+  /**
+   * Checks the validation prefix at the chain head: directly for a sender without code, which runs
+   * the default code, and by simulation for a sender with code or a delegation.
+   *
+   * @param transaction the frame transaction, which passed {@link #checkSender}
+   * @param senderAccount the sender's account, or null if it does not exist
+   * @param processor the transaction processor of the chain head's protocol spec
+   * @param gasCalculator the gas calculator of the chain head's protocol spec
+   * @param worldUpdater an updater over the chain head state, which the caller discards
+   * @param chainHead the chain head
+   * @return valid if the validation prefix approves the sender and its payment
+   */
+  static ValidationResult<TransactionInvalidReason> checkValidationPrefix(
+      final Transaction transaction,
+      final @Nullable Account senderAccount,
+      final MainnetTransactionProcessor processor,
+      final GasCalculator gasCalculator,
+      final WorldUpdater worldUpdater,
+      final ProcessableBlockHeader chainHead) {
+    if (senderAccount == null || Hash.EMPTY.equals(senderAccount.getCodeHash())) {
+      return checkDefaultCode(transaction);
+    }
+    final FrameValidationTracer tracer =
+        new FrameValidationTracer(transaction.getSender(), gasCalculator::isPrecompile);
+    final ValidationResult<TransactionInvalidReason> result =
+        processor.simulateFrameValidationPrefix(
+            worldUpdater,
+            chainHead,
+            transaction,
+            tracer,
+            selfVerifyIndex(transaction.getFrames().orElseThrow()));
+    // A broken trace rule is reported even when it also made a frame fail.
+    final String violation = tracer.violation();
+    return violation != null ? violation(violation) : result;
+  }
+
+  /**
+   * Evaluates the default code of a sender without code directly: it approves only with a proof of
+   * the sender's secp256k1 signature over the canonical signature hash, which its one byte of data
+   * names.
+   *
+   * @param transaction the frame transaction, which passed {@link #checkStatic}
+   * @return valid if the self_verify data names such a proof frame
+   */
+  static ValidationResult<TransactionInvalidReason> checkDefaultCode(
+      final Transaction transaction) {
+    final List<Frame> frames = transaction.getFrames().orElseThrow();
+    final Bytes data = frames.get(selfVerifyIndex(frames)).data();
+    if (!provesSenderSignature(frames, proofCount(frames), data, transaction.getSender())) {
+      return violation(
+          "the self_verify data must name a proof frame proving the sender's secp256k1 signature"
+              + " over the canonical signature hash");
     }
     return ValidationResult.valid();
   }

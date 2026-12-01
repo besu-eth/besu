@@ -17,7 +17,6 @@ package org.hyperledger.besu.ethereum.mainnet;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import org.hyperledger.besu.crypto.KeyPair;
-import org.hyperledger.besu.crypto.LeanSphincsVerifier;
 import org.hyperledger.besu.crypto.SignatureAlgorithm;
 import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
 import org.hyperledger.besu.datatypes.Address;
@@ -41,7 +40,6 @@ import org.hyperledger.besu.evm.account.MutableAccount;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
 import org.hyperledger.besu.evm.frame.KeyedNonces;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
-import org.hyperledger.besu.evm.precompile.LeanSphincsVerifierPrecompiledContract;
 import org.hyperledger.besu.evm.tracing.OperationTracer;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
@@ -948,30 +946,27 @@ class FrameTransactionProcessorTest {
 
   // A leanSPHINCS account approves a proof by its key over the signature hash.
 
-  // lean-pq signing is deterministic, so a fixed seed gives the same key and signatures every run.
-  private static final Bytes32 LEANSPHINCS_SEED = Bytes32.fromHexString("0x" + "07".repeat(32));
-
-  private static final long LEANSPHINCS_PROOF_GAS =
-      100L + LeanSphincsVerifierPrecompiledContract.GAS_COST;
-
   @Test
   void aLeanSphincsAccountSendsWithAProofOverTheSignatureHash() {
-    try (SphincsSecretKey key = SphincsSecretKey.fromSeed(LEANSPHINCS_SEED.toArrayUnsafe())) {
-      final Transaction transaction = leanSphincsSigned(key, leanSphincsTransfer(key, 1000));
+    try (SphincsSecretKey key = ProofFrames.leanSphincsKey()) {
+      final Transaction transaction =
+          ProofFrames.signLeanSphincs(leanSphincsTransfer(key, 1000), 0, key);
 
       final TransactionProcessingResult result = process(transaction);
 
       assertThat(result.isSuccessful()).isTrue();
       assertThat(statuses(result)).containsExactly(1, 1, 1);
-      assertThat(receipt(result, 0).executionGasUsed()).isEqualTo(LEANSPHINCS_PROOF_GAS);
+      assertThat(receipt(result, 0).executionGasUsed())
+          .isEqualTo(ProofFrames.LEANSPHINCS_PROOF_GAS);
       assertThat(worldState.get(recipient).getBalance()).isEqualTo(Wei.of(1000));
     }
   }
 
   @Test
   void aLeanSphincsProofWithAFlippedBitDoesNotHold() {
-    try (SphincsSecretKey key = SphincsSecretKey.fromSeed(LEANSPHINCS_SEED.toArrayUnsafe())) {
-      final Transaction signed = leanSphincsSigned(key, leanSphincsTransfer(key, 1000));
+    try (SphincsSecretKey key = ProofFrames.leanSphincsKey()) {
+      final Transaction signed =
+          ProofFrames.signLeanSphincs(leanSphincsTransfer(key, 1000), 0, key);
       final byte[] proof = signed.getFrames().orElseThrow().getFirst().proof().toArray();
       proof[0] ^= 0x01;
 
@@ -982,8 +977,9 @@ class FrameTransactionProcessorTest {
 
   @Test
   void aLeanSphincsProofOfAnotherTransactionDoesNotHold() {
-    try (SphincsSecretKey key = SphincsSecretKey.fromSeed(LEANSPHINCS_SEED.toArrayUnsafe())) {
-      final Transaction signed = leanSphincsSigned(key, leanSphincsTransfer(key, 1000));
+    try (SphincsSecretKey key = ProofFrames.leanSphincsKey()) {
+      final Transaction signed =
+          ProofFrames.signLeanSphincs(leanSphincsTransfer(key, 1000), 0, key);
       final Bytes proofOfAnother = signed.getFrames().orElseThrow().getFirst().proof();
 
       assertClaimOfFrameZeroDoesNotHold(
@@ -994,47 +990,15 @@ class FrameTransactionProcessorTest {
   /** A transfer by the leanSPHINCS account, with a zero proof until it is signed. */
   private Transaction leanSphincsTransfer(final SphincsSecretKey key, final long value) {
     final Bytes32 publicKey = Bytes32.wrap(key.publicKey());
-    deploy(sender, leanSphincsAccountCode(publicKey));
-    final Frame proofFrame =
-        new Frame(
-            Frame.MODE_PROOF,
-            0,
-            Optional.of(Address.LEANSPHINCS_VERIFIER),
-            LEANSPHINCS_PROOF_GAS,
-            0L,
-            Wei.ZERO,
-            Bytes.concatenate(
-                publicKey, Bytes32.ZERO, Bytes.wrap(new byte[LeanSphincsVerifier.SIGNATURE_SIZE])));
+    deploy(sender, ProofFrames.leanSphincsAccountCode(publicKey));
     return buildFrameTransaction(
         0,
-        List.of(proofFrame, selfVerifyFrame(), senderFrame(recipient, Wei.of(value))),
+        List.of(
+            ProofFrames.leanSphincs(publicKey),
+            selfVerifyFrame(),
+            senderFrame(recipient, Wei.of(value))),
         MAX_FEE,
         PRIORITY_FEE);
-  }
-
-  /** Signs the signature hash, which commits only to the proof's length, into proof frame 0. */
-  private static Transaction leanSphincsSigned(
-      final SphincsSecretKey key, final Transaction transaction) {
-    final byte[] signatureHash = transaction.getFrameSignatureHash().getBytes().toArrayUnsafe();
-    return ProofFrames.withProof(transaction, 0, Bytes.wrap(key.sign(signatureHash)));
-  }
-
-  /**
-   * Approves the sender and the payment when proof frame 0 has the LEANSPHINCS_VERIFIER, this key
-   * and a zero msg, the canonical signature hash; reverts otherwise.
-   */
-  private static Bytes leanSphincsAccountCode(final Bytes32 publicKey) {
-    return Bytes.concatenate(
-        // PROOFPARAM(frame 0, verifier) == 0x14
-        Bytes.fromHexString("0x60015fb4601414"),
-        // PROOFPARAM(frame 0, key) == publicKey, AND
-        Bytes.fromHexString("0x5f5fb47f"),
-        publicKey,
-        Bytes.fromHexString("0x1416"),
-        // ISZERO(PROOFPARAM(frame 0, msg)), AND
-        Bytes.fromHexString("0x60025fb41516"),
-        // JUMPI to 0x39; REVERT(0, 0); 0x39: JUMPDEST APPROVE(0, 0, sender and payment)
-        Bytes.fromHexString("0x603957" + "5f5ffd" + "5b60035f5faa"));
   }
 
   private static void assertClaimOfFrameZeroDoesNotHold(final TransactionProcessingResult result) {

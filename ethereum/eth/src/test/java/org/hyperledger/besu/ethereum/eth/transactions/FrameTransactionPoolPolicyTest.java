@@ -127,8 +127,11 @@ class FrameTransactionPoolPolicyTest {
 
   @ParameterizedTest(name = "{index}: {0}")
   @MethodSource("admittedShapes")
-  void staticCheckAdmitsDirectlyEvaluableShape(final String name, final List<Frame> frames) {
-    assertThat(checkStatic(frameTx(frames))).isEqualTo(valid());
+  void staticAndDefaultCodeChecksAdmitDirectlyEvaluableShape(
+      final String name, final List<Frame> frames) {
+    final Transaction tx = frameTx(frames);
+    assertThat(checkStatic(tx)).isEqualTo(valid());
+    assertThat(FrameTransactionPoolPolicy.checkDefaultCode(tx)).isEqualTo(valid());
   }
 
   static Stream<Arguments> rejectedShapes() {
@@ -297,6 +300,21 @@ class FrameTransactionPoolPolicyTest {
     assertThat(checkStatic(frameTxWithoutSenderProof(frames))).isEqualTo(valid());
   }
 
+  /** A proof frame needs a verifier precompile and an execution limit that covers it. */
+  static Stream<Arguments> rejectedVerifiers() {
+    return Stream.of(
+        Arguments.of("a contract verifier", List.of(proof(OTHER, SENDER, 3_100L, 65), SELF_VERIFY)),
+        Arguments.of(
+            "a proof limit below the access and the verifier",
+            List.of(proof(Address.SECP256K1_VERIFIER, SENDER, 3_099L, 65), SELF_VERIFY)));
+  }
+
+  @ParameterizedTest(name = "{index}: {0}")
+  @MethodSource("rejectedVerifiers")
+  void staticCheckRejectsProofsAtOtherVerifiers(final String name, final List<Frame> frames) {
+    assertViolation(checkStatic(frameTxWithoutSenderProof(frames)));
+  }
+
   /** The default code approves only with the sender's secp256k1 proof over the signature hash. */
   static Stream<Arguments> rejectedProofs() {
     return Stream.of(
@@ -322,10 +340,6 @@ class FrameTransactionPoolPolicyTest {
         Arguments.of(
             "a P-256 proof of the sender",
             List.of(proof(Address.P256_VERIFIER, SENDER, 7_000L, 128), SELF_VERIFY)),
-        Arguments.of("a contract verifier", List.of(proof(OTHER, SENDER, 3_100L, 65), SELF_VERIFY)),
-        Arguments.of(
-            "a proof limit below the access and the verifier",
-            List.of(proof(Address.SECP256K1_VERIFIER, SENDER, 3_099L, 65), SELF_VERIFY)),
         Arguments.of(
             "self_verify naming a frame that is not a proof",
             List.of(SENDER_PROOF, selfVerify(Optional.empty(), 5_000L, 0L, 1))),
@@ -345,9 +359,12 @@ class FrameTransactionPoolPolicyTest {
 
   @ParameterizedTest(name = "{index}: {0}")
   @MethodSource("rejectedProofs")
-  void staticCheckRejectsProofsTheDefaultCodeCannotUse(
+  void defaultCodeCheckRejectsProofsTheDefaultCodeCannotUse(
       final String name, final List<Frame> frames) {
-    assertViolation(checkStatic(frameTxWithoutSenderProof(frames)));
+    final Transaction tx = frameTxWithoutSenderProof(frames);
+    // The code of a sender could use these proofs, so the static check admits them.
+    assertThat(checkStatic(tx)).isEqualTo(valid());
+    assertViolation(FrameTransactionPoolPolicy.checkDefaultCode(tx));
   }
 
   private static final SignatureAlgorithm SECP256K1 = SignatureAlgorithmFactory.getInstance();
@@ -472,8 +489,9 @@ class FrameTransactionPoolPolicyTest {
     return Stream.of(
         Arguments.of("codeless, balance equal to max_fee", account(NONCE, MAX_FEE), true),
         Arguments.of("codeless, balance above max_fee", account(NONCE, MAX_FEE.add(1)), true),
-        Arguments.of("contract code", coded, false),
-        Arguments.of("EIP-7702 delegation", delegated, false),
+        // A sender with code or a delegation reaches the simulation of its validation prefix.
+        Arguments.of("contract code", coded, true),
+        Arguments.of("EIP-7702 delegation", delegated, true),
         Arguments.of("nonce gap of 1", account(NONCE - 1, MAX_FEE), false),
         Arguments.of("nonce already used", account(NONCE + 1, MAX_FEE), false),
         Arguments.of("balance of max_fee - 1", account(NONCE, MAX_FEE.subtract(1)), false),
@@ -482,7 +500,7 @@ class FrameTransactionPoolPolicyTest {
 
   @ParameterizedTest(name = "{index}: {0}")
   @MethodSource("senderStates")
-  void senderCheckNeedsCodelessFundedSenderAtTheTransactionNonce(
+  void senderCheckNeedsFundedSenderAtTheTransactionNonce(
       final String name, final Account senderAccount, final boolean admitted) {
     final Transaction tx = frameTx(List.of(SELF_VERIFY));
     final ValidationResult<TransactionInvalidReason> result =

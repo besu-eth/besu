@@ -15,11 +15,13 @@
 package org.hyperledger.besu.ethereum.core;
 
 import org.hyperledger.besu.crypto.KeyPair;
+import org.hyperledger.besu.crypto.LeanSphincsVerifier;
 import org.hyperledger.besu.crypto.SECPSignature;
 import org.hyperledger.besu.crypto.SignatureAlgorithm;
 import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Wei;
+import org.hyperledger.besu.evm.precompile.LeanSphincsVerifierPrecompiledContract;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -28,8 +30,9 @@ import java.util.Optional;
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
 import org.apache.tuweni.units.bigints.UInt256;
+import org.ethereum.leanpq.SphincsSecretKey;
 
-/** Test support for EIP-8141 proof frames proving a secp256k1 signature. */
+/** Test support for EIP-8141 proof frames proving a secp256k1 or a leanSPHINCS signature. */
 public final class ProofFrames {
 
   /** Size of a secp256k1 proof, {@code v || r || s}. */
@@ -37,6 +40,13 @@ public final class ProofFrames {
 
   /** Execution limit of a secp256k1 proof frame: the warm precompile access and the verifier. */
   public static final long SECP256K1_PROOF_GAS = 100L + 3_000L;
+
+  /** Execution limit of a leanSPHINCS proof frame: the warm precompile access and the verifier. */
+  public static final long LEANSPHINCS_PROOF_GAS =
+      100L + LeanSphincsVerifierPrecompiledContract.GAS_COST;
+
+  // lean-pq signing is deterministic, so a fixed seed gives the same key and signatures every run.
+  private static final Bytes32 LEANSPHINCS_SEED = Bytes32.fromHexString("0x" + "07".repeat(32));
 
   private static final SignatureAlgorithm ALGORITHM = SignatureAlgorithmFactory.getInstance();
 
@@ -83,6 +93,70 @@ public final class ProofFrames {
             Bytes.of(signature.getRecId()),
             UInt256.valueOf(signature.getR()),
             UInt256.valueOf(signature.getS())));
+  }
+
+  /**
+   * A leanSPHINCS key from a fixed seed, so tests are deterministic. The caller closes it.
+   *
+   * @return the secret key
+   */
+  public static SphincsSecretKey leanSphincsKey() {
+    return SphincsSecretKey.fromSeed(LEANSPHINCS_SEED.toArrayUnsafe());
+  }
+
+  /**
+   * A proof frame for a leanSPHINCS signature by a key over the canonical signature hash, with a
+   * zero proof of the right size until {@link #signLeanSphincs} fills it.
+   *
+   * @param publicKey the leanSPHINCS public key
+   * @return the proof frame
+   */
+  public static Frame leanSphincs(final Bytes32 publicKey) {
+    return new Frame(
+        Frame.MODE_PROOF,
+        0,
+        Optional.of(Address.LEANSPHINCS_VERIFIER),
+        LEANSPHINCS_PROOF_GAS,
+        0L,
+        Wei.ZERO,
+        Bytes.concatenate(
+            publicKey, Bytes32.ZERO, Bytes.wrap(new byte[LeanSphincsVerifier.SIGNATURE_SIZE])));
+  }
+
+  /**
+   * Signs the canonical signature hash with a leanSPHINCS key and puts the signature in a proof
+   * frame.
+   *
+   * @param transaction the frame transaction
+   * @param proofIndex the index of the proof frame to fill
+   * @param key the leanSPHINCS secret key
+   * @return the transaction with the signed proof
+   */
+  public static Transaction signLeanSphincs(
+      final Transaction transaction, final int proofIndex, final SphincsSecretKey key) {
+    final byte[] signatureHash = transaction.getFrameSignatureHash().getBytes().toArrayUnsafe();
+    return withProof(transaction, proofIndex, Bytes.wrap(key.sign(signatureHash)));
+  }
+
+  /**
+   * Code of a leanSPHINCS account: approves the sender and the payment when proof frame 0 has the
+   * LEANSPHINCS_VERIFIER, this key and a zero msg, the canonical signature hash; reverts otherwise.
+   *
+   * @param publicKey the account's leanSPHINCS public key
+   * @return the account code
+   */
+  public static Bytes leanSphincsAccountCode(final Bytes32 publicKey) {
+    return Bytes.concatenate(
+        // PROOFPARAM(frame 0, verifier) == 0x14
+        Bytes.fromHexString("0x60015fb4601414"),
+        // PROOFPARAM(frame 0, key) == publicKey, AND
+        Bytes.fromHexString("0x5f5fb47f"),
+        publicKey,
+        Bytes.fromHexString("0x1416"),
+        // ISZERO(PROOFPARAM(frame 0, msg)), AND
+        Bytes.fromHexString("0x60025fb41516"),
+        // JUMPI to 0x39; REVERT(0, 0); 0x39: JUMPDEST APPROVE(0, 0, sender and payment)
+        Bytes.fromHexString("0x603957" + "5f5ffd" + "5b60035f5faa"));
   }
 
   /**

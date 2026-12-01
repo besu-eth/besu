@@ -51,6 +51,7 @@ import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.Set;
 import java.util.TreeSet;
 
@@ -141,7 +142,65 @@ public class FrameTransactionProcessor {
       LOG.debug("Invalid frame transaction: {}", validationResult.getErrorMessage());
       return TransactionProcessingResult.invalid(validationResult);
     }
+    return execute(
+        worldState,
+        blockHeader,
+        transaction,
+        miningBeneficiary,
+        operationTracer,
+        blockHashLookup,
+        blobGasPrice,
+        accessLocationTracker,
+        validationResult,
+        OptionalInt.empty());
+  }
 
+  /**
+   * Simulates the validation prefix of a frame transaction for the mempool (EIP-8141, "Validation
+   * Trace Rules"): runs the frames up to {@code lastPrefixFrame} and stops, without the transaction
+   * validator, which the pool runs first, and without settlement. The caller discards the world
+   * updater.
+   *
+   * @param worldState the world state at the chain head, which the caller discards
+   * @param blockHeader the chain head
+   * @param transaction the frame transaction
+   * @param operationTracer the tracer that checks the trace rules
+   * @param lastPrefixFrame the index of the frame that ends the validation prefix
+   * @return valid if every frame of the prefix succeeds and the prefix approves the sender and a
+   *     payer
+   */
+  public ValidationResult<TransactionInvalidReason> simulateValidationPrefix(
+      final WorldUpdater worldState,
+      final ProcessableBlockHeader blockHeader,
+      final Transaction transaction,
+      final OperationTracer operationTracer,
+      final int lastPrefixFrame) {
+    return execute(
+            worldState,
+            blockHeader,
+            transaction,
+            blockHeader.getCoinbase(),
+            operationTracer,
+            (frame, number) -> Hash.ZERO,
+            Wei.ZERO,
+            Optional.empty(),
+            ValidationResult.valid(),
+            OptionalInt.of(lastPrefixFrame))
+        .getValidationResult();
+  }
+
+  // Runs every frame, or only the validation prefix when lastPrefixFrame is present.
+  private TransactionProcessingResult execute(
+      final WorldUpdater worldState,
+      final ProcessableBlockHeader blockHeader,
+      final Transaction transaction,
+      final Address miningBeneficiary,
+      final OperationTracer operationTracer,
+      final BlockHashLookup blockHashLookup,
+      final Wei blobGasPrice,
+      final Optional<AccessLocationTracker> accessLocationTracker,
+      final ValidationResult<TransactionInvalidReason> validationResult,
+      final OptionalInt lastPrefixFrame) {
     final Address senderAddress = transaction.getSender();
     // EIP-7928: the declared sender is touched by the transaction regardless of which frames run.
     accessLocationTracker.ifPresent(t -> t.addTouchedAccount(senderAddress));
@@ -286,7 +345,8 @@ public class FrameTransactionProcessor {
     int bodyStart = -1; // the first frame of the execution body, once the prefix has ended
     boolean assertStarted = false;
 
-    for (int i = 0; i < frames.size(); i++) {
+    final int lastFrame = lastPrefixFrame.orElse(frames.size() - 1);
+    for (int i = 0; i <= lastFrame; i++) {
       final Frame frame = frames.get(i);
       final FrameExecution execution = new FrameExecution();
       executions[i] = execution;
@@ -582,6 +642,12 @@ public class FrameTransactionProcessor {
           ValidationResult.invalid(
               TransactionInvalidReason.FRAME_PAYMENT_NOT_APPROVED,
               "no frame approved payment for the transaction"));
+    }
+    // A mempool simulation stops after the validation prefix. APPROVE takes payment only once the
+    // sender is approved, so the prefix approved both.
+    if (lastPrefixFrame.isPresent()) {
+      return TransactionProcessingResult.successful(
+          List.of(), 0L, 0L, Bytes.EMPTY, Optional.empty(), validationResult);
     }
 
     // Settlement (EIP-8141 gas accounting).

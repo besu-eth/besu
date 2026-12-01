@@ -1037,7 +1037,7 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
 
   @Test
   public void shouldRejectFrameTransactionShapeBeforeVerifyingItsProofs() {
-    // The policy runs first: a verifier that is not a verifier precompile needs simulation.
+    // The policy runs first: it admits only verifier precompiles as proof verifiers.
     final Frame contractVerifier =
         new Frame(
             Frame.MODE_PROOF,
