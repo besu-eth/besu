@@ -530,7 +530,7 @@ public abstract class RocksDBColumnarKeyValueStorage implements SegmentedKeyValu
    * upper levels again. When they all fit, seeks are kept, since a lookup stops at the newest
    * version of a key and never opens the files with older ones.
    *
-   * <p>Best-effort: any failure is logged and never fails startup.
+   * <p>Best-effort: a failure never fails startup.
    *
    * @return the number of files opened during the warm-up
    */
