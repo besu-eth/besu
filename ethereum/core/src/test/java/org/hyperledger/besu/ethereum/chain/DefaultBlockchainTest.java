@@ -22,6 +22,7 @@ import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
@@ -88,6 +89,7 @@ import org.apache.tuweni.bytes.Bytes32;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.mockito.InOrder;
 
 public class DefaultBlockchainTest {
 
@@ -1573,6 +1575,41 @@ public class DefaultBlockchainTest {
     final DefaultBlockchain restarted = createMutableBlockchain(chainKv, variablesKv, genesisBlock);
     assertThat(restarted.getBodiesFrom()).contains(7L);
     assertThat(restarted.getSyncFloor()).contains(1L);
+  }
+
+  @Test
+  public void storesSyncBodiesPastTheLogAndFlushesThemBeforeRecordingThem() {
+    final BlockDataGenerator gen = new BlockDataGenerator();
+    final Block genesisBlock = gen.genesisBlock();
+    final KeyValueStorage chainKv = spy(new InMemoryKeyValueStorage());
+    final BlockchainStorage storage = spy(createStorage(chainKv, new InMemoryKeyValueStorage()));
+    final DefaultBlockchain blockchain =
+        (DefaultBlockchain)
+            DefaultBlockchain.createMutable(genesisBlock, storage, new NoOpMetricsSystem(), 0);
+    final List<Block> blocks = blocksAbove(gen, genesisBlock, 2, Difficulty.ONE);
+    blockchain.storeBlockHeaders(blocks.stream().map(Block::getHeader).toList());
+    clearInvocations(chainKv, storage);
+
+    storeBodies(blockchain, blocks, 1, 2);
+    blockchain.unsafeSetBodiesFrom(1);
+
+    final InOrder order = inOrder(chainKv, storage);
+    order.verify(chainKv).startUnloggedBatchTransaction();
+    order.verify(chainKv).flush();
+    order.verify(storage).updater();
+    assertThat(blockchain.getBodiesFrom()).contains(1L);
+  }
+
+  @Test
+  public void tellsWhetherAWriteBufferOfTheBlocksWaitsToBeFlushed() {
+    final KeyValueStorage chainKv = spy(new InMemoryKeyValueStorage());
+    final DefaultBlockchain blockchain =
+        createMutableBlockchain(
+            chainKv, new InMemoryKeyValueStorage(), new BlockDataGenerator().genesisBlock());
+
+    assertThat(blockchain.isBlockStorageWaitingForFlush()).isFalse();
+    doReturn(true).when(chainKv).isWriteBufferWaitingForFlush();
+    assertThat(blockchain.isBlockStorageWaitingForFlush()).isTrue();
   }
 
   @Test

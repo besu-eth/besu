@@ -146,6 +146,43 @@ public interface SegmentedKeyValueStorage extends Closeable {
   }
 
   /**
+   * Begins a batch transaction, as {@link #startBatchTransaction()} does, whose writes skip the
+   * write-ahead log, so that they go to disk once rather than twice. A crash loses them until a
+   * {@link #flush} of their segment returns, so it is for data that can be written again. Storage
+   * without a write-ahead log falls back to {@link #startBatchTransaction()}.
+   *
+   * @return An object representing the transaction.
+   * @throws StorageException the storage exception
+   */
+  default SegmentedKeyValueStorageTransaction startUnloggedBatchTransaction()
+      throws StorageException {
+    return startBatchTransaction();
+  }
+
+  /**
+   * Writes what the storage holds in memory for the segment to disk, and returns once it is there.
+   * The writes of {@link #startUnloggedBatchTransaction()} transactions to the segment then survive
+   * a crash. The default implementation does nothing, for storage that keeps nothing in memory
+   * only.
+   *
+   * @param segmentIdentifier the segment to flush
+   * @throws StorageException problem encountered while flushing
+   */
+  default void flush(final SegmentIdentifier segmentIdentifier) throws StorageException {}
+
+  /**
+   * Returns whether a write buffer of the segment is full and waits to be flushed. Storage that
+   * buffers writes stops every write, to any segment, once too many of them wait, so a writer that
+   * is in no hurry asks before it writes more. The default implementation has no such buffer.
+   *
+   * @param segmentIdentifier the segment about to be written to
+   * @return true if a write buffer of the segment waits to be flushed
+   */
+  default boolean isWriteBufferWaitingForFlush(final SegmentIdentifier segmentIdentifier) {
+    return false;
+  }
+
+  /**
    * Tells the storage that a large amount of data is about to be loaded into the segments, mostly
    * through {@link #startSortedWriter}. Until the returned load is closed the storage may hold back
    * the background work that reorganises the segments: during the load that work rewrites entries
