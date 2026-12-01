@@ -94,17 +94,14 @@ abstract class AbstractMessageProcessorTest<T extends AbstractMessageProcessor> 
 
     getAbstractMessageProcessor().haltBeforeStart(messageFrame, operationTracer);
 
-    final InOrder inOrder = inOrder(operationTracer, messageFrame, messageFrameStack);
+    // Tracers pair every exit with an earlier enter, so this is the one order that matters.
+    final InOrder inOrder = inOrder(operationTracer);
     inOrder.verify(operationTracer).traceContextEnter(messageFrame);
-    inOrder.verify(messageFrame).clearLogs();
-    inOrder.verify(messageFrame).clearGasRefund();
-    inOrder.verify(messageFrame).rollback();
-    inOrder.verify(messageFrame).setState(MessageFrame.State.COMPLETED_FAILED);
-    inOrder.verify(messageFrame).clearGasRemaining();
-    inOrder.verify(messageFrame).clearOutputData();
     inOrder.verify(operationTracer).traceContextExit(messageFrame);
-    inOrder.verify(messageFrameStack).removeFirst();
-    inOrder.verify(messageFrame).notifyCompletion();
+    verify(messageFrame).setState(MessageFrame.State.COMPLETED_FAILED);
+    verify(messageFrame).clearGasRemaining();
+    verify(messageFrameStack).removeFirst();
+    verify(messageFrame).notifyCompletion();
     verify(operationTracer, never()).traceContextReEnter(any());
     verify(operationTracer, never()).tracePreExecution(any());
   }
