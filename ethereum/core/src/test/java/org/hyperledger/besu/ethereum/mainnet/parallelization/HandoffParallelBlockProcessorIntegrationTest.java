@@ -514,6 +514,24 @@ class HandoffParallelBlockProcessorIntegrationTest {
       assertContractStorageMatches(result.seqWorldState(), result.parWorldState(), counter, 0);
       assertContractStorage(result.parWorldState(), counter, 0, 105);
     }
+
+    @Test
+    @DisplayName("A chain member another sender's write invalidates is refreshed on its chain")
+    void chainMemberIsRefreshedOnItsPredecessor() {
+      // the first sender's second increment runs chained on its first and reads the value that one
+      // left, before the other sender's increment between them
+      final Transaction firstOfA = increment(SENDERS.get(0));
+      final Transaction ofB = increment(SENDERS.get(1));
+      final Transaction secondOfA =
+          createContractCallTransaction(
+              1, counter, "incrementSlot1", SENDERS.get(0), Optional.empty());
+
+      final ComparisonResult result = executeAndCompare(Wei.of(5), firstOfA, ofB, secondOfA);
+
+      assertContractStorageMatches(result.seqWorldState(), result.parWorldState(), counter, 0);
+      assertContractStorage(result.parWorldState(), counter, 0, 13);
+      assertThat(result.parResult().getNbParallelizedTransactions()).hasValue(3);
+    }
   }
 
   @Nested

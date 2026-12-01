@@ -37,6 +37,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicReferenceArray;
@@ -55,8 +56,9 @@ import org.slf4j.LoggerFactory;
  * <p>Each finished run leaves a read/write set, which {@link BlockReadWriteSets} indexes by slot. A
  * refresh worker runs the transactions whose read/write sets the writes before them invalidate
  * again, nearest to block processing first, with the slots they read seeded with the values the
- * transactions before them leave. Block processing takes a refreshed result when the block holds
- * every value the refresh read, and otherwise checks the transaction's run as the optimistic
+ * transactions before them leave. A member of a same-sender chain runs again on the latest result
+ * of its sender's previous transaction. Block processing takes a refreshed result when the block
+ * holds every value the refresh read, and otherwise checks the transaction's run as the optimistic
  * processor does. It never waits for a refresh. It reports the writes of the transactions it
  * executes itself, which invalidates the read/write sets that read those slots at other values.
  */
@@ -74,9 +76,16 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
       Optional<BlockAccessListBuilder> blockAccessListBuilder,
       Optional<BlockHeader> maybeParentHeader) {}
 
+  /** A transaction of the block by its sender and nonce. */
+  private record SenderNonce(Address sender, long nonce) {}
+
   private final Optional<Executor> refreshExecutor;
   private final Optional<Counter> refreshCounter;
   private final Optional<Counter> refreshedTransactionCounter;
+
+  // the positions of the transactions whose runs finished, so that a chain member's refresh finds
+  // the latest result of its sender's previous transaction
+  private final Map<SenderNonce, Integer> positionsBySenderNonce = new ConcurrentHashMap<>();
 
   private volatile @Nullable BlockReadWriteSets readWriteSets;
   // the read/write set each run stored, which a refresh replaces among the latest ones
@@ -162,6 +171,17 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
         || context.seeds() != null
         || context.transactionProcessingResult().isInvalid()) {
       return;
+    }
+
+    final BlockRun run = blockRun;
+    if (run != null) {
+      final Transaction transaction = run.transactions().get(transactionLocation);
+      transaction
+          .getSenderIfKnown()
+          .ifPresent(
+              sender ->
+                  positionsBySenderNonce.put(
+                      new SenderNonce(sender, transaction.getNonce()), transactionLocation));
     }
 
     final ReadWriteSet readWriteSet = ReadWriteSet.of(context, null);
@@ -326,10 +346,15 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
 
   private void refresh(final BlockReadWriteSets sets, final BlockRun run, final int position) {
     final ReadWriteSet invalidated = sets.latest(position);
-    // a chain member runs on its predecessor's result, which a refresh on the parent state lacks
-    if (invalidated == null
-        || !invalidated.refreshable
-        || invalidated.context.chainPredecessorAccumulator() != null) {
+    if (invalidated == null || !invalidated.refreshable) {
+      return;
+    }
+
+    final Transaction transaction = run.transactions().get(position);
+    // a chain member runs again on the latest result of its sender's previous transaction
+    final boolean chained = invalidated.context.chainPredecessorAccumulator() != null;
+    final ReadWriteSet predecessor = chained ? latestOfPrevious(sets, transaction) : null;
+    if (chained && predecessor == null) {
       return;
     }
 
@@ -342,17 +367,30 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
     final ParallelizedTransactionContext context;
     try {
       context =
-          runSeeded(
-              run.protocolContext(),
-              run.blockHeader(),
-              position,
-              run.transactions().get(position),
-              run.miningBeneficiary(),
-              run.blockHashLookup(),
-              run.blobGasPrice(),
-              run.blockAccessListBuilder(),
-              run.maybeParentHeader(),
-              seeds);
+          predecessor == null
+              ? runSeeded(
+                  run.protocolContext(),
+                  run.blockHeader(),
+                  position,
+                  transaction,
+                  run.miningBeneficiary(),
+                  run.blockHashLookup(),
+                  run.blobGasPrice(),
+                  run.blockAccessListBuilder(),
+                  run.maybeParentHeader(),
+                  seeds)
+              : runSeededOnTopOf(
+                  run.protocolContext(),
+                  run.blockHeader(),
+                  position,
+                  transaction,
+                  run.miningBeneficiary(),
+                  run.blockHashLookup(),
+                  run.blobGasPrice(),
+                  run.blockAccessListBuilder(),
+                  run.maybeParentHeader(),
+                  predecessor.context.transactionAccumulator(),
+                  seeds);
     } catch (final RuntimeException e) {
       LOG.debug("Error refreshing the run of transaction {}", position, e);
       return;
@@ -364,5 +402,21 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
     }
 
     sets.store(position, ReadWriteSet.of(context, context.seeds()), false);
+  }
+
+  /**
+   * The read/write set stored last for the sender's previous transaction, or the one block
+   * processing took, or null if none.
+   */
+  private @Nullable ReadWriteSet latestOfPrevious(
+      final BlockReadWriteSets sets, final Transaction transaction) {
+    final Optional<Address> sender = transaction.getSenderIfKnown();
+    if (sender.isEmpty() || transaction.getNonce() == 0) {
+      return null;
+    }
+
+    final Integer previous =
+        positionsBySenderNonce.get(new SenderNonce(sender.get(), transaction.getNonce() - 1));
+    return previous == null ? null : sets.latestOrTaken(previous);
   }
 }

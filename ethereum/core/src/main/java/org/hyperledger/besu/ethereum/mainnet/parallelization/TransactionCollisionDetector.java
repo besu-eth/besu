@@ -106,7 +106,9 @@ public class TransactionCollisionDetector {
    * accounts it carries over to. A refresh started from seeds rather than from the parent's values,
    * so its storage collides by value: the block must hold, at the transaction's turn, the value the
    * refresh started from in each slot it read. Storage the refresh cleared collides. Accounts
-   * collide or are carried over as for a run alone.
+   * collide or are carried over as for a run alone. A refreshed chain member ran on its
+   * predecessor's result, so its accounts collide as for a chained run, and it carries nothing
+   * over.
    *
    * @param transaction the refreshed transaction, with a result that is not invalid
    * @param miningBeneficiary the mining beneficiary of the block
@@ -122,10 +124,22 @@ public class TransactionCollisionDetector {
       final PathBasedWorldStateUpdateAccumulator<? extends BonsaiAccount> blockAccumulator) {
     final PathBasedWorldStateUpdateAccumulator<?> transactionAccumulator =
         refresh.context.transactionAccumulator();
+    final PathBasedWorldStateUpdateAccumulator<?> chainPredecessor =
+        refresh.context.chainPredecessorAccumulator();
     if (wouldDropBeneficiaryDeletion(transactionAccumulator, blockAccumulator, miningBeneficiary)
         || !refresh.cleared.isEmpty()
         || !holdsWhatItRead(refresh.reads, blockAccumulator)) {
       return COLLISION;
+    }
+
+    if (chainPredecessor != null) {
+      if (isTouchedBeyondItsFee(transaction, transactionAccumulator, miningBeneficiary)
+          || hasAccountCollisionWithChainedState(
+              transactionAccumulator, chainPredecessor, blockAccumulator)) {
+        return COLLISION;
+      }
+
+      return Optional.of(Map.of());
     }
 
     return carryOverRunAlone(transaction, transactionAccumulator, blockAccumulator, false);
@@ -257,18 +271,9 @@ public class TransactionCollisionDetector {
       final PathBasedWorldStateUpdateAccumulator<?> transactionAccumulator,
       final PathBasedWorldStateUpdateAccumulator<?> chainPredecessor,
       final PathBasedWorldStateUpdateAccumulator<? extends BonsaiAccount> blockAccumulator) {
-    // a cleared storage is not visible slot by slot
-    if (!transactionAccumulator.getStorageToClear().isEmpty()) {
+    if (hasAccountCollisionWithChainedState(
+        transactionAccumulator, chainPredecessor, blockAccumulator)) {
       return true;
-    }
-    for (final Address address : transactionAccumulator.getAccountsToUpdate().keySet()) {
-      if (blockAccumulator.getStorageToClear().contains(address)
-          || !holdsStartingValue(
-              blockAccumulator.getAccountsToUpdate().get(address),
-              chainPredecessor.getAccountsToUpdate().get(address),
-              TransactionCollisionDetector::areAccountDetailsEqualExcludingStorage)) {
-        return true;
-      }
     }
     for (final var slots : transactionAccumulator.getStorageToUpdate().entrySet()) {
       final Address address = slots.getKey();
@@ -288,6 +293,31 @@ public class TransactionCollisionDetector {
         }
       }
     }
+    return false;
+  }
+
+  /**
+   * Whether the block no longer holds, for an account a chained transaction touched, the details it
+   * started from, or cleared storage on either side. A cleared storage is not visible slot by slot.
+   */
+  private static boolean hasAccountCollisionWithChainedState(
+      final PathBasedWorldStateUpdateAccumulator<?> transactionAccumulator,
+      final PathBasedWorldStateUpdateAccumulator<?> chainPredecessor,
+      final PathBasedWorldStateUpdateAccumulator<? extends BonsaiAccount> blockAccumulator) {
+    if (!transactionAccumulator.getStorageToClear().isEmpty()) {
+      return true;
+    }
+
+    for (final Address address : transactionAccumulator.getAccountsToUpdate().keySet()) {
+      if (blockAccumulator.getStorageToClear().contains(address)
+          || !holdsStartingValue(
+              blockAccumulator.getAccountsToUpdate().get(address),
+              chainPredecessor.getAccountsToUpdate().get(address),
+              TransactionCollisionDetector::areAccountDetailsEqualExcludingStorage)) {
+        return true;
+      }
+    }
+
     return false;
   }
 

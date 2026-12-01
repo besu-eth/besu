@@ -366,8 +366,9 @@ class OptimisticParallelBlockProcessorIntegrationTest {
 
       assertContractStorage(result.seqWorldState(), contract, 0, 1000);
       assertContractStorageMatches(result.seqWorldState(), result.parWorldState(), contract, 0);
-      // the handoff processor also takes tx 1's set, refreshed on tx 0's write
-      assertThat(result.parResult().getNbParallelizedTransactions()).contains(taken(1, 2));
+      // the handoff processor also takes tx 1's set, refreshed on tx 0's write, and tx 2's
+      // increment, refreshed on its predecessor's result with tx 1's set
+      assertThat(result.parResult().getNbParallelizedTransactions()).contains(taken(1, 3));
     }
 
     @Test

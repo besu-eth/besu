@@ -289,6 +289,31 @@ class BlockReadWriteSetsTest {
   }
 
   @Test
+  void latestOrTakenFindsTheTakenReadWriteSetOnceTheLatestIsCleared() {
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(2);
+    final ReadWriteSet run = readWrite(10, 10, 11);
+    readWriteSets.store(0, run, true);
+    assertThat(readWriteSets.latestOrTaken(0)).isSameAs(run);
+
+    readWriteSets.reportTaken(0, run);
+    readWriteSets.applyReported();
+
+    assertThat(readWriteSets.latest(0)).isNull();
+    assertThat(readWriteSets.latestOrTaken(0)).isSameAs(run);
+  }
+
+  @Test
+  void latestOrTakenFindsNothingForAnExecutedPosition() {
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(2);
+    readWriteSets.store(0, readWrite(10, 10, 11), true);
+
+    readWriteSets.reportExecuted(0, List.of(), Set.of());
+    readWriteSets.applyReported();
+
+    assertThat(readWriteSets.latestOrTaken(0)).isNull();
+  }
+
+  @Test
   void readersPastTheCapAreNotInvalidatedButGetSeeds() {
     final int readers = BlockReadWriteSets.MAX_INDEXED_PER_SLOT + 1;
     final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(readers + 1);

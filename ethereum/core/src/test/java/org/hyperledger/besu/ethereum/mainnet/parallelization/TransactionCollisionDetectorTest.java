@@ -1526,4 +1526,101 @@ class TransactionCollisionDetectorTest {
 
     assertTrue(hasSeededCollision(transaction, 20));
   }
+
+  /**
+   * A chain member refreshed on its predecessor: the predecessor wrote 15 over the parent's 10 in
+   * slot 1, and the member started from its seed there and wrote 21.
+   */
+  private Transaction chainedSeededScenario() {
+    final Address sender = Address.fromHexString("0x1");
+    final BonsaiAccount senderAccount = createAccount(sender, 0, 100);
+    final BonsaiAccount contract = createAccount(SEEDED_CONTRACT, 1, 0);
+    for (final BonsaiWorldStateUpdateAccumulator accumulator :
+        new BonsaiWorldStateUpdateAccumulator[] {bonsaiUpdater, predecessorUpdater, trxUpdater}) {
+      accumulator
+          .getAccountsToUpdate()
+          .put(sender, new BonsaiValue<>(senderAccount, senderAccount));
+      accumulator.getAccountsToUpdate().put(SEEDED_CONTRACT, new BonsaiValue<>(contract, contract));
+    }
+    putSlot(predecessorUpdater, SEEDED_CONTRACT, 1, UInt256.valueOf(10), UInt256.valueOf(15));
+    putSlot(trxUpdater, SEEDED_CONTRACT, 1, UInt256.valueOf(10), UInt256.valueOf(21));
+
+    return createTransaction(sender, SEEDED_CONTRACT);
+  }
+
+  private boolean hasChainedSeededCollision(final Transaction transaction, final long seed) {
+    return hasChainedSeededCollision(
+        transaction,
+        Map.of(SEEDED_CONTRACT, Map.of(new StorageSlotKey(UInt256.ONE), UInt256.valueOf(seed))));
+  }
+
+  private boolean hasChainedSeededCollision(
+      final Transaction transaction, final Map<Address, Map<StorageSlotKey, UInt256>> seeds) {
+    final ParallelizedTransactionContext context =
+        new ParallelizedTransactionContext(
+            trxUpdater, null, false, Wei.ZERO, predecessorUpdater, seeds);
+
+    return collisionDetector
+        .carryOverRefreshIfNoCollision(
+            transaction, Address.ZERO, ReadWriteSet.of(context, seeds), bonsaiUpdater)
+        .isEmpty();
+  }
+
+  @Test
+  void aRefreshedChainMemberHoldsWhenTheBlockHoldsItsSeedRatherThanItsPredecessorsValue() {
+    final Transaction transaction = chainedSeededScenario();
+    // another sender's transaction between the two wrote 20
+    putSlot(bonsaiUpdater, SEEDED_CONTRACT, 1, UInt256.valueOf(10), UInt256.valueOf(20));
+
+    assertTrue(hasChainedCollision(transaction));
+    assertFalse(hasChainedSeededCollision(transaction, 20));
+    assertTrue(hasChainedSeededCollision(transaction, 15));
+  }
+
+  @Test
+  void aSeedOfARefreshedChainMemberTheBlockLeftAtTheParentsValueMustBeThatValue() {
+    final Transaction transaction = chainedSeededScenario();
+
+    assertTrue(hasChainedSeededCollision(transaction, 20));
+    assertFalse(hasChainedSeededCollision(transaction, 10));
+  }
+
+  @Test
+  void anUnseededSlotOfARefreshedChainMemberMustHoldItsPredecessorsValue() {
+    final Transaction transaction = chainedSeededScenario();
+    putSlot(bonsaiUpdater, SEEDED_CONTRACT, 1, UInt256.valueOf(10), UInt256.valueOf(20));
+    // the member read slot 2 at the predecessor's 2, which a later transaction changed to 3
+    putSlot(predecessorUpdater, SEEDED_CONTRACT, 2, UInt256.ONE, UInt256.valueOf(2));
+    putSlot(trxUpdater, SEEDED_CONTRACT, 2, UInt256.ONE, UInt256.valueOf(2));
+    putSlot(bonsaiUpdater, SEEDED_CONTRACT, 2, UInt256.ONE, UInt256.valueOf(3));
+
+    assertTrue(hasChainedSeededCollision(transaction, 20));
+  }
+
+  @Test
+  void aRefreshedChainMemberCollidesWhenTheBlockLacksItsPredecessorsAccountChange() {
+    final Transaction transaction = chainedSeededScenario();
+    putSlot(bonsaiUpdater, SEEDED_CONTRACT, 1, UInt256.valueOf(10), UInt256.valueOf(20));
+    // the predecessor paid the contract, which the block, unlike a run alone's parent, must hold
+    final BonsaiAccount contract = createAccount(SEEDED_CONTRACT, 1, 0);
+    final BonsaiAccount paid = createAccount(SEEDED_CONTRACT, 1, 5);
+    predecessorUpdater
+        .getAccountsToUpdate()
+        .put(SEEDED_CONTRACT, new BonsaiValue<>(contract, paid));
+    trxUpdater.getAccountsToUpdate().put(SEEDED_CONTRACT, new BonsaiValue<>(contract, paid));
+
+    assertTrue(hasChainedSeededCollision(transaction, 20));
+  }
+
+  @Test
+  void aRefreshedChainMemberWhosePredecessorClearedStorageIsACollision() {
+    final Transaction transaction = chainedSeededScenario();
+    putSlot(bonsaiUpdater, SEEDED_CONTRACT, 1, UInt256.valueOf(10), UInt256.valueOf(20));
+    // the member holds the clear it inherited, which its read/write set leaves to the predecessor
+    final Address created = Address.fromHexString("0x7");
+    predecessorUpdater.getStorageToClear().add(created);
+    trxUpdater.getStorageToClear().add(created);
+
+    assertTrue(hasChainedSeededCollision(transaction, 20));
+  }
 }

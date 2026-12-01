@@ -614,6 +614,40 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
   }
 
   /**
+   * Runs a transaction on the state its sender's previous transaction left, as a chain member does,
+   * with the given slots set on top as the transactions between them are expected to leave them.
+   *
+   * @param previousOfSender the state the sender's previous transaction left
+   * @param seeds the slot values to start from, by account
+   * @return the run's result, or null if it could not run
+   */
+  protected ParallelizedTransactionContext runSeededOnTopOf(
+      final ProtocolContext protocolContext,
+      final BlockHeader blockHeader,
+      final int transactionLocation,
+      final Transaction transaction,
+      final Address miningBeneficiary,
+      final BlockHashLookup blockHashLookup,
+      final Wei blobGasPrice,
+      final Optional<BlockAccessListBuilder> blockAccessListBuilder,
+      final Optional<BlockHeader> maybeParentHeader,
+      final PathBasedWorldStateUpdateAccumulator<?> previousOfSender,
+      final Map<Address, Map<StorageSlotKey, UInt256>> seeds) {
+    return runTransaction(
+        protocolContext,
+        blockHeader,
+        transactionLocation,
+        transaction,
+        miningBeneficiary,
+        blockHashLookup,
+        blobGasPrice,
+        blockAccessListBuilder,
+        maybeParentHeader,
+        previousOfSender,
+        seeds);
+  }
+
+  /**
    * Called on the worker once a run of the transaction finished, with its result, before the run's
    * world state is closed. The run's future completes only after this returns, so block processing
    * cannot take the result before. Does nothing by default.

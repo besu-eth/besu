@@ -206,6 +206,8 @@ final class BlockReadWriteSets {
   private final int size;
   private final Object lock = new Object();
   private final AtomicReferenceArray<ReadWriteSet> latest;
+  // what block processing took, which a chain member's refresh runs on
+  private final AtomicReferenceArray<ReadWriteSet> taken;
   // guarded by lock
   // the read/write set whose reads are indexed, until block processing takes or executes the
   // transaction
@@ -227,6 +229,7 @@ final class BlockReadWriteSets {
   BlockReadWriteSets(final int size) {
     this.size = size;
     this.latest = new AtomicReferenceArray<>(size);
+    this.taken = new AtomicReferenceArray<>(size);
     this.indexedReads = new ReadWriteSet[size];
     this.indexedWrites = new Write[size][];
     this.executed = new boolean[size];
@@ -243,6 +246,15 @@ final class BlockReadWriteSets {
    */
   @Nullable ReadWriteSet latest(final int position) {
     return latest.get(position);
+  }
+
+  /**
+   * The read/write set stored last for the position or, once block processing's report of taking it
+   * is applied, the one block processing took.
+   */
+  @Nullable ReadWriteSet latestOrTaken(final int position) {
+    final ReadWriteSet stored = latest.get(position);
+    return stored != null ? stored : taken.get(position);
   }
 
   /** The position block processing has reached, or -1 before it reached the first. */
@@ -319,6 +331,8 @@ final class BlockReadWriteSets {
 
   private void applyTaken(final Taken taken) {
     final ReadWriteSet readWriteSet = taken.readWriteSet();
+    // set before settling clears the latest, so that latestOrTaken always finds one of them
+    this.taken.set(taken.position(), readWriteSet);
     synchronized (lock) {
       settle(taken.position(), readWriteSet.writes, readWriteSet.cleared);
     }
