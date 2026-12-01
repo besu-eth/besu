@@ -55,6 +55,7 @@ import org.hyperledger.besu.ethereum.core.Withdrawal;
 import org.hyperledger.besu.ethereum.eth.manager.EthPeers;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPool;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
+import org.hyperledger.besu.ethereum.mainnet.inclusionlist.OmissionClaim;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 
 import java.util.Collections;
@@ -279,7 +280,12 @@ public class EngineGetPayloadV1Test extends AbstractScheduledApiTest {
         blockWithReceipts,
         defaultBlockAccessList(),
         requests.or(this::defaultRequests),
-        new BlockCreationTiming());
+        new BlockCreationTiming(),
+        defaultOmissionClaims());
+  }
+
+  protected List<OmissionClaim> defaultOmissionClaims() {
+    return List.of();
   }
 
   protected Optional<BlockAccessList> defaultBlockAccessList() {

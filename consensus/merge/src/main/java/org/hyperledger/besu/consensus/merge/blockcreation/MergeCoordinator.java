@@ -48,6 +48,7 @@ import org.hyperledger.besu.ethereum.mainnet.HeaderValidationMode;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
 import org.hyperledger.besu.ethereum.mainnet.inclusionlist.InclusionListTransactions;
+import org.hyperledger.besu.ethereum.mainnet.inclusionlist.OmissionClaim;
 import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
 
 import java.io.PrintWriter;
@@ -364,7 +365,8 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
               new BlockWithReceipts(minimalBlock, result.getReceipts()),
               minimalBlockResult.getBlockAccessList(),
               result.getRequests(),
-              minimalBlockResult.getBlockCreationTimings()));
+              minimalBlockResult.getBlockCreationTimings(),
+              omissionClaims(inclusionListTransactions, minimalBlock)));
       LOG.info(
           "Start building proposals for block {} identified by {}",
           minimalBlock.getHeader().getNumber(),
@@ -562,7 +564,9 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
     ethScheduler
         .scheduleBlockCreationTask(
             parentHeader.getNumber() + 1,
-            () -> retryBlockCreationUntilUseful(payloadIdentifier, blockCreator))
+            () ->
+                retryBlockCreationUntilUseful(
+                    payloadIdentifier, blockCreator, inclusionListTransactions))
         .orTimeout(
             miningConfiguration.getUnstable().getPosBlockCreationMaxTime(), TimeUnit.MILLISECONDS)
         .whenComplete(
@@ -590,14 +594,17 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
   }
 
   private Void retryBlockCreationUntilUseful(
-      final PayloadIdentifier payloadIdentifier, final Supplier<BlockCreationResult> blockCreator) {
+      final PayloadIdentifier payloadIdentifier,
+      final Supplier<BlockCreationResult> blockCreator,
+      final Set<Transaction> inclusionListTransactions) {
 
     long lastStartAt;
 
     while (!isBlockCreationCancelled(payloadIdentifier)) {
       try {
         lastStartAt = System.currentTimeMillis();
-        recoverableBlockCreation(payloadIdentifier, blockCreator, lastStartAt);
+        recoverableBlockCreation(
+            payloadIdentifier, blockCreator, lastStartAt, inclusionListTransactions);
         final long lastDuration = System.currentTimeMillis() - lastStartAt;
         final long waitBeforeRepetition =
             Math.max(
@@ -648,10 +655,11 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
   private void recoverableBlockCreation(
       final PayloadIdentifier payloadIdentifier,
       final Supplier<BlockCreationResult> blockCreator,
-      final long startedAt) {
+      final long startedAt,
+      final Set<Transaction> inclusionListTransactions) {
 
     try {
-      evaluateNewBlock(blockCreator.get(), payloadIdentifier, startedAt);
+      evaluateNewBlock(blockCreator.get(), payloadIdentifier, startedAt, inclusionListTransactions);
     } catch (final Throwable throwable) {
       if (canRetryBlockCreation(throwable) && !isBlockCreationCancelled(payloadIdentifier)) {
         LOG.atDebug()
@@ -659,17 +667,36 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
             .addArgument(payloadIdentifier)
             .addArgument(() -> logException(throwable))
             .log();
-        recoverableBlockCreation(payloadIdentifier, blockCreator, startedAt);
+        recoverableBlockCreation(
+            payloadIdentifier, blockCreator, startedAt, inclusionListTransactions);
       } else {
         throw throwable;
       }
     }
   }
 
+  /**
+   * The omission claims of the inclusion list transactions the payload leaves out (EIP-7805): one
+   * claim per omitted transaction, evaluated at the end of the payload, where the builder found it
+   * could not be included.
+   */
+  private static List<OmissionClaim> omissionClaims(
+      final Set<Transaction> inclusionListTransactions, final Block block) {
+    if (inclusionListTransactions.isEmpty()) {
+      return List.of();
+    }
+    final List<Transaction> blockTransactions = block.getBody().getTransactions();
+    return new InclusionListTransactions(inclusionListTransactions)
+        .notIncludedIn(blockTransactions).stream()
+            .map(omitted -> new OmissionClaim(omitted.getHash(), blockTransactions.size()))
+            .toList();
+  }
+
   private void evaluateNewBlock(
       final BlockCreationResult blockCreationResult,
       final PayloadIdentifier payloadIdentifier,
-      final long startedAt) {
+      final long startedAt,
+      final Set<Transaction> inclusionListTransactions) {
     final var bestBlock = blockCreationResult.getBlock();
     final var resultBest =
         validateProposedBlock(bestBlock, blockCreationResult.getBlockAccessList());
@@ -681,7 +708,8 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
               new BlockWithReceipts(bestBlock, resultBest.getReceipts()),
               blockCreationResult.getBlockAccessList(),
               resultBest.getRequests(),
-              blockCreationResult.getBlockCreationTimings()));
+              blockCreationResult.getBlockCreationTimings(),
+              omissionClaims(inclusionListTransactions, bestBlock)));
       LOG.atDebug()
           .setMessage(
               "Successfully built block {} for proposal identified by {}, with {} transactions, in {}ms")

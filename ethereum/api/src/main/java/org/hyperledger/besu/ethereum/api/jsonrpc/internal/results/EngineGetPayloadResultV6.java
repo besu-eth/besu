@@ -24,7 +24,8 @@ import com.fasterxml.jackson.annotation.JsonGetter;
 import com.fasterxml.jackson.annotation.JsonPropertyOrder;
 
 @JsonPropertyOrder({"executionPayload", "blockValue", "blobsBundle", "shouldOverrideBuilder"})
-public final class EngineGetPayloadResultV6 extends EngineGetPayloadResultV5 {
+public sealed class EngineGetPayloadResultV6 extends EngineGetPayloadResultV5
+    permits EngineGetPayloadResultV7 {
 
   public EngineGetPayloadResultV6(
       final ExecutionPayloadV4 executionPayload,

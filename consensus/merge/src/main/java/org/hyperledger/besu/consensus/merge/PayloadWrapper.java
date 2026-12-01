@@ -21,6 +21,7 @@ import org.hyperledger.besu.ethereum.core.BlockValueCalculator;
 import org.hyperledger.besu.ethereum.core.BlockWithReceipts;
 import org.hyperledger.besu.ethereum.core.Request;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
+import org.hyperledger.besu.ethereum.mainnet.inclusionlist.OmissionClaim;
 
 import java.util.List;
 import java.util.Optional;
@@ -34,9 +35,10 @@ public class PayloadWrapper implements Comparable<PayloadWrapper> {
   private final Optional<List<Request>> requests;
   private final BlockCreationTiming blockCreationTimings;
   private final Optional<BlockAccessList> blockAccessList;
+  private final List<OmissionClaim> omissionClaims;
 
   /**
-   * Construct a wrapper with the following fields.
+   * Construct a wrapper with the following fields and no omission claims.
    *
    * @param payloadIdentifier Payload identifier
    * @param blockWithReceipts Block with receipts
@@ -48,6 +50,31 @@ public class PayloadWrapper implements Comparable<PayloadWrapper> {
       final Optional<BlockAccessList> blockAccessList,
       final Optional<List<Request>> requests,
       final BlockCreationTiming blockCreationTimings) {
+    this(
+        payloadIdentifier,
+        blockWithReceipts,
+        blockAccessList,
+        requests,
+        blockCreationTimings,
+        List.of());
+  }
+
+  /**
+   * Construct a wrapper with the following fields.
+   *
+   * @param payloadIdentifier Payload identifier
+   * @param blockWithReceipts Block with receipts
+   * @param blockCreationTimings The timings from block creation
+   * @param omissionClaims The omission claims of the inclusion list transactions the payload leaves
+   *     out (EIP-7805)
+   */
+  public PayloadWrapper(
+      final PayloadIdentifier payloadIdentifier,
+      final BlockWithReceipts blockWithReceipts,
+      final Optional<BlockAccessList> blockAccessList,
+      final Optional<List<Request>> requests,
+      final BlockCreationTiming blockCreationTimings,
+      final List<OmissionClaim> omissionClaims) {
     this.blockWithReceipts = blockWithReceipts;
     this.payloadIdentifier = payloadIdentifier;
     this.blockValue = BlockValueCalculator.calculateBlockValue(blockWithReceipts);
@@ -55,6 +82,17 @@ public class PayloadWrapper implements Comparable<PayloadWrapper> {
     this.txCount = blockWithReceipts.getBlock().getBody().getTransactions().size();
     this.requests = requests;
     this.blockCreationTimings = blockCreationTimings;
+    this.omissionClaims = omissionClaims;
+  }
+
+  /**
+   * The omission claims of the inclusion list transactions the payload leaves out (EIP-7805), empty
+   * when the payload was not built with inclusion lists.
+   *
+   * @return the omission claims of the payload
+   */
+  public List<OmissionClaim> omissionClaims() {
+    return omissionClaims;
   }
 
   /**

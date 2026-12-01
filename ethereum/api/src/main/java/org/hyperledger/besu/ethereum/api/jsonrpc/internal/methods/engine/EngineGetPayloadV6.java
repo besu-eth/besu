@@ -25,7 +25,7 @@ import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-public final class EngineGetPayloadV6 extends EngineGetPayloadV5 {
+public sealed class EngineGetPayloadV6 extends EngineGetPayloadV5 permits EngineGetPayloadV7 {
 
   private static final Logger LOG = LoggerFactory.getLogger(EngineGetPayloadV6.class);
 
