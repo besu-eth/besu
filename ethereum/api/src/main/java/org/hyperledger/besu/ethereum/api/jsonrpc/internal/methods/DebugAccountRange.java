@@ -16,11 +16,14 @@ package org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods;
 
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
+import org.hyperledger.besu.datatypes.parameters.UnsignedIntParameter;
 import org.hyperledger.besu.ethereum.api.jsonrpc.RpcMethod;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.JsonRpcRequestContext;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.exception.InvalidJsonRpcParameters;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.BlockParameterOrBlockHash;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.JsonRpcParameter.JsonRpcParameterException;
+import org.hyperledger.besu.ethereum.api.jsonrpc.internal.processor.BlockReplay;
+import org.hyperledger.besu.ethereum.api.jsonrpc.internal.processor.Tracer;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcErrorResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcSuccessResponse;
@@ -28,6 +31,7 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.DebugAccountRangeAtResult;
 import org.hyperledger.besu.ethereum.api.query.BlockWithMetadata;
 import org.hyperledger.besu.ethereum.api.query.BlockchainQueries;
+import org.hyperledger.besu.ethereum.api.query.TransactionWithMetadata;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.provider.PathBasedWorldStateProvider;
 import org.hyperledger.besu.evm.worldstate.WorldState;
@@ -45,13 +49,18 @@ import org.apache.tuweni.bytes.Bytes32;
 public class DebugAccountRange implements JsonRpcMethod {
 
   private final Supplier<BlockchainQueries> blockchainQueries;
+  private final Supplier<BlockReplay> blockReplay;
 
-  public DebugAccountRange(final BlockchainQueries blockchainQueries) {
-    this(Suppliers.ofInstance(blockchainQueries));
+  public DebugAccountRange(
+      final BlockchainQueries blockchainQueries, final BlockReplay blockReplay) {
+    this(Suppliers.ofInstance(blockchainQueries), Suppliers.ofInstance(blockReplay));
   }
 
-  public DebugAccountRange(final Supplier<BlockchainQueries> blockchainQueries) {
+  public DebugAccountRange(
+      final Supplier<BlockchainQueries> blockchainQueries,
+      final Supplier<BlockReplay> blockReplay) {
     this.blockchainQueries = blockchainQueries;
+    this.blockReplay = blockReplay;
   }
 
   @Override
@@ -74,6 +83,16 @@ public class DebugAccountRange implements JsonRpcMethod {
       throw new InvalidJsonRpcParameters(
           "Invalid block parameter or block hash parameter (index 0)",
           RpcErrorType.INVALID_BLOCK_PARAMS,
+          e);
+    }
+    final int transactionIndex;
+    try {
+      transactionIndex =
+          requestContext.getRequiredParameter(1, UnsignedIntParameter.class).getValue();
+    } catch (JsonRpcParameterException e) {
+      throw new InvalidJsonRpcParameters(
+          "Invalid transaction index parameter (index 1)",
+          RpcErrorType.INVALID_TRANSACTION_INDEX_PARAMS,
           e);
     }
     final String addressHash;
@@ -102,12 +121,32 @@ public class DebugAccountRange implements JsonRpcMethod {
       return emptyResponse(requestContext);
     }
 
-    // TODO deal with mid-block locations
-    return blockchainQueries
-        .get()
-        .getAndMapWorldState(
-            blockHeaderOptional.get().getNumber(),
-            state -> Optional.of(extractAccountsAt(requestContext, addressHash, maxResults, state)))
+    final Optional<TransactionWithMetadata> maybeTransaction =
+        blockchainQueries.get().transactionByBlockHashAndIndex(blockHash, transactionIndex);
+
+    if (maybeTransaction.isEmpty()) {
+      return blockchainQueries
+          .get()
+          .getAndMapWorldState(
+              blockHeaderOptional.get().getNumber(),
+              state ->
+                  Optional.of(extractAccountsAt(requestContext, addressHash, maxResults, state)))
+          .orElse(emptyResponse(requestContext));
+    }
+
+    return Tracer.processTracing(
+            blockchainQueries.get(),
+            blockHeaderOptional,
+            mutableWorldState ->
+                blockReplay
+                    .get()
+                    .afterTransactionInBlock(
+                        mutableWorldState,
+                        blockHash,
+                        maybeTransaction.get().getTransaction().getHash(),
+                        (tx, txIndex, blk, chain, processor, blobGasPrice) ->
+                            extractAccountsAt(
+                                requestContext, addressHash, maxResults, mutableWorldState)))
         .orElse(emptyResponse(requestContext));
   }
 

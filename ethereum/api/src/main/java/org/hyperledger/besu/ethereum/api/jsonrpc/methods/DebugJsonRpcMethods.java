@@ -108,7 +108,7 @@ public class DebugJsonRpcMethods extends ApiGroupJsonRpcMethods {
             new TransactionTracer(blockReplay),
             protocolSchedule,
             apiConfiguration),
-        new DebugAccountRange(blockchainQueries),
+        new DebugAccountRange(blockchainQueries, blockReplay),
         new DebugStorageRangeAt(blockchainQueries, blockReplay),
         new DebugMetrics(metricsSystem),
         new DebugResyncWorldstate(protocolContext, synchronizer),

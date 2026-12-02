@@ -22,6 +22,7 @@ import static org.mockito.Mockito.when;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.JsonRpcRequest;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.JsonRpcRequestContext;
+import org.hyperledger.besu.ethereum.api.jsonrpc.internal.processor.BlockReplay;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcErrorResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType;
@@ -36,7 +37,8 @@ public class DebugAccountRangeTest {
 
   private final Blockchain blockchain = mock(Blockchain.class);
   private final BlockchainQueries blockchainQueries = mock(BlockchainQueries.class);
-  private final DebugAccountRange debugAccountRange = new DebugAccountRange(blockchainQueries);
+  private final DebugAccountRange debugAccountRange =
+      new DebugAccountRange(blockchainQueries, mock(BlockReplay.class));
   private final BonsaiWorldStateProvider bonsaiArchive =
       createBonsaiInMemoryWorldStateArchive(blockchain);
   private final Hash blockHash =
