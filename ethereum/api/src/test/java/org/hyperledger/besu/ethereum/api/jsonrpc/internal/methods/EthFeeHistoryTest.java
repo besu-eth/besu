@@ -26,6 +26,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import org.hyperledger.besu.consensus.merge.blockcreation.MergeCoordinator;
+import org.hyperledger.besu.datatypes.BlobGas;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.GasLimitCalculator;
@@ -49,6 +50,7 @@ import org.hyperledger.besu.ethereum.core.Block;
 import org.hyperledger.besu.ethereum.core.BlockBody;
 import org.hyperledger.besu.ethereum.core.BlockDataGenerator;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
+import org.hyperledger.besu.ethereum.core.BlockHeaderTestFixture;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.TransactionReceipt;
 import org.hyperledger.besu.ethereum.mainnet.CancunTargetingGasLimitCalculator;
@@ -586,6 +588,30 @@ public class EthFeeHistoryTest {
   public void shouldCalculateBlobFeeCorrectly_transitionFork() {
     mockTransitionBlobFork();
     assertBlobBaseFee(List.of(Wei.ZERO, Wei.ONE));
+  }
+
+  @Test
+  public void shouldCalculateBlobFeeCorrectly_genesisWithExcessBlobGas() {
+    mockPostBlobFork();
+    final BlockHeader genesisHeader =
+        new BlockHeaderTestFixture()
+            .number(BlockHeader.GENESIS_BLOCK_NUMBER)
+            .baseFeePerGas(Wei.of(7))
+            .withdrawalsRoot(Hash.EMPTY_TRIE_HASH)
+            .excessBlobGas(BlobGas.ZERO)
+            .blobGasUsed(0L)
+            .buildHeader();
+    final Blockchain genesisOnly =
+        createInMemoryBlockchain(new Block(genesisHeader, BlockBody.empty()));
+    method =
+        new EthFeeHistory(
+            protocolSchedule,
+            mockBlockchainQueries(genesisOnly, Wei.of(7)),
+            miningCoordinator,
+            ImmutableApiConfiguration.builder().build());
+    final Object result = ((JsonRpcSuccessResponse) feeHistoryRequest("0x1", "0x0")).getResult();
+    assertThat(((FeeHistory.FeeHistoryResult) result).getBaseFeePerBlobGas())
+        .containsExactly("0x1", "0x1");
   }
 
   @Test
