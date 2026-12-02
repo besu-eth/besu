@@ -80,9 +80,11 @@ import org.hyperledger.besu.ethereum.eth.transactions.sorter.AbstractPendingTran
 import org.hyperledger.besu.ethereum.eth.transactions.sorter.GasPricePendingTransactionsSorter;
 import org.hyperledger.besu.ethereum.mainnet.BlockExecutionContext;
 import org.hyperledger.besu.ethereum.mainnet.BodyValidation;
+import org.hyperledger.besu.ethereum.mainnet.HeaderValidationMode;
 import org.hyperledger.besu.ethereum.mainnet.ImmutableBalConfiguration;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolScheduleBuilder;
+import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSpecAdapters;
 import org.hyperledger.besu.ethereum.mainnet.TransactionValidationParams;
 import org.hyperledger.besu.ethereum.mainnet.TransactionValidator;
@@ -119,6 +121,7 @@ import org.hyperledger.besu.util.number.PositiveNumber;
 import java.math.BigInteger;
 import java.time.Clock;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -132,6 +135,8 @@ import org.apache.tuweni.bytes.Bytes32;
 import org.apache.tuweni.units.bigints.UInt64;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -561,6 +566,39 @@ class AbstractBlockCreatorTest extends TrustedSetupClassLoaderExtension {
     assertThat(worldStateArchive.getTrieLogManager().getTrieLogLayer(block.getHash())).isEmpty();
   }
 
+  // The genesis activates Cancun at block 0. zeroBaseFee is the control.
+  @ParameterizedTest
+  @ValueSource(strings = {"fixedBaseFee", "zeroBaseFee"})
+  void createsValidCancunBlockWithFixedOrZeroBaseFee(final String baseFeeOption) {
+    final GenesisConfig genesis =
+        GenesisConfig.fromResource("/block-creation-genesis.json")
+            .withOverrides(Map.of(baseFeeOption, "true"));
+    final CreateOn miningOn =
+        createBlockCreator(
+            genesis, ProtocolSpecAdapters.create(0, specBuilder -> specBuilder), false);
+    final AbstractBlockCreator blockCreator = miningOn.blockCreator;
+
+    final BlockHeader header =
+        blockCreator
+            .createBlock(Optional.of(List.of()), Optional.empty(), 1L, miningOn.parentHeader)
+            .getBlock()
+            .getHeader();
+
+    final ProtocolSpec protocolSpec = blockCreator.protocolSchedule.getByBlockHeader(header);
+    assertThat(
+            protocolSpec
+                .getBlockHeaderValidator()
+                .validateHeader(
+                    header,
+                    miningOn.parentHeader,
+                    blockCreator.protocolContext,
+                    HeaderValidationMode.DETACHED_ONLY))
+        .isTrue();
+    // From Prague, RLP writes requestsHash only after the blob gas fields
+    assertThat(header.getExcessBlobGas()).isPresent();
+    assertThat(header.getBlobGasUsed()).isPresent();
+  }
+
   private Transaction transferTransaction() {
     final GenesisAccount sender = accounts.get(1);
     final KeyPair keyPair =
@@ -702,6 +740,13 @@ class AbstractBlockCreatorTest extends TrustedSetupClassLoaderExtension {
 
   private CreateOn createBlockCreator(
       final ProtocolSpecAdapters protocolSpecAdapters, final boolean saveTrieLog) {
+    return createBlockCreator(genesisConfig, protocolSpecAdapters, saveTrieLog);
+  }
+
+  private CreateOn createBlockCreator(
+      final GenesisConfig genesis,
+      final ProtocolSpecAdapters protocolSpecAdapters,
+      final boolean saveTrieLog) {
     final MiningConfiguration miningConfiguration =
         ImmutableMiningConfiguration.builder()
             .mutableInitValues(
@@ -712,6 +757,7 @@ class AbstractBlockCreatorTest extends TrustedSetupClassLoaderExtension {
                     .build())
             .build();
     return createBlockCreator(
+        genesis,
         protocolSpecAdapters,
         miningConfiguration,
         ethScheduler,
@@ -725,12 +771,28 @@ class AbstractBlockCreatorTest extends TrustedSetupClassLoaderExtension {
       final EthScheduler ethScheduler,
       final UnaryOperator<ProtocolContext> protocolContextDecorator,
       final boolean saveTrieLog) {
+    return createBlockCreator(
+        genesisConfig,
+        protocolSpecAdapters,
+        miningConfiguration,
+        ethScheduler,
+        protocolContextDecorator,
+        saveTrieLog);
+  }
+
+  private CreateOn createBlockCreator(
+      final GenesisConfig genesis,
+      final ProtocolSpecAdapters protocolSpecAdapters,
+      final MiningConfiguration miningConfiguration,
+      final EthScheduler ethScheduler,
+      final UnaryOperator<ProtocolContext> protocolContextDecorator,
+      final boolean saveTrieLog) {
 
     final ExecutionContextTestFixture executionContextTestFixture =
-        ExecutionContextTestFixture.builder(genesisConfig)
+        ExecutionContextTestFixture.builder(genesis)
             .protocolSchedule(
                 new ProtocolScheduleBuilder(
-                        genesisConfig.getConfigOptions(),
+                        genesis.getConfigOptions(),
                         Optional.of(BigInteger.valueOf(42)),
                         protocolSpecAdapters,
                         false,

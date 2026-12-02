@@ -165,6 +165,20 @@ public interface FeeMarket {
   }
 
   /**
+   * Creates a blob fee market with a fixed base fee.
+   *
+   * @param londonForkBlockNumber the block number at which the London fork activates.
+   * @param fixedBaseFee the fixed base fee to use.
+   * @param blobSchedule the {@link BlobSchedule} defining blob-related parameters.
+   * @return a {@link BaseFeeMarket} instance with a fixed base fee and EIP-4844 blob fees.
+   */
+  static BaseFeeMarket fixedBlobFee(
+      final long londonForkBlockNumber, final Wei fixedBaseFee, final BlobSchedule blobSchedule) {
+    return new FixedBlobFeeMarket(
+        londonForkBlockNumber, fixedBaseFee, blobSchedule.getBaseFeeUpdateFraction());
+  }
+
+  /**
    * Creates a legacy fee market.
    *
    * @return a {@link FeeMarket} instance for legacy transactions.
