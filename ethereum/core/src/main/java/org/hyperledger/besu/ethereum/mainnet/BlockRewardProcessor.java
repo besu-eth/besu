@@ -18,6 +18,7 @@ import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.ProcessableBlockHeader;
+import org.hyperledger.besu.ethereum.mainnet.block.access.list.AccessLocationTracker;
 import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
 
 import java.util.List;
@@ -81,6 +82,40 @@ public interface BlockRewardProcessor {
       ProcessableBlockHeader header,
       List<BlockHeader> ommers,
       Address miningBeneficiary);
+
+  /**
+   * Records post-reward balances for non-zero reward recipients at the post-execution index. Call
+   * after {@link #rewardBeneficiaries} succeeds so the tracker captures their credited balances.
+   *
+   * @param tracker the post-execution access tracker
+   * @param worldState the world state containing the credited balances
+   * @param header the block header
+   * @param ommers the ommers included in the block
+   * @param miningBeneficiary the address that receives the block reward
+   */
+  default void trackRewardBeneficiaries(
+      final AccessLocationTracker tracker,
+      final MutableWorldState worldState,
+      final ProcessableBlockHeader header,
+      final List<BlockHeader> ommers,
+      final Address miningBeneficiary) {
+    if (!getCoinbaseReward(ommers.size()).isZero()) {
+      trackRewardBalance(tracker, worldState, miningBeneficiary);
+    }
+    ommers.stream()
+        .filter(ommer -> !getOmmerReward(header.getNumber(), ommer.getNumber()).isZero())
+        .forEach(ommer -> trackRewardBalance(tracker, worldState, ommer.getCoinbase()));
+  }
+
+  private static void trackRewardBalance(
+      final AccessLocationTracker tracker,
+      final MutableWorldState worldState,
+      final Address beneficiary) {
+    final var account = worldState.updater().get(beneficiary);
+    if (account != null) {
+      tracker.addPostBalance(beneficiary, account.getBalance());
+    }
+  }
 
   /**
    * Returns the reward paid to the block's mining beneficiary when the block has no ommers.
