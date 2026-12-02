@@ -141,9 +141,8 @@ public class RLPSubCommand implements Runnable {
       StringBuilder jsonData = new StringBuilder();
 
       if (jsonSourceFile != null) {
-        try {
-          BufferedReader reader = Files.newBufferedReader(jsonSourceFile.toPath(), UTF_8);
-
+        try (final BufferedReader reader =
+            Files.newBufferedReader(jsonSourceFile.toPath(), UTF_8)) {
           String line;
           while ((line = reader.readLine()) != null) jsonData.append(line);
         } catch (IOException e) {
@@ -268,9 +267,8 @@ public class RLPSubCommand implements Runnable {
       final String inputData;
 
       if (jsonSourceFile != null) {
-        try {
-          BufferedReader reader = Files.newBufferedReader(jsonSourceFile.toPath(), UTF_8);
-
+        try (final BufferedReader reader =
+            Files.newBufferedReader(jsonSourceFile.toPath(), UTF_8)) {
           // Read only the first line if there are many lines
           inputData = reader.readLine();
         } catch (IOException e) {
