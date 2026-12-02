@@ -167,9 +167,15 @@ class EthServer {
     // Extract parameters from request
     final GetBlockHeadersMessage getHeaders = GetBlockHeadersMessage.readFrom(message);
     final Optional<Hash> hash = getHeaders.hash();
-    final int skip = getHeaders.skip();
-    final int maxHeaders = Math.min(requestLimit, getHeaders.maxHeaders());
+    // Both scalars are unsigned on the wire and decoded into an int, so a value of 2^31 or more
+    // arrives as a negative int. Widen them before use.
+    final long skip = Integer.toUnsignedLong(getHeaders.skip());
+    final int maxHeaders =
+        (int) Math.min(requestLimit, Integer.toUnsignedLong(getHeaders.maxHeaders()));
     final boolean reversed = getHeaders.reverse();
+    if (maxHeaders == 0) {
+      return BlockHeadersMessage.create(Collections.emptyList());
+    }
     final BlockHeader firstHeader;
     // Query first header by hash or number depending on request arguments
     if (hash.isPresent()) {
