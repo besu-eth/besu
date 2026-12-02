@@ -94,7 +94,7 @@ public class VmTraceGenerator {
       initStep(frame);
       final VmOperation op = buildVmOperation();
       final VmOperationExecutionReport report = generateExecutionReport();
-      generateTracingMemory(report, nextTraceFrame);
+      generateTracingMemory(report);
       generateTracingPush(report);
       generateTracingStorage(report);
       handleDepthIncreased(op, report, nextTraceFrame);
@@ -265,8 +265,7 @@ public class VmTraceGenerator {
     return report;
   }
 
-  private void generateTracingMemory(
-      final VmOperationExecutionReport report, final Optional<TraceFrame> nextTraceFrame) {
+  private void generateTracingMemory(final VmOperationExecutionReport report) {
     switch (currentOperation) {
       case "CALLDATACOPY":
       case "CODECOPY":
@@ -278,7 +277,7 @@ public class VmTraceGenerator {
         addUpdatedMemory(report);
         break;
       case "MCOPY":
-        if (mcopyWroteMemory(nextTraceFrame)) {
+        if (mcopyWroteMemory()) {
           addUpdatedMemory(report);
         }
         break;
@@ -297,24 +296,16 @@ public class VmTraceGenerator {
   }
 
   /**
-   * MCOPY records no memory update when its length is zero or when it halts before copying, so the
-   * frame's updated memory may still hold the write of a preceding CALL's return data. Only trust
-   * it when this MCOPY actually copied bytes.
+   * MCOPY records no memory update when its length is zero, so the frame's updated memory may still
+   * hold the write of a preceding CALL's return data. Only trust it when this MCOPY copied bytes.
+   * vmTrace leaves out an MCOPY that underflows the stack, and one that runs out of gas has no
+   * report.
    */
-  private boolean mcopyWroteMemory(final Optional<TraceFrame> nextTraceFrame) {
-    // A failed code deposit marks the last opcode before the init code's RETURN as halted too, but
-    // only an opcode that really halted ends its call context.
-    if (currentTraceFrame.getExceptionalHaltReason().isPresent()
-        && nextTraceFrame
-            .map(next -> next.getDepth() < currentTraceFrame.getDepth())
-            .orElse(true)) {
-      return false;
-    }
+  private boolean mcopyWroteMemory() {
     // the traced stack is the pre-execution snapshot, bottom to top: [..., length, src, dst]
     return currentTraceFrame
         .getStack()
-        .filter(stack -> stack.length >= 3)
-        .map(stack -> !stack[stack.length - 3].isZero())
+        .map(stack -> stack.length >= 3 && !stack[stack.length - 3].isZero())
         .orElse(true);
   }
 

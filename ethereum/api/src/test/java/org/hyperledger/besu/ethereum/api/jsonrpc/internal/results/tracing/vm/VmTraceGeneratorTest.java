@@ -115,11 +115,7 @@ class VmTraceGeneratorTest {
     final VmTrace trace =
         vmTrace("0x602a600052" + "62ffffff6000" + "6020602060206000600060045af1" + "5e" + "00");
     assertThat(memAt(trace, 24)).isNotNull();
-    final VmOperationExecutionReport report =
-        operationAt(trace, 25).getVmOperationExecutionReport();
-    if (report != null) {
-      assertThat(report.getMem()).isNull();
-    }
+    assertThat(operationAt(trace, 25).getVmOperationExecutionReport()).isNull();
   }
 
   private VmTrace vmTrace(final String initCode) {
