@@ -30,6 +30,7 @@ import org.hyperledger.besu.ethereum.api.query.BlockWithMetadata;
 import org.hyperledger.besu.ethereum.api.query.BlockchainQueries;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.provider.PathBasedWorldStateProvider;
+import org.hyperledger.besu.evm.worldstate.WorldState;
 import org.hyperledger.besu.evm.worldstate.WorldState.StreamableAccount;
 
 import java.util.Collections;
@@ -106,29 +107,7 @@ public class DebugAccountRange implements JsonRpcMethod {
         .get()
         .getAndMapWorldState(
             blockHeaderOptional.get().getNumber(),
-            state -> {
-              final List<StreamableAccount> accounts =
-                  state
-                      .streamAccounts(Bytes32.fromHexStringLenient(addressHash), maxResults + 1)
-                      .collect(Collectors.toList());
-              Bytes32 nextKey = Bytes32.ZERO;
-              if (accounts.size() == maxResults + 1) {
-                nextKey = Bytes32.wrap(accounts.get(maxResults).getAddressHash().getBytes());
-                accounts.remove(maxResults);
-              }
-
-              return Optional.of(
-                  new JsonRpcSuccessResponse(
-                      requestContext.getRequest().getId(),
-                      new DebugAccountRangeAtResult(
-                          accounts.stream()
-                              .collect(
-                                  Collectors.toMap(
-                                      account -> account.getAddressHash().toString(),
-                                      account ->
-                                          account.getAddress().orElse(Address.ZERO).toString())),
-                          nextKey.toString())));
-            })
+            state -> Optional.of(extractAccountsAt(requestContext, addressHash, maxResults, state)))
         .orElse(emptyResponse(requestContext));
   }
 
@@ -149,6 +128,32 @@ public class DebugAccountRange implements JsonRpcMethod {
     } else {
       return blockParameter.getHash();
     }
+  }
+
+  private JsonRpcSuccessResponse extractAccountsAt(
+      final JsonRpcRequestContext requestContext,
+      final String addressHash,
+      final int maxResults,
+      final WorldState worldState) {
+    final List<StreamableAccount> accounts =
+        worldState
+            .streamAccounts(Bytes32.fromHexStringLenient(addressHash), maxResults + 1)
+            .collect(Collectors.toList());
+    Bytes32 nextKey = Bytes32.ZERO;
+    if (accounts.size() == maxResults + 1) {
+      nextKey = Bytes32.wrap(accounts.get(maxResults).getAddressHash().getBytes());
+      accounts.remove(maxResults);
+    }
+
+    return new JsonRpcSuccessResponse(
+        requestContext.getRequest().getId(),
+        new DebugAccountRangeAtResult(
+            accounts.stream()
+                .collect(
+                    Collectors.toMap(
+                        account -> account.getAddressHash().toString(),
+                        account -> account.getAddress().orElse(Address.ZERO).toString())),
+            nextKey.toString()));
   }
 
   private JsonRpcSuccessResponse emptyResponse(final JsonRpcRequestContext requestContext) {
