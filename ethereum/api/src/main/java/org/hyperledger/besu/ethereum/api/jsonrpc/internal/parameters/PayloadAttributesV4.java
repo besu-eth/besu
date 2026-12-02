@@ -24,7 +24,6 @@ import org.apache.tuweni.units.bigints.UInt64;
 
 public final class PayloadAttributesV4 extends PayloadAttributesV3 {
 
-  private final boolean hasSlotNumber;
   private final Long slotNumber;
   private final Long targetGasLimit;
 
@@ -38,15 +37,15 @@ public final class PayloadAttributesV4 extends PayloadAttributesV3 {
       @JsonProperty("slotNumber") final String slotNumber,
       @JsonProperty("targetGasLimit") final String targetGasLimit) {
     super(timestamp, prevRandao, suggestedFeeRecipient, withdrawals, parentBeaconBlockRoot);
-    this.hasSlotNumber = slotNumber != null;
     this.slotNumber = parseSlotNumber(slotNumber);
     this.targetGasLimit = parseTargetGasLimit(targetGasLimit);
   }
 
   /**
    * The whole uint64 range is legal here, as in {@code engine_newPayload} ({@link Long#decode}
-   * would throw above {@link Long#MAX_VALUE}). Null on a missing or malformed value, which the
-   * caller reports as the more specific "Invalid slotNumber".
+   * would throw above {@link Long#MAX_VALUE}). Returns null on a missing or malformed value; a null
+   * from either leaves the attributes not matching the {@code PayloadAttributesV4} structure, which
+   * the caller rejects with {@code -38003: Invalid payload attributes}.
    */
   private static Long parseSlotNumber(final String slotNumber) {
     if (slotNumber == null) {
@@ -70,11 +69,6 @@ public final class PayloadAttributesV4 extends PayloadAttributesV3 {
     }
     final UInt64 value = UInt64.fromHexString(targetGasLimit);
     return value.fitsLong() ? value.toLong() : Long.MAX_VALUE;
-  }
-
-  /** Whether the request carried a {@code slotNumber}, well-formed or not. */
-  public boolean hasSlotNumber() {
-    return hasSlotNumber;
   }
 
   public Long getSlotNumber() {

@@ -39,6 +39,8 @@ import org.hyperledger.besu.ethereum.eth.manager.EthPeers;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 
 import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
 
@@ -143,10 +145,11 @@ public class EngineForkchoiceUpdatedV4Test extends EngineForkchoiceUpdatedV3Test
   // ---- V4-specific tests ----
 
   @Test
-  public void shouldReturnInvalidSlotNumberParamsForNegativeSlotNumber() {
+  public void shouldReturnInvalidPayloadAttributesForMalformedSlotNumber() {
     final BlockHeader mockHeader = setupValidForkchoiceUpdate();
 
-    final PayloadAttributesV4 payloadWithNegativeSlot =
+    // "-0x1" is not a uint64, so the attributes do not match the PayloadAttributesV4 structure.
+    final PayloadAttributesV4 payloadWithMalformedSlot =
         new PayloadAttributesV4(
             Quantity.create(mockHeader.getTimestamp() + 1),
             Bytes32.fromHexStringLenient("0xDEADBEEF").toHexString(),
@@ -154,16 +157,16 @@ public class EngineForkchoiceUpdatedV4Test extends EngineForkchoiceUpdatedV3Test
             Collections.emptyList(),
             Bytes32.ZERO.toHexString(),
             "-0x1",
-            null);
+            "0x1C9C380");
 
     final JsonRpcResponse resp =
         resp(
             new ForkchoiceStateV1(mockHeader.getBlockHash(), Hash.ZERO, Hash.ZERO),
-            Optional.of(payloadWithNegativeSlot));
+            Optional.of(payloadWithMalformedSlot));
 
     assertThat(resp).isInstanceOf(JsonRpcErrorResponse.class);
     assertThat(((JsonRpcErrorResponse) resp).getErrorType())
-        .isEqualTo(RpcErrorType.INVALID_SLOT_NUMBER_PARAMS);
+        .isEqualTo(RpcErrorType.INVALID_PAYLOAD_ATTRIBUTES);
   }
 
   @Test
@@ -234,6 +237,76 @@ public class EngineForkchoiceUpdatedV4Test extends EngineForkchoiceUpdatedV3Test
     assertThat(resp).isInstanceOf(JsonRpcErrorResponse.class);
     assertThat(((JsonRpcErrorResponse) resp).getErrorType())
         .isEqualTo(RpcErrorType.INVALID_PAYLOAD_ATTRIBUTES);
+  }
+
+  @Test
+  public void shouldReturnInvalidPayloadAttributesWhenSlotNumberAbsentFromJson() {
+    final BlockHeader mockHeader = setupValidForkchoiceUpdate();
+
+    // The JSON object omits "slotNumber" entirely, so it cannot match PayloadAttributesV4.
+    final Map<String, Object> attributes = baseAttributesJson(mockHeader);
+    attributes.remove("slotNumber");
+
+    final JsonRpcResponse resp =
+        resp(
+            new ForkchoiceStateV1(mockHeader.getBlockHash(), Hash.ZERO, Hash.ZERO),
+            Optional.of(attributes));
+
+    assertThat(resp).isInstanceOf(JsonRpcErrorResponse.class);
+    assertThat(((JsonRpcErrorResponse) resp).getErrorType())
+        .isEqualTo(RpcErrorType.INVALID_PAYLOAD_ATTRIBUTES);
+  }
+
+  @Test
+  public void shouldReturnInvalidPayloadAttributesWhenSlotNumberExplicitlyNullInJson() {
+    final BlockHeader mockHeader = setupValidForkchoiceUpdate();
+
+    // A null "slotNumber" counts as not provided, so it is rejected like an absent field.
+    final Map<String, Object> attributes = baseAttributesJson(mockHeader);
+    attributes.put("slotNumber", null);
+
+    final JsonRpcResponse resp =
+        resp(
+            new ForkchoiceStateV1(mockHeader.getBlockHash(), Hash.ZERO, Hash.ZERO),
+            Optional.of(attributes));
+
+    assertThat(resp).isInstanceOf(JsonRpcErrorResponse.class);
+    assertThat(((JsonRpcErrorResponse) resp).getErrorType())
+        .isEqualTo(RpcErrorType.INVALID_PAYLOAD_ATTRIBUTES);
+  }
+
+  @Test
+  public void shouldCheckSlotNumberBeforeTargetGasLimitWhenBothMissingFromJson() {
+    final BlockHeader mockHeader = setupValidForkchoiceUpdate();
+
+    // Both new fields are absent; slotNumber is checked first, so its reason is the error data.
+    final Map<String, Object> attributes = baseAttributesJson(mockHeader);
+    attributes.remove("slotNumber");
+    attributes.remove("targetGasLimit");
+
+    final JsonRpcResponse resp =
+        resp(
+            new ForkchoiceStateV1(mockHeader.getBlockHash(), Hash.ZERO, Hash.ZERO),
+            Optional.of(attributes));
+
+    assertThat(resp).isInstanceOf(JsonRpcErrorResponse.class);
+    assertThat(((JsonRpcErrorResponse) resp).getErrorType())
+        .isEqualTo(RpcErrorType.INVALID_PAYLOAD_ATTRIBUTES);
+    assertThat(((JsonRpcErrorResponse) resp).getError().getData())
+        .isEqualTo("Missing or malformed slotNumber");
+  }
+
+  /** A JSON object with every valid PayloadAttributesV4 field, for a test to drop or null one. */
+  private Map<String, Object> baseAttributesJson(final BlockHeader head) {
+    final Map<String, Object> attributes = new LinkedHashMap<>();
+    attributes.put("timestamp", Quantity.create(head.getTimestamp() + 1));
+    attributes.put("prevRandao", Bytes32.fromHexStringLenient("0xDEADBEEF").toHexString());
+    attributes.put("suggestedFeeRecipient", Address.ECREC.toString());
+    attributes.put("withdrawals", Collections.emptyList());
+    attributes.put("parentBeaconBlockRoot", Bytes32.ZERO.toHexString());
+    attributes.put("slotNumber", "0x1");
+    attributes.put("targetGasLimit", "0x1C9C380");
+    return attributes;
   }
 
   @Test
