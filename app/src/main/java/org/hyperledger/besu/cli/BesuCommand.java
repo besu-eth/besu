@@ -2092,6 +2092,8 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
           "--node-private-key-file",
           "--security-module=" + DEFAULT_SECURITY_MODULE);
     }
+
+    rocksDBPlugin.getHighSpecMemoryWarning().ifPresent(logger::warn);
   }
 
   private void configure() throws Exception {
@@ -3301,6 +3303,8 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
         .setBlobDBSettings(rocksDBPlugin.getBlobDBSettings())
         .setRocksDbMaxOpenFiles(
             rocksDBPlugin.getResolvedMaxOpenFiles(), rocksDBPlugin.isMaxOpenFilesExplicitlySet());
+
+    rocksDBPlugin.getMaxOpenFilesDerivation().ifPresent(builder::setRocksDbMaxOpenFilesDerivation);
 
     return framed ? builder.build() : builder.buildCompact();
   }
