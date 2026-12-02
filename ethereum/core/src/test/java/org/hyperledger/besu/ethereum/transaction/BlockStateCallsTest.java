@@ -229,6 +229,26 @@ class BlockStateCallsTest {
         exception.getMessage());
   }
 
+  /**
+   * Tests that a call without a block number before the last numbered call takes the next number,
+   * so a chain that ends at the limit is accepted.
+   */
+  @Test
+  void shouldAcceptUnnumberedCallBeforeLastBlockAtTheLimit() {
+    // BlockHeader is at block number 1
+    // The first call takes block number 2, the second is at block number 1 + 256
+    // Blocks 3 to 256 fill the gap, so the chain has 256 blocks
+    long lastBlockNumber = 1L + MAX_BLOCK_CALL_SIZE;
+    List<BlockStateCall> blockStateCalls =
+        BlockStateCalls.fillBlockStateCalls(
+            List.of(createBlockStateCall(null, null), createBlockStateCall(lastBlockNumber, null)),
+            mockBlockHeader);
+    assertEquals(MAX_BLOCK_CALL_SIZE, blockStateCalls.size());
+    assertEquals(
+        lastBlockNumber,
+        blockStateCalls.getLast().getBlockOverrides().getBlockNumber().orElseThrow());
+  }
+
   private BlockStateCall createBlockStateCall(final Long blockNumber, final Long timestamp) {
     BlockOverrides blockOverrides =
         BlockOverrides.builder().blockNumber(blockNumber).timestamp(timestamp).build();
