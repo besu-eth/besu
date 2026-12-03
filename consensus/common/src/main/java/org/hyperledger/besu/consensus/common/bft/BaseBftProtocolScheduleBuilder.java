@@ -193,8 +193,9 @@ public abstract class BaseBftProtocolScheduleBuilder {
     }
 
     // Pass the raw configured cap. 0 disables the BFT override (keep fork caps); N > 0 overrides
-    // both tx.gas and intrinsic/storage caps to N (can raise above Osaka/Amsterdam defaults). Do
-    // not rewrite 0 to Long.MAX_VALUE — that used to disable EIP-7825 via the "no cap" sentinel.
+    // tx.gas, intrinsic/storage, and EIP-8037 execution-gas caps to N (can raise above
+    // Osaka/Amsterdam defaults). Do not rewrite 0 to Long.MAX_VALUE — that used to disable
+    // EIP-7825 via the "no cap" sentinel.
     //
     // ProtocolScheduleBuilder reuses the previous milestone's ProtocolSpecBuilder when inserting a
     // BFT transition, so the builder may already carry an earlier fork's override. An explicit 0

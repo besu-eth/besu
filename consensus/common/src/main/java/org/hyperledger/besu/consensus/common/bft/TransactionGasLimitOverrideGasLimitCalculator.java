@@ -15,6 +15,7 @@
 package org.hyperledger.besu.consensus.common.bft;
 
 import org.hyperledger.besu.ethereum.GasLimitCalculator;
+import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 
 import java.util.Objects;
 
@@ -23,10 +24,11 @@ import java.util.Objects;
  *
  * <p>A configured value of {@code 0} (or any non-positive value) means "no BFT override": both
  * {@link #transactionGasLimitCap()} and {@link #transactionIntrinsicGasLimitCap()} stay on the fork
- * (Osaka EIP-7825 / Amsterdam EIP-8037). Genesis parsing already rejects a negative {@code
- * pertxgaslimit}; the {@code > 0} check here is defensive. A positive value {@code N} sets both
- * caps to {@code N}, so operators can raise the limit above those Ethereum defaults (for example
- * the QBFT soak {@code pertxgaslimit} of 40M above Osaka's 2^24) or lower it.
+ * (Osaka EIP-7825 / Amsterdam EIP-8037), and the EIP-8037 execution-gas cap is unchanged. Genesis
+ * parsing already rejects a negative {@code pertxgaslimit}; the {@code > 0} check here is
+ * defensive. A positive value {@code N} sets the {@code tx.gas} cap, the intrinsic/storage gas
+ * cap, and the runtime execution-gas cap to {@code N}, so a transaction that fits {@code N} can
+ * finish regardless of how the gas is spent.
  */
 public final class TransactionGasLimitOverrideGasLimitCalculator implements GasLimitCalculator {
 
@@ -98,6 +100,15 @@ public final class TransactionGasLimitOverrideGasLimitCalculator implements GasL
   @Override
   public long blockBuilderBlobGasLimit() {
     return delegate.blockBuilderBlobGasLimit();
+  }
+
+  @Override
+  public GasCalculator maybeOverrideGasCalculator(final GasCalculator gasCalculator) {
+    if (transactionGasLimitCap > 0L) {
+      return TransactionExecutionGasLimitOverrideGasCalculator.wrap(
+          gasCalculator, transactionGasLimitCap);
+    }
+    return gasCalculator;
   }
 
   /**
