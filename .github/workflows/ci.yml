@@ -83,6 +83,9 @@ jobs:
   checkNoBinaries:
     name: "No binaries check"
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read # to list the files a pull request adds
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -109,6 +112,31 @@ jobs:
             [ -n "$reports" ] && echo "$reports"
             exit 1
           fi
+      # Spotless leaves a ConsenSys or Hyperledger Besu header alone, as existing files keep theirs, so
+      # it can't catch a new file that copies one from a neighbour. New files use the header in
+      # gradle/spotless/java.current.license. A contributor's own copyright line is still allowed.
+      - name: Check new files for legacy copyright headers
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          added=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files" \
+            --jq '.[] | select(.status == "added") | .filename')
+          failed=0
+          while IFS= read -r file; do
+            case "$file" in
+              *.java|*.kt|*.groovy|*.gradle|*.sol|*.sh) ;;
+              *) continue ;;
+            esac
+            [ -f "$file" ] || continue
+            line=$(head -n 5 "$file" | grep -nE 'Copyright.*(ConsenSys AG|Hyperledger Besu)' | head -n 1 | cut -d: -f1)
+            if [ -n "$line" ]; then
+              echo "::error file=$file,line=$line::New file with a legacy copyright header. Use 'Copyright contributors to Besu.' (gradle/spotless/java.current.license)."
+              failed=1
+            fi
+          done <<< "$added"
+          exit "$failed"
 
   gradleWrapper:
     name: "Gradle Wrapper Validation"
