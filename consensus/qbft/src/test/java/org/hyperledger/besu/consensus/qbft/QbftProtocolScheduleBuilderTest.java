@@ -16,7 +16,9 @@ package org.hyperledger.besu.consensus.qbft;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.hyperledger.besu.datatypes.HardforkId.MainnetHardforkId.AMSTERDAM;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import org.hyperledger.besu.config.JsonBftConfigOptions;
 import org.hyperledger.besu.config.JsonGenesisConfigOptions;
@@ -31,15 +33,21 @@ import org.hyperledger.besu.consensus.qbft.adaptor.ValidatedBlockCache;
 import org.hyperledger.besu.consensus.qbft.adaptor.ValidatedBlockImporter;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.GWei;
+import org.hyperledger.besu.ethereum.ProtocolContext;
 import org.hyperledger.besu.ethereum.chain.BadBlockManager;
+import org.hyperledger.besu.ethereum.core.BlockHeaderTestFixture;
 import org.hyperledger.besu.ethereum.core.MiningConfiguration;
 import org.hyperledger.besu.ethereum.core.Withdrawal;
 import org.hyperledger.besu.ethereum.mainnet.BalConfiguration;
 import org.hyperledger.besu.ethereum.mainnet.MainnetBlockImporter;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
 import org.hyperledger.besu.ethereum.mainnet.WithdrawalsValidator;
+import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
+import org.hyperledger.besu.ethereum.mainnet.staterootcommitter.DefaultStateRootCommitter;
+import org.hyperledger.besu.ethereum.worldstate.WorldStateArchive;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
+import org.hyperledger.besu.plugin.services.worldstate.StateRootCommitter;
 
 import java.util.List;
 import java.util.Optional;
@@ -334,6 +342,42 @@ public class QbftProtocolScheduleBuilderTest {
                 .getGasLimitCalculator()
                 .transactionGasLimitCap())
         .isEqualTo(8_000_000L);
+  }
+
+  @Test
+  public void amsterdamKeepsAccumulatorStateRootDespiteBal() {
+    // Amsterdam wires BalStateRootCommitter when BalConfiguration.DEFAULT is on, but BFT block
+    // rewards are not recorded in the BAL. QBFT must keep the accumulator state-root path so empty
+    // rewarded Amsterdam blocks do not diverge between create and import.
+    final long amsterdamTime = 1_700_000_000L;
+    final ObjectNode genesisConfigNode = JsonUtil.createEmptyObjectNode();
+    // qbft must be present so MainnetProtocolSpecs treats the chain as PoA and skips system-contract
+    // request processors that would otherwise require depositContractAddress.
+    genesisConfigNode.set("qbft", JsonUtil.objectNodeFromMap(java.util.Map.of()));
+    genesisConfigNode.put("amsterdamtime", amsterdamTime);
+
+    final BftProtocolSchedule schedule =
+        createProtocolSchedule(
+            JsonGenesisConfigOptions.fromJsonObject(genesisConfigNode),
+            List.of(new ForkSpec<>(0, JsonQbftConfigOptions.DEFAULT)));
+
+    final ProtocolSpec amsterdamSpec = schedule.getByBlockNumberOrTimestamp(1, amsterdamTime);
+    assertThat(amsterdamSpec.getHardforkId()).isEqualTo(AMSTERDAM);
+    assertThat(amsterdamSpec.getBlockAccessListFactory()).isPresent();
+
+    final ProtocolContext protocolContext = mock(ProtocolContext.class);
+    when(protocolContext.getWorldStateArchive()).thenReturn(mock(WorldStateArchive.class));
+
+    final StateRootCommitter committer =
+        amsterdamSpec
+            .getStateRootCommitterFactory()
+            .forBlock(
+                protocolContext,
+                new BlockHeaderTestFixture().number(1).timestamp(amsterdamTime).buildHeader(),
+                Optional.of(new BlockAccessList(List.of())),
+                false);
+
+    assertThat(committer).isInstanceOf(DefaultStateRootCommitter.class);
   }
 
   @Test
