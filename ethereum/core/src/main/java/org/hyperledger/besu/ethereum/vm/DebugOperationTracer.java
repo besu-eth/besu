@@ -19,11 +19,11 @@ import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.evm.Code;
 import org.hyperledger.besu.evm.frame.ExceptionalHaltReason;
 import org.hyperledger.besu.evm.frame.MessageFrame;
+import org.hyperledger.besu.evm.operation.AbstractCallOperation;
 import org.hyperledger.besu.evm.operation.Operation;
 import org.hyperledger.besu.evm.operation.Operation.OperationResult;
 import org.hyperledger.besu.evm.tracing.OpCodeTracerConfigBuilder.OpCodeTracerConfig;
 import org.hyperledger.besu.evm.tracing.TraceFrame;
-import org.hyperledger.besu.evm.tracing.TracedStack;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 
 import java.util.ArrayList;
@@ -41,7 +41,9 @@ public class DebugOperationTracer extends AbstractDebugOperationTracer {
   private List<TraceFrame> traceFrames = new ArrayList<>();
   private TraceFrame lastFrame;
 
-  private Optional<UInt256> preExecutionStorageKey = Optional.empty();
+  private Optional<Bytes[]> preExecutionMemory = Optional.empty();
+  private Optional<Bytes> preExecutionReturnData = Optional.empty();
+  private long preExecutionGasRefund;
   private Bytes inputData;
   private int stepCount;
   private boolean limitReached;
@@ -52,8 +54,10 @@ public class DebugOperationTracer extends AbstractDebugOperationTracer {
    * Creates the operation tracer.
    *
    * @param options The options, as passed in through the RPC
-   * @param recordChildCallGas A flag on whether to produce geth style (true) or parity style
-   *     (false) gas amounts for call operations
+   * @param recordChildCallGas If true, the trace follows the execution-apis struct logs ({@code
+   *     debug_} RPCs): call gas amounts include the gas forwarded to the child, and an error is
+   *     reported only at the step that halts itself, not at a step whose child frame, precompile or
+   *     creation fails. If false, it follows the Parity traces ({@code trace_} RPCs).
    */
   public DebugOperationTracer(final OpCodeTracerConfig options, final boolean recordChildCallGas) {
     super(options, recordChildCallGas);
@@ -61,21 +65,6 @@ public class DebugOperationTracer extends AbstractDebugOperationTracer {
 
   public OpCodeTracerConfig getConfig() {
     return options;
-  }
-
-  @Override
-  public void tracePreExecution(final MessageFrame frame) {
-    super.tracePreExecution(frame);
-    final Operation currentOperation = frame.getCurrentOperation();
-    final String operationName = currentOperation != null ? currentOperation.getName() : null;
-    if (traceOpcode
-        && options.traceStorage()
-        && "SLOAD".equals(operationName)
-        && TracedStack.size(frame) > 0) {
-      preExecutionStorageKey = Optional.of(UInt256.fromBytes(TracedStack.item(frame, 0)));
-    } else {
-      preExecutionStorageKey = Optional.empty();
-    }
   }
 
   @Override
@@ -90,11 +79,15 @@ public class DebugOperationTracer extends AbstractDebugOperationTracer {
     if (lastFrame != null && frame.getDepth() > lastFrame.getDepth())
       inputData = frame.getInputData().copy();
     else inputData = frame.getInputData();
+    preExecutionMemory = captureMemory(frame);
+    preExecutionReturnData = captureReturnData(frame);
+    preExecutionGasRefund = frame.getGasRefund();
   }
 
   @Override
   public void tracePostExecution(final MessageFrame frame, final OperationResult operationResult) {
     final Operation currentOperation = frame.getCurrentOperation();
+    markMemoryDirty(frame, currentOperation);
     final String opcode = currentOperation.getName();
     final int opcodeNumber = (opcode != null) ? currentOperation.getOpcode() : Integer.MAX_VALUE;
     final WorldUpdater worldUpdater = frame.getWorldUpdater();
@@ -107,15 +100,17 @@ public class DebugOperationTracer extends AbstractDebugOperationTracer {
       traceFrames.add(updatedLast);
       lastFrameNeedsGasPostExecution = false;
     }
+    final Optional<Map<UInt256, UInt256>> accessedStorage =
+        recordStorage(frame, currentOperation, operationResult);
     if (!traceOpcode) {
       return;
     }
-    final Optional<Bytes[]> memory = captureMemory(frame);
-    final Optional<Bytes> returnData = captureReturnData(frame);
+    final Optional<Bytes> returnData = preExecutionReturnData;
     final Optional<Bytes[]> stackPostExecution = captureStack(frame);
 
     final Optional<Map<UInt256, UInt256>> storage =
-        captureStorage(frame, currentOperation, operationResult);
+        accessedStorage.<Map<UInt256, UInt256>>map(TreeMap::new);
+
     final Optional<Map<Address, Wei>> maybeRefunds =
         frame.getRefunds().isEmpty() ? Optional.empty() : Optional.of(frame.getRefunds());
     final long thisGasCost = computeGasCost(currentOperation, operationResult, frame);
@@ -125,6 +120,12 @@ public class DebugOperationTracer extends AbstractDebugOperationTracer {
 
     final Optional<Code> maybeCode =
         Optional.ofNullable(frame.getMessageFrameStack().peek()).map(MessageFrame::getCode);
+    // Capture the child's actual gas, including the fork's cap and value stipend, before it runs.
+    final OptionalLong gasAvailableForChildCall =
+        currentOperation instanceof AbstractCallOperation
+                && frame.getState() == MessageFrame.State.CODE_SUSPENDED
+            ? OptionalLong.of(frame.getMessageFrameStack().getFirst().getRemainingGas())
+            : operationResult.getGasAvailableForChildCall();
     lastFrame =
         TraceFrame.builder()
             .setPc(pc)
@@ -132,7 +133,7 @@ public class DebugOperationTracer extends AbstractDebugOperationTracer {
             .setOpcodeNumber(opcodeNumber)
             .setGasRemaining(gasRemaining)
             .setGasCost(thisGasCost == 0 ? OptionalLong.empty() : OptionalLong.of(thisGasCost))
-            .setGasRefund(frame.getGasRefund())
+            .setGasRefund(preExecutionGasRefund)
             .setDepth(depth)
             .setExceptionalHaltReason(haltReason)
             .setRecipient(frame.getRecipientAddress())
@@ -141,7 +142,7 @@ public class DebugOperationTracer extends AbstractDebugOperationTracer {
             .setOutputData(outputData)
             .setReturnData(returnData)
             .setStack(preExecutionStack)
-            .setMemory(memory)
+            .setMemory(preExecutionMemory)
             .setStorage(storage)
             .setWorldUpdater(worldUpdater)
             .setRevertReason(frame.getRevertReason())
@@ -153,7 +154,7 @@ public class DebugOperationTracer extends AbstractDebugOperationTracer {
             .setMaybeUpdatedMemory(frame.getMaybeUpdatedMemory())
             .setMaybeUpdatedStorage(frame.getMaybeUpdatedStorage())
             .setSoftFailureReason(operationResult.getSoftFailureReason())
-            .setGasAvailableForChildCall(operationResult.getGasAvailableForChildCall())
+            .setGasAvailableForChildCall(gasAvailableForChildCall)
             .build();
 
     traceFrames.add(lastFrame);
@@ -172,6 +173,8 @@ public class DebugOperationTracer extends AbstractDebugOperationTracer {
           TraceFrame.builder()
               .setPc(frame.getPC())
               .setOpcodeNumber(Integer.MAX_VALUE)
+              .setExceptionalHaltReason(frame.getExceptionalHaltReason())
+              .setRevertReason(frame.getRevertReason())
               .setGasRemaining(frame.getRemainingGas())
               .setGasRefund(frame.getGasRefund())
               .setDepth(frame.getDepth())
@@ -191,20 +194,25 @@ public class DebugOperationTracer extends AbstractDebugOperationTracer {
       lastFrameNeedsGasPostExecution = true;
     } else {
       final TraceFrame lastTraceFrame = traceFrames.removeLast();
-      final TraceFrame updatedTraceFrame =
+      final TraceFrame.Builder updatedTraceFrame =
           TraceFrame.from(lastTraceFrame)
-              .setExceptionalHaltReason(frame.getExceptionalHaltReason())
-              .setRevertReason(frame.getRevertReason())
               .setPrecompiledGasCost(gasRequirement)
-              .setPrecompileIOData(recipient, inputData, output)
-              .build();
-      traceFrames.add(updatedTraceFrame);
+              .setPrecompileIOData(recipient, inputData, output);
+      if (!recordChildCallGas) {
+        updatedTraceFrame
+            .setExceptionalHaltReason(frame.getExceptionalHaltReason())
+            .setRevertReason(frame.getRevertReason());
+      }
+      traceFrames.add(updatedTraceFrame.build());
     }
   }
 
   @Override
   public void traceAccountCreationResult(
       final MessageFrame frame, final Optional<ExceptionalHaltReason> haltReason) {
+    if (recordChildCallGas) {
+      return;
+    }
     haltReason.ifPresent(
         exceptionalHaltReason -> {
           if (!traceFrames.isEmpty()) {
@@ -254,56 +262,17 @@ public class DebugOperationTracer extends AbstractDebugOperationTracer {
         : Optional.of(returnData);
   }
 
-  private Optional<Map<UInt256, UInt256>> captureStorage(
-      final MessageFrame frame,
-      final Operation currentOperation,
-      final OperationResult operationResult) {
-    if (!options.traceStorage()) {
-      return Optional.empty();
-    }
-    // Per execution-apis spec, the storage field is only emitted for SLOAD and SSTORE opcodes,
-    // showing only the single slot touched by that specific operation.
-    final String opName = currentOperation.getName();
-    if ("SSTORE".equals(opName)) {
-      // SStoreOperation calls frame.storageWasUpdated(key, newValue) on success;
-      // empty if SSTORE halted (e.g. insufficient gas), which is correct.
-      return frame
-          .getMaybeUpdatedStorage()
-          .map(
-              entry -> {
-                final Map<UInt256, UInt256> map = new TreeMap<>();
-                map.put(entry.getOffset(), UInt256.fromBytes(entry.getValue()));
-                return map;
-              });
-    }
-    if ("SLOAD".equals(opName) && operationResult.getHaltReason() == null) {
-      // preExecutionStorageKey holds the slot key captured before the opcode ran;
-      // after SLOAD executes the loaded value sits at the top of the stack.
-      return preExecutionStorageKey.flatMap(
-          key -> {
-            if (TracedStack.size(frame) == 0) {
-              return Optional.empty();
-            }
-            final UInt256 loadedValue = UInt256.fromBytes(TracedStack.item(frame, 0));
-            final Map<UInt256, UInt256> map = new TreeMap<>();
-            map.put(key, loadedValue);
-            return Optional.of(map);
-          });
-    }
-    return Optional.empty();
-  }
-
   private Optional<Bytes[]> captureMemory(final MessageFrame frame) {
     if (!options.traceMemory() || frame.memoryWordSize() == 0) {
       return Optional.empty();
-    } else if (frame.getMaybeUpdatedMemory().isEmpty() && lastFrame != null) {
-      final Optional<Bytes[]> lastMemory = lastFrame.getMemory();
-      if (lastFrame.getDepth() == frame.getDepth()
-          && lastMemory.isPresent()
-          && lastMemory.get().length == frame.memoryWordSize()) {
-        return lastMemory;
-      }
     }
+    if (memoryUnchangedSinceSnapshot(frame)
+        && preExecutionMemory.isPresent()
+        && preExecutionMemory.get().length == frame.memoryWordSize()) {
+      return preExecutionMemory;
+    }
+    memorySnapshotFrame = frame;
+    memoryDirty = false;
     return forceCaptureMem(frame);
   }
 
@@ -332,8 +301,13 @@ public class DebugOperationTracer extends AbstractDebugOperationTracer {
     lastFrame = null;
     stepCount = 0;
     limitReached = false;
+    preExecutionMemory = Optional.empty();
+    preExecutionReturnData = Optional.empty();
+    preExecutionGasRefund = 0;
+    memorySnapshotFrame = null;
+    memoryDirty = false;
+    resetStorage();
     lastFrameNeedsGasPostExecution = false;
-    preExecutionStorageKey = Optional.empty();
   }
 
   public List<TraceFrame> copyTraceFrames() {
