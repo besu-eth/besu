@@ -47,6 +47,22 @@ public final class QuantityJson {
   }
 
   /**
+   * Parses an Engine API {@code uint64} QUANTITY into a {@link UInt64}.
+   *
+   * @param quantity the JSON string form of the quantity
+   * @return the value as a {@link UInt64}
+   * @throws IllegalArgumentException if {@code quantity} is not a {@code 0x}-prefixed QUANTITY
+   */
+  public static UInt64 parseUint64Value(final String quantity) {
+    if (quantity == null || !UINT64_QUANTITY.matcher(quantity).matches()) {
+      throw new IllegalArgumentException(
+          "Invalid QUANTITY: must be a 0x-prefixed hex string with no leading zeros (except 0x0)"
+              + " and at most 16 hex digits");
+    }
+    return UInt64.fromHexString(quantity);
+  }
+
+  /**
    * Parses an Engine API {@code uint64} QUANTITY into a long (unsigned semantics for values above
    * {@link Long#MAX_VALUE}).
    *
@@ -55,12 +71,7 @@ public final class QuantityJson {
    * @throws IllegalArgumentException if {@code quantity} is not a {@code 0x}-prefixed QUANTITY
    */
   public static long parseUint64(final String quantity) {
-    if (quantity == null || !UINT64_QUANTITY.matcher(quantity).matches()) {
-      throw new IllegalArgumentException(
-          "Invalid QUANTITY: must be a 0x-prefixed hex string with no leading zeros (except 0x0)"
-              + " and at most 16 hex digits");
-    }
-    return UInt64.fromHexString(quantity).toBytes().toLong();
+    return parseUint64Value(quantity).toBytes().toLong();
   }
 
   public static class LongSerializer extends StdSerializer<Long> {
