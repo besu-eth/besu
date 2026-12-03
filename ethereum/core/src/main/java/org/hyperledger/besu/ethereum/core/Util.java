@@ -38,6 +38,27 @@ public class Util {
   // index only from the third level on; four levels down they hold 256 entries each.
   private static final int PARALLEL_HASH_DEPTH = 4;
 
+  private static volatile boolean parallelRootHashingEnabled = true;
+
+  /**
+   * Sets whether the root of a long list, such as the transactions or receipts of a large block, is
+   * hashed in parallel.
+   *
+   * @param enabled true to hash it in parallel, false to hash it on the calling thread
+   */
+  public static void setParallelRootHashingEnabled(final boolean enabled) {
+    parallelRootHashingEnabled = enabled;
+  }
+
+  /**
+   * Whether the root of a long list is hashed in parallel.
+   *
+   * @return true if it is hashed in parallel
+   */
+  public static boolean isParallelRootHashingEnabled() {
+    return parallelRootHashingEnabled;
+  }
+
   /**
    * Converts a Signature to an Address, underlying math requires the hash of the data used to
    * create the signature.
@@ -100,7 +121,7 @@ public class Util {
               trie.put(indexKey(i), bytes.get(i));
             });
     return Hash.wrap(
-        bytes.size() >= MIN_ENTRIES_TO_HASH_IN_PARALLEL
+        parallelRootHashingEnabled && bytes.size() >= MIN_ENTRIES_TO_HASH_IN_PARALLEL
             ? trie.getRootHashInParallel(PARALLEL_HASH_DEPTH)
             : trie.getRootHash());
   }

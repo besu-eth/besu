@@ -16,6 +16,7 @@ package org.hyperledger.besu.ethereum.core;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.ethereum.trie.patricia.SimpleMerklePatriciaTrie;
 
 import java.util.ArrayList;
@@ -56,6 +57,23 @@ public class UtilTest {
       assertThat(Util.getRootFromListOfBytes(entries).getBytes())
           .as("size %d", size)
           .isEqualTo(trie.getRootHash());
+    }
+  }
+
+  @Test
+  public void rootFromListOfBytesIsTheSameWithParallelHashingDisabled() {
+    final Random random = new Random(1);
+    final List<Bytes> entries = new ArrayList<>();
+    for (int i = 0; i < 25_000; i++) {
+      entries.add(Bytes.random(1 + random.nextInt(200), random));
+    }
+    final Hash parallelRoot = Util.getRootFromListOfBytes(entries);
+
+    Util.setParallelRootHashingEnabled(false);
+    try {
+      assertThat(Util.getRootFromListOfBytes(entries)).isEqualTo(parallelRoot);
+    } finally {
+      Util.setParallelRootHashingEnabled(true);
     }
   }
 }

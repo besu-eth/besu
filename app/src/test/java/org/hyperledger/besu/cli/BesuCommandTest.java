@@ -73,6 +73,7 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.websocket.WebSocketConfiguratio
 import org.hyperledger.besu.ethereum.core.ChainId;
 import org.hyperledger.besu.ethereum.core.Difficulty;
 import org.hyperledger.besu.ethereum.core.MiningConfiguration;
+import org.hyperledger.besu.ethereum.core.Util;
 import org.hyperledger.besu.ethereum.eth.sync.SyncMode;
 import org.hyperledger.besu.ethereum.eth.sync.SynchronizerConfiguration;
 import org.hyperledger.besu.ethereum.eth.sync.common.checkpoint.ImmutableCheckpoint;
@@ -2809,6 +2810,22 @@ public class BesuCommandTest extends CommandTestAbstract {
 
     assertThat(AbstractAltBnPrecompiledContract.isNative()).isTrue();
     verify(mockLogger).info("Using the native implementation of alt bn128");
+  }
+
+  @Test
+  public void parallelBlockRootsAreEnabledByDefault() {
+    parseCommand();
+
+    assertThat(Util.isParallelRootHashingEnabled()).isTrue();
+    assertThat(commandErrorOutput.toString(UTF_8)).isEmpty();
+  }
+
+  @Test
+  public void parallelBlockRootsCanBeDisabled() {
+    parseCommand("--Xparallel-block-roots-enabled", "false");
+
+    assertThat(Util.isParallelRootHashingEnabled()).isFalse();
+    assertThat(commandErrorOutput.toString(UTF_8)).isEmpty();
   }
 
   @Test
