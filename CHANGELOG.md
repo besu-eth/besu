@@ -30,6 +30,7 @@
 - The `evmstacksize` genesis option is deprecated and will be removed in a future release; system calls already ignore it and use a stack size of 1024. [#11871](https://github.com/besu-eth/besu/pull/11871)
 
 ### Bug fixes
+- With `--Xdns-update-enabled`, a nodes allowlist or static node entry whose hostname does not resolve keeps its hostname instead of being stored as `127.0.0.1`. It is resolved again on use, and it no longer turns into the local node's own hostname when the allowlist file is read back. [#12045](https://github.com/besu-eth/besu/issues/12045)
 - Close input files after reading them in `besu rlp encode` and `besu rlp decode`, preventing file descriptors from accumulating when the commands run repeatedly in the same JVM. [#12087](https://github.com/besu-eth/besu/pull/12087)
 - A call to an account whose code is an EIP-7702 delegation designator no longer runs the delegated code before Prague. [#12003](https://github.com/besu-eth/besu/pull/12003)
 - `admin_logsRemoveCache` now removes every log bloom cache segment intersecting the requested block range, including the final segment when the start block is not aligned to a cache segment boundary. [#11949](https://github.com/besu-eth/besu/pull/11949)
@@ -94,6 +95,7 @@
 - JSON-RPC methods will reject a malformed address parameter with `Invalid params` (`-32602`). An address must be `0x` or `0X` followed by exactly 40 hex digits (20 bytes). Today a shorter value is left-padded with zeros, so a call can read or act on a different account than intended. This also applies to the account keys of state overrides in `eth_call`, `eth_estimateGas` and `eth_simulateV1`. Clients that send short or unprefixed addresses will need to send the full 20-byte address. [#11888](https://github.com/besu-eth/besu/pull/11888)
 
 ### Bug fixes
+- Before Prague, transactions from senders with an EIP-7702 delegation designator are now rejected during sender validation (`TX_SENDER_NOT_AUTHORIZED`), matching the execution specs. Earlier versions accepted these senders. This changes consensus behaviour only on networks whose genesis gives an account a designator before Prague. [#12053](https://github.com/besu-eth/besu/pull/12053)
 - `debug_accountRange` and `debug_storageRangeAt` return `Method not enabled` (`-32604`) on Bonsai (PathBased) instead of a successful empty result. These methods only work with `--data-storage-format=FOREST`. [#11979](https://github.com/besu-eth/besu/issues/11979)
 - An eth/69 peer is disconnected when its Status message has an earliest block above its latest block or a zero best hash, or when a `BlockRangeUpdate` has a zero block hash. These values were previously accepted. [#11987](https://github.com/besu-eth/besu/pull/11987)
 - `debug_accountAt` now returns `codehash` as full 32-byte data. A code hash that starts with zero bytes or a zero nibble was previously returned as a quantity with the leading zeros stripped. [#11832](https://github.com/besu-eth/besu/issues/11832)
