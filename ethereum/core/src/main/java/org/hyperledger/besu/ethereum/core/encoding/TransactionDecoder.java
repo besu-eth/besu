@@ -14,11 +14,10 @@
  */
 package org.hyperledger.besu.ethereum.core.encoding;
 
-import static com.google.common.base.Preconditions.checkNotNull;
-
 import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.rlp.RLP;
+import org.hyperledger.besu.ethereum.rlp.RLPException;
 import org.hyperledger.besu.ethereum.rlp.RLPInput;
 
 import java.util.EnumMap;
@@ -225,9 +224,12 @@ public class TransactionDecoder {
                 .decode(input, encodingContext.elideBlobs());
       }
     }
-    return checkNotNull(
-        TRANSACTION_DECODERS.get(transactionType),
-        "Developer Error. A supported transaction type %s has no associated decoding logic",
-        transactionType);
+    final Decoder decoder = TRANSACTION_DECODERS.get(transactionType);
+    if (decoder == null) {
+      // A type this node defines but cannot decode is malformed input, exactly as an undefined
+      // type byte is, so every caller rejects it the way it rejects malformed RLP.
+      throw new RLPException("Unsupported transaction type " + transactionType);
+    }
+    return decoder;
   }
 }
