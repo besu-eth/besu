@@ -318,8 +318,6 @@ public class EVM {
 
     byte[] code = frame.getCode().getBytes().toArrayUnsafe();
     Operation[] operationArray = operations.getOperations();
-    // A node that builds blocks also runs this loop with the interruptible selection tracer, so the
-    // tracer call sites are not monomorphic; skip them entirely when tracing is disabled.
     final boolean tracingEnabled = frame.traceOperations();
     final OperationTracer operationTracer = frame.getOperationTracer();
     while (frame.getState() == MessageFrame.State.CODE_EXECUTING) {

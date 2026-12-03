@@ -154,8 +154,6 @@ public class SystemCallProcessor {
       return Optional.empty();
     }
 
-    // System calls are untraced by default. A tracer is only passed when it is block-aware,
-    // enabled, and opts into system-call tracing. Otherwise, OperationTracer.NO_TRACING is used.
     final OperationTracer tracer =
         context.getOperationTracer() instanceof BlockAwareOperationTracer blockAwareTracer
                 && blockAwareTracer.isSystemCallTracingEnabled()
