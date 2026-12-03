@@ -17,6 +17,7 @@ package org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.GWei;
 import org.hyperledger.besu.ethereum.core.Withdrawal;
+import org.hyperledger.besu.ethereum.core.json.QuantityJson;
 
 import java.util.Objects;
 
@@ -24,7 +25,6 @@ import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonGetter;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import io.vertx.core.json.JsonObject;
-import org.apache.tuweni.units.bigints.UInt64;
 
 public class WithdrawalParameter {
 
@@ -55,10 +55,10 @@ public class WithdrawalParameter {
 
   public Withdrawal toWithdrawal() {
     return new Withdrawal(
-        UInt64.fromHexString(index),
-        UInt64.fromHexString(validatorIndex),
+        QuantityJson.parseUint64Value(index),
+        QuantityJson.parseUint64Value(validatorIndex),
         Address.fromHexString(address),
-        GWei.fromHexString(amount));
+        GWei.of(QuantityJson.parseUint64Value(amount)));
   }
 
   public JsonObject asJsonObject() {
