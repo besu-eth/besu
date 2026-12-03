@@ -17,7 +17,9 @@ package org.hyperledger.besu.evm.v2.operation;
 import static org.hyperledger.besu.evm.frame.SoftFailureReason.LEGACY_INSUFFICIENT_BALANCE;
 import static org.hyperledger.besu.evm.frame.SoftFailureReason.LEGACY_MAX_CALL_DEPTH;
 import static org.hyperledger.besu.evm.internal.Words.clampedAdd;
+import static org.hyperledger.besu.evm.v2.operation.StackUtil.isZeroAt;
 import static org.hyperledger.besu.evm.v2.operation.StackUtil.readClampedLongAt;
+import static org.hyperledger.besu.evm.v2.operation.StackUtil.readWeiAt;
 import static org.hyperledger.besu.evm.v2.operation.StackUtil.setLong;
 import static org.hyperledger.besu.evm.worldstate.CodeDelegationHelper.getTarget;
 import static org.hyperledger.besu.evm.worldstate.CodeDelegationHelper.getTargetAddress;
@@ -89,6 +91,18 @@ public abstract class AbstractCallOperationV2 extends AbstractOperationV2 {
    * @return the value being transferred in the call
    */
   protected abstract Wei value(MessageFrame frame);
+
+  /**
+   * Reads the value of a CALL or CALLCODE, the third item on the stack.
+   *
+   * @param stack the flat limb array
+   * @param top current stack-top (item count)
+   * @return the value the call sends
+   */
+  static Wei readCallValue(final long[] stack, final int top) {
+    // most calls send no value
+    return isZeroAt(stack, top, 2) ? Wei.ZERO : readWeiAt(stack, top, 2);
+  }
 
   /**
    * Returns the apparent value being transferred in the call
@@ -245,9 +259,6 @@ public abstract class AbstractCallOperationV2 extends AbstractOperationV2 {
 
     frame.clearReturnData();
 
-    // If the call is sending more value than the account has or the message frame is too deep
-    // return a failed call. A call without value needs no balance, and the caller's account is
-    // already in the BAL.
     boolean insufficientBalance = false;
     if (!transferValue.isZero()) {
       final Wei balance = callerBalance(frame);
