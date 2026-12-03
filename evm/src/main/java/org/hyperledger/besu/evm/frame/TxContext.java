@@ -40,7 +40,7 @@ import org.apache.tuweni.bytes.Bytes32;
  * mutable counters whose state must persist across frame boundaries: the Undo collections stored as
  * fields are rolled back on revert via {@link #undoChanges}.
  */
-public class TxValues {
+public class TxContext {
 
   private final BlockHashLookup blockHashLookup;
   private final int maxStackSize;
@@ -64,7 +64,7 @@ public class TxValues {
   private final boolean isExtendedTracingEnabled;
   private final boolean traceOperations;
 
-  TxValues(
+  TxContext(
       final BlockHashLookup blockHashLookup,
       final int maxStackSize,
       final UndoSet<Address> warmedUpAddresses,
@@ -107,9 +107,9 @@ public class TxValues {
   }
 
   /**
-   * Creates a new TxValues for the initial (depth-0) frame of a transaction. The EIP-8037 state-gas
-   * reservoir it starts with is passed in via {@code initialStateGasReservoir} so the frame is
-   * constructed with its final value and no post-hoc setter is required.
+   * Creates a new TxContext for the initial (depth-0) frame of a transaction. The EIP-8037
+   * state-gas reservoir it starts with is passed in via {@code initialStateGasReservoir} so the
+   * frame is constructed with its final value and no post-hoc setter is required.
    *
    * @param blockHashLookup block hash lookup function
    * @param maxStackSize maximum stack size
@@ -123,9 +123,9 @@ public class TxValues {
    * @param initialStateGasReservoir state-gas reservoir balance at frame entry
    * @param operationTracer the tracer observing this transaction, {@link
    *     OperationTracer#NO_TRACING} when it is not traced
-   * @return a new TxValues instance
+   * @return a new TxContext instance
    */
-  public static TxValues forTransaction(
+  public static TxContext forTransaction(
       final BlockHashLookup blockHashLookup,
       final int maxStackSize,
       final UndoSet<Address> warmedUpAddresses,
@@ -137,7 +137,7 @@ public class TxValues {
       final Optional<List<VersionedHash>> versionedHashes,
       final long initialStateGasReservoir,
       final OperationTracer operationTracer) {
-    return new TxValues(
+    return new TxContext(
         blockHashLookup,
         maxStackSize,
         warmedUpAddresses,
