@@ -598,6 +598,33 @@ public class DebugTraceBlockStreamerHexEncodingTest {
     assertThat(invalid.get(0).get("op").asText()).isEqualTo("INVALID");
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  public void valueCallReportsItsCostAndForwardedGasWithoutTheStipend(final boolean enableEvmV2)
+      throws Exception {
+    final ExecutionContextTestFixture evmFixture = evmFixture(enableEvmV2);
+    // CALL(0xffff, 0xc2, 1, 0, 0, 0, 0) POP STOP, from a contract created with 1 wei
+    final Transaction tx =
+        Transaction.builder()
+            .type(TransactionType.EIP1559)
+            .nonce(0)
+            .maxPriorityFeePerGas(Wei.of(5))
+            .maxFeePerGas(Wei.of(7))
+            .gasLimit(200_000L)
+            .value(Wei.ONE)
+            .payload(Bytes.fromHexString("0x6000600060006000600160c261fffff15000"))
+            .chainId(BigInteger.valueOf(42))
+            .signAndBuild(KEY_PAIR);
+
+    final JsonNode structLogs =
+        traceBothPaths(evmFixture, blockchainQueries(evmFixture), tx, TraceOptions.DEFAULT);
+
+    final JsonNode call = structLogs.get(7);
+    assertThat(call.get("op").asText()).isEqualTo("CALL");
+    // cold account 2600, value transfer 9000, new account 25000, forwarded gas 0xffff
+    assertThat(call.get("gasCost").asLong()).isEqualTo(2_600L + 9_000L + 25_000L + 0xffffL);
+  }
+
   /**
    * The SSTORE that earns a refund shows the refund from before it, and the next step shows the new
    * refund. Both paths must agree.

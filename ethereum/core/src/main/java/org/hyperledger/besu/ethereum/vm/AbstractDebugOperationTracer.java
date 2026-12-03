@@ -18,6 +18,8 @@ import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.gascalculator.FrontierGasCalculator;
 import org.hyperledger.besu.evm.operation.AbstractCallOperation;
+import org.hyperledger.besu.evm.operation.CallCodeOperation;
+import org.hyperledger.besu.evm.operation.CallOperation;
 import org.hyperledger.besu.evm.operation.InvalidOperation;
 import org.hyperledger.besu.evm.operation.Operation;
 import org.hyperledger.besu.evm.operation.Operation.OperationResult;
@@ -185,8 +187,7 @@ public abstract class AbstractDebugOperationTracer implements OperationTracer {
 
   // CALL and CALLCODE take the value as the third stack item.
   private static boolean transfersValue(final Operation operation, final MessageFrame frame) {
-    final int opcode = operation.getOpcode();
-    return (opcode == 0xF1 || opcode == 0xF2)
+    return (operation instanceof CallOperation || operation instanceof CallCodeOperation)
         && TracedStack.size(frame) > 2
         && !TracedStack.item(frame, 2).isZero();
   }

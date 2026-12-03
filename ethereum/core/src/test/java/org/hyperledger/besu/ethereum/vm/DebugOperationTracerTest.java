@@ -33,6 +33,7 @@ import org.hyperledger.besu.evm.frame.ExceptionalHaltReason;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.gascalculator.CancunGasCalculator;
 import org.hyperledger.besu.evm.operation.AbstractOperation;
+import org.hyperledger.besu.evm.operation.CallCodeOperation;
 import org.hyperledger.besu.evm.operation.CallOperation;
 import org.hyperledger.besu.evm.operation.Operation;
 import org.hyperledger.besu.evm.operation.Operation.OperationResult;
@@ -46,6 +47,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
+import java.util.function.Function;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
@@ -483,33 +485,30 @@ class DebugOperationTracerTest {
     assertThat(traceFrame.getGasCost()).isEqualTo(OptionalLong.of(20));
   }
 
-  @Test
-  void shouldAddForwardedGasWithoutStipendWhenCallEntersChild() {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void shouldAddForwardedGasWithoutStipendWhenCallEntersChild(final boolean callCode) {
     final MessageFrame frame = validCallFrameWithValue(1L);
     final MessageFrame child = validMessageFrameBuilder().initialGas(62_300L).build();
     final Operation enterChild =
-        new CallOperation(new CancunGasCalculator()) {
-          @Override
-          public OperationResult execute(final MessageFrame f, final EVM evm) {
-            f.getMessageFrameStack().addFirst(child);
-            f.setState(MessageFrame.State.CODE_SUSPENDED);
-            return new OperationResult(11_624L, null);
-          }
-        };
+        valueCall(
+            callCode,
+            f -> {
+              f.getMessageFrameStack().addFirst(child);
+              f.setState(MessageFrame.State.CODE_SUSPENDED);
+              return new OperationResult(11_624L, null);
+            });
 
     assertThat(traceCall(frame, enterChild, true).getGasCost()).isEqualTo(OptionalLong.of(71_624L));
   }
 
-  @Test
-  void shouldAddForwardedGasWithoutStipendWhenCallDoesNotEnterChild() {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void shouldAddForwardedGasWithoutStipendWhenCallDoesNotEnterChild(final boolean callCode) {
     final MessageFrame frame = validCallFrameWithValue(1L);
     final Operation insufficientBalance =
-        new CallOperation(new CancunGasCalculator()) {
-          @Override
-          public OperationResult execute(final MessageFrame f, final EVM evm) {
-            return new OperationResult(11_624L, 1, LEGACY_INSUFFICIENT_BALANCE, 62_300L);
-          }
-        };
+        valueCall(
+            callCode, f -> new OperationResult(11_624L, 1, LEGACY_INSUFFICIENT_BALANCE, 62_300L));
 
     assertThat(traceCall(frame, insufficientBalance, true).getGasCost())
         .isEqualTo(OptionalLong.of(71_624L));
@@ -997,6 +996,24 @@ class DebugOperationTracerTest {
             childCallGas);
     traceFrame(frame, tracer, operation);
     return getOnlyTraceFrame(tracer);
+  }
+
+  private static Operation valueCall(
+      final boolean callCode, final Function<MessageFrame, OperationResult> result) {
+    final CancunGasCalculator gasCalculator = new CancunGasCalculator();
+    return callCode
+        ? new CallCodeOperation(gasCalculator) {
+          @Override
+          public OperationResult execute(final MessageFrame f, final EVM evm) {
+            return result.apply(f);
+          }
+        }
+        : new CallOperation(gasCalculator) {
+          @Override
+          public OperationResult execute(final MessageFrame f, final EVM evm) {
+            return result.apply(f);
+          }
+        };
   }
 
   private TraceFrame getOnlyTraceFrame(final DebugOperationTracer tracer) {
