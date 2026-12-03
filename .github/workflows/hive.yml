@@ -1,8 +1,8 @@
 name: Hive
 on:
-  schedule:
-    # Run once a day at 01:00 UTC
-    - cron: '0 1 * * *'
+  # Each commit on main gets an rpc-compat run, which a manual run of a branch compares against.
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       simulator:
@@ -48,7 +48,8 @@ on:
 
 env:
   GRADLE_OPTS: "-Xmx6g -Dorg.gradle.daemon=false -Dorg.gradle.parallel=true"
-  BESU_REF: ${{ inputs.besu_ref || 'main' }}
+  # A push run tests the commit pushed, not whatever main is when the job starts.
+  BESU_REF: ${{ inputs.besu_ref || github.sha }}
   BESU_REPO: ${{ inputs.besu_repo || github.repository }}
   # ethereum/hive master at 2026-10-22. Update deliberately: simulator behaviour changes with it.
   HIVE_REF: ${{ inputs.hive_ref || 'e1ad81006c63555915e05a121df3e68953fa9138' }}
@@ -66,6 +67,7 @@ jobs:
     timeout-minutes: 180 # keep above SIM_TIMELIMIT
     permissions:
       contents: read
+      actions: read # to download the results of the main run a manual run is compared with
     steps:
       - name: Log what is being tested
         run: |
@@ -228,6 +230,80 @@ jobs:
                     "time limit, or when the simulator stopped. They are counted as failed.\n")
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
               print(f"failed={total_failed}", file=out)
+          EOF
+      - name: Compare with main
+        # A manual run shows which tests it fixes and breaks compared with the latest run on main,
+        # so a PR's hive evidence doesn't need a second run and a comparison by hand.
+        if: always() && github.event_name == 'workflow_dispatch'
+        working-directory: hive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HIVE_REF_INPUT: ${{ inputs.hive_ref }}
+        run: |
+          shopt -s nullglob
+          results=(workspace/logs/[0-9]*.json)
+          if [ ${#results[@]} -eq 0 ]; then
+            exit 0
+          fi
+          if [ "$SIMULATOR" != "ethereum/rpc-compat" ] || [ -n "$HIVE_REF_INPUT" ]; then
+            echo "Not compared with main: main runs only rpc-compat, at the pinned hive commit." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # The latest push run on main whose results are still there (artifacts expire after
+          # 7 days). Scheduled runs count too, for the runs made before main ran on push.
+          base_run=""
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/hive.yml/runs?branch=main&status=completed&per_page=30" \
+            --jq '.workflow_runs[] | select(.event == "push" or .event == "schedule") | .id')
+          for id in $runs; do
+            rm -rf ../baseline
+            if gh run download "$id" --repo "$GITHUB_REPOSITORY" --name hive-results --dir ../baseline 2>/dev/null \
+                && compgen -G '../baseline/[0-9]*.json' > /dev/null; then
+              base_run=$id
+              break
+            fi
+          done
+          if [ -z "$base_run" ]; then
+            echo "Not compared with main: no run on main with results was found." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          base_sha=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$base_run" --jq .head_sha)
+          python3 - "$base_run" "$base_sha" <<'EOF' >> "$GITHUB_STEP_SUMMARY"
+          import glob, json, os, sys
+
+          base_run, base_sha = sys.argv[1], sys.argv[2]
+
+          def load(directory):
+              cases = {}
+              for path in glob.glob(os.path.join(directory, "[0-9]*.json")):
+                  with open(path) as f:
+                      suite = json.load(f)
+                  for case in suite.get("testCases", {}).values():
+                      result = case["summaryResult"]
+                      cases[(suite.get("name"), case["name"])] = (result["pass"], result.get("timeout", False))
+              return cases
+
+          main, branch = load("../baseline"), load("workspace/logs")
+          both = main.keys() & branch.keys()
+          fixed = sorted(k for k in both if branch[k][0] and not main[k][0])
+          broken = sorted(k for k in both if main[k][0] and not branch[k][0])
+          timed_out = [k for k in broken if branch[k][1]]
+          url = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{base_run}"
+
+          def failed(cases):
+              return sum(1 for k in both if not cases[k][0])
+
+          print("### Compared with main\n")
+          print(f"Main: [run {base_run}]({url}) at `{base_sha[:10]}`, {failed(main)} failed. "
+                f"This run: {failed(branch)} failed, of {len(both)} tests that ran in both.\n")
+          for title, keys in (("Fixed", fixed), ("New failures", broken)):
+              print(f"**{title}: {len(keys)}**\n")
+              for suite, name in keys:
+                  print(f"- {name}" + (" (hit the time limit)" if (suite, name) in timed_out else ""))
+              print()
+          only_main, only_branch = len(main.keys() - both), len(branch.keys() - both)
+          if only_main or only_branch:
+              print(f"Not compared: {only_branch} tests ran only in this run, {only_main} only on main "
+                    "(a --sim.limit, or tests added or removed between the two commits).\n")
           EOF
       - name: Upload Hive results
         if: always()
