@@ -34,14 +34,13 @@ import org.hyperledger.besu.ethereum.api.query.BlockWithMetadata;
 import org.hyperledger.besu.ethereum.api.query.BlockchainQueries;
 import org.hyperledger.besu.ethereum.api.query.TransactionWithMetadata;
 import org.hyperledger.besu.ethereum.core.Block;
-import org.hyperledger.besu.ethereum.core.BlockBody;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.evm.account.Account;
+import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
 
 import java.util.Collections;
-import java.util.List;
 import java.util.Optional;
 import java.util.function.Function;
 
@@ -65,10 +64,10 @@ class DebugAccountAtTest {
 
   @Mock private BlockHeader blockHeader;
   @Mock private Block block;
-  @Mock private BlockBody blockBody;
   @Mock private TransactionWithMetadata transactionWithMetadata;
   @Mock private Transaction transaction;
   @Mock private MutableWorldState worldState;
+  @Mock private WorldUpdater worldUpdater;
 
   @Mock private Account account;
 
@@ -184,7 +183,9 @@ class DebugAccountAtTest {
         .thenReturn(Collections.singletonList(transactionWithMetadata));
     Mockito.when(transactionWithMetadata.getTransaction()).thenReturn(transaction);
     Mockito.when(transaction.getHash()).thenReturn(Hash.ZERO);
-    doReturn(Optional.empty()).when(blockReplay).performActionWithBlock(any(), any());
+    doReturn(Optional.empty())
+        .when(blockReplay)
+        .beforeTransactionInBlock(any(), any(), any(), any());
 
     final Object[] params =
         new Object[] {Hash.ZERO.getBytes().toHexString(), 0, Address.ZERO.getBytes().toHexString()};
@@ -315,8 +316,7 @@ class DebugAccountAtTest {
   }
 
   private void setupMockAccount() {
-    Mockito.when(worldState.get(any())).thenReturn(account);
-    Mockito.when(account.getAddress()).thenReturn(Address.ZERO);
+    Mockito.when(worldUpdater.get(any())).thenReturn(account);
   }
 
   private void setupMockTransaction() {
@@ -325,15 +325,14 @@ class DebugAccountAtTest {
         .thenReturn(Collections.singletonList(transactionWithMetadata));
     Mockito.when(transactionWithMetadata.getTransaction()).thenReturn(transaction);
     Mockito.when(transaction.getHash()).thenReturn(Hash.ZERO);
-    Mockito.when(block.getBody()).thenReturn(blockBody);
-    Mockito.when(blockBody.getTransactions()).thenReturn(List.of(transaction));
+    Mockito.when(worldState.updater()).thenReturn(worldUpdater);
     doAnswer(
             invocation -> {
-              final BlockReplay.BlockAction<?> action = invocation.getArgument(1);
-              return action.perform(block, null, null, null);
+              final BlockReplay.TransactionAction<?> action = invocation.getArgument(3);
+              return Optional.of(action.performAction(transaction, 0, block, null, null, null));
             })
         .when(blockReplay)
-        .performActionWithBlock(any(), any());
+        .beforeTransactionInBlock(any(), any(), any(), any());
   }
 
   private void setupMockBlock() {

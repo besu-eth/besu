@@ -14,20 +14,16 @@
  */
 package org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods;
 
-import static org.hyperledger.besu.ethereum.mainnet.feemarket.ExcessBlobGasCalculator.calculateExcessBlobGasForParent;
-
 import org.hyperledger.besu.datatypes.Address;
-import org.hyperledger.besu.datatypes.BlobGas;
 import org.hyperledger.besu.datatypes.Hash;
-import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.api.jsonrpc.RpcMethod;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.JsonRpcRequestContext;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.exception.InvalidJsonRpcParameters;
-import org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods.TraceBlock.ChainUpdater;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.BlockParameterOrBlockHash;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.JsonRpcParameter.JsonRpcParameterException;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.processor.BlockReplay;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.processor.Tracer;
+import org.hyperledger.besu.ethereum.api.jsonrpc.internal.processor.Tracer.TraceableState;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcErrorResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.ImmutableDebugAccountAtResult;
@@ -35,14 +31,7 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.Quantity;
 import org.hyperledger.besu.ethereum.api.query.BlockWithMetadata;
 import org.hyperledger.besu.ethereum.api.query.BlockchainQueries;
 import org.hyperledger.besu.ethereum.api.query.TransactionWithMetadata;
-import org.hyperledger.besu.ethereum.core.BlockHeader;
-import org.hyperledger.besu.ethereum.core.Transaction;
-import org.hyperledger.besu.ethereum.mainnet.TransactionValidationParams;
-import org.hyperledger.besu.ethereum.processing.TransactionProcessingResult;
 import org.hyperledger.besu.evm.account.Account;
-import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
-import org.hyperledger.besu.evm.worldstate.WorldUpdater;
-import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
 
 import java.util.List;
 import java.util.Optional;
@@ -114,8 +103,6 @@ public class DebugAccountAt extends AbstractBlockParameterOrBlockHashMethod {
     }
 
     final Hash transactionHash = transactions.get(txIndex).getTransaction().getHash();
-    // A trace frame is captured after the sender nonce increment and the up-front gas debit.
-    // The account has to come from the state before this transaction.
     return Tracer.processTracing(
             blockchainQueries.get(),
             Optional.of(block.get().getHeader()),
@@ -128,7 +115,7 @@ public class DebugAccountAt extends AbstractBlockParameterOrBlockHashMethod {
                         requestContext.getRequest().getId(), RpcErrorType.TRANSACTION_NOT_FOUND));
               }
               final Account account = prior.get().account();
-              if (account == null || !account.getAddress().equals(address)) {
+              if (account == null) {
                 return Optional.of(
                     new JsonRpcErrorResponse(
                         requestContext.getRequest().getId(), RpcErrorType.NO_ACCOUNT_FOUND));
@@ -151,60 +138,16 @@ public class DebugAccountAt extends AbstractBlockParameterOrBlockHashMethod {
    * hash is not in the block.
    */
   private Optional<PriorAccount> accountBeforeTransaction(
-      final MutableWorldState mutableWorldState,
+      final TraceableState worldState,
       final Hash blockHash,
       final Hash transactionHash,
       final Address address) {
-    return blockReplay.performActionWithBlock(
+    return blockReplay.beforeTransactionInBlock(
+        worldState,
         blockHash,
-        (block, blockchain, transactionProcessor, protocolSpec) -> {
-          final ChainUpdater chainUpdater = new ChainUpdater(mutableWorldState);
-          WorldUpdater stateBeforeTransaction = null;
-          Wei blobGasPrice = null;
-          BlockHashLookup blockHashLookup = null;
-          for (final Transaction transaction : block.getBody().getTransactions()) {
-            if (transaction.getHash().equals(transactionHash)) {
-              final Account account =
-                  stateBeforeTransaction == null
-                      ? mutableWorldState.get(address)
-                      : stateBeforeTransaction.get(address);
-              return Optional.of(new PriorAccount(account));
-            }
-            if (blockHashLookup == null) {
-              final BlockHeader header = block.getHeader();
-              blobGasPrice =
-                  protocolSpec
-                      .getFeeMarket()
-                      .blobGasPricePerGas(
-                          blockchain
-                              .getBlockHeader(header.getParentHash())
-                              .map(parent -> calculateExcessBlobGasForParent(protocolSpec, parent))
-                              .orElse(BlobGas.ZERO));
-              blockHashLookup =
-                  protocolSpec.getPreExecutionProcessor().createBlockHashLookup(blockchain, header);
-            }
-            final WorldUpdater updater = chainUpdater.getNextUpdater();
-            final TransactionProcessingResult result =
-                transactionProcessor.processTransaction(
-                    updater,
-                    block.getHeader(),
-                    transaction,
-                    protocolSpec
-                        .getMiningBeneficiaryCalculator()
-                        .calculateBeneficiary(block.getHeader()),
-                    blockHashLookup,
-                    TransactionValidationParams.blockReplay(),
-                    blobGasPrice);
-            // A mined transaction is valid at its position, so an invalid result is a replay
-            // failure. A reverted transaction still changes the nonce and the balance.
-            if (result.isInvalid()) {
-              throw new IllegalStateException(
-                  "Transaction replay failed: " + result.getValidationResult().getErrorMessage());
-            }
-            stateBeforeTransaction = updater;
-          }
-          return Optional.empty();
-        });
+        transactionHash,
+        (transaction, transactionIndex, block, blockchain, transactionProcessor, blobGasPrice) ->
+            new PriorAccount(worldState.updater().get(address)));
   }
 
   protected ImmutableDebugAccountAtResult debugAccountAtResult(
