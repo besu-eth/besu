@@ -94,4 +94,14 @@ public final class TransactionGasLimitOverrideGasLimitCalculator implements GasL
   public long blockBuilderBlobGasLimit() {
     return delegate.blockBuilderBlobGasLimit();
   }
+
+  /**
+   * Returns the calculator this override wraps. Used when a later BFT fork sets {@code
+   * pertxgaslimit} to {@code 0} and must clear a previous override down to the ethereum fork caps.
+   *
+   * @return the delegate gas limit calculator
+   */
+  GasLimitCalculator getDelegate() {
+    return delegate;
+  }
 }
