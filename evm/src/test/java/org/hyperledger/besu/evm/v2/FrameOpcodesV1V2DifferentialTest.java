@@ -47,7 +47,7 @@ import org.junit.jupiter.api.Test;
  */
 class FrameOpcodesV1V2DifferentialTest {
 
-  private static final List<Integer> OPCODES = List.of(0xb1, 0xb2, 0xb3, 0xb4, 0xb5);
+  private static final List<Integer> OPCODES = List.of(0xaa, 0xb0, 0xb1, 0xb2, 0xb3, 0xb4, 0xb5);
 
   private static final List<Bytes32> SLOTS =
       IntStream.rangeClosed(0, 3).mapToObj(i -> Bytes32.leftPad(Bytes.of(i))).toList();
