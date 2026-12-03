@@ -33,6 +33,7 @@ import java.util.List;
 import java.util.Optional;
 
 import jakarta.validation.constraints.NotNull;
+import org.apache.tuweni.bytes.Bytes;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -178,6 +179,16 @@ public class InMemoryBackwardChainTest {
     backwardChain.clear();
 
     assertThat(backwardChain.getTrustedBlockAccessList(trusted.getBlock().getHash())).isEmpty();
+  }
+
+  @Test
+  public void shouldIgnoreStoredBlockAccessListThatCannotBeDecoded() {
+    final Hash hash = blocks.get(0).getHash();
+    blockAccessListsStorage.putAll(
+        tx ->
+            tx.put(hash.getBytes().toArrayUnsafe(), Bytes.fromHexString("0xc1c0").toArrayUnsafe()));
+
+    assertThat(newChain().getTrustedBlockAccessList(hash)).isEmpty();
   }
 
   @Test

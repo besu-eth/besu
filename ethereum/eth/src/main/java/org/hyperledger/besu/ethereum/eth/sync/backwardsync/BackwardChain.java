@@ -21,6 +21,7 @@ import org.hyperledger.besu.ethereum.core.Block;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.BlockHeaderFunctions;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
+import org.hyperledger.besu.ethereum.rlp.RLPException;
 import org.hyperledger.besu.ethereum.storage.StorageProvider;
 import org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueSegmentIdentifier;
 
@@ -49,8 +50,9 @@ public class BackwardChain {
   private final GenericKeyValueStorageFacade<Hash, Block> blocks;
   private final GenericKeyValueStorageFacade<Hash, Hash> chainStorage;
   private final GenericKeyValueStorageFacade<String, BlockHeader> sessionDataStorage;
-  // BALs received with trusted blocks (engine newPayload), kept until the block is processed. On
-  // disk, since a long sync receives one with every newPayload long before it reaches the block.
+  // BALs received with trusted blocks (engine newPayload), kept until the block is processed:
+  // best-effort, a missing BAL is reconstructed during execution. On disk, since a long sync
+  // receives one with every newPayload long before it reaches the block.
   private final GenericKeyValueStorageFacade<Hash, BlockAccessList> blockAccessLists;
   private Optional<BlockHeader> firstStoredAncestor;
   private Optional<BlockHeader> lastStoredPivot;
@@ -275,7 +277,18 @@ public class BackwardChain {
   }
 
   public synchronized Optional<BlockAccessList> getTrustedBlockAccessList(final Hash hash) {
-    return blockAccessLists.get(hash);
+    try {
+      return blockAccessLists.get(hash);
+    } catch (final RLPException e) {
+      // stored BALs survive restarts, so one may come from a version with a different decoder
+      LOG.atDebug()
+          .setMessage("Ignoring stored BAL of block {} that can't be decoded: {}")
+          .addArgument(hash)
+          .addArgument(e::getMessage)
+          .log();
+
+      return Optional.empty();
+    }
   }
 
   public synchronized void clear() {
