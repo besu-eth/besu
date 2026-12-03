@@ -47,6 +47,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -75,6 +76,7 @@ import org.rocksdb.MutableColumnFamilyOptions;
 import org.rocksdb.RocksDBException;
 import org.rocksdb.SstFileMetaData;
 import org.rocksdb.Status;
+import org.rocksdb.WriteOptions;
 
 public abstract class RocksDBColumnarKeyValueStorageTest extends AbstractKeyValueStorageTest {
 
@@ -555,8 +557,13 @@ public abstract class RocksDBColumnarKeyValueStorageTest extends AbstractKeyValu
     Files.createDirectories(to);
     try (Stream<Path> files = Files.list(from)) {
       for (final Path file : files.toList()) {
-        if (!file.getFileName().toString().equals("LOCK")) {
+        if (file.getFileName().toString().equals("LOCK")) {
+          continue;
+        }
+        try {
           Files.copy(file, to.resolve(file.getFileName()));
+        } catch (final NoSuchFileException e) {
+          // deleted as obsolete meanwhile, as a crash right after would leave it
         }
       }
     }
@@ -564,31 +571,86 @@ public abstract class RocksDBColumnarKeyValueStorageTest extends AbstractKeyValu
   }
 
   @Test
-  public void aWriteBufferWaitsForItsFlushOnceItIsFull() throws Exception {
-    final SegmentedKeyValueStorage store = createSegmentedStore();
-    final KeyValueStorage foo = new SegmentedKeyValueStorageAdapter(TestSegment.FOO, store);
-    assertThat(foo.isWriteBufferWaitingForFlush()).isFalse();
-
-    // a megabyte at a time until a full write buffer waits to be flushed
-    final byte[] value = new byte[1024 * 1024];
-    final Random random = new Random(1);
-    boolean waiting = false;
-    for (int i = 0; i < 256 && !waiting; i++) {
-      random.nextBytes(value);
-      final SegmentedKeyValueStorageTransaction tx = store.startTransaction();
-      tx.put(TestSegment.FOO, intKey(i), value);
-      tx.commit();
-      waiting = foo.isWriteBufferWaitingForFlush();
+  public void closingLeavesTheUnloggedWritesToTheirFlush(@TempDir final Path path)
+      throws Exception {
+    final byte[] logged = bytesFromHexString("01");
+    final byte[] unlogged = bytesFromHexString("02");
+    final byte[] value = bytesFromHexString("0FFF");
+    try (RocksDBColumnarKeyValueStorage store = openStore(path)) {
+      final SegmentedKeyValueStorageTransaction loggedTx = store.startTransaction();
+      loggedTx.put(TestSegment.FOO, logged, value);
+      loggedTx.commit();
+      final SegmentedKeyValueStorageTransaction unloggedTx = store.startUnloggedBatchTransaction();
+      unloggedTx.put(TestSegment.BAR, unlogged, value);
+      unloggedTx.commit();
     }
 
-    assertThat(waiting).isTrue();
-    assertThat(store.isWriteBufferWaitingForFlush(TestSegment.BAR)).isFalse();
+    // a close that flushed every column family would have kept it
+    try (RocksDBColumnarKeyValueStorage reopened = openStore(path)) {
+      assertThat(reopened.get(TestSegment.FOO, logged)).contains(value);
+      assertThat(reopened.get(TestSegment.BAR, unlogged)).isEmpty();
+    }
+  }
+
+  @Test
+  public void aWriteBufferWaitsForItsFlushOnceItIsFull() throws Exception {
+    try (SegmentedKeyValueStorage store = createSegmentedStore()) {
+      final KeyValueStorage foo = new SegmentedKeyValueStorageAdapter(TestSegment.FOO, store);
+      assertThat(foo.isBehindOnWrites()).isFalse();
+
+      // a megabyte at a time until a full write buffer waits to be flushed
+      final byte[] value = new byte[1024 * 1024];
+      final Random random = new Random(1);
+      boolean waiting = false;
+      for (int i = 0; i < 256 && !waiting; i++) {
+        random.nextBytes(value);
+        final SegmentedKeyValueStorageTransaction tx = store.startTransaction();
+        tx.put(TestSegment.FOO, intKey(i), value);
+        tx.commit();
+        waiting = foo.isBehindOnWrites();
+      }
+
+      assertThat(waiting).isTrue();
+      assertThat(store.isBehindOnWrites(TestSegment.BAR)).isFalse();
+      awaitWritesCaughtUp(store, TestSegment.FOO);
+    }
+  }
+
+  @Test
+  public void everySegmentIsBehindWhileTheDatabaseStopsWrites() throws Exception {
+    try (RocksDBColumnarKeyValueStorage store =
+            (RocksDBColumnarKeyValueStorage) createSegmentedStore();
+        WriteOptions noStall = new WriteOptions().setNoSlowdown(true)) {
+      // no flush runs, so the write buffers of FOO fill up until RocksDB stops the writes
+      store.getDB().pauseBackgroundWork();
+      final byte[] value = new byte[1024 * 1024];
+      final Random random = new Random(1);
+      boolean stopped = false;
+      for (int i = 0; i < 512 && !stopped; i++) {
+        random.nextBytes(value);
+        try {
+          store.getDB().put(store.safeColumnHandle(TestSegment.FOO), noStall, intKey(i), value);
+        } catch (final RocksDBException e) {
+          assertThat(e.getStatus().getCode()).isEqualTo(Status.Code.Incomplete);
+          stopped = true;
+        }
+      }
+
+      assertThat(stopped).isTrue();
+      assertThat(store.isBehindOnWrites(TestSegment.BAR)).isTrue();
+      store.getDB().continueBackgroundWork();
+      awaitWritesCaughtUp(store, TestSegment.BAR);
+      awaitWritesCaughtUp(store, TestSegment.FOO);
+    }
+  }
+
+  private static void awaitWritesCaughtUp(
+      final SegmentedKeyValueStorage store, final SegmentIdentifier segment) throws Exception {
     final long deadline = System.nanoTime() + Duration.ofSeconds(60).toNanos();
-    while (foo.isWriteBufferWaitingForFlush() && System.nanoTime() < deadline) {
+    while (store.isBehindOnWrites(segment) && System.nanoTime() < deadline) {
       Thread.sleep(10);
     }
-    assertThat(foo.isWriteBufferWaitingForFlush()).isFalse();
-    store.close();
+    assertThat(store.isBehindOnWrites(segment)).isFalse();
   }
 
   @Test

@@ -89,7 +89,8 @@ public interface BlockchainStorage {
 
   /**
    * Returns an updater committed as one write batch whose block data skips the write-ahead log: a
-   * crash loses it until {@link #flush()} returns. For blocks that can be downloaded again.
+   * crash, or closing the storage, loses it until {@link #flush()} returns. For blocks that can be
+   * downloaded again.
    */
   default Updater unloggedBatchUpdater() {
     return batchUpdater();
@@ -99,10 +100,10 @@ public interface BlockchainStorage {
   default void flush() {}
 
   /**
-   * Returns whether a write buffer of the block data is full and waits to be flushed. Storing more
-   * while one does can make the storage stop every write, the import of a block included.
+   * Returns whether the storage is behind with putting the block data on disk. Storing more while
+   * it is can make the storage stop every write, the import of a block included.
    */
-  default boolean isWriteBufferWaitingForFlush() {
+  default boolean isBehindOnWrites() {
     return false;
   }
 

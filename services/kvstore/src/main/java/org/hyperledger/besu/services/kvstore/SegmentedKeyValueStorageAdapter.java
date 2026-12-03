@@ -143,8 +143,8 @@ public class SegmentedKeyValueStorageAdapter implements KeyValueStorage {
   }
 
   @Override
-  public boolean isWriteBufferWaitingForFlush() {
-    return storage.isWriteBufferWaitingForFlush(segmentIdentifier);
+  public boolean isBehindOnWrites() {
+    return storage.isBehindOnWrites(segmentIdentifier);
   }
 
   @Override

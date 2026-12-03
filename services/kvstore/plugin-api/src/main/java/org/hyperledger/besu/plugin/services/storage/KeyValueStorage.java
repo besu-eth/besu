@@ -170,12 +170,12 @@ public interface KeyValueStorage extends Closeable {
   default void flush() throws StorageException {}
 
   /**
-   * Returns whether a write buffer of the storage is full and waits to be flushed, see {@link
-   * SegmentedKeyValueStorage#isWriteBufferWaitingForFlush}.
+   * Returns whether the storage is behind with putting its writes on disk, see {@link
+   * SegmentedKeyValueStorage#isBehindOnWrites}.
    *
-   * @return true if a write buffer of the storage waits to be flushed
+   * @return true if the storage is behind with its writes
    */
-  default boolean isWriteBufferWaitingForFlush() {
+  default boolean isBehindOnWrites() {
     return false;
   }
 
