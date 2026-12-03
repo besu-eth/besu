@@ -94,7 +94,7 @@ public class SECPSignature {
 
     if (i.compareTo(curveOrder) >= 0) {
       throw new IllegalArgumentException(
-          String.format("Invalid '%s' value, should be < %s but got %s", curveOrder, name, i));
+          String.format("Invalid '%s' value, should be < %s but got %s", name, curveOrder, i));
     }
   }
 
