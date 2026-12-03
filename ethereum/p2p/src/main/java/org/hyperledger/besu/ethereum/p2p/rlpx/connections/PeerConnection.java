@@ -146,6 +146,13 @@ public interface PeerConnection extends org.hyperledger.besu.plugin.data.p2p.Pee
 
   void setStatusReceived();
 
+  /**
+   * True if this connection has received a subprotocol STATUS from the remote peer.
+   *
+   * @return true if STATUS has been received on this connection
+   */
+  boolean getStatusReceived();
+
   @Override
   boolean getStatusExchanged();
 }

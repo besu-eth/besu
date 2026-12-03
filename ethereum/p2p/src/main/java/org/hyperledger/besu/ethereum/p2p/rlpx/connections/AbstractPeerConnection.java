@@ -271,6 +271,11 @@ public abstract class AbstractPeerConnection implements PeerConnection {
   }
 
   @Override
+  public boolean getStatusReceived() {
+    return statusReceived;
+  }
+
+  @Override
   public boolean getStatusExchanged() {
     return statusReceived && statusSent;
   }

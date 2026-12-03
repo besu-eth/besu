@@ -311,7 +311,7 @@ public class SnapProtocolManager implements ProtocolManager {
               }
               return null;
             })
-        .whenComplete((result, error) -> releaseSnapRequestSlot(ethPeer, connection));
+        .whenComplete((result, error) -> releaseSnapRequestSlot(connection));
   }
 
   /**
@@ -341,7 +341,7 @@ public class SnapProtocolManager implements ProtocolManager {
     return true;
   }
 
-  private void releaseSnapRequestSlot(final EthPeer ethPeer, final PeerConnection connection) {
+  private void releaseSnapRequestSlot(final PeerConnection connection) {
     globalInFlightRequests.decrementAndGet();
     if (maxConcurrentRequestsPerPeer > 0) {
       final AtomicInteger perPeerCount = perPeerInFlightRequests.get(connection);

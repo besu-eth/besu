@@ -413,6 +413,33 @@ class SnapProtocolManagerTest {
   }
 
   @Test
+  void respondsEmptyOnArrivalConnectionWhenGlobalCapReached()
+      throws PeerConnection.PeerNotConnected {
+    when(snapConfig.getMaxConcurrentSnapRequestsGlobal()).thenReturn(1);
+    snapProtocolManager = createSnapProtocolManager();
+    stubPendingServiceTasks();
+
+    final MockPeerConnection selectedConnection = snapPeerConnection();
+    final MockPeerConnection arrivalConnection = snapPeerConnection();
+    stubPeer(ethPeer, selectedConnection);
+    when(ethPeers.peer(arrivalConnection)).thenReturn(ethPeer);
+    when(ethPeer.statusHasBeenReceived(arrivalConnection)).thenReturn(true);
+
+    snapProtocolManager.processMessage(
+        SnapProtocolVersion.V1.getCapability(), getTrieNodesMessage(selectedConnection, 0));
+    snapProtocolManager.processMessage(
+        SnapProtocolVersion.V1.getCapability(), getTrieNodesMessage(arrivalConnection, 7));
+
+    verify(ethScheduler, times(1)).scheduleServiceTask(any(Runnable.class));
+    final ArgumentCaptor<MessageData> sent = ArgumentCaptor.forClass(MessageData.class);
+    verify(ethPeer).send(sent.capture(), eq(SnapProtocol.NAME), same(arrivalConnection));
+    assertThat(sent.getValue().getCode()).isEqualTo(SnapV1.TRIE_NODES);
+    assertThat(TrieNodesMessage.readFrom(sent.getValue()).nodes(true)).isEmpty();
+    assertThat(sent.getValue().unwrapMessageData().getKey()).isEqualTo(BigInteger.valueOf(7));
+    verify(ethPeer, never()).send(any(), any(), same(selectedConnection));
+  }
+
+  @Test
   void respondsEmptyWhenPerPeerCapReached() throws PeerConnection.PeerNotConnected {
     when(snapConfig.getMaxConcurrentSnapRequestsPerPeer()).thenReturn(1);
     snapProtocolManager = createSnapProtocolManager();

@@ -86,7 +86,6 @@ public class EthPeer implements Comparable<EthPeer> {
   private final List<NodeMessagePermissioningProvider> permissioningProviders;
   private final ChainState chainHeadState = new ChainState();
   private final AtomicBoolean readyForRequests = new AtomicBoolean(false);
-  private final Set<PeerConnection> connectionsWithStatusReceived = ConcurrentHashMap.newKeySet();
   private final AtomicBoolean fullyValidated = new AtomicBoolean(false);
   private final AtomicInteger lastProtocolVersion = new AtomicInteger(0);
 
@@ -502,7 +501,6 @@ public class EthPeer implements Comparable<EthPeer> {
     lastProtocolVersion.set(statusMessage.protocolVersion());
     synchronized (this) {
       connection.setStatusReceived();
-      connectionsWithStatusReceived.add(connection);
       maybeExecuteStatusesExchangedCallback(connection);
     }
   }
@@ -550,11 +548,7 @@ public class EthPeer implements Comparable<EthPeer> {
    * @return true if this connection has sent its initial status message to us.
    */
   public boolean statusHasBeenReceived(final PeerConnection connection) {
-    return connectionsWithStatusReceived.contains(connection);
-  }
-
-  void unregisterConnection(final PeerConnection connection) {
-    connectionsWithStatusReceived.remove(connection);
+    return connection.getStatusReceived();
   }
 
   public boolean hasSeenBlock(final Hash hash) {
