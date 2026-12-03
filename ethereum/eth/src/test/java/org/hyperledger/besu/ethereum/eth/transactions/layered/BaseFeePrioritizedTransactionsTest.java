@@ -28,9 +28,11 @@ import org.hyperledger.besu.datatypes.BlobsWithCommitments;
 import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
+import org.hyperledger.besu.ethereum.core.CellsOnlyBlobTransactionFixture;
 import org.hyperledger.besu.ethereum.core.MiningConfiguration;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.TransactionTestFixture;
+import org.hyperledger.besu.ethereum.core.kzg.CellMask;
 import org.hyperledger.besu.ethereum.eth.transactions.BlobCache;
 import org.hyperledger.besu.ethereum.eth.transactions.PendingTransaction;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPoolConfiguration;
@@ -189,6 +191,27 @@ public class BaseFeePrioritizedTransactionsTest extends AbstractPrioritizedTrans
             createTransaction(0, DEFAULT_MIN_GAS_PRICE.subtract(1), KEYS1), true);
     assertThat(prioritizeTransaction(lowGasPriceTx)).isEqualTo(ADDED);
     assertTransactionPrioritized(lowGasPriceTx);
+  }
+
+  @Test
+  public void blobTransactionWhoseBlobsAreNotHeldIsNotPrioritized() {
+    // A blob transaction received over eth/72 holds cells, not blobs, until sampling completes,
+    // and a block cannot be built from it, so it must not reach the prioritized layer. The fees
+    // are the control: the same ones get an ordinary transaction promoted, so it is the missing
+    // blobs that exclude it, not the fee checks that come after.
+    final Wei maxFee = DEFAULT_MIN_GAS_PRICE.multiply(2);
+    final PendingTransaction plain =
+        createRemotePendingTransaction(createTransaction(EIP1559, 0, maxFee, KEYS1));
+    assertThat(prioritizeTransaction(plain)).isEqualTo(ADDED);
+    assertTransactionPrioritized(plain);
+
+    final PendingTransaction cellsOnly =
+        createRemotePendingTransaction(
+            new CellsOnlyBlobTransactionFixture()
+                .fees(maxFee, maxFee.divide(10))
+                .create(1, CellMask.FULL));
+    assertThat(prioritizeTransaction(cellsOnly)).isEqualTo(DROPPED);
+    assertTransactionNotPrioritized(cellsOnly);
   }
 
   @ParameterizedTest

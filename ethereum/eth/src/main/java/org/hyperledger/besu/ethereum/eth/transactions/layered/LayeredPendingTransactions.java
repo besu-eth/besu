@@ -47,13 +47,16 @@ import org.hyperledger.besu.evm.worldstate.WorldState;
 import org.hyperledger.besu.plugin.data.TransactionSelectionResult;
 
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 import org.slf4j.Logger;
@@ -310,8 +313,14 @@ public class LayeredPendingTransactions implements PendingTransactions {
       candidateTxsByScore = prioritizedTransactions.getByScore();
     }
 
+    // The promotion filter keeps a blob transaction whose blobs are still being sampled out of
+    // the prioritized layer on the direct path, but gap filling and same-nonce replacement admit
+    // transactions without consulting it, so selection is the last line: a block cannot be built
+    // from a transaction whose blobs are not held. Its same-sender successors are withheld with
+    // it — were they offered, each round would fail them on the nonce gap this node itself
+    // created, and that penalization would eventually drop perfectly valid transactions.
     final var evaluationResults =
-        selector.evaluatePendingTransactions(Collections.unmodifiableList(candidateTxsByScore));
+        selector.evaluatePendingTransactions(withheldMissingBlobs(candidateTxsByScore));
 
     // results are processed asynchronously, and the result of a tx whose evaluation is still
     // running after a timeout or a cancellation, only once it completes
@@ -329,6 +338,34 @@ public class LayeredPendingTransactions implements PendingTransactions {
                           throwable);
                       return null;
                     }));
+  }
+
+  /**
+   * The candidates a block can actually be built from: a blob transaction whose blobs are still
+   * being sampled is withheld, and with it every later-nonce transaction of its sender, which
+   * {@link AbstractPrioritizedTransactions#getByScore()} yields right after it.
+   */
+  private static List<PendingTransaction> withheldMissingBlobs(
+      final List<PendingTransaction> candidateTxsByScore) {
+    if (candidateTxsByScore.stream()
+        .noneMatch(candidate -> candidate.getTransaction().isBlobDataMissing())) {
+      return candidateTxsByScore;
+    }
+
+    final Set<Address> sendersMissingBlobs = new HashSet<>();
+    final List<PendingTransaction> buildableCandidates =
+        new ArrayList<>(candidateTxsByScore.size());
+    for (final PendingTransaction candidate : candidateTxsByScore) {
+      if (sendersMissingBlobs.contains(candidate.getSender())) {
+        continue;
+      }
+      if (candidate.getTransaction().isBlobDataMissing()) {
+        sendersMissingBlobs.add(candidate.getSender());
+        continue;
+      }
+      buildableCandidates.add(candidate);
+    }
+    return Collections.unmodifiableList(buildableCandidates);
   }
 
   private void processSelectionResult(
