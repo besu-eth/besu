@@ -615,16 +615,14 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
 
   /**
    * Called on the worker once a run of the transaction finished, with its result, before the run's
-   * world state is closed. Does nothing by default.
+   * world state is closed. The run's future completes only after this returns, so block processing
+   * cannot take the result before. Does nothing by default.
    *
    * @param transactionLocation the transaction's index in the block
-   * @param context the run's result
-   * @param seeds the seeds a seeded run was given, or null for any other run
+   * @param context the run's result, with the seeds of a seeded run
    */
   protected void onRunFinished(
-      final int transactionLocation,
-      final ParallelizedTransactionContext context,
-      final @Nullable Map<Address, Map<StorageSlotKey, UInt256>> seeds) {}
+      final int transactionLocation, final ParallelizedTransactionContext context) {}
 
   private ParallelizedTransactionContext runTransaction(
       final ProtocolContext protocolContext,
@@ -739,7 +737,7 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
 
       final ParallelizedTransactionContext finished =
           precomputeLogsBloom(parallelizedTransactionContext);
-      onRunFinished(transactionLocation, finished, seeds);
+      onRunFinished(transactionLocation, finished);
       return finished;
     } catch (Exception ex) {
       // no op as failing to get worldstate
@@ -787,27 +785,58 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
   }
 
   /**
-   * Records that block processing reached the transaction without taking a result of the runs this
-   * class started for it, and stops those runs.
+   * Records that block processing reached the transaction and takes its runs over: stops the ones
+   * block processing won't check and returns the one it checks.
    *
    * @param transactionLocation the transaction's index in the block
+   * @return the run block processing checks, or null if the transaction has none
    */
-  protected void reachedWithoutRuns(final int transactionLocation) {
+  protected @Nullable CompletableFuture<ParallelizedTransactionContext> takeOverRuns(
+      final int transactionLocation) {
     serialLoopPosition.set(transactionLocation);
-
     final CompletableFuture<ParallelizedTransactionContext> aloneOrChained =
         removeFuture(transactionLocation);
-    if (aloneOrChained != null) {
-      aloneOrChained.cancel(true);
-    }
-
+    // a chained run replaces the run alone that failed its nonce check
     final CompletableFuture<ParallelizedTransactionContext> lateChained =
         transactionLocation < lateChainFutures.length()
             ? lateChainFutures.getAndSet(transactionLocation, null)
             : null;
-    if (lateChained != null) {
-      lateChained.cancel(true);
+    if (lateChained != null && aloneOrChained != null) {
+      // nothing else holds the run it replaces, which abort() would otherwise miss
+      aloneOrChained.cancel(true);
     }
+
+    return lateChained != null ? lateChained : aloneOrChained;
+  }
+
+  /**
+   * The result of a run that finished, or null after stopping a run that hasn't. Block processing
+   * never waits for a run.
+   *
+   * @param transaction the run's transaction
+   * @param run the run, or null if the transaction has none
+   * @return the run's result, or null if it has none
+   */
+  protected static @Nullable ParallelizedTransactionContext finishedRun(
+      final Transaction transaction,
+      final @Nullable CompletableFuture<ParallelizedTransactionContext> run) {
+    if (run == null) {
+      return null;
+    }
+
+    if (run.state() == Future.State.SUCCESS) {
+      return run.resultNow();
+    }
+
+    if (run.state() == Future.State.FAILED) {
+      LOG.debug(
+          "Parallel execution of transaction {} failed, executing it sequentially",
+          transaction.getHash(),
+          run.exceptionNow());
+    }
+
+    run.cancel(true);
+    return null;
   }
 
   /**
@@ -841,57 +870,69 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
       final int transactionLocation,
       final Optional<Counter> confirmedParallelizedTransactionCounter,
       final Optional<Counter> conflictingButCachedTransactionCounter) {
-
-    serialLoopPosition.set(transactionLocation);
-    final CompletableFuture<ParallelizedTransactionContext> aloneOrChained =
-        removeFuture(transactionLocation);
-    // a chained run replaces the run alone that failed its nonce check
-    final CompletableFuture<ParallelizedTransactionContext> lateChained =
-        transactionLocation < lateChainFutures.length()
-            ? lateChainFutures.getAndSet(transactionLocation, null)
-            : null;
-    final CompletableFuture<ParallelizedTransactionContext> future =
-        lateChained != null ? lateChained : aloneOrChained;
-    if (lateChained != null && aloneOrChained != null) {
-      // nothing else holds the run it replaces, which abort() would otherwise miss
-      aloneOrChained.cancel(true);
+    final ParallelizedTransactionContext parallelizedTransactionContext =
+        finishedRun(transaction, takeOverRuns(transactionLocation));
+    if (parallelizedTransactionContext == null) {
+      return Optional.empty();
     }
 
-    if (future != null && future.state() == Future.State.FAILED) {
-      LOG.debug(
-          "Parallel execution of transaction {} failed, executing it sequentially",
-          transaction.getHash(),
-          future.exceptionNow());
-    }
-    if (future != null && future.state() == Future.State.SUCCESS) {
-      final ParallelizedTransactionContext parallelizedTransactionContext = future.resultNow();
-      if (parallelizedTransactionContext == null) {
-        return Optional.empty();
-      }
-
-      return takeOrReject(
-          worldState,
-          miningBeneficiary,
-          transaction,
-          parallelizedTransactionContext,
-          null,
-          confirmedParallelizedTransactionCounter,
-          conflictingButCachedTransactionCounter);
-    }
-    if (future != null) {
-      future.cancel(true);
-    }
-    return Optional.empty();
+    return takeOrReject(
+        worldState,
+        miningBeneficiary,
+        transaction,
+        parallelizedTransactionContext,
+        confirmedParallelizedTransactionCounter,
+        conflictingButCachedTransactionCounter);
   }
 
   /**
-   * Takes a finished speculative result over if it holds on the block's state, or else imports what
-   * it read so that executing the transaction finds it in memory.
+   * Takes a finished run's result over if it holds on the block's state, or else imports what it
+   * read so that executing the transaction finds it in memory.
    *
-   * @param refresh the read/write set of a refreshed result, or null for any other run
    * @return the result if it was taken over, empty if the transaction must be executed
    */
   protected Optional<TransactionProcessingResult> takeOrReject(
+      final MutableWorldState worldState,
+      final Address miningBeneficiary,
+      final Transaction transaction,
+      final ParallelizedTransactionContext parallelizedTransactionContext,
+      final Optional<Counter> confirmedParallelizedTransactionCounter,
+      final Optional<Counter> conflictingButCachedTransactionCounter) {
+    return takeOrRejectResult(
+        worldState,
+        miningBeneficiary,
+        transaction,
+        parallelizedTransactionContext,
+        null,
+        confirmedParallelizedTransactionCounter,
+        conflictingButCachedTransactionCounter);
+  }
+
+  /**
+   * Takes a refreshed result over if the block holds every value the refresh read, or else imports
+   * what it read so that executing the transaction finds it in memory.
+   *
+   * @param refresh the read/write set of the refresh, which holds its result
+   * @return the result if it was taken over, empty if it was not
+   */
+  protected Optional<TransactionProcessingResult> takeOrRejectRefresh(
+      final MutableWorldState worldState,
+      final Address miningBeneficiary,
+      final Transaction transaction,
+      final ReadWriteSet refresh,
+      final Optional<Counter> confirmedParallelizedTransactionCounter,
+      final Optional<Counter> conflictingButCachedTransactionCounter) {
+    return takeOrRejectResult(
+        worldState,
+        miningBeneficiary,
+        transaction,
+        refresh.context,
+        refresh,
+        confirmedParallelizedTransactionCounter,
+        conflictingButCachedTransactionCounter);
+  }
+
+  private Optional<TransactionProcessingResult> takeOrRejectResult(
       final MutableWorldState worldState,
       final Address miningBeneficiary,
       final Transaction transaction,

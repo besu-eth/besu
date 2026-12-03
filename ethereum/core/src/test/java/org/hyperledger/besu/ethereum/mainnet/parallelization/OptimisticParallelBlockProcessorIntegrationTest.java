@@ -83,8 +83,9 @@ import org.junit.jupiter.api.Test;
 /**
  * Integration tests for optimistic (collision-detection based) parallel block processing. The
  * blocks run on {@link HandoffTransactionProcessor}, which extends {@link
- * OptimisticConcurrentTransactionProcessor} with refreshes, except for the reuse of speculative
- * results, which runs on the optimistic processor alone.
+ * OptimisticConcurrentTransactionProcessor} with refreshes. The reuse of speculative results runs
+ * on both, the handoff processor with its refreshes before each transaction, as the results each
+ * takes differ.
  *
  * <p>Tests are organized into nested classes by category, each extending the appropriate abstract
  * test class to inherit the test methods while providing the optimistic-specific configuration.
@@ -191,13 +192,33 @@ class OptimisticParallelBlockProcessorIntegrationTest {
       return OPTIMISTIC_CONFIG;
     }
 
-    // These tests pin down which results the optimistic processor takes. A refresh could turn a
-    // collision into a take, depending on when it finishes.
+    /** Whether the blocks run on the handoff processor rather than on the optimistic one alone. */
+    boolean onHandoff() {
+      return false;
+    }
+
+    /** The results the optimistic processor takes, or with refreshes, the handoff processor. */
+    private int taken(final int optimistic, final int handoff) {
+      return onHandoff() ? handoff : optimistic;
+    }
+
+    // These tests pin down which results each processor takes, so the handoff processor runs its
+    // refreshes before each transaction rather than whenever its worker gets to them.
     @Override
     protected BlockProcessor createParallelProcessor(final ExecutionContextTestFixture ctx) {
       final ProtocolSpec spec =
           ctx.getProtocolSchedule()
               .getByBlockHeader(new BlockHeaderTestFixture().number(0L).buildHeader());
+      if (onHandoff()) {
+        return new NoFallbackParallelBlockProcessor(
+            spec.getTransactionProcessor(),
+            spec.getTransactionReceiptFactory(),
+            BlockHeader::getCoinbase,
+            ctx.getProtocolSchedule(),
+            getBalConfiguration(),
+            Optional.empty());
+      }
+
       return new NoFallbackParallelBlockProcessor(
           spec.getTransactionProcessor(),
           spec.getTransactionReceiptFactory(),
@@ -350,7 +371,8 @@ class OptimisticParallelBlockProcessorIntegrationTest {
 
       assertContractStorage(result.seqWorldState(), contract, 0, 1000);
       assertContractStorageMatches(result.seqWorldState(), result.parWorldState(), contract, 0);
-      assertThat(result.parResult().getNbParallelizedTransactions()).contains(1);
+      // the handoff processor also takes tx 1's set, refreshed on tx 0's write
+      assertThat(result.parResult().getNbParallelizedTransactions()).contains(taken(1, 2));
     }
 
     @Test
@@ -661,8 +683,10 @@ class OptimisticParallelBlockProcessorIntegrationTest {
           .as("the second transaction passes the gate once the first one set the slot")
           .isEqualTo(1);
       assertThat(result.parResult().getNbParallelizedTransactions())
-          .as("only the speculative result of the first transaction is kept")
-          .contains(1);
+          .as(
+              "the first result is kept, and on the handoff processor the second one too,"
+                  + " refreshed on the slot the first one set")
+          .contains(taken(1, 2));
     }
 
     @Test
@@ -769,6 +793,33 @@ class OptimisticParallelBlockProcessorIntegrationTest {
                       new NoOpMetricsSystem())
                   .createProtocolSchedule())
           .build();
+    }
+  }
+
+  @Nested
+  @DisplayName("Reuse of Speculative Results, on the handoff processor")
+  class SpeculativeResultReuseOnHandoff extends SpeculativeResultReuse {
+    @Override
+    boolean onHandoff() {
+      return true;
+    }
+  }
+
+  @Nested
+  @DisplayName("Reuse of Speculative Results on Osaka, on the handoff processor")
+  class SpeculativeResultReuseOnOsakaOnHandoff extends SpeculativeResultReuseOnOsaka {
+    @Override
+    boolean onHandoff() {
+      return true;
+    }
+  }
+
+  @Nested
+  @DisplayName("Reuse of Speculative Results on EVM v2, on the handoff processor")
+  class SpeculativeResultReuseOnEvmV2OnHandoff extends SpeculativeResultReuseOnEvmV2 {
+    @Override
+    boolean onHandoff() {
+      return true;
     }
   }
 }

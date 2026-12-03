@@ -59,6 +59,7 @@ public class MainnetParallelBlockProcessor extends MainnetBlockProcessor {
   private static final Executor cpuExecutor = BlockProcessingExecutors.cpuExecutor();
 
   private final Executor executor;
+  private final Optional<Executor> refreshExecutor;
   private final Optional<Counter> confirmedParallelizedTransactionCounter;
   private final Optional<Counter> conflictingButCachedTransactionCounter;
   private final Optional<Counter> refreshCounter;
@@ -90,6 +91,29 @@ public class MainnetParallelBlockProcessor extends MainnetBlockProcessor {
       final BalConfiguration balConfiguration,
       final MetricsSystem metricsSystem,
       final Executor executor) {
+    this(
+        transactionProcessor,
+        transactionReceiptFactory,
+        miningBeneficiaryCalculator,
+        protocolSchedule,
+        balConfiguration,
+        metricsSystem,
+        executor,
+        Optional.of(BlockProcessingExecutors.refreshExecutor()));
+  }
+
+  // Without a refresh executor, block processing runs the refreshes a block's worker would run
+  // itself, before each transaction.
+  @VisibleForTesting
+  public MainnetParallelBlockProcessor(
+      final MainnetTransactionProcessor transactionProcessor,
+      final TransactionReceiptFactory transactionReceiptFactory,
+      final MiningBeneficiaryCalculator miningBeneficiaryCalculator,
+      final ProtocolSchedule protocolSchedule,
+      final BalConfiguration balConfiguration,
+      final MetricsSystem metricsSystem,
+      final Executor executor,
+      final Optional<Executor> refreshExecutor) {
     super(
         transactionProcessor,
         transactionReceiptFactory,
@@ -98,6 +122,7 @@ public class MainnetParallelBlockProcessor extends MainnetBlockProcessor {
         balConfiguration,
         metricsSystem);
     this.executor = executor;
+    this.refreshExecutor = refreshExecutor;
     this.confirmedParallelizedTransactionCounter =
         Optional.of(
             metricsSystem.createCounter(
@@ -198,7 +223,7 @@ public class MainnetParallelBlockProcessor extends MainnetBlockProcessor {
     } else {
       parallelProcessor =
           new HandoffTransactionProcessor(
-              transactionProcessor, refreshCounter, refreshedTransactionCounter);
+              transactionProcessor, refreshExecutor, refreshCounter, refreshedTransactionCounter);
     }
 
     parallelProcessor.runAsyncBlock(

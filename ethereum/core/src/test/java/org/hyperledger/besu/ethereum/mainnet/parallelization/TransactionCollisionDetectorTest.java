@@ -1436,6 +1436,15 @@ class TransactionCollisionDetectorTest {
   }
 
   @Test
+  void aSeedOfStorageTheBlockClearedIsACollision() {
+    final Transaction transaction = seededScenario(true);
+    // the block has no entry for the cleared slot, which is no longer at the parent's 10
+    bonsaiUpdater.getStorageToClear().add(SEEDED_CONTRACT);
+
+    assertTrue(hasSeededCollision(transaction, 10));
+  }
+
+  @Test
   void aSeedTheBlockHoldsIsNoCollision() {
     final Transaction transaction = seededScenario(true);
     putSlot(bonsaiUpdater, SEEDED_CONTRACT, 1, UInt256.valueOf(10), UInt256.valueOf(20));

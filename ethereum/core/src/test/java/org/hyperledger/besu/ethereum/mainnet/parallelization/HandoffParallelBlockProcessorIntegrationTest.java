@@ -21,15 +21,20 @@ import static org.hyperledger.besu.ethereum.mainnet.parallelization.ParallelBloc
 import org.hyperledger.besu.config.GenesisConfig;
 import org.hyperledger.besu.crypto.KeyPair;
 import org.hyperledger.besu.datatypes.Address;
+import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.chain.BadBlockManager;
+import org.hyperledger.besu.ethereum.core.BlockHeader;
+import org.hyperledger.besu.ethereum.core.BlockHeaderTestFixture;
 import org.hyperledger.besu.ethereum.core.ExecutionContextTestFixture;
 import org.hyperledger.besu.ethereum.core.MiningConfiguration;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.Util;
 import org.hyperledger.besu.ethereum.mainnet.BalConfiguration;
+import org.hyperledger.besu.ethereum.mainnet.BlockProcessor;
 import org.hyperledger.besu.ethereum.mainnet.ImmutableBalConfiguration;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolScheduleBuilder;
+import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSpecAdapters;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
@@ -45,8 +50,7 @@ import java.util.function.Function;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
+import org.apache.tuweni.bytes.Bytes;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -55,13 +59,25 @@ import org.junit.jupiter.api.Test;
  * Integration tests for {@link HandoffTransactionProcessor}, which processes the blocks the BAL
  * processor does not. The blocks run before Amsterdam, and from Amsterdam on while they build their
  * block access list, on EVM v1 and on EVM v2, and each is checked against sequential processing.
- * The refreshes run either on their worker, whenever it gets to them, or before each transaction,
- * so that every invalidated result is refreshed on the writes before it.
+ * The refreshes run either on their worker, whenever it gets to them, or by block processing before
+ * each transaction, which runs the refreshes the worker would by then, so that the tests know which
+ * results are taken.
  */
 class HandoffParallelBlockProcessorIntegrationTest {
 
   private static final BalConfiguration CONFIG =
       ImmutableBalConfiguration.builder().isPerfectParallelizationEnabled(false).build();
+
+  /**
+   * Without call data, sets slot 1. With one byte of call data, sets slot 0 to 1 while slot 1 is
+   * unset. With more, sets slot 3 to slot 0 plus one.
+   */
+  static final Address GATED_WRITER =
+      Address.fromHexStringStrict("0x000000000000000000000000000000000000c0de");
+
+  private static final String GATED_WRITER_CODE =
+      "0x368015601657600114601d57600054600101600355005b6001600155005b6001546029576001600055"
+          + "5b00";
 
   /** Funded senders besides the genesis accounts, so that a block can have many senders. */
   static final List<KeyPair> SENDERS = new ArrayList<>();
@@ -100,6 +116,11 @@ class HandoffParallelBlockProcessorIntegrationTest {
       account.put("balance", "0x3635c9adc5dea00000");
     }
 
+    alloc
+        .putObject(GATED_WRITER.toHexString())
+        .put("balance", "0x0")
+        .put("code", GATED_WRITER_CODE);
+
     final GenesisConfig genesisConfig = GenesisConfig.fromConfig(genesis);
     final ExecutionContextTestFixture.Builder fixture =
         ExecutionContextTestFixture.builder(genesisConfig)
@@ -137,9 +158,19 @@ class HandoffParallelBlockProcessorIntegrationTest {
         + ")";
   }
 
-  @AfterEach
-  void refreshOnWorker() {
-    HandoffTransactionProcessor.refreshSynchronously(false);
+  /** A parallel block processor that runs the refreshes before each transaction. */
+  static BlockProcessor refreshingInOrder(
+      final ExecutionContextTestFixture ctx, final BalConfiguration balConfiguration) {
+    final ProtocolSpec spec =
+        ctx.getProtocolSchedule()
+            .getByBlockHeader(new BlockHeaderTestFixture().number(0L).buildHeader());
+    return new NoFallbackParallelBlockProcessor(
+        spec.getTransactionProcessor(),
+        spec.getTransactionReceiptFactory(),
+        BlockHeader::getCoinbase,
+        ctx.getProtocolSchedule(),
+        balConfiguration,
+        Optional.empty());
   }
 
   @Nested
@@ -256,9 +287,9 @@ class HandoffParallelBlockProcessorIntegrationTest {
   @Nested
   @DisplayName("Contract Storage, refreshed before each transaction")
   class ContractStorageRefreshedInOrder extends ContractStorage {
-    @BeforeEach
-    void refreshInOrder() {
-      HandoffTransactionProcessor.refreshSynchronously(true);
+    @Override
+    protected BlockProcessor createParallelProcessor(final ExecutionContextTestFixture ctx) {
+      return refreshingInOrder(ctx, getBalConfiguration());
     }
 
     @Override
@@ -279,9 +310,9 @@ class HandoffParallelBlockProcessorIntegrationTest {
   @Nested
   @DisplayName("Storage Dependency, refreshed before each transaction")
   class StorageDependencyRefreshedInOrder extends StorageDependency {
-    @BeforeEach
-    void refreshInOrder() {
-      HandoffTransactionProcessor.refreshSynchronously(true);
+    @Override
+    protected BlockProcessor createParallelProcessor(final ExecutionContextTestFixture ctx) {
+      return refreshingInOrder(ctx, getBalConfiguration());
     }
 
     @Override
@@ -312,9 +343,9 @@ class HandoffParallelBlockProcessorIntegrationTest {
       return false;
     }
 
-    @BeforeEach
-    void refreshInOrder() {
-      HandoffTransactionProcessor.refreshSynchronously(true);
+    @Override
+    protected BlockProcessor createParallelProcessor(final ExecutionContextTestFixture ctx) {
+      return refreshingInOrder(ctx, getBalConfiguration());
     }
 
     @Override
@@ -345,6 +376,32 @@ class HandoffParallelBlockProcessorIntegrationTest {
       return createContractCallTransaction(0, counter, "setSlot1", sender, Optional.of(value));
     }
 
+    private Transaction pay(final KeyPair from, final KeyPair to, final long tip) {
+      return createTransferTransaction(
+          0,
+          1_000_000_000_000_000_000L,
+          21_000L,
+          tip,
+          5L,
+          Util.publicKeyToAddress(to.getPublicKey()).toHexString(),
+          from);
+    }
+
+    private Transaction callGatedWriter(
+        final long nonce, final Bytes payload, final KeyPair sender) {
+      return Transaction.builder()
+          .type(TransactionType.EIP1559)
+          .nonce(nonce)
+          .maxPriorityFeePerGas(Wei.ZERO)
+          .maxFeePerGas(Wei.of(5))
+          .gasLimit(1_000_000L)
+          .to(GATED_WRITER)
+          .value(Wei.ZERO)
+          .payload(payload)
+          .chainId(BigInteger.valueOf(42))
+          .signAndBuild(sender);
+    }
+
     @Test
     @DisplayName("Increments of one slot from different senders are all taken, refreshed in turn")
     void incrementsFromDifferentSendersAreTakenRefreshed() {
@@ -360,10 +417,8 @@ class HandoffParallelBlockProcessorIntegrationTest {
     }
 
     @Test
-    @DisplayName("A result refreshed on a write the block does not make is executed instead")
-    void refreshOnAWriteTheBlockDoesNotMakeIsNotTaken() {
-      // the second sender sets the slot before the third increments it, so the third's refresh
-      // must follow the set, not the increment before it
+    @DisplayName("A refresh starts from the set right before it, not the increment before that")
+    void refreshStartsFromTheSetRightBeforeIt() {
       final ComparisonResult result =
           executeAndCompare(
               Wei.of(5),
@@ -373,6 +428,75 @@ class HandoffParallelBlockProcessorIntegrationTest {
 
       assertContractStorageMatches(result.seqWorldState(), result.parWorldState(), counter, 0);
       assertContractStorage(result.parWorldState(), counter, 0, 501);
+      // tx 1 is refreshed on tx 0's 11 and tx 2 on tx 1's 500
+      assertThat(result.parResult().getNbParallelizedTransactions()).hasValue(3);
+    }
+
+    @Test
+    @DisplayName("A refresh starts from what an executed transaction before it wrote")
+    void refreshStartsFromWhatAnExecutedTransactionWrote() {
+      // Tx 2 runs chained on tx 0, collides on tx 1's write and is executed. Tx 4 was refreshed on
+      // the 12 tx 2's run wrote, so it is refreshed again on the 13 tx 2 writes when executed.
+      final ComparisonResult result =
+          executeAndCompare(
+              Wei.of(5),
+              increment(SENDERS.get(0)),
+              increment(SENDERS.get(1)),
+              createContractCallTransaction(
+                  1, counter, "incrementSlot1", SENDERS.get(0), Optional.empty()),
+              pay(SENDERS.get(3), SENDERS.get(4), 0L),
+              increment(SENDERS.get(2)));
+
+      assertContractStorage(result.parWorldState(), counter, 0, 14);
+      assertThat(result.parResult().getNbParallelizedTransactions()).hasValue(4);
+    }
+
+    @Test
+    @DisplayName("A rejected refresh leaves the run to check, which can still hold")
+    void runIsTakenWhenItsRefreshIsRejected() {
+      // Tx 2 runs chained on tx 1 before tx 0 sets slot 1, so its run sets slot 0, and tx 3 is
+      // refreshed on that write. Executed after tx 0, tx 2 leaves slot 0 unset, too late for
+      // another refresh of tx 3, but its run read slot 0 unset.
+      final ComparisonResult result =
+          executeAndCompare(
+              Wei.of(5),
+              callGatedWriter(0, Bytes.EMPTY, SENDERS.get(0)),
+              increment(SENDERS.get(1)),
+              callGatedWriter(1, Bytes.of(1), SENDERS.get(1)),
+              callGatedWriter(0, Bytes.of(1, 2), SENDERS.get(2)));
+
+      assertContractStorage(result.parWorldState(), GATED_WRITER, 0, 0);
+      assertContractStorage(result.parWorldState(), GATED_WRITER, 3, 1);
+      assertThat(result.parResult().getNbParallelizedTransactions()).hasValue(3);
+    }
+
+    @Test
+    @DisplayName("A refresh carries over the balance an earlier transaction paid its sender")
+    void refreshCarriesOverTheBalancePaidToItsSender() {
+      final ComparisonResult result =
+          executeAndCompare(
+              Wei.of(5),
+              increment(SENDERS.get(0)),
+              pay(SENDERS.get(1), SENDERS.get(2), 1L),
+              increment(SENDERS.get(2)));
+
+      assertContractStorage(result.parWorldState(), counter, 0, 12);
+      assertThat(result.parResult().getNbParallelizedTransactions()).hasValue(3);
+    }
+
+    @Test
+    @DisplayName("A refresh of the coinbase's transaction carries over the tip paid before it")
+    void refreshOfTheCoinbasesTransactionCarriesOverTheTip() {
+      final ComparisonResult result =
+          executeAndCompare(
+              Wei.of(5),
+              Util.publicKeyToAddress(SENDERS.get(2).getPublicKey()),
+              increment(SENDERS.get(0)),
+              pay(SENDERS.get(1), SENDERS.get(3), 1L),
+              increment(SENDERS.get(2)));
+
+      assertContractStorage(result.parWorldState(), counter, 0, 12);
+      assertThat(result.parResult().getNbParallelizedTransactions()).hasValue(3);
     }
 
     @Test
