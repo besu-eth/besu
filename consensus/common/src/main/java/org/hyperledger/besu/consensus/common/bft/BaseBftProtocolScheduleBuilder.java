@@ -195,12 +195,30 @@ public abstract class BaseBftProtocolScheduleBuilder {
     // Pass the raw configured cap. 0 disables the BFT override (keep fork caps); N > 0 overrides
     // both tx.gas and intrinsic/storage caps to N (can raise above Osaka/Amsterdam defaults). Do
     // not rewrite 0 to Long.MAX_VALUE — that used to disable EIP-7825 via the "no cap" sentinel.
-    final ProtocolSpecBuilder.GasLimitCalculatorBuilder delegateBuilder =
+    //
+    // ProtocolScheduleBuilder reuses the previous milestone's ProtocolSpecBuilder when inserting a
+    // BFT transition, so the builder may already carry an earlier fork's override. An explicit 0
+    // must unwrap those overrides; otherwise block N would keep the previous pertxgaslimit.
+    final ProtocolSpecBuilder.GasLimitCalculatorBuilder currentBuilder =
         builder.getGasLimitCalculatorBuilder();
+    if (cap == 0L) {
+      return (feeMarket, gasCalculator, blobSchedule) ->
+          unwrapBftTransactionGasLimitOverride(
+              currentBuilder.apply(feeMarket, gasCalculator, blobSchedule));
+    }
     return (feeMarket, gasCalculator, blobSchedule) -> {
       final GasLimitCalculator delegate =
-          delegateBuilder.apply(feeMarket, gasCalculator, blobSchedule);
+          currentBuilder.apply(feeMarket, gasCalculator, blobSchedule);
       return new TransactionGasLimitOverrideGasLimitCalculator(delegate, cap);
     };
+  }
+
+  private static GasLimitCalculator unwrapBftTransactionGasLimitOverride(
+      final GasLimitCalculator calculator) {
+    GasLimitCalculator current = calculator;
+    while (current instanceof TransactionGasLimitOverrideGasLimitCalculator override) {
+      current = override.getDelegate();
+    }
+    return current;
   }
 }
