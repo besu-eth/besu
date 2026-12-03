@@ -348,6 +348,36 @@ public class LayeredPendingTransactionsTest extends BaseTransactionPoolTest {
   }
 
   @Test
+  public void gapFillingDoesNotPromoteATransactionThatDoesNotPassThePromotionFilter() {
+    final Account sender = mock(Account.class);
+    when(sender.getNonce()).thenReturn(0L);
+
+    // under-priced for the prioritized layer, and with a nonce gap, so it parks in sparse
+    final Transaction underpriced = createTransaction(1, Wei.of(10), KEYS1);
+    assertThat(
+            pendingTransactions.addTransaction(
+                createRemotePendingTransaction(underpriced), Optional.of(sender)))
+        .isEqualTo(ADDED);
+    assertThat(layers.sparseTransactions.getBySender().stream().flatMap(List::stream))
+        .map(PendingTransaction::getTransaction)
+        .containsExactly(underpriced);
+
+    // closing the gap promotes only what passes the prioritized layer's promotion filter
+    final Transaction gapFiller = createTransaction(0, DEFAULT_BASE_FEE, KEYS1);
+    assertThat(
+            pendingTransactions.addTransaction(
+                createRemotePendingTransaction(gapFiller), Optional.of(sender)))
+        .isEqualTo(ADDED);
+
+    assertThat(layers.prioritizedTransactions.getByScore())
+        .map(PendingTransaction::getTransaction)
+        .containsExactly(gapFiller);
+    assertThat(layers.sparseTransactions.getBySender().stream().flatMap(List::stream))
+        .map(PendingTransaction::getTransaction)
+        .containsExactly(underpriced);
+  }
+
+  @Test
   public void txsMovingToNextLayerWhenFirstIsFull() {
     final List<Transaction> txs = new ArrayList<>(MAX_TRANSACTIONS + 1);
 
