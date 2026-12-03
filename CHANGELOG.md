@@ -29,6 +29,7 @@
 - The `evmstacksize` genesis option is deprecated and will be removed in a future release; system calls already ignore it and use a stack size of 1024. [#11871](https://github.com/besu-eth/besu/pull/11871)
 
 ### Bug fixes
+- `eth_estimateGas` and `eth_createAccessList` cap the gas limit by the sender's balance from the request's state override when it sets one, as `eth_call` does, instead of the chain balance. A sender funded only by an override no longer gets an upfront gas cost error, and an override that lowers the balance lowers the cap. [#12128](https://github.com/besu-eth/besu/issues/12128)
 - From Prague, a system call to an address holding an EIP-7702 delegation designator now runs the delegation target's code, as execution-specs does. It ran the designator as code before and rejected the block. [#12006](https://github.com/besu-eth/besu/issues/12006)
 - `engine_forkchoiceUpdatedV4` returns `Invalid payload attributes` (-38003) instead of `Invalid params` (-32602) when `slotNumber` is missing or malformed, or `targetGasLimit` is missing, since the payload attributes then do not match the `PayloadAttributesV4` structure the Engine API requires. [#12076](https://github.com/besu-eth/besu/pull/12076)
 - With `--Xdns-update-enabled`, a nodes allowlist or static node entry whose hostname does not resolve keeps its hostname instead of being stored as `127.0.0.1`. It is resolved again on use, and it no longer turns into the local node's own hostname when the allowlist file is read back. [#12045](https://github.com/besu-eth/besu/issues/12045)
