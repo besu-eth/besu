@@ -57,12 +57,15 @@ import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.stream.Stream;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.units.bigints.UInt256;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
@@ -70,10 +73,14 @@ public class MainnetBlockContextProcessorTest {
   private static final Address CALL_ADDRESS = Address.fromHexString("0x1");
   private static final Bytes EXPECTED_OUTPUT = Bytes.fromHexString("0x01");
   private static final Address DELEGATION_TARGET = Address.fromHexString("0x1234");
+  private static final Address SYSTEM_ADDRESS =
+      Address.fromHexString("0xfffffffffffffffffffffffffffffffffffffffe");
+  private static final Address COINBASE = Address.fromHexString("0xc0ffee");
   // PUSH1 1 PUSH1 0 SSTORE PUSH1 1 PUSH1 0 MSTORE8 PUSH1 1 PUSH1 0 RETURN
   private static final Bytes STORE_AND_RETURN_ONE =
       Bytes.fromHexString("0x6001600055600160005360016000f3");
   private static final long COLD_ACCOUNT_ACCESS_COST = 2600L;
+  private static final long WARM_STORAGE_READ_COST = 100L;
   private ProcessableBlockHeader mockBlockHeader;
   private MainnetTransactionProcessor mockTransactionProcessor;
   private BlockHashLookup mockBlockHashLookup;
@@ -83,6 +90,7 @@ public class MainnetBlockContextProcessorTest {
   @BeforeEach
   public void setUp() {
     mockBlockHeader = mock(ProcessableBlockHeader.class);
+    when(mockBlockHeader.getCoinbase()).thenReturn(COINBASE);
     mockTransactionProcessor = mock(MainnetTransactionProcessor.class);
     mockMessageCallProcessor = mock(MessageCallProcessor.class);
     mockBlockHashLookup = mock(BlockHashLookup.class);
@@ -309,28 +317,66 @@ public class MainnetBlockContextProcessorTest {
         .containsExactlyInAnyOrder(CALL_ADDRESS, DELEGATION_TARGET);
   }
 
+  static Stream<Arguments> delegationTargetAccessCharges() {
+    return Stream.of(
+        Arguments.of(false, DELEGATION_TARGET, 0L),
+        Arguments.of(false, SYSTEM_ADDRESS, 0L),
+        Arguments.of(false, COINBASE, 0L),
+        Arguments.of(true, DELEGATION_TARGET, COLD_ACCOUNT_ACCESS_COST),
+        // The system frame has its sender warm, and from Amsterdam the block's coinbase too.
+        Arguments.of(true, SYSTEM_ADDRESS, WARM_STORAGE_READ_COST),
+        Arguments.of(true, COINBASE, WARM_STORAGE_READ_COST));
+  }
+
   @ParameterizedTest
-  @ValueSource(booleans = {false, true})
-  void delegationTargetAccessIsChargedOnlyWhenStateGasIsActive(final boolean stateGasActive) {
-    final StateGasCostCalculator stateGasCostCalculator = mock(StateGasCostCalculator.class);
-    when(stateGasCostCalculator.isActive()).thenReturn(stateGasActive);
-    when(mockGasCalculator.stateGasCostCalculator()).thenReturn(stateGasCostCalculator);
-    when(mockGasCalculator.getColdAccountAccessCost()).thenReturn(COLD_ACCOUNT_ACCESS_COST);
+  @MethodSource("delegationTargetAccessCharges")
+  void delegationTargetAccessIsChargedOnlyWhenStateGasIsActive(
+      final boolean stateGasActive, final Address target, final long expectedCharge) {
+    stubStateGas(stateGasActive);
     useRealMessageCallProcessor();
     // GAS PUSH1 0 SSTORE STOP
     final Bytes storeRemainingGas = Bytes.fromHexString("0x5a60005500");
 
     final MutableWorldState direct = createWorldState(CALL_ADDRESS, storeRemainingGas);
     processUncheckedSystemCall(direct, BlockAccessList.builder());
-    final MutableWorldState delegated =
-        createWorldState(CALL_ADDRESS, delegationTo(DELEGATION_TARGET));
-    setCode(delegated, DELEGATION_TARGET, storeRemainingGas);
+    final MutableWorldState delegated = createWorldState(CALL_ADDRESS, delegationTo(target));
+    setCode(delegated, target, storeRemainingGas);
     processUncheckedSystemCall(delegated, BlockAccessList.builder());
 
     final long directGas = direct.get(CALL_ADDRESS).getStorageValue(UInt256.ZERO).toLong();
     final long delegatedGas = delegated.get(CALL_ADDRESS).getStorageValue(UInt256.ZERO).toLong();
     assertThat(directGas).isPositive();
-    assertThat(directGas - delegatedGas).isEqualTo(stateGasActive ? COLD_ACCOUNT_ACCESS_COST : 0L);
+    assertThat(directGas - delegatedGas).isEqualTo(expectedCharge);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void coinbaseIsWarmOnlyWhenStateGasIsActive(final boolean stateGasActive) {
+    stubStateGas(stateGasActive);
+    useRealMessageCallProcessor();
+    // GAS PUSH20 <coinbase> BALANCE POP GAS SWAP1 SUB PUSH1 0 SSTORE STOP
+    final Bytes measureCoinbaseBalance =
+        Bytes.concatenate(
+            Bytes.fromHexString("0x5a73"),
+            COINBASE.getBytes(),
+            Bytes.fromHexString("0x31505a900360005500"));
+    final MutableWorldState worldState = createWorldState(CALL_ADDRESS, measureCoinbaseBalance);
+
+    processUncheckedSystemCall(worldState, BlockAccessList.builder());
+
+    // PUSH20, POP and GAS cost 7 on top of the BALANCE access.
+    final long expectedAccessCost =
+        stateGasActive ? WARM_STORAGE_READ_COST : COLD_ACCOUNT_ACCESS_COST;
+    assertThat(worldState.get(CALL_ADDRESS).getStorageValue(UInt256.ZERO).toLong())
+        .isEqualTo(expectedAccessCost + 7);
+  }
+
+  private void stubStateGas(final boolean active) {
+    final StateGasCostCalculator stateGasCostCalculator = mock(StateGasCostCalculator.class);
+    when(stateGasCostCalculator.isActive()).thenReturn(active);
+    when(mockGasCalculator.stateGasCostCalculator()).thenReturn(stateGasCostCalculator);
+    when(mockGasCalculator.getColdAccountAccessCost()).thenReturn(COLD_ACCOUNT_ACCESS_COST);
+    when(mockGasCalculator.getWarmStorageReadCost()).thenReturn(WARM_STORAGE_READ_COST);
   }
 
   private void useRealMessageCallProcessor() {

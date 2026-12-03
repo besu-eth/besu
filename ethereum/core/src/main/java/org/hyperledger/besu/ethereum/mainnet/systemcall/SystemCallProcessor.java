@@ -38,6 +38,7 @@ import org.hyperledger.besu.plugin.services.tracer.BlockAwareOperationTracer;
 
 import java.util.Deque;
 import java.util.Optional;
+import java.util.Set;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.slf4j.Logger;
@@ -249,6 +250,12 @@ public class SystemCallProcessor {
                 delegationTarget
                     .map(CodeDelegationHelper.Target::code)
                     .orElseGet(() -> getCode(contract, processor)));
+
+    // From Amsterdam the system call runs as a top-level transaction, and execution-specs
+    // create_evm warms the block's coinbase for it. Before that the coinbase stays cold.
+    if (gasCalculator.stateGasCostCalculator().isActive()) {
+      builder.eip2930AccessListWarmAddresses(Set.of(blockHeader.getCoinbase()));
+    }
 
     maybeAccessLocationTracker.ifPresent(
         tracker -> {
