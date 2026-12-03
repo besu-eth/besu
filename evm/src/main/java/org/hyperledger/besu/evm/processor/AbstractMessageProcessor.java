@@ -285,7 +285,7 @@ public abstract class AbstractMessageProcessor {
 
     // at this stage there's no other frame state than not COMPLETED_*
     if (isTracingEnabled) {
-        frame.getOperationTracer().traceContextExit(frame);
+      frame.getOperationTracer().traceContextExit(frame);
     }
 
     if (frame.getState() == MessageFrame.State.COMPLETED_SUCCESS) {
