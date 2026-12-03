@@ -29,6 +29,7 @@
 - The `evmstacksize` genesis option is deprecated and will be removed in a future release; system calls already ignore it and use a stack size of 1024. [#11871](https://github.com/besu-eth/besu/pull/11871)
 
 ### Bug fixes
+- From Prague, a system call to an address holding an EIP-7702 delegation designator now runs the delegation target's code, as execution-specs does. It ran the designator as code before and rejected the block. [#12006](https://github.com/besu-eth/besu/issues/12006)
 - `engine_forkchoiceUpdatedV4` returns `Invalid payload attributes` (-38003) instead of `Invalid params` (-32602) when `slotNumber` is missing or malformed, or `targetGasLimit` is missing, since the payload attributes then do not match the `PayloadAttributesV4` structure the Engine API requires. [#12076](https://github.com/besu-eth/besu/pull/12076)
 - With `--Xdns-update-enabled`, a nodes allowlist or static node entry whose hostname does not resolve keeps its hostname instead of being stored as `127.0.0.1`. It is resolved again on use, and it no longer turns into the local node's own hostname when the allowlist file is read back. [#12045](https://github.com/besu-eth/besu/issues/12045)
 - Close input files after reading them in `besu rlp encode` and `besu rlp decode`, preventing file descriptors from accumulating when the commands run repeatedly in the same JVM. [#12087](https://github.com/besu-eth/besu/pull/12087)
@@ -49,6 +50,7 @@
 - `besu validate-config` exits with a non-zero status when configuration validation fails, allowing scripts and CI jobs to detect the failure. [#12081](https://github.com/besu-eth/besu/pull/12081)
 - `callTracer` and `flatCallTracer` no longer fail with `NoSuchElementException` on an Amsterdam transaction that runs out of gas before its execution starts. [#11505](https://github.com/besu-eth/besu/pull/11505)
 - `eth_simulateV1` returns only a call's own logs when two calls in a block have the same transaction hash, as unsigned calls that differ only in `from` do. Each call previously returned the logs of both, and their logs all reported the `transactionIndex` of the first. [#12062](https://github.com/besu-eth/besu/pull/12062)
+- `debug_accountAt` returns the account from the state before the selected transaction, so the sender's nonce and balance no longer include that transaction. [#11950](https://github.com/besu-eth/besu/pull/11950)
 
 ### Additions and Improvements
 - The sequenced transaction pool penalises a transaction whose selection result asks for it, for example one that took longer than the block selection time to execute, as the layered pool does. A penalised transaction is selected after the others, so it cannot monopolise the selection time of every block. [#11681](https://github.com/besu-eth/besu/pull/11681)
