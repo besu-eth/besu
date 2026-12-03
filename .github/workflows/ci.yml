@@ -130,7 +130,7 @@ jobs:
               *) continue ;;
             esac
             [ -f "$file" ] || continue
-            line=$(head -n 5 "$file" | grep -nE 'Copyright.*(ConsenSys AG|Hyperledger Besu)' | head -n 1 | cut -d: -f1)
+            line=$(head -n 5 -- "$file" | grep -nE 'Copyright.*(ConsenSys AG|Hyperledger Besu)' | head -n 1 | cut -d: -f1)
             if [ -n "$line" ]; then
               echo "::error file=$file,line=$line::New file with a legacy copyright header. Use 'Copyright contributors to Besu.' (gradle/spotless/java.current.license)."
               failed=1
