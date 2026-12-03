@@ -101,7 +101,8 @@ public interface GasLimitCalculator {
   }
 
   /**
-   * Returns the transaction blob gas limit cap.
+   * Returns the transaction blob gas limit cap of the protocol. A transaction above it makes the
+   * block that contains it invalid, so it never depends on the local configuration.
    *
    * <p>Before Osaka, there was no limit, the max number of blobs a transaction could have was
    * limited by the blob gas limit.
@@ -110,6 +111,18 @@ public interface GasLimitCalculator {
    */
   default long transactionBlobGasLimitCap() {
     return BLOB_GAS_LIMIT;
+  }
+
+  /**
+   * Returns the transaction blob gas limit to use for the transaction pool and when building
+   * blocks. This may be lower than {@link #transactionBlobGasLimitCap()} when the user has
+   * configured {@code --max-blobs-per-transaction}. Validation of incoming blocks always uses
+   * {@link #transactionBlobGasLimitCap()}.
+   *
+   * @return the transaction blob gas limit for the transaction pool and block building
+   */
+  default long blockBuilderTransactionBlobGasLimit() {
+    return transactionBlobGasLimitCap();
   }
 
   /**
