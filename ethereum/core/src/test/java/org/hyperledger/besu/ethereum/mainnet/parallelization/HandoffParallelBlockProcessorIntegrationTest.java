@@ -69,15 +69,16 @@ class HandoffParallelBlockProcessorIntegrationTest {
       ImmutableBalConfiguration.builder().isPerfectParallelizationEnabled(false).build();
 
   /**
-   * Without call data, sets slot 1. With one byte of call data, sets slot 0 to 1 while slot 1 is
-   * unset. With more, sets slot 3 to slot 0 plus one.
+   * Without call data, takes a payment. With one byte of call data, sets slot 0 to 1 while it has
+   * no balance. With two, sets slot 3 to slot 0 plus one. With more, adds its balance plus one to
+   * slot 0.
    */
-  static final Address GATED_WRITER =
+  static final Address BALANCE_GATE =
       Address.fromHexStringStrict("0x000000000000000000000000000000000000c0de");
 
-  private static final String GATED_WRITER_CODE =
-      "0x368015601657600114601d57600054600101600355005b6001600155005b6001546029576001600055"
-          + "5b00";
+  private static final String BALANCE_GATE_CODE =
+      "0x36801560345780600114602a57600214601f576001476000540101600055005b600054600101600355005b"
+          + "4760345760016000555b00";
 
   /** Funded senders besides the genesis accounts, so that a block can have many senders. */
   static final List<KeyPair> SENDERS = new ArrayList<>();
@@ -117,9 +118,9 @@ class HandoffParallelBlockProcessorIntegrationTest {
     }
 
     alloc
-        .putObject(GATED_WRITER.toHexString())
+        .putObject(BALANCE_GATE.toHexString())
         .put("balance", "0x0")
-        .put("code", GATED_WRITER_CODE);
+        .put("code", BALANCE_GATE_CODE);
 
     final GenesisConfig genesisConfig = GenesisConfig.fromConfig(genesis);
     final ExecutionContextTestFixture.Builder fixture =
@@ -387,16 +388,16 @@ class HandoffParallelBlockProcessorIntegrationTest {
           from);
     }
 
-    private Transaction callGatedWriter(
-        final long nonce, final Bytes payload, final KeyPair sender) {
+    private Transaction callBalanceGate(
+        final Bytes payload, final long value, final KeyPair sender) {
       return Transaction.builder()
           .type(TransactionType.EIP1559)
-          .nonce(nonce)
+          .nonce(0)
           .maxPriorityFeePerGas(Wei.ZERO)
           .maxFeePerGas(Wei.of(5))
           .gasLimit(1_000_000L)
-          .to(GATED_WRITER)
-          .value(Wei.ZERO)
+          .to(BALANCE_GATE)
+          .value(Wei.of(value))
           .payload(payload)
           .chainId(BigInteger.valueOf(42))
           .signAndBuild(sender);
@@ -435,39 +436,39 @@ class HandoffParallelBlockProcessorIntegrationTest {
     @Test
     @DisplayName("A refresh starts from what an executed transaction before it wrote")
     void refreshStartsFromWhatAnExecutedTransactionWrote() {
-      // Tx 2 runs chained on tx 0, collides on tx 1's write and is executed. Tx 4 was refreshed on
-      // the 12 tx 2's run wrote, so it is refreshed again on the 13 tx 2 writes when executed.
+      // Tx 1 adds the contract's balance to slot 0. Tx 0 pays the contract, so tx 1 collides on the
+      // balance it read and is executed. Tx 3 was refreshed on the 1 tx 1's run wrote, and is
+      // refreshed again on the 6 tx 1 writes when executed.
       final ComparisonResult result =
           executeAndCompare(
               Wei.of(5),
-              increment(SENDERS.get(0)),
-              increment(SENDERS.get(1)),
-              createContractCallTransaction(
-                  1, counter, "incrementSlot1", SENDERS.get(0), Optional.empty()),
-              pay(SENDERS.get(3), SENDERS.get(4), 0L),
-              increment(SENDERS.get(2)));
+              callBalanceGate(Bytes.EMPTY, 5L, SENDERS.get(0)),
+              callBalanceGate(Bytes.of(1, 2, 3), 0L, SENDERS.get(1)),
+              pay(SENDERS.get(2), SENDERS.get(3), 0L),
+              callBalanceGate(Bytes.of(1, 2), 0L, SENDERS.get(4)));
 
-      assertContractStorage(result.parWorldState(), counter, 0, 14);
-      assertThat(result.parResult().getNbParallelizedTransactions()).hasValue(4);
+      assertContractStorage(result.parWorldState(), BALANCE_GATE, 0, 6);
+      assertContractStorage(result.parWorldState(), BALANCE_GATE, 3, 7);
+      assertThat(result.parResult().getNbParallelizedTransactions()).hasValue(3);
     }
 
     @Test
     @DisplayName("A rejected refresh leaves the run to check, which can still hold")
     void runIsTakenWhenItsRefreshIsRejected() {
-      // Tx 2 runs chained on tx 1 before tx 0 sets slot 1, so its run sets slot 0, and tx 3 is
-      // refreshed on that write. Executed after tx 0, tx 2 leaves slot 0 unset, too late for
-      // another refresh of tx 3, but its run read slot 0 unset.
+      // Tx 1's run sets slot 0, as the contract has no balance at the parent, and tx 2 is refreshed
+      // on that write. Tx 0 pays the contract, so tx 1 collides on the balance it read and is
+      // executed without setting slot 0, too late for another refresh of tx 2, whose run read slot
+      // 0 unset.
       final ComparisonResult result =
           executeAndCompare(
               Wei.of(5),
-              callGatedWriter(0, Bytes.EMPTY, SENDERS.get(0)),
-              increment(SENDERS.get(1)),
-              callGatedWriter(1, Bytes.of(1), SENDERS.get(1)),
-              callGatedWriter(0, Bytes.of(1, 2), SENDERS.get(2)));
+              callBalanceGate(Bytes.EMPTY, 5L, SENDERS.get(0)),
+              callBalanceGate(Bytes.of(1), 0L, SENDERS.get(1)),
+              callBalanceGate(Bytes.of(1, 2), 0L, SENDERS.get(2)));
 
-      assertContractStorage(result.parWorldState(), GATED_WRITER, 0, 0);
-      assertContractStorage(result.parWorldState(), GATED_WRITER, 3, 1);
-      assertThat(result.parResult().getNbParallelizedTransactions()).hasValue(3);
+      assertContractStorage(result.parWorldState(), BALANCE_GATE, 0, 0);
+      assertContractStorage(result.parWorldState(), BALANCE_GATE, 3, 1);
+      assertThat(result.parResult().getNbParallelizedTransactions()).hasValue(2);
     }
 
     @Test
