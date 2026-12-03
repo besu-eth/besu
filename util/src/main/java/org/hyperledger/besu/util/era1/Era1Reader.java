@@ -19,10 +19,12 @@ import org.hyperledger.besu.util.snappy.SnappyFactory;
 
 import java.io.BufferedInputStream;
 import java.io.ByteArrayInputStream;
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 import org.bouncycastle.util.Pack;
 import org.slf4j.Logger;
@@ -69,10 +71,27 @@ public class Era1Reader {
         inputStreamFactory.wrapInBufferedInputStream(inputStream);
     byte[] typeBytes = bufferedInputStream.readNBytes(TYPE_LENGTH);
     while (typeBytes.length != 0) {
-      Era1Type type = Era1Type.getForTypeCode(typeBytes);
-      int length =
-          (int) convertLittleEndianBytesToLong(bufferedInputStream.readNBytes(LENGTH_LENGTH));
-      switch (type) {
+      // The header continues with the length as a little-endian uint32 and two reserved bytes,
+      // which must be zero
+      byte[] lengthBytes = bufferedInputStream.readNBytes(LENGTH_LENGTH);
+      if (lengthBytes.length != LENGTH_LENGTH) {
+        throw new EOFException("Unexpected end of era1 file in an entry header");
+      }
+      if (lengthBytes[4] != 0 || lengthBytes[5] != 0) {
+        throw new IOException("Reserved bytes of an era1 entry header are not zero");
+      }
+      int length = Pack.littleEndianToInt(lengthBytes, 0);
+      if (length < 0) {
+        throw new IOException("Era1 entry is too large to read");
+      }
+      Optional<Era1Type> knownType = Era1Type.findForTypeCode(typeBytes);
+      if (knownType.isEmpty()) {
+        // Entries of other types may appear in an era1 file and are skipped
+        bufferedInputStream.skipNBytes(length);
+        typeBytes = bufferedInputStream.readNBytes(TYPE_LENGTH);
+        continue;
+      }
+      switch (knownType.get()) {
         case VERSION -> {
           // do nothing
         }

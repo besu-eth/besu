@@ -93,6 +93,49 @@ public class Era1ReaderTest {
   }
 
   @Test
+  public void testReadSkipsUnknownType() throws IOException {
+    InputStream inputStream = Mockito.mock(InputStream.class);
+    BufferedInputStream bufferedInputStream = Mockito.mock(BufferedInputStream.class);
+    Era1ReaderListener listener = Mockito.mock(Era1ReaderListener.class);
+
+    Mockito.when(inputStreamFactory.wrapInBufferedInputStream(inputStream))
+        .thenReturn(bufferedInputStream);
+    Mockito.when(bufferedInputStream.readNBytes(2))
+        .thenReturn(new byte[] {(byte) 0x80, 0x01})
+        .thenReturn(new byte[0]);
+    Mockito.when(bufferedInputStream.readNBytes(6))
+        .thenReturn(new byte[] {0x03, 0x00, 0x00, 0x00, 0x00, 0x00});
+
+    reader.read(inputStream, listener);
+
+    Mockito.verifyNoInteractions(snappyFactory, inputStream);
+    Mockito.verify(bufferedInputStream, Mockito.times(2)).readNBytes(2);
+    Mockito.verify(bufferedInputStream).readNBytes(6);
+    Mockito.verify(bufferedInputStream).skipNBytes(3);
+    Mockito.verifyNoInteractions(listener);
+  }
+
+  @Test
+  public void testReadRejectsNonZeroReservedBytes() throws IOException {
+    InputStream inputStream = Mockito.mock(InputStream.class);
+    BufferedInputStream bufferedInputStream = Mockito.mock(BufferedInputStream.class);
+    Era1ReaderListener listener = Mockito.mock(Era1ReaderListener.class);
+
+    Mockito.when(inputStreamFactory.wrapInBufferedInputStream(inputStream))
+        .thenReturn(bufferedInputStream);
+    Mockito.when(bufferedInputStream.readNBytes(2))
+        .thenReturn(Era1Type.EMPTY.getTypeCode())
+        .thenReturn(new byte[0]);
+    Mockito.when(bufferedInputStream.readNBytes(6))
+        .thenReturn(new byte[] {0x08, 0x00, 0x00, 0x00, 0x01, 0x00});
+
+    Assertions.assertThrows(IOException.class, () -> reader.read(inputStream, listener));
+
+    Mockito.verify(bufferedInputStream, Mockito.never()).skipNBytes(Mockito.anyLong());
+    Mockito.verifyNoInteractions(listener);
+  }
+
+  @Test
   public void testReadForCompressedExecutionBlockHeader() throws IOException {
     InputStream inputStream = Mockito.mock(InputStream.class);
     BufferedInputStream bufferedInputStream = Mockito.mock(BufferedInputStream.class);
