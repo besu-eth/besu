@@ -29,7 +29,6 @@
 - The `evmstacksize` genesis option is deprecated and will be removed in a future release; system calls already ignore it and use a stack size of 1024. [#11871](https://github.com/besu-eth/besu/pull/11871)
 
 ### Bug fixes
-- Snap sync rejects an account or storage range proof whose first key is below the requested start key. [#12126](https://github.com/besu-eth/besu/pull/12126)
 - `engine_forkchoiceUpdatedV4` returns `Invalid payload attributes` (-38003) instead of `Invalid params` (-32602) when `slotNumber` is missing or malformed, or `targetGasLimit` is missing, since the payload attributes then do not match the `PayloadAttributesV4` structure the Engine API requires. [#12076](https://github.com/besu-eth/besu/pull/12076)
 - With `--Xdns-update-enabled`, a nodes allowlist or static node entry whose hostname does not resolve keeps its hostname instead of being stored as `127.0.0.1`. It is resolved again on use, and it no longer turns into the local node's own hostname when the allowlist file is read back. [#12045](https://github.com/besu-eth/besu/issues/12045)
 - Close input files after reading them in `besu rlp encode` and `besu rlp decode`, preventing file descriptors from accumulating when the commands run repeatedly in the same JVM. [#12087](https://github.com/besu-eth/besu/pull/12087)
@@ -44,6 +43,7 @@
 - `debug_traceTransaction` and `debug_storageRangeAt` replay the block's earlier transactions as block import does, so an SSTORE of a slot one of them wrote is no longer charged differently on Bonsai, and their changes are no longer lost on Forest. [#11754](https://github.com/besu-eth/besu/pull/11754)
 - A node started with `--sync-mode=SNAP2` before the Amsterdam fork syncs with SNAP instead of waiting for the fork. With `--snapsync-server-enabled` on Bonsai, it advertises snap/2 once it can serve peers syncing with SNAP2. [#11983](https://github.com/besu-eth/besu/pull/11983)
 - Snap sync no longer loses trie nodes when writing them fails with a retryable error, which stalled the sync or left blocks after the pivot unable to import. [#12016](https://github.com/besu-eth/besu/pull/12016)
+- Snap sync rejects an account or storage range proof whose first key is below the requested start key. [#12126](https://github.com/besu-eth/besu/pull/12126)
 - Keep `vmTrace` parent instructions, top-level and child bytecode and CALL resumption gas correct after omitted halted opcodes. [#11352](https://github.com/besu-eth/besu/pull/11352)
 - Omit `vmTrace` execution effects and subtraces for root out-of-gas steps, avoiding fabricated stack results and negative remaining gas, and keep them for the RETURN of a nested creation whose code deposit fails. [#11353](https://github.com/besu-eth/besu/pull/11353)
 - `besu validate-config` exits with a non-zero status when configuration validation fails, allowing scripts and CI jobs to detect the failure. [#12081](https://github.com/besu-eth/besu/pull/12081)
