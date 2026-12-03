@@ -916,8 +916,8 @@ public class DefaultBlockchain implements MutableBlockchain {
   }
 
   @Override
-  public boolean isBlockStorageWaitingForFlush() {
-    return blockchainStorage.isWriteBufferWaitingForFlush();
+  public boolean isBlockStorageBehindOnWrites() {
+    return blockchainStorage.isBehindOnWrites();
   }
 
   @Override

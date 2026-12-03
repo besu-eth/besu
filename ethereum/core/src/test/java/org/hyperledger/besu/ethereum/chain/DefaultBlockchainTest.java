@@ -1601,15 +1601,15 @@ public class DefaultBlockchainTest {
   }
 
   @Test
-  public void tellsWhetherAWriteBufferOfTheBlocksWaitsToBeFlushed() {
+  public void tellsWhetherTheBlockStorageIsBehindOnWrites() {
     final KeyValueStorage chainKv = spy(new InMemoryKeyValueStorage());
     final DefaultBlockchain blockchain =
         createMutableBlockchain(
             chainKv, new InMemoryKeyValueStorage(), new BlockDataGenerator().genesisBlock());
 
-    assertThat(blockchain.isBlockStorageWaitingForFlush()).isFalse();
-    doReturn(true).when(chainKv).isWriteBufferWaitingForFlush();
-    assertThat(blockchain.isBlockStorageWaitingForFlush()).isTrue();
+    assertThat(blockchain.isBlockStorageBehindOnWrites()).isFalse();
+    doReturn(true).when(chainKv).isBehindOnWrites();
+    assertThat(blockchain.isBlockStorageBehindOnWrites()).isTrue();
   }
 
   @Test

@@ -118,6 +118,8 @@ public abstract class RocksDBColumnarKeyValueStorage implements SegmentedKeyValu
   static final long MIN_BLOB_SIZE = 100;
 
   private static final String IMMUTABLE_MEMTABLES_PROPERTY = "rocksdb.num-immutable-mem-table";
+  private static final String DELAYED_WRITE_RATE_PROPERTY = "rocksdb.actual-delayed-write-rate";
+  private static final String WRITE_STOPPED_PROPERTY = "rocksdb.is-write-stopped";
 
   static {
     RocksDbUtil.loadNativeLibrary();
@@ -397,7 +399,10 @@ public abstract class RocksDBColumnarKeyValueStorage implements SegmentedKeyValu
         .setEnv(Env.getDefault().setBackgroundThreads(configuration.getBackgroundThreadCount()))
         .setMaxTotalWalSize(WAL_MAX_TOTAL_SIZE)
         // RocksDB refuses the writes of unlogged batch transactions while it reuses log files
-        .setRecycleLogFileNum(0);
+        .setRecycleLogFileNum(0)
+        // after an unlogged write RocksDB would flush every column family on close; what such a
+        // write left in memory is lost by design, and the rest is in the log
+        .setAvoidFlushDuringShutdown(true);
   }
 
   /**
@@ -854,15 +859,18 @@ public abstract class RocksDBColumnarKeyValueStorage implements SegmentedKeyValu
     }
   }
 
-  // a full memtable waits in memory until it is flushed; once the next one fills up as well,
-  // RocksDB stops the writes to the whole database
+  // a full memtable waits in memory until it is flushed, and RocksDB stops the writes to the whole
+  // database once the next one fills up as well; it also slows them down, then stops them, while
+  // the files to compact pile up in any column family
   @Override
-  public boolean isWriteBufferWaitingForFlush(final SegmentIdentifier segmentIdentifier) {
+  public boolean isBehindOnWrites(final SegmentIdentifier segmentIdentifier) {
     throwIfClosed();
     try {
-      return getDB()
-              .getLongProperty(safeColumnHandle(segmentIdentifier), IMMUTABLE_MEMTABLES_PROPERTY)
-          > 0;
+      final RocksDB db = getDB();
+      return db.getLongProperty(safeColumnHandle(segmentIdentifier), IMMUTABLE_MEMTABLES_PROPERTY)
+              > 0
+          || db.getLongProperty(DELAYED_WRITE_RATE_PROPERTY) > 0
+          || db.getLongProperty(WRITE_STOPPED_PROPERTY) > 0;
     } catch (final RocksDBException e) {
       throw new StorageException(e);
     }

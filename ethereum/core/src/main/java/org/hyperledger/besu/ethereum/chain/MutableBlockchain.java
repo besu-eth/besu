@@ -109,7 +109,7 @@ public interface MutableBlockchain extends Blockchain {
   /**
    * Stores the bodies and receipts of blocks whose headers are stored, in any order and from any
    * thread, without updating the chain state. They skip the write-ahead log of the storage, so a
-   * crash loses those stored since the last {@link #unsafeSetBodiesFrom}.
+   * crash, or closing the storage, loses those stored since the last {@link #unsafeSetBodiesFrom}.
    *
    * @param blocksAndReceipts The blocks and receipts to store
    * @param indexTransactions Boolean whether to index transactions
@@ -118,13 +118,14 @@ public interface MutableBlockchain extends Blockchain {
       List<SyncBlockWithReceipts> blocksAndReceipts, boolean indexTransactions);
 
   /**
-   * Returns whether a write buffer of the block storage is full and waits to be flushed. Storing
-   * more blocks while one does can make the storage stop every write, the import of a block
-   * included, so a writer that is in no hurry waits for this to be false.
+   * Returns whether the block storage is behind with putting its writes on disk: a write buffer
+   * waits to be flushed, or the storage already slows down writes while it catches up. Storing more
+   * blocks meanwhile can make the storage stop every write, the import of a block included, so a
+   * writer that is in no hurry waits for this to be false.
    *
-   * @return true if a write buffer of the block storage waits to be flushed
+   * @return true if the block storage is behind with its writes
    */
-  boolean isBlockStorageWaitingForFlush();
+  boolean isBlockStorageBehindOnWrites();
 
   /**
    * Stores in one batch the block access lists of blocks whose headers a sync then stores, without

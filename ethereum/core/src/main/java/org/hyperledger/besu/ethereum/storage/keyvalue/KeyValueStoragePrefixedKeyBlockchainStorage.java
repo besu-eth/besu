@@ -248,8 +248,8 @@ public class KeyValueStoragePrefixedKeyBlockchainStorage implements BlockchainSt
   }
 
   @Override
-  public boolean isWriteBufferWaitingForFlush() {
-    return blockchainStorage.isWriteBufferWaitingForFlush();
+  public boolean isBehindOnWrites() {
+    return blockchainStorage.isBehindOnWrites();
   }
 
   private List<TransactionReceipt> rlpDecodeTransactionReceipts(final Bytes bytes) {

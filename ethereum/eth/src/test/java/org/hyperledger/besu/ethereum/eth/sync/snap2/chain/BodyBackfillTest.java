@@ -20,6 +20,7 @@ import static org.hyperledger.besu.ethereum.eth.sync.snap2.chain.StorageFailures
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -68,6 +69,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -337,10 +339,35 @@ class BodyBackfillTest {
   }
 
   @Test
-  void holdsBackWhileAWriteBufferOfTheBlocksWaitsToBeFlushed() {
+  void keepsItsLockFreeWhileARecordWaitsForTheDisk() {
     blockchain = spy(chain(51));
-    // waiting for two polls before the first range is stored
-    doReturn(true, true, false).when(blockchain).isBlockStorageWaitingForFlush();
+    final BodyBackfill backfill = backfill(0, () -> true, head -> 1);
+    final List<Long> lowestDuringRecords = new ArrayList<>();
+    final List<Boolean> lockHeldDuringRecords = new ArrayList<>();
+    doAnswer(
+            invocation -> {
+              // asked from another thread, as a metrics scrape does, while the record flushes
+              lowestDuringRecords.add(
+                  CompletableFuture.supplyAsync(backfill::lowestStored).get(10, TimeUnit.SECONDS));
+              // the other workers claim and store ranges under it meanwhile
+              lockHeldDuringRecords.add(Thread.holdsLock(backfill));
+              return invocation.callRealMethod();
+            })
+        .when(blockchain)
+        .unsafeSetBodiesFrom(anyLong());
+
+    runToEnd(backfill);
+
+    assertThat(backfill.done()).isCompleted();
+    assertThat(lowestDuringRecords).containsExactly(43L, 35L, 27L, 19L, 11L, 3L, 1L);
+    assertThat(lockHeldDuringRecords).hasSize(7).containsOnly(false);
+  }
+
+  @Test
+  void holdsBackWhileTheBlockStorageIsBehind() {
+    blockchain = spy(chain(51));
+    // behind for two polls before the first range is stored
+    doReturn(true, true, false).when(blockchain).isBlockStorageBehindOnWrites();
     final BodyBackfill backfill = backfill();
 
     runToEnd(backfill);
@@ -354,7 +381,7 @@ class BodyBackfillTest {
   @Test
   void storesAfterHoldingBackForThirtySecondsAtMost() {
     blockchain = spy(chain(51));
-    doReturn(true).when(blockchain).isBlockStorageWaitingForFlush();
+    doReturn(true).when(blockchain).isBlockStorageBehindOnWrites();
     // one range, 46 to 50
     final BodyBackfill backfill = backfill(head -> 46);
 
@@ -362,8 +389,50 @@ class BodyBackfillTest {
 
     assertThat(backfill.done()).isCompleted();
     assertBodiesStored(46, HEAD);
-    assertThat(pauses.stream().mapToLong(Long::longValue).sum()).isEqualTo(60_000);
-    assertThat(pauses.getLast()).isEqualTo(30_000);
+    // polled for thirty seconds, then as long again a second at a time
+    assertThat(pauses).hasSize(3_030);
+    assertThat(pauses.subList(0, 3_000)).containsOnly(10L);
+    assertThat(pauses.subList(3_000, 3_030)).containsOnly(1_000L);
+  }
+
+  @Test
+  void storesOnceTheNodeIsBackAtTheHeadAfterHoldingBack() {
+    blockchain = spy(chain(51));
+    final AtomicBoolean behind = new AtomicBoolean();
+    final AtomicInteger checksWhileBehind = new AtomicInteger();
+    // the node falls behind the head while the first range waits for the storage
+    doAnswer(
+            invocation -> {
+              behind.set(true);
+              return true;
+            })
+        .doReturn(false)
+        .when(blockchain)
+        .isBlockStorageBehindOnWrites();
+    // and is back after three checks
+    final BooleanSupplier inSync =
+        () -> {
+          if (behind.get() && checksWhileBehind.incrementAndGet() > 3) {
+            behind.set(false);
+          }
+          return !behind.get();
+        };
+    final List<Boolean> storedWhileBehind = new ArrayList<>();
+    doAnswer(
+            invocation -> {
+              storedWhileBehind.add(behind.get());
+              return invocation.callRealMethod();
+            })
+        .when(blockchain)
+        .unsafeStoreSyncBodiesAndReceipts(anyList(), anyBoolean());
+    final BodyBackfill backfill = backfill(Long.MAX_VALUE, inSync, head -> 1);
+
+    runToEnd(backfill);
+
+    assertThat(backfill.done()).isCompleted();
+    assertBodiesStored(1, HEAD);
+    assertThat(checksWhileBehind).hasValue(4);
+    assertThat(storedWhileBehind).isNotEmpty().containsOnly(false);
   }
 
   @Test

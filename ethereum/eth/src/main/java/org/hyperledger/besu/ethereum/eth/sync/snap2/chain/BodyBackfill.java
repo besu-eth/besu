@@ -58,6 +58,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongUnaryOperator;
 import java.util.function.Supplier;
@@ -80,9 +81,11 @@ public final class BodyBackfill {
   private static final Duration RETRY_DELAY = Duration.ofSeconds(5);
   // each record flushes the blocks stored before it to disk
   private static final long RECORD_BYTES = 256L * 1024 * 1024;
-  private static final long FLUSH_POLL_MILLIS = 10;
-  // a write buffer of the blocks that waits to be flushed holds a worker back this long at most
-  private static final long MAX_FLUSH_WAIT_MILLIS = 30_000;
+  private static final long HOLD_BACK_POLL_MILLIS = 10;
+  // storage that is behind with its writes holds a worker back this long at most
+  private static final long MAX_HOLD_BACK_MILLIS = 30_000;
+  // the progress line counts a hold-back in the interval each step of it falls in
+  private static final long HOLD_BACK_STEP_MILLIS = 1_000;
   // peers cap a body or receipt response around 2 MiB
   private static final double RESPONSE_BYTES = 2 * 1024 * 1024;
   private static final int MIN_RANGE_BLOCKS = 8;
@@ -165,17 +168,22 @@ public final class BodyBackfill {
   private final AtomicLong blocksStored = new AtomicLong();
   private final AtomicLong bytesStored = new AtomicLong();
   // summed over the workers
-  private final AtomicLong flushWaitMillis = new AtomicLong();
+  private final AtomicLong heldBackMillis = new AtomicLong();
   private final AtomicLong lastLogNanos = new AtomicLong();
   // the lowest block at the start, which the share done counts from
   private final long initialLowest;
   private final Object averages = new Object();
+  // a worker records outside the lock, as the flush before the record waits for the disk; one
+  // record at a time, and a stop waits for the one under way
+  private final ReentrantLock recordLock = new ReentrantLock();
 
   // guarded by this
   private final BackfillRanges ranges;
-  // the lowest block stored with every block above it, as last recorded
-  private long recordedLowest;
   private long bytesSinceRecord;
+  // guarded by recordLock: the lowest block stored with every block above it, as last recorded
+  private long recordedLowest;
+  // ranges.lowest(), for the metrics and the checks that take no lock
+  private volatile long currentLowest;
   // guarded by averages: the sizes of the downloaded blocks, the receipts' 0 until known
   private double averageBodyBytes = INITIAL_BODY_BYTES;
   private double averageReceiptBytes;
@@ -187,7 +195,7 @@ public final class BodyBackfill {
 
   private volatile Instant started = Instant.now();
   private volatile long loggedBytes;
-  private volatile long loggedFlushWaitMillis;
+  private volatile long loggedHeldBackMillis;
 
   /**
    * Creates the back-fill.
@@ -223,7 +231,7 @@ public final class BodyBackfill {
 
   /**
    * Creates the back-fill that waits with {@code pause} between two tries of its last record and
-   * while the storage flushes.
+   * while the storage is behind with its writes.
    */
   @VisibleForTesting
   BodyBackfill(
@@ -248,6 +256,7 @@ public final class BodyBackfill {
     this.ranges = new BackfillRanges(lowest);
     this.initialLowest = lowest;
     this.recordedLowest = lowest;
+    this.currentLowest = lowest;
     this.lowestNeeded = lowestNeeded;
     this.settings = settings;
     this.pause = pause;
@@ -300,8 +309,9 @@ public final class BodyBackfill {
   }
 
   /**
-   * Stops the back-fill, recording what it stored; nothing is written afterwards. The workers are
-   * interrupted, not awaited: the caller awaits them before it closes the storage they read.
+   * Stops the back-fill, recording what it stored once a record under way is done; nothing is
+   * written afterwards. The workers are interrupted, not awaited: the caller awaits them before it
+   * closes the storage they read.
    */
   public void stop() {
     end(cancellation());
@@ -328,8 +338,8 @@ public final class BodyBackfill {
   /**
    * Returns the lowest block whose body and receipts are stored, with those of every block above.
    */
-  public synchronized long lowestStored() {
-    return ranges.lowest();
+  public long lowestStored() {
+    return currentLowest;
   }
 
   /** Returns the number of blocks whose body and receipts are still to store. */
@@ -388,9 +398,11 @@ public final class BodyBackfill {
       updateAverages(blocks);
       // the window runs before the node imports blocks
       if (settings.background()) {
-        awaitFlushes();
+        awaitTurnToStore();
       }
-      store(range, blocks);
+      if (store(range, blocks)) {
+        recordStored();
+      }
     } catch (final RuntimeException e) {
       if (e instanceof StorageException storage
           && !StorageExceptionManager.canRetryOnError(storage)) {
@@ -411,20 +423,37 @@ public final class BodyBackfill {
     }
   }
 
-  // RocksDB stops every write to the database, the commit of an imported block included, once the
-  // write buffers of the blocks fill up faster than they are flushed. A worker stores nothing while
-  // one waits to be flushed, then stays away as long again, so that the back-fill is never what
-  // stops an import and leaves the disk to the flushes while they are behind.
-  private void awaitFlushes() throws InterruptedException {
+  // The import comes first. A node behind the chain head needs the disk to catch up, and RocksDB
+  // stops every write to the database, the commit of an imported block included, once it falls too
+  // far behind with the writes of the blocks. A worker stores once neither is the case.
+  private void awaitTurnToStore() throws InterruptedException {
+    holdBackWhileStorageBehind();
+
+    // the node may have fallen behind the head while the blocks downloaded or the worker held back
+    while (!ended && !inSync.getAsBoolean()) {
+      pause();
+      Thread.sleep(settings.pollInterval().toMillis());
+      holdBackWhileStorageBehind();
+    }
+  }
+
+  // nothing stored while the storage is behind, then nothing as long again, so that the back-fill
+  // is never what stops an import and leaves the disk to the storage while it catches up
+  private void holdBackWhileStorageBehind() throws InterruptedException {
     long waited = 0;
-    while (waited < MAX_FLUSH_WAIT_MILLIS && blockchain.isBlockStorageWaitingForFlush()) {
-      pause.sleep(FLUSH_POLL_MILLIS);
-      waited += FLUSH_POLL_MILLIS;
+    while (waited < MAX_HOLD_BACK_MILLIS && blockchain.isBlockStorageBehindOnWrites()) {
+      holdBack(HOLD_BACK_POLL_MILLIS);
+      waited += HOLD_BACK_POLL_MILLIS;
     }
-    if (waited > 0) {
-      pause.sleep(waited);
-      flushWaitMillis.addAndGet(2 * waited);
+
+    for (long left = waited; left > 0; left -= HOLD_BACK_STEP_MILLIS) {
+      holdBack(Math.min(left, HOLD_BACK_STEP_MILLIS));
     }
+  }
+
+  private void holdBack(final long millis) throws InterruptedException {
+    pause.sleep(millis);
+    heldBackMillis.addAndGet(millis);
   }
 
   private long floor() {
@@ -497,35 +526,60 @@ public final class BodyBackfill {
     }
   }
 
-  // drops a range a reorg replaced, and the blocks a pruner would remove
-  private synchronized void store(final Gap range, final List<SyncBlockWithReceipts> blocks) {
+  // drops a range a reorg replaced, and the blocks a pruner would remove; returns whether the
+  // lowest block is due to be recorded
+  private synchronized boolean store(final Gap range, final List<SyncBlockWithReceipts> blocks) {
     if (ended) {
-      return;
+      return false;
     }
     final long floor = floor();
     final List<SyncBlockWithReceipts> kept =
         blocks.stream().filter(block -> block.getNumber() >= floor).toList();
     if (kept.isEmpty() || !canonical(kept)) {
-      return;
+      return false;
     }
     blockchain.unsafeStoreSyncBodiesAndReceipts(kept, settings.indexTransactions());
     ranges.store(kept.getFirst().getNumber(), range.to());
+    currentLowest = ranges.lowest();
     final long bytes = bodyBytes(kept) + receiptBytes(kept);
     blocksStored.addAndGet(kept.size());
     bytesStored.addAndGet(bytes);
     bytesSinceRecord += bytes;
-    if (bytesSinceRecord >= settings.recordBytes()) {
-      recordLowest();
+    return bytesSinceRecord >= settings.recordBytes();
+  }
+
+  // the other workers go on storing meanwhile, and leave the record to the one under way
+  private void recordStored() {
+    if (!recordLock.tryLock()) {
+      return;
+    }
+
+    try {
+      if (!ended) {
+        recordLowest();
+      }
+    } finally {
+      recordLock.unlock();
     }
   }
 
-  // records the lowest block stored with every block above it, once it moved
-  private synchronized void recordLowest() {
-    final long lowest = ranges.lowest();
-    if (lowest < recordedLowest) {
-      blockchain.unsafeSetBodiesFrom(lowest);
-      recordedLowest = lowest;
-      bytesSinceRecord = 0;
+  // records the lowest block stored with every block above it, once it moved; under recordLock
+  private void recordLowest() {
+    final long stored;
+    final long bytes;
+    synchronized (this) {
+      stored = ranges.lowest();
+      bytes = bytesSinceRecord;
+    }
+
+    if (stored >= recordedLowest) {
+      return;
+    }
+
+    blockchain.unsafeSetBodiesFrom(stored);
+    recordedLowest = stored;
+    synchronized (this) {
+      bytesSinceRecord -= bytes;
     }
   }
 
@@ -538,13 +592,16 @@ public final class BodyBackfill {
   private void end(final Exception error) {
     final ExecutorService running;
     Exception failure = error;
-    synchronized (this) {
-      if (ended) {
-        return;
+    // after the record under way, so that a stop finds what was stored recorded
+    recordLock.lock();
+    try {
+      synchronized (this) {
+        if (ended) {
+          return;
+        }
+        ended = true;
+        running = workers;
       }
-      ended = true;
-      running = workers;
-      // under the lock, so that a stop finds it recorded
       try {
         WriteRetry.run(this::recordLowest, pause);
       } catch (final RuntimeException e) {
@@ -554,7 +611,10 @@ public final class BodyBackfill {
           failure = e;
         }
       }
+      // no worker changes the state once the back-fill ended
       state = failure == null ? State.DONE : State.STOPPED;
+    } finally {
+      recordLock.unlock();
     }
     if (running != null) {
       running.shutdown();
@@ -703,19 +763,19 @@ public final class BodyBackfill {
         .append(settings.label())
         .append(' ')
         .append(mibPerSecond((bytes - loggedBytes) / seconds));
-    final long flushWait = flushWaitMillis.get();
-    if (flushWait > loggedFlushWaitMillis) {
+    final long heldBack = heldBackMillis.get();
+    if (heldBack > loggedHeldBackMillis) {
       // the share of the workers' time
-      line.append(", held back for flushes ")
+      line.append(", held back for the disk ")
           .append(
               percent(
-                  flushWait - loggedFlushWaitMillis,
+                  heldBack - loggedHeldBackMillis,
                   (long) (seconds * 1000 * settings.parallelism())));
     }
     line.append(" | ").append(doing);
     LOG.info("{}", line);
     loggedBytes = bytes;
-    loggedFlushWaitMillis = flushWait;
+    loggedHeldBackMillis = heldBack;
   }
 
   private void registerMetrics(final MetricsSystem metricsSystem) {

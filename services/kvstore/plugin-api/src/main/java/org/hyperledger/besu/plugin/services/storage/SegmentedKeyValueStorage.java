@@ -147,9 +147,10 @@ public interface SegmentedKeyValueStorage extends Closeable {
 
   /**
    * Begins a batch transaction, as {@link #startBatchTransaction()} does, whose writes skip the
-   * write-ahead log, so that they go to disk once rather than twice. A crash loses them until a
-   * {@link #flush} of their segment returns, so it is for data that can be written again. Storage
-   * without a write-ahead log falls back to {@link #startBatchTransaction()}.
+   * write-ahead log, so that they go to disk once rather than twice. A crash, or closing the
+   * storage, loses them until a {@link #flush} of their segment returns, so it is for data that can
+   * be written again. Storage without a write-ahead log falls back to {@link
+   * #startBatchTransaction()}.
    *
    * @return An object representing the transaction.
    * @throws StorageException the storage exception
@@ -171,14 +172,16 @@ public interface SegmentedKeyValueStorage extends Closeable {
   default void flush(final SegmentIdentifier segmentIdentifier) throws StorageException {}
 
   /**
-   * Returns whether a write buffer of the segment is full and waits to be flushed. Storage that
-   * buffers writes stops every write, to any segment, once too many of them wait, so a writer that
-   * is in no hurry asks before it writes more. The default implementation has no such buffer.
+   * Returns whether the storage is behind with putting the writes to the segment on disk: a write
+   * buffer of the segment is full and waits to be flushed, or the storage already slows down or
+   * stops the writes while its background work catches up. Storage that buffers writes stops every
+   * write, to any segment, once it falls too far behind, so a writer that is in no hurry asks
+   * before it writes more. The default implementation never falls behind.
    *
    * @param segmentIdentifier the segment about to be written to
-   * @return true if a write buffer of the segment waits to be flushed
+   * @return true if the storage is behind with the writes to the segment
    */
-  default boolean isWriteBufferWaitingForFlush(final SegmentIdentifier segmentIdentifier) {
+  default boolean isBehindOnWrites(final SegmentIdentifier segmentIdentifier) {
     return false;
   }
 
