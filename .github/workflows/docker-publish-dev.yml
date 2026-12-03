@@ -12,10 +12,12 @@ name: docker-publish-dev
 #
 # Only branches in besu-eth/besu can be built. main, tags, commit SHAs and pull request
 # refs (including PRs from forks) are rejected. Re-running with the same tag overwrites it.
+# The branch must build with main's JDK (JAVA_VERSION below), so rebase older branches onto main.
 #
 # The branch's code is untrusted here, so the work is split across three jobs:
 #   validate  checks the inputs and resolves the branch to a commit. Runs no branch code.
-#   build     builds the image from that commit into an OCI archive. Has no write access.
+#   build     builds the image from that commit into an OCI archive. Has no write access,
+#             and runs Gradle in a container that sees only the checkout.
 #   publish   pushes the archive on a fresh runner. Runs no branch code, so nothing the
 #             build did can reach the package-write token or change the target tag.
 
@@ -30,12 +32,13 @@ on:
         description: "Image tag, for example frames-focil-devnet-0"
         required: true
         type: string
-      java_version:
-        description: "JDK to build with. Leave empty to use the branch's gradle/gradle-daemon-jvm.properties"
-        required: false
-        type: string
 
 permissions: {}
+
+env:
+  # main's JDK, as in gradle/gradle-daemon-jvm.properties. Change both values together.
+  JAVA_VERSION: 25
+  JDK_IMAGE: mirror.gcr.io/library/eclipse-temurin:25.0.5.1_2-jdk-resolute@sha256:0b7981c0306dc94e3ecb33daa687a2c0f6f9b8f47b099c0b5f808e2cd84ebbd2
 
 # Serialise pushes to the same tag, so the last run dispatched is the one that wins
 concurrency:
@@ -51,14 +54,12 @@ jobs:
       sha: ${{ steps.inputs.outputs.sha }}
       tag: ${{ steps.inputs.outputs.tag }}
       image: ${{ steps.inputs.outputs.image }}
-      java_version: ${{ steps.inputs.outputs.java_version }}
     steps:
       - name: Validate inputs
         id: inputs
         env:
           BRANCH: ${{ inputs.branch }}
           TAG: ${{ inputs.tag }}
-          JAVA_VERSION: ${{ inputs.java_version }}
           REPO: ${{ github.repository }}
           OWNER: ${{ github.repository_owner }}
         run: |
@@ -81,10 +82,6 @@ jobs:
             echo "::error::'latest' isn't allowed. Name the tag after what it's for, for example frames-focil-devnet-0."
             exit 1
           fi
-          if [[ -n "$JAVA_VERSION" && ! "$JAVA_VERSION" =~ ^[0-9]+$ ]]; then
-            echo "::error::java_version must be a major version such as 21, or empty."
-            exit 1
-          fi
           # ls-remote --heads only lists branches of this repository, so pull request refs
           # (refs/pull/*), tags and SHAs can't resolve. Build the SHA resolved here, so a push
           # to the branch during the run can't change what gets built.
@@ -98,7 +95,6 @@ jobs:
             echo "sha=$SHA"
             echo "tag=$TAG"
             echo "image=ghcr.io/${OWNER,,}/devel:$TAG"
-            echo "java_version=$JAVA_VERSION"
           } >> "$GITHUB_OUTPUT"
 
   build:
@@ -113,37 +109,26 @@ jobs:
           ref: ${{ needs.validate.outputs.sha }}
           submodules: 'recursive'
           persist-credentials: false
-      - name: Choose JDK
-        id: jdk
-        env:
-          JAVA_VERSION: ${{ needs.validate.outputs.java_version }}
+      - name: Check the branch's JDK
         run: |
-          # Branches from before gradle-daemon-jvm.properties existed (June 2026) need java_version
           PROPS=gradle/gradle-daemon-jvm.properties
-          if [[ -z "$JAVA_VERSION" && -f "$PROPS" ]]; then
-            JAVA_VERSION=$(sed -n 's/^toolchainVersion=\([0-9]*\).*/\1/p' "$PROPS")
-          fi
-          if [[ -z "$JAVA_VERSION" ]]; then
-            echo "::error::This branch has no $PROPS. Re-run with java_version set to the JDK it builds with."
+          BRANCH_JDK=$(sed -n 's/^toolchainVersion=\([0-9]*\).*/\1/p' "$PROPS" 2> /dev/null || true)
+          if [[ "$BRANCH_JDK" != "$JAVA_VERSION" ]]; then
+            echo "::error::This workflow builds with JDK $JAVA_VERSION, main's JDK, but the branch's $PROPS asks for '${BRANCH_JDK:-nothing}'. Rebase the branch onto main."
             exit 1
           fi
-          echo "Building with JDK $JAVA_VERSION"
-          echo "version=$JAVA_VERSION" >> "$GITHUB_OUTPUT"
-      - name: Set up Java
-        uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 # v5.2.0
-        with:
-          distribution: temurin
-          java-version: ${{ steps.jdk.outputs.version }}
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
-        env:
-          # Restore the build job's entry from ci.yml
-          GRADLE_BUILD_ACTION_CACHE_KEY_JOB: build
-        with:
-          cache-read-only: true # only the build job in ci.yml writes the Gradle cache
       - name: Stage Docker build context
-        # No version override, so the distribution reports <date>-develop-<commit>
-        run: ./gradlew --no-daemon distDockerCopy
+        # The branch's Gradle scripts run in a container that sees only the checkout. On the
+        # runner they could rewrite the actions that run after them in this job and take the
+        # Actions runtime token. That token writes cache entries in main's scope, which ci.yml,
+        # docker-publish.yml and release.yml restore the Gradle cache from. The container
+        # can't see the runner's Gradle home, so this build starts without the Gradle cache.
+        # No version override, so the distribution reports <date>-develop-<commit>.
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" \
+            --env HOME=/tmp --env GRADLE_USER_HOME=/tmp/gradle \
+            --volume "$GITHUB_WORKSPACE:/src" --workdir /src \
+            "$JDK_IMAGE" ./gradlew --no-daemon distDockerCopy
       - name: Set up QEMU
         uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
       - name: Set up Docker Buildx
