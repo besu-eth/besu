@@ -38,6 +38,7 @@ import org.hyperledger.besu.consensus.merge.blockcreation.MergeMiningCoordinator
 import org.hyperledger.besu.crypto.KeyPair;
 import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
 import org.hyperledger.besu.datatypes.Hash;
+import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.BlockProcessingOutputs;
 import org.hyperledger.besu.ethereum.BlockProcessingResult;
@@ -66,6 +67,7 @@ import org.hyperledger.besu.ethereum.eth.manager.EthScheduler;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPool;
 import org.hyperledger.besu.ethereum.mainnet.BodyValidation;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
+import org.hyperledger.besu.ethereum.rlp.BytesValueRLPOutput;
 import org.hyperledger.besu.ethereum.trie.MerkleTrieException;
 import org.hyperledger.besu.ethereum.worldstate.WorldStateArchive;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
@@ -73,6 +75,7 @@ import org.hyperledger.besu.plugin.services.exception.StorageException;
 import org.hyperledger.besu.plugin.services.rpc.RpcResponseType;
 
 import java.lang.reflect.Field;
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -92,6 +95,8 @@ import org.apache.tuweni.bytes.Bytes32;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
@@ -354,11 +359,18 @@ public class EngineNewPayloadV1Test extends AbstractScheduledApiTest {
     verify(engineCallListener, times(1)).executionEngineCalled();
   }
 
-  @Test
-  public void shouldReturnInvalidOnMalformedTransactions() {
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "0xDEAD",
+        // An EIP-8141 frame transaction in its network wrapper, 0x06 || rlp([tx_payload_body,
+        // wrapper_version, blobs, commitments, cell_proofs]), which a block body must not carry.
+        "0x06c5c001c0c0c0"
+      })
+  public void shouldReturnInvalidOnMalformedTransactions(final String transaction) {
     BlockHeader mockHeader = setupPayloadV1(getMinSupportedTimestamp());
 
-    var executionPayload = mockEnginePayloadParam(mockHeader, List.of("0xDEAD", "0xBEEF"));
+    var executionPayload = mockEnginePayloadParam(mockHeader, List.of(transaction, "0xBEEF"));
 
     var resp = resp(requestParams(executionPayload));
 
@@ -367,6 +379,31 @@ public class EngineNewPayloadV1Test extends AbstractScheduledApiTest {
     assertThat(res.getStatus()).isEqualTo(INVALID);
     assertThat(res.getError()).startsWith("Failed to decode transactions from block parameter");
     verify(engineCallListener, times(1)).executionEngineCalled();
+  }
+
+  /** A frame field the decoder names keeps its message as the cause of the generic one. */
+  @Test
+  public void shouldKeepTheFrameDecoderMessageForANamedFrameField() {
+    BlockHeader mockHeader = setupPayloadV1(getMinSupportedTimestamp());
+    final BytesValueRLPOutput out = new BytesValueRLPOutput();
+    out.writeByte(TransactionType.FRAME.getSerializedType());
+    out.startList();
+    out.writeBigIntegerScalar(BigInteger.ONE);
+    out.writeEmptyList();
+    // A nonce sequence wider than 64 bits.
+    out.writeBytes(Bytes.repeat((byte) 1, 9));
+    out.endList();
+
+    var resp =
+        resp(
+            requestParams(
+                mockEnginePayloadParam(mockHeader, List.of(out.encoded().toHexString()))));
+
+    PayloadStatusV1 res = fromSuccessResp(resp);
+    assertThat(res.getStatus()).isEqualTo(INVALID);
+    assertThat(res.getError())
+        .startsWith("Failed to decode transactions from block parameter")
+        .contains("nonce sequence exceeds 2^64-1");
   }
 
   @Test

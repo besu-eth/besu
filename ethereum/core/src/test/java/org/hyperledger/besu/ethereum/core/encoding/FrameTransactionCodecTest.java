@@ -107,7 +107,8 @@ class FrameTransactionCodecTest {
         TransactionEncoder.encodeOpaqueBytes(transaction, EncodingContext.BLOCK_BODY);
     assertThat(encoded.get(0)).isEqualTo((byte) 0x06);
 
-    final Transaction decoded = FrameTransactionDecoder.decode(encoded);
+    final Transaction decoded =
+        TransactionDecoder.decodeOpaqueBytes(encoded, EncodingContext.BLOCK_BODY);
     assertThat(decoded.getType()).isEqualTo(TransactionType.FRAME);
     assertThat(decoded.getSender().getBytes()).isEqualTo(SENDER.getBytes());
     assertThat(decoded.getNonce()).isEqualTo(3);
@@ -132,7 +133,8 @@ class FrameTransactionCodecTest {
         Transaction.builder().copiedFrom(sampleTransaction()).nonceKeys(keys).build();
     final Bytes encoded = TransactionEncoder.encodeOpaqueBytes(keyed, EncodingContext.BLOCK_BODY);
 
-    final Transaction decoded = FrameTransactionDecoder.decode(encoded);
+    final Transaction decoded =
+        TransactionDecoder.decodeOpaqueBytes(encoded, EncodingContext.BLOCK_BODY);
     assertThat(decoded.getNonceKeys()).contains(keys);
     assertThat(decoded.getNonce()).isEqualTo(3);
     assertThat(TransactionEncoder.encodeOpaqueBytes(decoded, EncodingContext.BLOCK_BODY))
@@ -148,8 +150,9 @@ class FrameTransactionCodecTest {
     assertThat(transaction.getNonceKeys()).contains(List.of());
 
     final Transaction decoded =
-        FrameTransactionDecoder.decode(
-            TransactionEncoder.encodeOpaqueBytes(transaction, EncodingContext.BLOCK_BODY));
+        TransactionDecoder.decodeOpaqueBytes(
+            TransactionEncoder.encodeOpaqueBytes(transaction, EncodingContext.BLOCK_BODY),
+            EncodingContext.BLOCK_BODY);
     assertThat(decoded.getNonceKeys()).contains(List.of());
     assertThat(decoded.getHash()).isEqualTo(transaction.getHash());
   }
@@ -226,7 +229,8 @@ class FrameTransactionCodecTest {
   })
   void signatureHashCommitsToTheElidedSignatureLength(
       final String name, final int length, final String fill, final String expectedHash) {
-    final Transaction base = FrameTransactionDecoder.decode(ELIDED_LENGTH_TX);
+    final Transaction base =
+        TransactionDecoder.decodeOpaqueBytes(ELIDED_LENGTH_TX, EncodingContext.BLOCK_BODY);
     final FrameSignature entry = base.getFrameSignatures().orElseThrow().getFirst();
     final Transaction carrying =
         Transaction.builder()
@@ -285,7 +289,8 @@ class FrameTransactionCodecTest {
             .build();
     final Bytes encoded =
         TransactionEncoder.encodeOpaqueBytes(transaction, EncodingContext.BLOCK_BODY);
-    final Transaction decoded = FrameTransactionDecoder.decode(encoded);
+    final Transaction decoded =
+        TransactionDecoder.decodeOpaqueBytes(encoded, EncodingContext.BLOCK_BODY);
     assertThat(decoded.getVersionedHashes().orElseThrow()).containsExactly(versionedHash);
     // The fee budget covers the blob gas too; there is no separate blob fee cap.
     assertThat(decoded.getMaxFee()).contains(Wei.of(1_000_000));
@@ -306,7 +311,8 @@ class FrameTransactionCodecTest {
 
   @Test
   void decodesTheFeesListAsMaxFeeThenPriorityFee() {
-    final Transaction decoded = FrameTransactionDecoder.decode(FULL_TIP_TX);
+    final Transaction decoded =
+        TransactionDecoder.decodeOpaqueBytes(FULL_TIP_TX, EncodingContext.BLOCK_BODY);
 
     assertThat(decoded.getMaxFee()).contains(Wei.of(0x04a3e8));
     assertThat(decoded.getMaxPriorityFeePerGas()).contains(Wei.of(5));
@@ -320,7 +326,8 @@ class FrameTransactionCodecTest {
    */
   @Test
   void secp256k1EntryRecoversOverTheCanonicalSignatureHash() {
-    final Transaction decoded = FrameTransactionDecoder.decode(FULL_TIP_TX);
+    final Transaction decoded =
+        TransactionDecoder.decodeOpaqueBytes(FULL_TIP_TX, EncodingContext.BLOCK_BODY);
     final FrameSignature entry = decoded.getFrameSignatures().orElseThrow().getFirst();
 
     assertThat(entry.signsCanonicalHash()).isTrue();
@@ -341,7 +348,8 @@ class FrameTransactionCodecTest {
               out.writeUInt256Scalar(UInt256.ONE);
             });
 
-    assertThatThrownBy(() -> FrameTransactionDecoder.decode(encoded))
+    assertThatThrownBy(
+            () -> TransactionDecoder.decodeOpaqueBytes(encoded, EncodingContext.BLOCK_BODY))
         .isInstanceOf(RLPException.class)
         .hasMessage("max fee exceeds 2^256-1");
   }
@@ -356,7 +364,8 @@ class FrameTransactionCodecTest {
               out.writeUInt256Scalar(UInt256.ZERO);
             });
 
-    assertThatThrownBy(() -> FrameTransactionDecoder.decode(encoded))
+    assertThatThrownBy(
+            () -> TransactionDecoder.decodeOpaqueBytes(encoded, EncodingContext.BLOCK_BODY))
         .isInstanceOf(RLPException.class);
   }
 
@@ -422,8 +431,9 @@ class FrameTransactionCodecTest {
   @Test
   void decodedBlobLessFrameTransactionCarriesAnEmptyVersionedHashList() {
     final Transaction decoded =
-        FrameTransactionDecoder.decode(
-            TransactionEncoder.encodeOpaqueBytes(sampleTransaction(), EncodingContext.BLOCK_BODY));
+        TransactionDecoder.decodeOpaqueBytes(
+            TransactionEncoder.encodeOpaqueBytes(sampleTransaction(), EncodingContext.BLOCK_BODY),
+            EncodingContext.BLOCK_BODY);
     assertThat(decoded.getVersionedHashes()).contains(List.of());
     assertThat(decoded.getBlobCount()).isZero();
   }
@@ -507,7 +517,8 @@ class FrameTransactionCodecTest {
   @ParameterizedTest(name = "{0}")
   @MethodSource("malformedFields")
   void rejectsAMalformedField(final String expectedMessage, final Bytes encoded) {
-    assertThatThrownBy(() -> FrameTransactionDecoder.decode(encoded))
+    assertThatThrownBy(
+            () -> TransactionDecoder.decodeOpaqueBytes(encoded, EncodingContext.BLOCK_BODY))
         .isInstanceOf(RLPException.class)
         .hasMessage(expectedMessage);
   }
@@ -520,7 +531,8 @@ class FrameTransactionCodecTest {
             out -> out.writeLongScalar(3),
             out -> out.writeBytes(SENDER.getBytes()),
             RLPOutput::writeEmptyList);
-    assertThatThrownBy(() -> FrameTransactionDecoder.decode(encoded))
+    assertThatThrownBy(
+            () -> TransactionDecoder.decodeOpaqueBytes(encoded, EncodingContext.BLOCK_BODY))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage("Frame transaction must have at least one frame");
   }

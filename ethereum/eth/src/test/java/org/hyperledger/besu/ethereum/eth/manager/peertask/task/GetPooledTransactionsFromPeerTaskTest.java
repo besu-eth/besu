@@ -271,9 +271,10 @@ public class GetPooledTransactionsFromPeerTaskTest {
   }
 
   @Test
-  public void testProcessResponseRejectsAFrameTransactionThisNodeCannotDecode() {
-    // Type 0x06 is defined, but has no decoder registered. A peer that sends one has sent data this
-    // node cannot decode, as with an undefined type: a malformed response, not a server error.
+  public void testProcessResponseDecodesAFrameTransaction()
+      throws InvalidPeerTaskResponseException, MalformedRlpFromPeerException {
+    // A frame transaction without blobs travels in its block form. Whether to keep it is the
+    // pool's decision, not the peer task's.
     final Transaction frameTransaction =
         new TransactionTestFixture()
             .type(TransactionType.FRAME)
@@ -281,10 +282,11 @@ public class GetPooledTransactionsFromPeerTaskTest {
     final GetPooledTransactionsFromPeerTask task =
         new GetPooledTransactionsFromPeerTask(List.of(frameTransaction.getHash()));
 
-    Assertions.assertThrows(
-        MalformedRlpFromPeerException.class,
-        () ->
-            task.processResponse(
-                createPooledTransactionsMessage(List.of(frameTransaction)), AGREED_CAPABILITIES));
+    final List<Transaction> result =
+        task.processResponse(
+            createPooledTransactionsMessage(List.of(frameTransaction)), AGREED_CAPABILITIES);
+
+    Assertions.assertEquals(
+        List.of(frameTransaction.getHash()), result.stream().map(Transaction::getHash).toList());
   }
 }

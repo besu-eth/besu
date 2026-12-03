@@ -41,7 +41,7 @@ import org.hyperledger.besu.ethereum.core.MiningConfiguration;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.TransactionTestFixture;
 import org.hyperledger.besu.ethereum.core.encoding.EncodingContext;
-import org.hyperledger.besu.ethereum.core.encoding.FrameTransactionDecoder;
+import org.hyperledger.besu.ethereum.core.encoding.TransactionDecoder;
 import org.hyperledger.besu.ethereum.core.encoding.TransactionEncoder;
 import org.hyperledger.besu.ethereum.processing.TransactionProcessingResult;
 import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
@@ -268,8 +268,9 @@ class FrameTransactionActivationTest {
             .maxPriorityFeePerGas(Wei.of(1))
             .maxFee(Wei.fromEth(1))
             .build();
-    return FrameTransactionDecoder.decode(
-        TransactionEncoder.encodeOpaqueBytes(transaction, EncodingContext.BLOCK_BODY));
+    return TransactionDecoder.decodeOpaqueBytes(
+        TransactionEncoder.encodeOpaqueBytes(transaction, EncodingContext.BLOCK_BODY),
+        EncodingContext.BLOCK_BODY);
   }
 
   private static Transaction signedTransaction(final TransactionType type) {
