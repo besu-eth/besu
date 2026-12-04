@@ -783,6 +783,7 @@ public class BlockSimulator {
     }
     // The parent of a later simulated block is not in the blockchain, so the price comes from the
     // excess blob gas of the simulated header, which overrideBlockHeader computed from its parent.
+    // maybeParentHeader is unused: the function keeps the shape TransactionSimulator expects.
     return (protocolSpec, maybeParentHeader) -> {
       if (validationParams.isAllowExceedingBalance()) {
         return Wei.ZERO;
