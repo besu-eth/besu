@@ -19,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -201,6 +202,22 @@ public class MainnetBlockContextProcessorTest {
     ArgumentCaptor<MessageFrame> frameCaptor = ArgumentCaptor.forClass(MessageFrame.class);
     verify(mockMessageCallProcessor).process(frameCaptor.capture());
     assertThat(frameCaptor.getValue().getOperationTracer()).isSameAs(tracer);
+  }
+
+  @Test
+  void systemCallDoesNotTraceDisabledTracerThatOptsIn() {
+    useRealMessageCallProcessor();
+    BlockAwareOperationTracer tracer = mock(BlockAwareOperationTracer.class);
+    when(tracer.isEnabled()).thenReturn(false);
+    when(tracer.isSystemCallTracingEnabled()).thenReturn(true);
+    // PUSH1 1 PUSH1 0 SSTORE STOP
+    final MutableWorldState worldState =
+        createWorldState(CALL_ADDRESS, Bytes.fromHexString("0x600160005500"));
+
+    processSystemCallWithTracer(worldState, tracer);
+
+    verify(tracer, never()).traceContextEnter(any());
+    verify(tracer, never()).traceContextExit(any());
   }
 
   @ParameterizedTest
