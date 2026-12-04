@@ -465,6 +465,11 @@ public class FrameTransactionProcessor {
               .process(current, operationTracer);
         }
         final boolean success = evmFrame.getState() == MessageFrame.State.COMPLETED_SUCCESS;
+        if (success) {
+          // EIP-8298: each frame writes the code it adopted through SETCODEFROM, so later frames
+          // run it. A batch or body that is unrolled later discards the write with the frame.
+          txValues.writePendingCode(activeUpdater);
+        }
         execution.status = success ? FrameReceipt.STATUS_SUCCESS : FrameReceipt.STATUS_FAILURE;
         execution.executionGasUsed = frame.executionGasLimit() - evmFrame.getRemainingGas();
         execution.logs = success ? List.copyOf(evmFrame.getLogs()) : List.of();

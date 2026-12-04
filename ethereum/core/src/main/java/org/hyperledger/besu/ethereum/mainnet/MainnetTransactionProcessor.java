@@ -531,6 +531,9 @@ public class MainnetTransactionProcessor {
               && !executionGasLimitExceeded;
 
       if (txSucceeded) {
+        // EIP-8298: code adopted through SETCODEFROM is written when the transaction's frame
+        // succeeds, before self-destructed accounts are deleted.
+        initialFrame.writePendingCode(worldUpdater);
         worldUpdater.commit();
         // The deferred updater is the frame's base, so it commits after worldUpdater.
         if (deferredDelegationUpdater != null) {

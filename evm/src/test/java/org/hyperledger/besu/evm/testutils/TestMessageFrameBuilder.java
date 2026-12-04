@@ -50,6 +50,7 @@ public class TestMessageFrameBuilder {
   private Wei value = Wei.ZERO;
   private Bytes inputData = Bytes.EMPTY;
   private Code code = Code.EMPTY_CODE;
+  private MessageFrame.Type type = MessageFrame.Type.MESSAGE_CALL;
   private int pc = 0;
   private final List<Bytes> stackItems = new ArrayList<>();
   private Optional<BlockHashLookup> blockHashLookup = Optional.empty();
@@ -106,6 +107,11 @@ public class TestMessageFrameBuilder {
     return this;
   }
 
+  public TestMessageFrameBuilder type(final MessageFrame.Type type) {
+    this.type = type;
+    return this;
+  }
+
   public TestMessageFrameBuilder code(final Code code) {
     this.code = code;
     return this;
@@ -146,7 +152,7 @@ public class TestMessageFrameBuilder {
         MessageFrame.builder()
             // the stack items are pushed onto the EVM v1 stack
             .enableEvmV2(false)
-            .type(MessageFrame.Type.MESSAGE_CALL)
+            .type(type)
             .worldUpdater(worldUpdater.orElseGet(this::createDefaultWorldUpdater))
             .initialGas(initialGas)
             .address(address)

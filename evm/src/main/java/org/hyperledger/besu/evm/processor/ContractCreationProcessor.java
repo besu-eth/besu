@@ -15,7 +15,7 @@
 package org.hyperledger.besu.evm.processor;
 
 import org.hyperledger.besu.datatypes.Address;
-import org.hyperledger.besu.datatypes.Hash;
+import org.hyperledger.besu.evm.Code;
 import org.hyperledger.besu.evm.EVM;
 import org.hyperledger.besu.evm.ModificationNotAllowedException;
 import org.hyperledger.besu.evm.account.Account;
@@ -171,19 +171,30 @@ public class ContractCreationProcessor extends AbstractMessageProcessor {
 
   @Override
   public void codeSuccess(final MessageFrame frame, final OperationTracer operationTracer) {
-    // EIP-8298: code adopted through SETCODEFROM stays. The returned bytes are neither validated
-    // nor deposited, and cost nothing, but remain the frame's output.
-    final Account created = frame.getWorldUpdater().get(frame.getContractAddress());
-    if (created != null && !Hash.EMPTY.equals(created.getCodeHash())) {
+    final Bytes contractCode =
+        frame.getCreatedCode() == null ? frame.getOutputData() : frame.getCreatedCode().getBytes();
+
+    // EIP-8298: a creation that adopted code through SETCODEFROM installs that code, which costs no
+    // deposit. It must return no data; if it does, the creation fails and the adoption with it.
+    final Optional<Code> adoptedCode = frame.getPendingCode(frame.getContractAddress());
+    if (adoptedCode.isPresent()) {
+      if (!contractCode.isEmpty()) {
+        final Optional<ExceptionalHaltReason> haltReason =
+            Optional.of(ExceptionalHaltReason.CODE_ADOPTION_WITH_RETURN_DATA);
+        frame.setExceptionalHaltReason(haltReason);
+        frame.setState(MessageFrame.State.EXCEPTIONAL_HALT);
+        operationTracer.traceAccountCreationResult(frame, haltReason);
+        return;
+      }
+      frame.writePendingCodeOfCreatedContract();
+      // Reported as the deployed code, like the returned bytes of any other creation.
+      frame.setOutputData(adoptedCode.get().getBytes());
       frame.setState(MessageFrame.State.COMPLETED_SUCCESS);
       if (operationTracer.isExtendedTracing()) {
         operationTracer.traceAccountCreationResult(frame, Optional.empty());
       }
       return;
     }
-
-    final Bytes contractCode =
-        frame.getCreatedCode() == null ? frame.getOutputData() : frame.getCreatedCode().getBytes();
 
     // Oversized contracts must fail without charging code deposit gas or state gas.
     // We must check this first.

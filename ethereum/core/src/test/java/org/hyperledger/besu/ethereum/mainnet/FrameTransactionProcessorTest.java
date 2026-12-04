@@ -323,6 +323,57 @@ class FrameTransactionProcessorTest {
     assertThat(worldState.get(sender).getNonce()).isEqualTo(1L);
   }
 
+  /** PUSH20 source SETCODEFROM POP STOP */
+  private static Bytes adoptCode(final Address source) {
+    return Bytes.concatenate(Bytes.of(0x73), source.getBytes(), Bytes.fromHexString("0xa75000"));
+  }
+
+  @Test
+  void aFrameWritesTheCodeItAdoptedAndTheNextFrameRunsIt() {
+    deploy(contractAddress, adoptCode(secondContractAddress));
+    deploy(secondContractAddress, STORE_ONE_CODE);
+    final Transaction transaction =
+        signedFrameTransaction(
+            0,
+            List.of(
+                selfVerifyFrame(),
+                bodyFrame(Frame.MODE_SENDER, 0, contractAddress),
+                bodyFrame(Frame.MODE_SENDER, 0, contractAddress)));
+
+    final TransactionProcessingResult result = process(transaction);
+
+    assertThat(result.isSuccessful()).isTrue();
+    assertThat(statuses(result))
+        .containsExactly(
+            FrameReceipt.STATUS_SUCCESS, FrameReceipt.STATUS_SUCCESS, FrameReceipt.STATUS_SUCCESS);
+    assertThat(worldState.get(contractAddress).getCode()).isEqualTo(STORE_ONE_CODE);
+    assertThat(worldState.get(contractAddress).getStorageValue(UInt256.ZERO))
+        .isEqualTo(UInt256.ONE);
+  }
+
+  @Test
+  void anUnrolledAtomicBatchDiscardsTheCodeItsFrameWrote() {
+    deploy(contractAddress, adoptCode(secondContractAddress));
+    deploy(secondContractAddress, STORE_ONE_CODE);
+    deploy(recipient, REVERTING_CODE);
+    final Transaction transaction =
+        signedFrameTransaction(
+            0,
+            List.of(
+                selfVerifyFrame(),
+                bodyFrame(Frame.MODE_SENDER, Frame.ATOMIC_BATCH_FLAG, contractAddress),
+                bodyFrame(Frame.MODE_SENDER, 0, recipient)));
+
+    final TransactionProcessingResult result = process(transaction);
+
+    assertThat(result.isSuccessful()).isTrue();
+    assertThat(statuses(result))
+        .containsExactly(
+            FrameReceipt.STATUS_SUCCESS, FrameReceipt.STATUS_SUCCESS, FrameReceipt.STATUS_FAILURE);
+    assertThat(worldState.get(contractAddress).getCode())
+        .isEqualTo(adoptCode(secondContractAddress));
+  }
+
   @Test
   void atomicBatchFailureRollsBackExecutedFramesAndSkipsRemaining() {
     final WorldUpdater setup = worldState.updater();
