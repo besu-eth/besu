@@ -47,8 +47,8 @@ import org.junit.jupiter.api.Test;
  */
 class FrameOpcodesV1V2DifferentialTest {
 
-  // A verifier precompile address, as a proof frame resolves it.
-  private static final Address VERIFIER = Address.fromHexString("0x12");
+  // A protocol verifier address, as a proof frame resolves it.
+  private static final Address VERIFIER = Address.fromHexString("0x81a1");
 
   private static final List<Integer> OPCODES =
       List.of(0xaa, 0xb0, 0xb1, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7);
@@ -92,13 +92,21 @@ class FrameOpcodesV1V2DifferentialTest {
     STACKS.put("one item", List.of(Bytes.of(1)));
     for (int param = 0; param <= 0x11; param++) {
       for (int index = 0; index <= 2; index++) {
-        // TXPARAM reads the top; FRAMEPARAM and PROOFPARAM an index above the parameter
+        // TXPARAM reads the top; FRAMEPARAM an index above the parameter
         STACKS.put(
             String.format("index %d, parameter 0x%02x", index, param),
             List.of(Bytes.of(index), Bytes.of(param)));
       }
       STACKS.put(String.format("parameter 0x%02x", param), List.of(Bytes.of(param)));
     }
+    // HASCLAIM takes verifier, key and msg: the claim of the proof frame, and the same with a
+    // dirty upper byte in the verifier word
+    final Bytes32 verifierWord = Bytes32.leftPad(VERIFIER.getBytes());
+    final Bytes32 msg = Bytes32.leftPad(Bytes.of(0x5e));
+    STACKS.put("the proven claim", List.of(verifierWord, PATTERN, msg));
+    STACKS.put(
+        "the proven claim, dirty verifier",
+        List.of(Bytes.concatenate(Bytes.of(1), verifierWord.slice(1)), PATTERN, msg));
     for (int scope = 0; scope <= 4; scope++) {
       // APPROVE takes offset, length, scope; the copies take memory offset, source offset,
       // length and index
@@ -412,8 +420,8 @@ class FrameOpcodesV1V2DifferentialTest {
   }
 
   /**
-   * A context with a readable proof frame, a VERIFY frame targeting the contract, which may approve
-   * both scopes, and a SENDER frame to the callee.
+   * A context with a proof frame, a VERIFY frame targeting the contract, which may approve both
+   * scopes, and a SENDER frame to the callee.
    */
   private static FrameTransactionContext context(
       final Address sender, final List<UInt256> nonceKeys, final int currentFrame) {
@@ -422,7 +430,7 @@ class FrameOpcodesV1V2DifferentialTest {
             List.of(
                 new FrameInfo(
                     FrameTransactionContext.MODE_PROOF,
-                    FrameTransactionContext.PROOF_READ_FLAG,
+                    0,
                     VERIFIER,
                     20_000L,
                     0L,

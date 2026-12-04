@@ -14,23 +14,20 @@
  */
 package org.hyperledger.besu.evm.v2.operation;
 
-import static org.hyperledger.besu.evm.v2.operation.StackUtil.readClampedIntAt;
-import static org.hyperledger.besu.evm.v2.operation.StackUtil.setAddress;
-import static org.hyperledger.besu.evm.v2.operation.StackUtil.setBytes32;
+import static org.hyperledger.besu.evm.v2.operation.StackUtil.readBytes32At;
+import static org.hyperledger.besu.evm.v2.operation.StackUtil.setLong;
 
 import org.hyperledger.besu.evm.EVM;
 import org.hyperledger.besu.evm.frame.ExceptionalHaltReason;
 import org.hyperledger.besu.evm.frame.FrameTransactionContext;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
-import org.hyperledger.besu.evm.operation.ProofParamOperation;
+import org.hyperledger.besu.evm.operation.HasClaimOperation;
 
-import org.apache.tuweni.bytes.Bytes32;
+/** The EIP-8141 HASCLAIM operation (0xb4): tests whether a proof frame proves a claim. */
+public class HasClaimOperationV2 extends AbstractOperationV2 {
 
-/** The EIP-8141 PROOFPARAM operation (0xb4): reads the claim of a proof frame. */
-public class ProofParamOperationV2 extends AbstractOperationV2 {
-
-  private static final long GAS_COST = 2L;
+  private static final long GAS_COST = 3L;
   private static final OperationResult SUCCESS = new OperationResult(GAS_COST, null);
   private static final OperationResult INVALID =
       new OperationResult(GAS_COST, ExceptionalHaltReason.INVALID_OPERATION);
@@ -40,8 +37,8 @@ public class ProofParamOperationV2 extends AbstractOperationV2 {
    *
    * @param gasCalculator the gas calculator
    */
-  public ProofParamOperationV2(final GasCalculator gasCalculator) {
-    super(ProofParamOperation.OPCODE, "PROOFPARAM", 2, 1, gasCalculator);
+  public HasClaimOperationV2(final GasCalculator gasCalculator) {
+    super(HasClaimOperation.OPCODE, "HASCLAIM", 3, 1, gasCalculator);
   }
 
   @Override
@@ -51,27 +48,16 @@ public class ProofParamOperationV2 extends AbstractOperationV2 {
       return INVALID;
     }
     final FrameTransactionContext context = maybeContext.get();
-    if (!frame.stackHasItemsV2(2)) return haltPoppingAll(frame, UNDERFLOW_RESPONSE);
+    if (!frame.stackHasItemsV2(3)) return haltPoppingAll(frame, UNDERFLOW_RESPONSE);
     final long[] stack = frame.stackDataV2();
     final int top = frame.stackTopV2();
-    final int frameIndex = readClampedIntAt(stack, top, 0);
-    final int param = readClampedIntAt(stack, top, 1);
-
-    // The proof frames are the first proofCount frames.
-    if (frameIndex >= context.proofCount()) {
-      return haltPopping(frame, 2, INVALID);
-    }
-    final FrameTransactionContext.FrameInfo proofFrame = context.frames().get(frameIndex);
-    final int slot = top - 2;
-    switch (param) {
-      case 0x00 -> setBytes32(Bytes32.wrap(proofFrame.data().slice(0, 32)), stack, slot);
-      case 0x01 -> setAddress(proofFrame.resolvedTarget(), stack, slot);
-      case 0x02 -> setBytes32(Bytes32.wrap(proofFrame.data().slice(32, 32)), stack, slot);
-      default -> {
-        return haltPopping(frame, 2, INVALID);
-      }
-    }
-    frame.setTopV2(top - 1);
+    final boolean proven =
+        context.hasClaim(
+            readBytes32At(stack, top, 0),
+            readBytes32At(stack, top, 1),
+            readBytes32At(stack, top, 2));
+    setLong(proven ? 1L : 0L, stack, top - 3);
+    frame.setTopV2(top - 2);
     return SUCCESS;
   }
 }

@@ -259,7 +259,6 @@ public class MessageCallProcessor extends AbstractMessageProcessor {
    *
    * @return the precompile contract registry
    */
-  @VisibleForTesting
   public PrecompileContractRegistry getPrecompiles() {
     return precompiles;
   }

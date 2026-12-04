@@ -108,14 +108,15 @@ final class TopLevelTransactionSupport {
 
   /**
    * Charges an EIP-8141 proof frame's entry access to its verifier. A proof frame has its own
-   * access sets, holding only the precompiles, so a contract verifier is charged as cold whatever
-   * else is warm, and nothing is warmed for later frames.
+   * access sets, holding only the precompiles and the protocol verifiers, so a contract verifier is
+   * charged as cold whatever else is warm, and nothing is warmed for later frames.
    *
    * @return true if the charge was afforded, false on out-of-gas
    */
-  boolean chargeProofFrameAccess(final MessageFrame frame, final Address verifier) {
+  boolean chargeProofFrameAccess(
+      final MessageFrame frame, final Address verifier, final boolean protocolVerifier) {
     final long cost =
-        gasCalculator.isPrecompile(verifier)
+        protocolVerifier || gasCalculator.isPrecompile(verifier)
             ? gasCalculator.getWarmStorageReadCost()
             : gasCalculator.getColdAccountAccessCost();
     if (frame.getRemainingGas() < cost) {

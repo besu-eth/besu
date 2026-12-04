@@ -29,12 +29,12 @@ import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
 
 /**
- * The EIP-8141 {@code SECP256K1_VERIFIER} precompile: the key is the signer address and the proof
- * is {@code v (1 byte) || r (32 bytes) || s (32 bytes)}, with a canonical, low-s signature.
+ * The EIP-8141 {@code SECP256K1_VERIFIER} protocol verifier: the key is the signer address and the
+ * proof is {@code v (1 byte) || r (32 bytes) || s (32 bytes)}, with a canonical, low-s signature.
  */
-public class Secp256k1VerifierPrecompiledContract extends AbstractFrameVerifierPrecompiledContract {
+public class Secp256k1ProtocolVerifier extends ProtocolVerifier {
 
-  /** Gas a call requires on every input. */
+  /** Gas a proof frame must cover. */
   public static final long GAS_COST = 3_000L;
 
   private static final int INPUT_SIZE = KEY_SIZE + MSG_SIZE + 65;
@@ -45,11 +45,11 @@ public class Secp256k1VerifierPrecompiledContract extends AbstractFrameVerifierP
       SignatureAlgorithmFactory.getInstance();
 
   /**
-   * Creates the precompile.
+   * Creates the verifier.
    *
    * @param gasCalculator the gas calculator
    */
-  public Secp256k1VerifierPrecompiledContract(final GasCalculator gasCalculator) {
+  public Secp256k1ProtocolVerifier(final GasCalculator gasCalculator) {
     super("SECP256K1_VERIFIER", gasCalculator, GAS_COST);
   }
 

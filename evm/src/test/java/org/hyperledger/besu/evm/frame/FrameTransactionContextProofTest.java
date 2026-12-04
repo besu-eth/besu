@@ -25,26 +25,42 @@ import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
 import org.junit.jupiter.api.Test;
 
-/** EIP-8141: what frame data introspection may read once proof frames lead the frames. */
+/** EIP-8141: the claims HASCLAIM tests, and what frame data introspection may read. */
 class FrameTransactionContextProofTest {
 
   private static final Address ADDRESS = Address.fromHexString("0xc0de");
+  private static final Address VERIFIER = Address.fromHexString("0x81a1");
+  private static final Bytes32 VERIFIER_WORD = Bytes32.leftPad(VERIFIER.getBytes());
+  private static final Bytes32 KEY = Bytes32.fromHexString("0x" + "0b".repeat(32));
+  private static final Bytes32 MSG = Bytes32.fromHexString("0x" + "5e".repeat(32));
+  private static final Bytes32 SIGNATURE_HASH = Bytes32.fromHexString("0x" + "51".repeat(32));
 
-  private static FrameTransactionContext.FrameInfo frame(final int mode, final int flags) {
+  private static FrameTransactionContext.FrameInfo proof(final Bytes32 msg) {
     return new FrameTransactionContext.FrameInfo(
-        mode, flags, ADDRESS, 1_000L, 0L, Wei.ZERO, Bytes.repeat((byte) 1, 65));
+        FrameTransactionContext.MODE_PROOF,
+        0,
+        VERIFIER,
+        1_000L,
+        0L,
+        Wei.ZERO,
+        Bytes.concatenate(KEY, msg, Bytes.of(1)));
   }
 
-  // A proof frame, a readable proof frame, a VERIFY frame and a DEFAULT frame.
+  private static FrameTransactionContext.FrameInfo frame(final int mode) {
+    return new FrameTransactionContext.FrameInfo(
+        mode, 0, ADDRESS, 1_000L, 0L, Wei.ZERO, Bytes.repeat((byte) 1, 65));
+  }
+
+  // A proof frame over an explicit msg, one over the signature hash, a VERIFY and a DEFAULT frame.
   private final FrameTransactionContext context =
       new FrameTransactionContext(
           List.of(
-              frame(FrameTransactionContext.MODE_PROOF, 0),
-              frame(FrameTransactionContext.MODE_PROOF, FrameTransactionContext.PROOF_READ_FLAG),
-              frame(FrameTransactionContext.MODE_VERIFY, 0),
-              frame(FrameTransactionContext.MODE_DEFAULT, 0)),
+              proof(MSG),
+              proof(Bytes32.ZERO),
+              frame(FrameTransactionContext.MODE_VERIFY),
+              frame(FrameTransactionContext.MODE_DEFAULT)),
           ADDRESS,
-          Bytes32.ZERO,
+          SIGNATURE_HASH,
           0L,
           List.of(),
           0L,
@@ -53,23 +69,30 @@ class FrameTransactionContextProofTest {
           Wei.ZERO);
 
   @Test
-  void proofCountIsTheNumberOfLeadingProofFrames() {
-    assertThat(context.proofCount()).isEqualTo(2);
+  void hasClaimMatchesTheClaimOfEachProofFrame() {
+    assertThat(context.hasClaim(VERIFIER_WORD, KEY, MSG)).isTrue();
+    // A zero msg stands for the signature hash, which is what the verifier checked.
+    assertThat(context.hasClaim(VERIFIER_WORD, KEY, SIGNATURE_HASH)).isTrue();
+    assertThat(context.hasClaim(VERIFIER_WORD, KEY, Bytes32.ZERO)).isFalse();
   }
 
   @Test
-  void aVerifyFrameReadsOnlyReadableProofs() {
+  void hasClaimComparesWholeWords() {
+    final Bytes32 dirtyVerifier =
+        Bytes32.wrap(Bytes.concatenate(Bytes.of(1), VERIFIER_WORD.slice(1)));
+
+    assertThat(context.hasClaim(dirtyVerifier, KEY, MSG)).isFalse();
+    assertThat(context.hasClaim(VERIFIER_WORD, MSG, KEY)).isFalse();
+    assertThat(context.hasClaim(Bytes32.leftPad(ADDRESS.getBytes()), KEY, MSG)).isFalse();
+  }
+
+  @Test
+  void noFrameReadsAProof() {
     context.setCurrentFrameIndex(2);
-
     assertThat(context.canReadFrameData(0)).isFalse();
-    assertThat(context.canReadFrameData(1)).isTrue();
     assertThat(context.canReadFrameData(3)).isTrue();
-  }
 
-  @Test
-  void anotherFrameReadsNoProof() {
     context.setCurrentFrameIndex(3);
-
     assertThat(context.canReadFrameData(1)).isFalse();
     assertThat(context.canReadFrameData(2)).isTrue();
   }

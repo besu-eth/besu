@@ -19,8 +19,10 @@ import org.hyperledger.besu.collections.undo.UndoTable;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Wei;
 
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Supplier;
 
 import com.google.common.base.Suppliers;
@@ -70,9 +72,6 @@ public class FrameTransactionContext {
   /** Flag bit marking a frame as atomically batched with its successor. */
   public static final int ATOMIC_BATCH_FLAG = 0x4;
 
-  /** Proof flag letting VERIFY frames read a proof frame's data. */
-  public static final int PROOF_READ_FLAG = 0x10;
-
   /** Frame receipt status: failure. */
   public static final int STATUS_FAILURE = 0;
 
@@ -116,8 +115,19 @@ public class FrameTransactionContext {
     }
   }
 
+  /**
+   * A claim a proof frame proves, as HASCLAIM compares it: whole 32-byte words, with a zero msg
+   * already resolved to the signature hash.
+   *
+   * @param verifier the verifier address, left-padded to 32 bytes
+   * @param key the key
+   * @param msg the message
+   */
+  private record Claim(Bytes32 verifier, Bytes32 key, Bytes32 msg) {}
+
   private final List<FrameInfo> frames;
-  private final int proofCount;
+  // The claims of the proof frames, built once: every claim of a valid transaction holds.
+  private final Set<Claim> claims;
   private final Address sender;
   private final Bytes32 signatureHash;
   private final long nonce;
@@ -172,11 +182,17 @@ public class FrameTransactionContext {
       final Wei maxFee,
       final Wei maxCost) {
     this.frames = frames;
-    int leadingProofs = 0;
-    while (leadingProofs < frames.size() && frames.get(leadingProofs).isProof()) {
-      leadingProofs++;
+    this.claims = new HashSet<>();
+    for (final FrameInfo frame : frames) {
+      if (frame.isProof()) {
+        final Bytes32 msg = Bytes32.wrap(frame.data().slice(Bytes32.SIZE, Bytes32.SIZE));
+        claims.add(
+            new Claim(
+                Bytes32.leftPad(frame.resolvedTarget().getBytes()),
+                Bytes32.wrap(frame.data().slice(0, Bytes32.SIZE)),
+                msg.isZero() ? signatureHash : msg));
+      }
     }
-    this.proofCount = leadingProofs;
     this.sender = sender;
     this.signatureHash = signatureHash;
     this.nonce = nonce;
@@ -220,29 +236,26 @@ public class FrameTransactionContext {
   }
 
   /**
-   * The number of proof frames, which are the first frames.
+   * Whether a proof frame proves the claim, as HASCLAIM tests it.
    *
-   * @return the proof frame count
+   * @param verifier the verifier address, left-padded to 32 bytes
+   * @param key the key
+   * @param msg the message the verifier checked
+   * @return true if some proof frame proves the claim
    */
-  public int proofCount() {
-    return proofCount;
+  public boolean hasClaim(final Bytes32 verifier, final Bytes32 key, final Bytes32 msg) {
+    return claims.contains(new Claim(verifier, key, msg));
   }
 
   /**
-   * Whether frame data introspection may read a frame's data from the current frame: never from a
-   * proof frame, and a proof frame's data only from a VERIFY frame when the proof is readable.
+   * Whether frame data introspection may read a frame's data from the current frame: no frame reads
+   * a proof frame's data, and a proof frame reads none.
    *
    * @param frameIndex the frame to read, already checked to be in range
    * @return true if the read is allowed; false if it must halt
    */
   public boolean canReadFrameData(final int frameIndex) {
-    final FrameInfo current = currentFrame();
-    if (current.isProof()) {
-      return false;
-    }
-    final FrameInfo frame = frames.get(frameIndex);
-    return !frame.isProof()
-        || (current.mode() == MODE_VERIFY && (frame.flags() & PROOF_READ_FLAG) != 0);
+    return !currentFrame().isProof() && !frames.get(frameIndex).isProof();
   }
 
   /**

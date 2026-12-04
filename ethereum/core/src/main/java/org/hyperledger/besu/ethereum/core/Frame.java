@@ -80,9 +80,6 @@ public record Frame(
   /** Proof flag: the signature hash commits to the proof's digest. */
   public static final int PROOF_COMMIT_FLAG = 0x8;
 
-  /** Proof flag: VERIFY frames may read the proof frame's data. */
-  public static final int PROOF_READ_FLAG = 0x10;
-
   /** Size of a proof frame's claim, {@code key (32 bytes) || msg (32 bytes)}. */
   public static final int CLAIM_SIZE = 64;
 

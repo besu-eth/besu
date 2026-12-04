@@ -621,7 +621,7 @@ public class TransactionPool implements BlockAddedObserver {
           TransactionInvalidReason.INVALID_BLOBS, "Blob transaction must have at least one blob");
     }
 
-    // EIP-8141: a verifier precompile's claim holds or not whatever the state, so the claims are
+    // EIP-8141: a protocol verifier's claim holds or not whatever the state, so the claims are
     // verified before any state is read.
     if (isFrameTransaction) {
       final ValidationResult<TransactionInvalidReason> claimsResult =

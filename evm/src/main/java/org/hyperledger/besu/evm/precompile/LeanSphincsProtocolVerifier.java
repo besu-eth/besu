@@ -20,13 +20,12 @@ import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 import org.apache.tuweni.bytes.Bytes;
 
 /**
- * The EIP-8141 {@code LEANSPHINCS_VERIFIER} precompile: the key is a leanSPHINCS public key, {@code
- * PK.seed || PK.root}, and the proof is a 7740-byte leanSPHINCS signature.
+ * The EIP-8141 {@code LEANSPHINCS_VERIFIER} protocol verifier: the key is a leanSPHINCS public key,
+ * {@code PK.seed || PK.root}, and the proof is a 7740-byte leanSPHINCS signature.
  */
-public class LeanSphincsVerifierPrecompiledContract
-    extends AbstractFrameVerifierPrecompiledContract {
+public class LeanSphincsProtocolVerifier extends ProtocolVerifier {
 
-  /** Gas a call requires on every input. */
+  /** Gas a proof frame must cover. */
   public static final long GAS_COST = 13_200L;
 
   private static final int INPUT_SIZE = KEY_SIZE + MSG_SIZE + LeanSphincsVerifier.SIGNATURE_SIZE;
@@ -34,12 +33,12 @@ public class LeanSphincsVerifierPrecompiledContract
   private final LeanSphincsVerifier verifier;
 
   /**
-   * Creates the precompile.
+   * Creates the verifier.
    *
    * @param gasCalculator the gas calculator
    * @param verifier the leanSPHINCS signature verifier
    */
-  public LeanSphincsVerifierPrecompiledContract(
+  public LeanSphincsProtocolVerifier(
       final GasCalculator gasCalculator, final LeanSphincsVerifier verifier) {
     super("LEANSPHINCS_VERIFIER", gasCalculator, GAS_COST);
     this.verifier = verifier;

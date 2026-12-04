@@ -25,11 +25,11 @@ import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
 
 /**
- * An EIP-8141 verifier precompile. It takes {@code key (32 bytes) || msg (32 bytes) || proof},
- * costs a fixed gas on every input, and returns the word 1 when the proof is a valid signature of
- * msg under key. Any other input halts, which consumes all the gas given to the call.
+ * An EIP-8141 protocol verifier: a claim-only address that only a proof frame evaluates, natively,
+ * on {@code key (32 bytes) || msg (32 bytes) || proof}. It sits in the precompile registry so that
+ * any other call to it halts in the called context.
  */
-public abstract class AbstractFrameVerifierPrecompiledContract extends AbstractPrecompiledContract {
+public abstract class ProtocolVerifier extends AbstractPrecompiledContract {
 
   /** Size of the key at the start of the input. */
   protected static final int KEY_SIZE = Bytes32.SIZE;
@@ -37,35 +37,40 @@ public abstract class AbstractFrameVerifierPrecompiledContract extends AbstractP
   /** Size of the message after the key. */
   protected static final int MSG_SIZE = Bytes32.SIZE;
 
-  private static final Bytes VALID = Bytes32.leftPad(Bytes.of(1));
-
   private final long gasCost;
 
   /**
-   * Creates the verifier precompile.
+   * Creates the protocol verifier.
    *
-   * @param name the precompile name
+   * @param name the verifier name
    * @param gasCalculator the gas calculator
-   * @param gasCost the gas a call requires on every input
+   * @param gasCost the gas a proof frame's remaining execution gas must cover
    */
-  protected AbstractFrameVerifierPrecompiledContract(
+  protected ProtocolVerifier(
       final String name, final GasCalculator gasCalculator, final long gasCost) {
     super(name, gasCalculator);
     this.gasCost = gasCost;
   }
 
+  /**
+   * The gas a proof frame's remaining execution gas must cover for its claim to hold.
+   *
+   * @return the gas cost
+   */
+  public long gasCost() {
+    return gasCost;
+  }
+
   @Override
   public long gasRequirement(final Bytes input) {
-    return gasCost;
+    return 0L;
   }
 
   @NotNull
   @Override
   public PrecompileContractResult computePrecompile(
       final Bytes input, @NotNull final MessageFrame messageFrame) {
-    if (verify(input)) {
-      return PrecompileContractResult.success(VALID);
-    }
+    // Claim-only: a message call halts, consuming the gas it was given.
     return PrecompileContractResult.halt(
         Bytes.EMPTY, Optional.of(ExceptionalHaltReason.PRECOMPILE_ERROR));
   }
@@ -73,8 +78,8 @@ public abstract class AbstractFrameVerifierPrecompiledContract extends AbstractP
   /**
    * Whether the input is a key, a message and a valid proof of the message under the key.
    *
-   * @param input the precompile input
-   * @return true when the claim holds
+   * @param input the verifier input
+   * @return true when the proof is valid
    */
   public abstract boolean verify(Bytes input);
 }

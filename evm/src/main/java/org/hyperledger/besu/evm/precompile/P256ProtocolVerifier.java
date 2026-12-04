@@ -27,13 +27,13 @@ import org.apache.tuweni.bytes.Bytes32;
 import org.bouncycastle.math.ec.ECPoint;
 
 /**
- * The EIP-8141 {@code P256_VERIFIER} precompile: the key is the address of the public key, {@code
- * keccak256(qx || qy)[12:]}, and the proof is {@code r || s || qx || qy}, with a canonical, low-s
- * signature.
+ * The EIP-8141 {@code P256_VERIFIER} protocol verifier: the key is the address of the public key,
+ * {@code keccak256(qx || qy)[12:]}, and the proof is {@code r || s || qx || qy}, with a canonical,
+ * low-s signature.
  */
-public class P256VerifierPrecompiledContract extends AbstractFrameVerifierPrecompiledContract {
+public class P256ProtocolVerifier extends ProtocolVerifier {
 
-  /** Gas a call requires on every input. */
+  /** Gas a proof frame must cover. */
   public static final long GAS_COST = 6_900L;
 
   private static final int INPUT_SIZE = KEY_SIZE + MSG_SIZE + 128;
@@ -43,11 +43,11 @@ public class P256VerifierPrecompiledContract extends AbstractFrameVerifierPrecom
   private static final SECP256R1 SECP256R1_ALGORITHM = new SECP256R1();
 
   /**
-   * Creates the precompile.
+   * Creates the verifier.
    *
    * @param gasCalculator the gas calculator
    */
-  public P256VerifierPrecompiledContract(final GasCalculator gasCalculator) {
+  public P256ProtocolVerifier(final GasCalculator gasCalculator) {
     super("P256_VERIFIER", gasCalculator, GAS_COST);
   }
 

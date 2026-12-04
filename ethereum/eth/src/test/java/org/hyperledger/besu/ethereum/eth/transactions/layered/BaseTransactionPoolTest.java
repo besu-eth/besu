@@ -323,7 +323,7 @@ public class BaseTransactionPoolTest extends TrustedSetupClassLoaderExtension {
                 5_000L,
                 0L,
                 Wei.ZERO,
-                Bytes.of(0)),
+                Bytes.EMPTY),
             new Frame(
                 Frame.MODE_SENDER,
                 0,

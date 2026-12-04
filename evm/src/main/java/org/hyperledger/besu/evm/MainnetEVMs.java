@@ -14,6 +14,7 @@
  */
 package org.hyperledger.besu.evm;
 
+import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.evm.gascalculator.BerlinGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.ByzantiumGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.CancunGasCalculator;
@@ -79,6 +80,7 @@ import org.hyperledger.besu.evm.operation.GasLimitOperation;
 import org.hyperledger.besu.evm.operation.GasOperation;
 import org.hyperledger.besu.evm.operation.GasPriceOperation;
 import org.hyperledger.besu.evm.operation.GtOperation;
+import org.hyperledger.besu.evm.operation.HasClaimOperation;
 import org.hyperledger.besu.evm.operation.InvalidOperation;
 import org.hyperledger.besu.evm.operation.IsZeroOperation;
 import org.hyperledger.besu.evm.operation.JumpDestOperation;
@@ -108,7 +110,6 @@ import org.hyperledger.besu.evm.operation.PCOperation;
 import org.hyperledger.besu.evm.operation.PayOperation;
 import org.hyperledger.besu.evm.operation.PopOperation;
 import org.hyperledger.besu.evm.operation.PrevRanDaoOperation;
-import org.hyperledger.besu.evm.operation.ProofParamOperation;
 import org.hyperledger.besu.evm.operation.PureStaticCallOperation;
 import org.hyperledger.besu.evm.operation.Push0Operation;
 import org.hyperledger.besu.evm.operation.PushOperation;
@@ -148,8 +149,12 @@ import org.hyperledger.besu.evm.operation.TxParamOperation;
 import org.hyperledger.besu.evm.operation.TxTraceOperation;
 import org.hyperledger.besu.evm.operation.XorOperation;
 import org.hyperledger.besu.evm.operation.XorOperationOptimized;
+import org.hyperledger.besu.evm.precompile.AccountCodeRestrictedECRECPrecompiledContract;
+import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
 
 import java.math.BigInteger;
+import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
@@ -1248,7 +1253,7 @@ public class MainnetEVMs {
     registry.put(new FrameDataLoadOperation(gasCalculator));
     registry.put(new FrameDataCopyOperation(gasCalculator));
     registry.put(new FrameParamOperation(gasCalculator));
-    registry.put(new ProofParamOperation(gasCalculator));
+    registry.put(new HasClaimOperation(gasCalculator));
 
     // EIP-7906: transaction assertions, valid only in an ASSERT frame
     registry.put(new TxTraceOperation(gasCalculator));
@@ -1279,12 +1284,13 @@ public class MainnetEVMs {
    * its input and gas limit. It starts from the Amsterdam operations, which predate frame
    * transactions, so the operations of later EIPs halt, as none permits itself there. Among the
    * Amsterdam ones, those reading context or state halt, and STATICCALL reaches only the active
-   * precompiles. It runs on EVM v1 only.
+   * precompiles that read no state. It runs on EVM v1 only.
    *
    * @param evm the EVM of the fork the proof frame runs in
+   * @param precompiles the precompiles of that fork
    * @return the pure context EVM
    */
-  public static EVM pureContext(final EVM evm) {
+  public static EVM pureContext(final EVM evm, final PrecompileContractRegistry precompiles) {
     final GasCalculator gasCalculator = evm.getGasCalculator();
     final EvmConfiguration fork = evm.getEvmConfiguration();
     final EvmConfiguration v1Only =
@@ -1301,7 +1307,13 @@ public class MainnetEVMs {
     for (final int opcode : PURE_CONTEXT_HALTING_OPCODES) {
       registry.put(new InvalidOperation(opcode, gasCalculator));
     }
-    registry.put(new PureStaticCallOperation(gasCalculator));
+    // EIP-8151 ECRECOVER reads the code of the recovered account.
+    final Set<Address> statefulPrecompiles =
+        precompiles.getPrecompileAddresses().stream()
+            .filter(
+                a -> precompiles.get(a) instanceof AccountCodeRestrictedECRECPrecompiledContract)
+            .collect(Collectors.toUnmodifiableSet());
+    registry.put(new PureStaticCallOperation(gasCalculator, statefulPrecompiles));
     return new EVM(registry, gasCalculator, v1Only, evm.getEvmVersion());
   }
 

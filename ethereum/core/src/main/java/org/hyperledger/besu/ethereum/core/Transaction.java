@@ -723,7 +723,7 @@ public class Transaction
 
   private void memoizeHashAndSizeForBlockInclusion() {
     final Bytes bytes = TransactionEncoder.encodeOpaqueBytes(this, EncodingContext.BLOCK_BODY);
-    hash = Hash.hash(bytes);
+    hash = hashOf(bytes);
     sizeForBlockInclusion = bytes.size();
     if (!transactionType.supportsBlob() || this.getBlobsWithCommitments().isEmpty()) {
       // for transactions not containing blobs the encoding is the same, so we can set this as well:
@@ -769,9 +769,34 @@ public class Transaction
       // well:
       sizeForBlockInclusion = sizeForAnnouncement;
       if (hash == null) {
-        hash = Hash.hash(pooledBytes);
+        hash = hashOf(pooledBytes);
       }
     }
+  }
+
+  // The hash of the canonical encoding, except for an EIP-8141 frame transaction.
+  private Hash hashOf(final Bytes canonicalBytes) {
+    return transactionType.supportsFrames() ? frameTransactionHash() : Hash.hash(canonicalBytes);
+  }
+
+  /**
+   * The EIP-8141 transaction hash: {@code keccak(type || rlp([sig_hash, witness_hash]))}, where
+   * {@code witness_hash} is the keccak of the proof digests of the proof frames, in frame order.
+   */
+  private Hash frameTransactionHash() {
+    final Bytes proofDigests =
+        Bytes.concatenate(
+            getFrames().orElseThrow().stream()
+                .filter(Frame::isProof)
+                .map(frame -> Hash.hash(frame.proof()).getBytes())
+                .toArray(Bytes[]::new));
+    final BytesValueRLPOutput out = new BytesValueRLPOutput();
+    out.startList();
+    out.writeBytes(getFrameSignatureHash().getBytes());
+    out.writeBytes(Hash.hash(proofDigests).getBytes());
+    out.endList();
+    return Hash.hash(
+        Bytes.concatenate(Bytes.of(transactionType.getSerializedType()), out.encoded()));
   }
 
   @Override

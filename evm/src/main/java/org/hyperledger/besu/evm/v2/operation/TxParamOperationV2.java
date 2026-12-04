@@ -70,8 +70,7 @@ public class TxParamOperationV2 extends AbstractOperationV2 {
       case 0x08 -> setBytes32(context.signatureHash(), stack, slot);
       case 0x09 -> setLong(context.frames().size(), stack, slot);
       case 0x0A -> setLong(context.currentFrameIndex(), stack, slot);
-      case 0x0B -> setLong(context.proofCount(), stack, slot);
-      case 0x0C -> setLong(frame.getStateGasReservoir(), stack, slot);
+      case 0x0B -> setLong(frame.getStateGasReservoir(), stack, slot);
       case 0x0D -> setLong(context.legacyNonce(), stack, slot);
       case 0x0E -> setLong(context.nonceKeys().size(), stack, slot);
       case 0x0F -> setBytes32(KeyedNonces.nonceKeysHash(context.nonceKeys()), stack, slot);

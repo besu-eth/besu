@@ -15,7 +15,6 @@
 package org.hyperledger.besu.ethereum.core.encoding;
 
 import org.hyperledger.besu.datatypes.Address;
-import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.datatypes.VersionedHash;
 import org.hyperledger.besu.datatypes.Wei;
@@ -50,10 +49,8 @@ public class FrameTransactionDecoder {
   public static Transaction decode(final Bytes input) {
     final Transaction.Builder builder = Transaction.builder();
     final RLPInput txRlp = RLP.input(input.slice(1)); // Skip the transaction type byte
-    builder
-        .sizeForBlockInclusion(input.size())
-        .sizeForAnnouncement(input.size())
-        .hash(Hash.hash(input));
+    // The transaction hash is not the hash of the bytes: it binds the signature hash and proofs.
+    builder.sizeForBlockInclusion(input.size()).sizeForAnnouncement(input.size());
     readTransactionPayloadInner(builder, txRlp);
     builder.rawRlp(txRlp.raw());
     return builder.build();

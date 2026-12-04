@@ -44,7 +44,7 @@ import org.hyperledger.besu.evm.fluent.SimpleAccount;
 import org.hyperledger.besu.evm.gascalculator.AmsterdamGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
-import org.hyperledger.besu.evm.precompile.Secp256k1VerifierPrecompiledContract;
+import org.hyperledger.besu.evm.precompile.Secp256k1ProtocolVerifier;
 import org.hyperledger.besu.evm.worldstate.CodeDelegationHelper;
 import org.hyperledger.besu.evm.worldstate.WorldView;
 
@@ -270,15 +270,12 @@ class FrameTransactionPoolPolicyTest {
     assertAdmitted(checkStatic(frameTx(frames)), admitted);
   }
 
-  /** Every proof frame's verifier is a verifier precompile, whose claim needs no state. */
+  /** Every proof frame's verifier is a protocol verifier, whose claim needs no state. */
   static Stream<Arguments> admittedProofs() {
     return Stream.of(
         Arguments.of(
-            "a P-256 proof, then the sender's secp256k1 proof that self_verify names",
-            List.of(
-                proof(Address.P256_VERIFIER, SENDER, 7_000L, 128),
-                SENDER_PROOF,
-                selfVerify(Optional.empty(), 5_000L, 0L, 1))),
+            "a P-256 proof, then the sender's secp256k1 proof that self_verify tests",
+            List.of(proof(Address.P256_VERIFIER, SENDER, 7_000L, 128), SENDER_PROOF, SELF_VERIFY)),
         Arguments.of(
             "a leanSPHINCS proof",
             List.of(
@@ -296,11 +293,11 @@ class FrameTransactionPoolPolicyTest {
 
   @ParameterizedTest(name = "{index}: {0}")
   @MethodSource("admittedProofs")
-  void staticCheckAdmitsProofsAtVerifierPrecompiles(final String name, final List<Frame> frames) {
+  void staticCheckAdmitsProofsAtProtocolVerifiers(final String name, final List<Frame> frames) {
     assertThat(checkStatic(frameTxWithoutSenderProof(frames))).isEqualTo(valid());
   }
 
-  /** A proof frame needs a verifier precompile and an execution limit that covers it. */
+  /** A proof frame needs a protocol verifier and an execution limit that covers it. */
   static Stream<Arguments> rejectedVerifiers() {
     return Stream.of(
         Arguments.of("a contract verifier", List.of(proof(OTHER, SENDER, 3_100L, 65), SELF_VERIFY)),
@@ -341,10 +338,7 @@ class FrameTransactionPoolPolicyTest {
             "a P-256 proof of the sender",
             List.of(proof(Address.P256_VERIFIER, SENDER, 7_000L, 128), SELF_VERIFY)),
         Arguments.of(
-            "self_verify naming a frame that is not a proof",
-            List.of(SENDER_PROOF, selfVerify(Optional.empty(), 5_000L, 0L, 1))),
-        Arguments.of(
-            "self_verify naming no frame",
+            "self_verify with data",
             List.of(
                 SENDER_PROOF,
                 new Frame(
@@ -354,7 +348,7 @@ class FrameTransactionPoolPolicyTest {
                     5_000L,
                     0L,
                     Wei.ZERO,
-                    Bytes.EMPTY))));
+                    Bytes.of(0)))));
   }
 
   @ParameterizedTest(name = "{index}: {0}")
@@ -389,8 +383,7 @@ class FrameTransactionPoolPolicyTest {
 
   private static ValidationResult<TransactionInvalidReason> checkClaims(final Transaction tx) {
     final PrecompileContractRegistry precompiles = new PrecompileContractRegistry();
-    precompiles.put(
-        Address.SECP256K1_VERIFIER, new Secp256k1VerifierPrecompiledContract(GAS_CALCULATOR));
+    precompiles.put(Address.SECP256K1_VERIFIER, new Secp256k1ProtocolVerifier(GAS_CALCULATOR));
     return FrameTransactionPoolPolicy.checkClaims(tx, precompiles);
   }
 
@@ -608,17 +601,9 @@ class FrameTransactionPoolPolicyTest {
     return new SimpleAccount(SENDER, nonce, balance);
   }
 
+  /** A self_verify frame, whose default code takes no data. */
   private static Frame selfVerify(
       final Optional<Address> target, final long executionGasLimit, final long stateGasLimit) {
-    return selfVerify(target, executionGasLimit, stateGasLimit, 0);
-  }
-
-  /** A self_verify frame naming the proof frame at {@code proofIndex}. */
-  private static Frame selfVerify(
-      final Optional<Address> target,
-      final long executionGasLimit,
-      final long stateGasLimit,
-      final int proofIndex) {
     return new Frame(
         MODE_VERIFY,
         APPROVE_SCOPE_MASK,
@@ -626,7 +611,7 @@ class FrameTransactionPoolPolicyTest {
         executionGasLimit,
         stateGasLimit,
         Wei.ZERO,
-        Bytes.of(proofIndex));
+        Bytes.EMPTY);
   }
 
   /** A proof frame over the signature hash, with a zero proof of the given size. */

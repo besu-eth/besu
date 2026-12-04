@@ -28,6 +28,7 @@ import org.hyperledger.besu.ethereum.mainnet.ScheduledProtocolSpec;
 import org.hyperledger.besu.ethereum.mainnet.ScheduledProtocolSpec.Hardfork;
 import org.hyperledger.besu.ethereum.mainnet.requests.RequestProcessorCoordinator;
 import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
+import org.hyperledger.besu.evm.precompile.ProtocolVerifier;
 
 import java.util.Map;
 import java.util.Map.Entry;
@@ -125,6 +126,8 @@ public class EthConfig implements JsonRpcMethod {
     PrecompileContractRegistry registry = spec.getPrecompileContractRegistry();
     ObjectNode precompiles = result.putObject("precompiles");
     registry.getPrecompileAddresses().stream()
+        // EIP-8141 protocol verifiers are claim-only addresses, not precompiles.
+        .filter(a -> !(registry.get(a) instanceof ProtocolVerifier))
         .map(a -> Map.entry(registry.get(a).getName(), a.getBytes().toHexString()))
         .sorted(Entry.comparingByKey())
         .forEach(e -> precompiles.put(e.getKey(), e.getValue()));

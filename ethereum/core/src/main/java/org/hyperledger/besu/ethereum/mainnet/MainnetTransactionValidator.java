@@ -199,11 +199,10 @@ public class MainnetTransactionValidator implements TransactionValidator {
 
   private static final int MAX_FRAMES = 64;
 
-  // Flags each mode may set: the proof flags for a proof frame, approval scope and atomic batch
-  // for the others.
+  // Flags each mode may set: the proof commitment for a proof frame, approval scope and atomic
+  // batch for the others.
   private static final int PROOF_FRAME_FLAGS =
-      org.hyperledger.besu.ethereum.core.Frame.PROOF_COMMIT_FLAG
-          | org.hyperledger.besu.ethereum.core.Frame.PROOF_READ_FLAG;
+      org.hyperledger.besu.ethereum.core.Frame.PROOF_COMMIT_FLAG;
   private static final int OTHER_FRAME_FLAGS =
       org.hyperledger.besu.ethereum.core.Frame.APPROVE_SCOPE_MASK
           | org.hyperledger.besu.ethereum.core.Frame.ATOMIC_BATCH_FLAG;

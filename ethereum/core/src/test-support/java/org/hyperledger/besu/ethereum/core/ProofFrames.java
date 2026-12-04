@@ -21,7 +21,7 @@ import org.hyperledger.besu.crypto.SignatureAlgorithm;
 import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Wei;
-import org.hyperledger.besu.evm.precompile.LeanSphincsVerifierPrecompiledContract;
+import org.hyperledger.besu.evm.precompile.LeanSphincsProtocolVerifier;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -38,12 +38,13 @@ public final class ProofFrames {
   /** Size of a secp256k1 proof, {@code v || r || s}. */
   public static final int SECP256K1_PROOF_SIZE = 65;
 
-  /** Execution limit of a secp256k1 proof frame: the warm precompile access and the verifier. */
+  /** Execution limit of a secp256k1 proof frame: the warm verifier access and the verifier gas. */
   public static final long SECP256K1_PROOF_GAS = 100L + 3_000L;
 
-  /** Execution limit of a leanSPHINCS proof frame: the warm precompile access and the verifier. */
-  public static final long LEANSPHINCS_PROOF_GAS =
-      100L + LeanSphincsVerifierPrecompiledContract.GAS_COST;
+  /**
+   * Execution limit of a leanSPHINCS proof frame: the warm verifier access and the verifier gas.
+   */
+  public static final long LEANSPHINCS_PROOF_GAS = 100L + LeanSphincsProtocolVerifier.GAS_COST;
 
   // lean-pq signing is deterministic, so a fixed seed gives the same key and signatures every run.
   private static final Bytes32 LEANSPHINCS_SEED = Bytes32.fromHexString("0x" + "07".repeat(32));
@@ -139,24 +140,23 @@ public final class ProofFrames {
   }
 
   /**
-   * Code of a leanSPHINCS account: approves the sender and the payment when proof frame 0 has the
-   * LEANSPHINCS_VERIFIER, this key and a zero msg, the canonical signature hash; reverts otherwise.
+   * Code of a leanSPHINCS account: approves the sender and the payment when the transaction proves
+   * {@code HASCLAIM(LEANSPHINCS_VERIFIER, publicKey, TXPARAM(0x08))}; reverts otherwise.
    *
    * @param publicKey the account's leanSPHINCS public key
    * @return the account code
    */
   public static Bytes leanSphincsAccountCode(final Bytes32 publicKey) {
     return Bytes.concatenate(
-        // PROOFPARAM(frame 0, verifier) == 0x14
-        Bytes.fromHexString("0x60015fb4601414"),
-        // PROOFPARAM(frame 0, key) == publicKey, AND
-        Bytes.fromHexString("0x5f5fb47f"),
+        // msg: TXPARAM(0x08), the canonical signature hash; key: PUSH32 publicKey
+        Bytes.fromHexString("0x6008b07f"),
         publicKey,
-        Bytes.fromHexString("0x1416"),
-        // ISZERO(PROOFPARAM(frame 0, msg)), AND
-        Bytes.fromHexString("0x60025fb41516"),
-        // JUMPI to 0x39; REVERT(0, 0); 0x39: JUMPDEST APPROVE(0, 0, sender and payment)
-        Bytes.fromHexString("0x603957" + "5f5ffd" + "5b60035f5faa"));
+        // verifier: PUSH20 LEANSPHINCS_VERIFIER; HASCLAIM
+        Bytes.of(0x73),
+        Address.LEANSPHINCS_VERIFIER.getBytes(),
+        Bytes.of(0xb4),
+        // JUMPI to 0x40; REVERT(0, 0); 0x40: JUMPDEST APPROVE(0, 0, sender and payment)
+        Bytes.fromHexString("0x604057" + "5f5ffd" + "5b60035f5faa"));
   }
 
   /**

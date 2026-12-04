@@ -95,7 +95,6 @@ public class FramePooledTransactionDecoder {
         builder
             .sizeForAnnouncement(input.size())
             .sizeForBlockInclusion(canonicalBytes.size())
-            .hash(org.hyperledger.besu.datatypes.Hash.hash(canonicalBytes))
             .build();
 
     final List<VersionedHash> versionedHashes = transaction.getVersionedHashes().orElseThrow();

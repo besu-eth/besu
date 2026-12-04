@@ -14,33 +14,43 @@
  */
 package org.hyperledger.besu.evm.operation;
 
+import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.evm.EVM;
 import org.hyperledger.besu.evm.frame.ExceptionalHaltReason;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 
+import java.util.Set;
+
 /**
  * STATICCALL in the EIP-8141 pure context of a proof frame's verifier: a call to an account other
- * than an active precompile halts, so the verifier uses only its own code and the precompiles.
+ * than an active precompile, or to a precompile that reads state, halts, so the verifier uses only
+ * its own code and the precompiles.
  */
 public class PureStaticCallOperation extends StaticCallOperation {
 
-  private static final OperationResult NOT_A_PRECOMPILE =
+  private static final OperationResult NOT_A_PURE_PRECOMPILE =
       new OperationResult(0L, ExceptionalHaltReason.INVALID_OPERATION);
+
+  private final Set<Address> statefulPrecompiles;
 
   /**
    * Instantiates the operation.
    *
    * @param gasCalculator the gas calculator
+   * @param statefulPrecompiles the active precompiles that read state
    */
-  public PureStaticCallOperation(final GasCalculator gasCalculator) {
+  public PureStaticCallOperation(
+      final GasCalculator gasCalculator, final Set<Address> statefulPrecompiles) {
     super(gasCalculator);
+    this.statefulPrecompiles = statefulPrecompiles;
   }
 
   @Override
   public OperationResult execute(final MessageFrame frame, final EVM evm) {
-    if (!gasCalculator().isPrecompile(to(frame))) {
-      return NOT_A_PRECOMPILE;
+    final Address to = to(frame);
+    if (!gasCalculator().isPrecompile(to) || statefulPrecompiles.contains(to)) {
+      return NOT_A_PURE_PRECOMPILE;
     }
     return super.execute(frame, evm);
   }

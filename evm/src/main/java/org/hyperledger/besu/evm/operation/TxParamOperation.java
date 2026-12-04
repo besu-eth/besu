@@ -70,8 +70,7 @@ public class TxParamOperation extends AbstractOperation {
           case 0x08 -> context.signatureHash();
           case 0x09 -> Words.longBytes(context.frames().size());
           case 0x0A -> Words.longBytes(context.currentFrameIndex());
-          case 0x0B -> Words.longBytes(context.proofCount());
-          case 0x0C -> Words.longBytes(frame.getStateGasReservoir());
+          case 0x0B -> Words.longBytes(frame.getStateGasReservoir());
           // EIP-8250 keyed nonces.
           case 0x0D -> Words.longBytes(context.legacyNonce());
           case 0x0E -> Words.longBytes(context.nonceKeys().size());

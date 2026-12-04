@@ -135,7 +135,14 @@ class FrameTransactionProcessorTest {
   }
 
   private TransactionProcessingResult process(final Transaction transaction) {
-    final WorldUpdater updater = worldState.updater();
+    return process(transaction, Optional.empty());
+  }
+
+  private TransactionProcessingResult process(
+      final Transaction transaction, final Optional<AccessLocationTracker> accessList) {
+    // Stacked, as in block processing, where the block access list reads the changes.
+    final WorldUpdater root = worldState.updater();
+    final WorldUpdater updater = root.updater();
     final TransactionProcessingResult result =
         processor()
             .processTransaction(
@@ -147,9 +154,10 @@ class FrameTransactionProcessorTest {
                 blockHashLookup,
                 TransactionValidationParams.processingBlock(),
                 Wei.ZERO,
-                Optional.empty());
+                accessList);
     if (result.isSuccessful()) {
       updater.commit();
+      root.commit();
     }
     return result;
   }
@@ -172,7 +180,7 @@ class FrameTransactionProcessorTest {
 
   /**
    * Builds a frame transaction whose first frame proves the sender's secp256k1 signature over the
-   * canonical signature hash, which {@link #selfVerifyFrame()} names.
+   * canonical signature hash, which the default code of {@link #selfVerifyFrame()} tests.
    */
   private Transaction signedFrameTransaction(final long nonce, final List<Frame> frames) {
     return signedFrameTransaction(nonce, frames, MAX_FEE, PRIORITY_FEE);
@@ -190,7 +198,7 @@ class FrameTransactionProcessorTest {
         buildFrameTransaction(nonce, withProof, maxFee, maxPriorityFeePerGas), 0, senderKeys);
   }
 
-  /** A self_verify frame whose default code checks the proof frame at index 0. */
+  /** A self_verify frame whose default code tests the sender's secp256k1 claim. */
   private static Frame selfVerifyFrame() {
     return new Frame(
         Frame.MODE_VERIFY,
@@ -199,7 +207,7 @@ class FrameTransactionProcessorTest {
         EXEC_LIMIT,
         STATE_LIMIT,
         Wei.ZERO,
-        Bytes.of(0));
+        Bytes.EMPTY);
   }
 
   private static Frame senderFrame(final Address target, final Wei value) {
@@ -276,7 +284,7 @@ class FrameTransactionProcessorTest {
             EXEC_LIMIT,
             STATE_LIMIT,
             Wei.ZERO,
-            Bytes.of(0));
+            Bytes.EMPTY);
     final Frame payFrame =
         new Frame(
             Frame.MODE_VERIFY,
@@ -426,6 +434,30 @@ class FrameTransactionProcessorTest {
     // FRAMEPARAM(0, 0x02) returns frame 0's mode (PROOF).
     assertThat(worldState.get(contractAddress).getStorageValue(UInt256.ONE))
         .isEqualTo(UInt256.valueOf(Frame.MODE_PROOF));
+  }
+
+  /** TXPARAM 0x0B is the frame's state gas left, no longer the proof count; 0x0C is undefined. */
+  @Test
+  void txParamReadsTheStateGasLeftAtItsNewIndex() {
+    // SSTORE(0, TXPARAM(0x0B)); STOP
+    deploy(contractAddress, Bytes.fromHexString("0x600bb05f5500"));
+    // PUSH1 0x0C; TXPARAM; STOP
+    deploy(secondContractAddress, Bytes.fromHexString("0x600cb000"));
+    final Transaction transaction =
+        signedFrameTransaction(
+            0,
+            List.of(
+                selfVerifyFrame(),
+                bodyFrame(Frame.MODE_DEFAULT, 0, contractAddress),
+                bodyFrame(Frame.MODE_DEFAULT, 0, secondContractAddress)));
+
+    final TransactionProcessingResult result = process(transaction);
+
+    assertThat(result.isSuccessful()).isTrue();
+    assertThat(statuses(result)).containsExactly(1, 1, 1, 0);
+    assertThat(worldState.get(contractAddress).getStorageValue(UInt256.ZERO))
+        .isEqualTo(UInt256.valueOf(STATE_LIMIT));
+    assertThat(receipt(result, 3).executionGasUsed()).isEqualTo(EXEC_LIMIT);
   }
 
   // GASPRICE; PUSH0; SSTORE; PUSH1 0x04; TXPARAM; PUSH1 1; SSTORE; STOP
@@ -911,17 +943,187 @@ class FrameTransactionProcessorTest {
   }
 
   /**
-   * PROOFPARAM reads the claim of a proof frame: its key, its verifier, and its msg, zero for the
-   * canonical signature hash. FRAMEDATALOAD of a proof frame's data halts outside a VERIFY frame
-   * the proof lets read it.
+   * A protocol verifier is warm in a proof frame, and its claim holds only if the remaining gas
+   * covers its cost: 100 for the access and 3,000 for secp256k1.
    */
   @Test
-  void laterFramesReadTheClaimsButNotTheProofs() {
+  void aProtocolVerifierClaimNeedsItsGasCovered() {
+    // An invalid transaction leaves the nonce, so both run at nonce 0.
+    assertClaimOfFrameZeroDoesNotHold(
+        process(secp256k1Transfer(ProofFrames.SECP256K1_PROOF_GAS - 1)));
+    assertThat(process(secp256k1Transfer(ProofFrames.SECP256K1_PROOF_GAS)).isSuccessful()).isTrue();
+  }
+
+  /** A signed transfer whose secp256k1 proof frame has the given execution limit. */
+  private Transaction secp256k1Transfer(final long proofGasLimit) {
+    final Frame proof = ProofFrames.secp256k1(sender);
+    final Frame limited =
+        new Frame(
+            proof.mode(), proof.flags(), proof.target(), proofGasLimit, 0L, Wei.ZERO, proof.data());
+    return ProofFrames.sign(
+        buildFrameTransaction(
+            0,
+            List.of(limited, selfVerifyFrame(), senderFrame(recipient, Wei.ZERO)),
+            MAX_FEE,
+            PRIORITY_FEE),
+        0,
+        senderKeys);
+  }
+
+  /** Native evaluation reads no state, so the protocol verifier is not in the block access list. */
+  @Test
+  void aProtocolVerifierIsNotInTheBlockAccessList() {
+    final Transaction transaction =
+        signedFrameTransaction(0, List.of(selfVerifyFrame(), senderFrame(recipient, Wei.ZERO)));
+    final TransactionProcessingResult result =
+        processor()
+            .processTransaction(
+                worldState.updater().updater(),
+                blockHeader,
+                transaction,
+                coinbase,
+                OperationTracer.NO_TRACING,
+                blockHashLookup,
+                TransactionValidationParams.processingBlock(),
+                Wei.ZERO,
+                Optional.of(new AccessLocationTracker(1, false)));
+
+    assertThat(result.isSuccessful()).isTrue();
+    assertThat(result.getPartialBlockAccessView().orElseThrow().accountChanges())
+        .extracting(PartialBlockAccessView.AccountChanges::getAddress)
+        .contains(recipient)
+        .doesNotContain(Address.SECP256K1_VERIFIER);
+  }
+
+  /** An active precompile does not take a claim, and some accept any input: the frame halts. */
+  @Test
+  void aProofFrameTargetingAnActivePrecompileHalts() {
+    final Transaction transaction =
+        signedFrameTransaction(0, List.of(proofFrame(Address.ID, EXEC_LIMIT), selfVerifyFrame()));
+
+    final TransactionProcessingResult result = process(transaction);
+
+    assertThat(result.isInvalid()).isTrue();
+    assertThat(result.getValidationResult().getErrorMessage())
+        .isEqualTo("the claim of PROOF frame 1 does not hold");
+  }
+
+  /** Only a proof frame evaluates a protocol verifier: another frame targeting it halts. */
+  @Test
+  void aBodyFrameTargetingAProtocolVerifierHalts() {
+    final Transaction transaction =
+        signedFrameTransaction(
+            0, List.of(selfVerifyFrame(), bodyFrame(Frame.MODE_DEFAULT, 0, Address.P256_VERIFIER)));
+
+    final TransactionProcessingResult result = process(transaction);
+
+    assertThat(result.isSuccessful()).isTrue();
+    assertThat(statuses(result)).containsExactly(1, 1, 0);
+    assertThat(receipt(result, 2).executionGasUsed()).isEqualTo(EXEC_LIMIT);
+  }
+
+  /**
+   * A call to a protocol verifier halts in the callee, whatever its balance, as a call to code that
+   * halts does: the caller gets 0 and goes on, the value goes back, the access is cold and
+   * recorded.
+   */
+  @Test
+  void aCallToAProtocolVerifierFailsInTheCallee() {
+    final Address haltingCode = Address.fromHexString("0xfe00");
+    final WorldUpdater setup = worldState.updater();
+    setup.getOrCreate(haltingCode).setCode(Bytes.of(0xfe));
+    setup.getOrCreate(Address.SECP256K1_VERIFIER).setBalance(Wei.ONE);
+    setup.getOrCreate(contractAddress).setCode(callWithOneWei(Address.SECP256K1_VERIFIER));
+    setup.getOrCreate(contractAddress).setBalance(Wei.ONE);
+    setup.getOrCreate(secondContractAddress).setCode(callWithOneWei(haltingCode));
+    setup.getOrCreate(secondContractAddress).setBalance(Wei.ONE);
+    setup.commit();
+
+    final TransactionProcessingResult toVerifier =
+        process(
+            signedFrameTransaction(
+                0, List.of(selfVerifyFrame(), bodyFrame(Frame.MODE_DEFAULT, 0, contractAddress))),
+            Optional.of(new AccessLocationTracker(1, false)));
+    final TransactionProcessingResult toHaltingCode =
+        process(
+            signedFrameTransaction(
+                1,
+                List.of(
+                    selfVerifyFrame(), bodyFrame(Frame.MODE_DEFAULT, 0, secondContractAddress))));
+
+    assertThat(statuses(toVerifier)).containsExactly(1, 1, 1);
+    assertThat(worldState.get(contractAddress).getStorageValue(UInt256.ZERO))
+        .isEqualTo(UInt256.ONE);
+    assertThat(worldState.get(contractAddress).getBalance()).isEqualTo(Wei.ONE);
+    assertThat(worldState.get(Address.SECP256K1_VERIFIER).getBalance()).isEqualTo(Wei.ONE);
+    // Not prewarmed: the same gas as a cold call to code that halts.
+    assertThat(receipt(toVerifier, 2).executionGasUsed())
+        .isEqualTo(receipt(toHaltingCode, 2).executionGasUsed());
+    assertThat(toVerifier.getPartialBlockAccessView().orElseThrow().accountChanges())
+        .extracting(PartialBlockAccessView.AccountChanges::getAddress)
+        .contains(Address.SECP256K1_VERIFIER);
+  }
+
+  /** SSTORE(0, CALL(10000, target, 1, 0, 0, 0, 0) + 1); STOP */
+  private static Bytes callWithOneWei(final Address target) {
+    return Bytes.concatenate(
+        Bytes.fromHexString("0x5f5f5f5f600173"),
+        target.getBytes(),
+        Bytes.fromHexString("0x612710f1" + "600101" + "5f55" + "00"));
+  }
+
+  /**
+   * The default code takes no data, and needs the sender's own signature, not another account's.
+   */
+  @Test
+  void defaultCodeNeedsEmptyDataAndTheSenderSignature() {
+    final Frame withData =
+        new Frame(
+            Frame.MODE_VERIFY,
+            Frame.APPROVE_SCOPE_MASK,
+            Optional.empty(),
+            EXEC_LIMIT,
+            STATE_LIMIT,
+            Wei.ZERO,
+            Bytes.of(0));
+    assertVerifyFrameOneFails(process(signedFrameTransaction(0, List.of(withData))));
+
+    final KeyPair otherKeys = ALGO.createKeyPair(ALGO.createPrivateKey(BigInteger.valueOf(0x8142)));
+    final Address other = Address.extract(otherKeys.getPublicKey());
+    final Transaction signedByOther =
+        ProofFrames.sign(
+            buildFrameTransaction(
+                0, List.of(ProofFrames.secp256k1(other), selfVerifyFrame()), MAX_FEE, PRIORITY_FEE),
+            0,
+            otherKeys);
+    assertVerifyFrameOneFails(process(signedByOther));
+  }
+
+  private static void assertVerifyFrameOneFails(final TransactionProcessingResult result) {
+    assertThat(result.isInvalid()).isTrue();
+    assertThat(result.getValidationResult().getErrorMessage()).isEqualTo("VERIFY frame 1 failed");
+  }
+
+  /**
+   * HASCLAIM tests the claim of a proof frame by its verifier, key and msg, the canonical signature
+   * hash for a zero msg, which a zero operand does not stand for. No later frame reads a proof
+   * frame's data.
+   */
+  @Test
+  void laterFramesTestTheClaimsButReadNoProof() {
     deploy(contractAddress, ACCEPT_CODE);
-    // SSTORE(i, PROOFPARAM(i, frame 1)) for the key, the verifier and the msg; STOP
+    final Bytes pushVerifier = Bytes.concatenate(Bytes.of(0x73), contractAddress.getBytes());
     deploy(
         secondContractAddress,
-        Bytes.fromHexString("0x5f6001b45f5560016001b460015560026001b460025500"));
+        Bytes.concatenate(
+            // SSTORE(0, HASCLAIM(verifier, CLAIM_KEY, TXPARAM(0x08)))
+            Bytes.fromHexString("0x6008b0600c"),
+            pushVerifier,
+            Bytes.fromHexString("0xb45f55"),
+            // SSTORE(1, HASCLAIM(verifier, CLAIM_KEY, 0)); STOP
+            Bytes.fromHexString("0x5f600c"),
+            pushVerifier,
+            Bytes.fromHexString("0xb4600155" + "00")));
     // PUSH0 PUSH1 1 FRAMEDATALOAD STOP
     deploy(DELEGATE, Bytes.fromHexString("0x5f6001b100"));
     final Transaction transaction =
@@ -938,10 +1140,8 @@ class FrameTransactionProcessorTest {
     assertThat(result.isSuccessful()).isTrue();
     assertThat(statuses(result)).containsExactly(1, 1, 1, 1, 0);
     final var storage = worldState.get(secondContractAddress);
-    assertThat(storage.getStorageValue(UInt256.ZERO)).isEqualTo(UInt256.fromBytes(CLAIM_KEY));
-    assertThat(storage.getStorageValue(UInt256.ONE))
-        .isEqualTo(UInt256.fromBytes(Bytes32.leftPad(contractAddress.getBytes())));
-    assertThat(storage.getStorageValue(UInt256.valueOf(2))).isEqualTo(UInt256.ZERO);
+    assertThat(storage.getStorageValue(UInt256.ZERO)).isEqualTo(UInt256.ONE);
+    assertThat(storage.getStorageValue(UInt256.ONE)).isEqualTo(UInt256.ZERO);
   }
 
   // A leanSPHINCS account approves a proof by its key over the signature hash.

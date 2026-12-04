@@ -42,6 +42,7 @@ import org.hyperledger.besu.evm.frame.TransactionDiff;
 import org.hyperledger.besu.evm.frame.TxValues;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 import org.hyperledger.besu.evm.operation.ApproveOperation;
+import org.hyperledger.besu.evm.precompile.ProtocolVerifier;
 import org.hyperledger.besu.evm.processor.ContractCreationProcessor;
 import org.hyperledger.besu.evm.processor.MessageCallProcessor;
 import org.hyperledger.besu.evm.tracing.OperationTracer;
@@ -91,7 +92,9 @@ public class FrameTransactionProcessor {
     this.gasCalculator = gasCalculator;
     this.transactionValidatorFactory = transactionValidatorFactory;
     this.messageCallProcessor = messageCallProcessor;
-    this.proofMessageCallProcessor = messageCallProcessor.withEvm(MainnetEVMs::pureContext);
+    this.proofMessageCallProcessor =
+        messageCallProcessor.withEvm(
+            evm -> MainnetEVMs.pureContext(evm, messageCallProcessor.getPrecompiles()));
     this.contractCreationProcessor = contractCreationProcessor;
     this.topLevelSupport = topLevelSupport;
     this.clearEmptyAccounts = clearEmptyAccounts;
@@ -394,13 +397,20 @@ public class FrameTransactionProcessor {
       txValues.stateGasReservoir().set(frame.stateGasLimit());
 
       final Address resolvedTarget = frame.resolvedTarget(senderAddress);
-      final Account targetAccount = activeUpdater.get(resolvedTarget);
       final boolean isPrecompile = gasCalculator.isPrecompile(resolvedTarget);
+      // A claim-only address: a proof frame evaluates it natively, any other frame halts on it.
+      final ProtocolVerifier protocolVerifier =
+          messageCallProcessor.getPrecompiles().get(resolvedTarget) instanceof ProtocolVerifier v
+              ? v
+              : null;
+      final boolean isProof = frame.isProof();
+      final boolean nativeProof = isProof && protocolVerifier != null;
+      // Native evaluation reads no state.
+      final Account targetAccount = nativeProof ? null : activeUpdater.get(resolvedTarget);
       final boolean hasEmptyCode =
           targetAccount == null
               || targetAccount.getCodeHash() == null
               || targetAccount.getCodeHash().equals(Hash.EMPTY);
-      final boolean isProof = frame.isProof();
       final MessageCallProcessor frameCallProcessor =
           isProof ? proofMessageCallProcessor : messageCallProcessor;
 
@@ -449,36 +459,41 @@ public class FrameTransactionProcessor {
       // Charge the resolved target's warm/cold account access from the frame's execution pool.
       final boolean entryCharged =
           isProof
-              ? topLevelSupport.chargeProofFrameAccess(evmFrame, resolvedTarget)
+              ? topLevelSupport.chargeProofFrameAccess(evmFrame, resolvedTarget, nativeProof)
               : topLevelSupport.chargeAccountAccess(evmFrame, resolvedTarget);
       if (!entryCharged) {
         prepared = false;
         exceptionalPreparation = true;
-      } else {
+      } else if (!nativeProof) {
         // EIP-7928: record the target only once its access has actually been paid for. A frame
         // that halts on the entry charge never accessed it, so it must not appear in the block
-        // access list -- including when the halt unrolls an atomic batch.
+        // access list -- including when the halt unrolls an atomic batch. Native evaluation of a
+        // protocol verifier reads no state and records nothing.
         accessLocationTracker.ifPresent(t -> t.addTouchedAccount(resolvedTarget));
       }
 
-      // A verifier is a precompile or code that cannot change: an account without code reverts in
-      // PROOF mode, and a delegation indicator halts.
+      // A contract verifier is code that cannot change: an account without code, a delegation
+      // indicator or an active precompile fails the frame, which invalidates the transaction.
       if (prepared
           && isProof
-          && !isPrecompile
-          && (hasEmptyCode || hasCodeDelegation(targetAccount.getCode()))) {
+          && !nativeProof
+          && (isPrecompile || hasEmptyCode || hasCodeDelegation(targetAccount.getCode()))) {
         prepared = false;
         exceptionalPreparation = true;
       }
 
       boolean nativeDefaultVerify = false;
-      if (prepared && frame.mode() == Frame.MODE_VERIFY && !isPrecompile && hasEmptyCode) {
+      if (prepared
+          && frame.mode() == Frame.MODE_VERIFY
+          && protocolVerifier == null
+          && !isPrecompile
+          && hasEmptyCode) {
         // Protocol-defined default code: draws no execution gas of its own.
         nativeDefaultVerify = true;
       }
 
       boolean valueBalanceFailure = false;
-      if (prepared && !nativeDefaultVerify) {
+      if (prepared && !nativeDefaultVerify && !nativeProof) {
         if (!frame.value().isZero() && balanceOf(activeUpdater, caller).lessThan(frame.value())) {
           // Revert-style failure: keeps the unspent execution gas.
           prepared = false;
@@ -505,6 +520,15 @@ public class FrameTransactionProcessor {
         if (valueBalanceFailure) {
           LOG.trace("Frame {} value transfer exceeds balance", i);
         }
+      } else if (nativeProof) {
+        // The claim holds if the proof is valid and the remaining gas covers the verifier's cost.
+        final boolean holds =
+            evmFrame.getRemainingGas() >= protocolVerifier.gasCost()
+                && protocolVerifier.verify(frame.verifierInput(signatureHash));
+        txValues.messageFrameStack().clear();
+        execution.status = holds ? FrameReceipt.STATUS_SUCCESS : FrameReceipt.STATUS_FAILURE;
+        execution.executionGasUsed = frame.executionGasLimit();
+        context.recordFrameCompletion(i, execution.status, execution.executionGasUsed, 0L);
       } else if (nativeDefaultVerify) {
         final boolean approved = executeDefaultVerifyCode(evmFrame, context, frame);
         txValues.messageFrameStack().clear();
@@ -776,28 +800,24 @@ public class FrameTransactionProcessor {
   }
 
   /**
-   * The protocol-defined default code of a VERIFY frame targeting an account without code: its data
-   * is one byte, the index of a proof frame proving the account's secp256k1 signature over the
-   * canonical signature hash, and it applies {@code APPROVE(allowed_scope)}.
+   * The protocol-defined default code of a VERIFY frame targeting an account without code: with
+   * empty data, it applies {@code APPROVE(allowed_scope)} when the transaction proves the account's
+   * secp256k1 signature over the canonical signature hash.
    *
    * @return true when the approval succeeded
    */
   private boolean executeDefaultVerifyCode(
       final MessageFrame evmFrame, final FrameTransactionContext context, final Frame frame) {
     final int allowedScope = frame.allowedApprovalScope();
-    if (allowedScope == 0 || frame.data().size() != 1) {
+    if (allowedScope == 0 || !frame.data().isEmpty()) {
       return false;
     }
-    // The proof frames are the first proofCount frames.
-    final int proofIndex = Byte.toUnsignedInt(frame.data().get(0));
-    if (proofIndex >= context.proofCount()) {
-      return false;
-    }
-    final FrameTransactionContext.FrameInfo proof = context.frames().get(proofIndex);
-    final Bytes32 account = Bytes32.leftPad(context.currentFrame().resolvedTarget().getBytes());
-    if (!proof.resolvedTarget().equals(Address.SECP256K1_VERIFIER)
-        || !proof.data().slice(0, Bytes32.SIZE).equals(account)
-        || !proof.data().slice(Bytes32.SIZE, Bytes32.SIZE).isZero()) {
+    final boolean signed =
+        context.hasClaim(
+            Bytes32.leftPad(Address.SECP256K1_VERIFIER.getBytes()),
+            Bytes32.leftPad(context.currentFrame().resolvedTarget().getBytes()),
+            context.signatureHash());
+    if (!signed) {
       return false;
     }
     return ApproveOperation.attemptApproval(

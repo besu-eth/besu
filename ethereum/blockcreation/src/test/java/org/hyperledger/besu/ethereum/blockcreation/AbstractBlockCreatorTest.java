@@ -462,7 +462,7 @@ class AbstractBlockCreatorTest extends TrustedSetupClassLoaderExtension {
         executionGasLimit,
         0L,
         Wei.ZERO,
-        Bytes.of(0));
+        Bytes.EMPTY);
   }
 
   /**

@@ -1037,7 +1037,7 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
 
   @Test
   public void shouldRejectFrameTransactionShapeBeforeVerifyingItsProofs() {
-    // The policy runs first: it admits only verifier precompiles as proof verifiers.
+    // The policy runs first: it admits only protocol verifiers as proof verifiers.
     final Frame contractVerifier =
         new Frame(
             Frame.MODE_PROOF,
@@ -1330,7 +1330,7 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
     return Stream.concat(Stream.of(ProofFrames.secp256k1(FRAME_SENDER)), frames.stream()).toList();
   }
 
-  /** A self_verify frame whose default code checks the proof frame at index 0. */
+  /** A self_verify frame whose default code tests the sender's secp256k1 claim. */
   private static Frame selfVerifyFrame() {
     return new Frame(
         Frame.MODE_VERIFY,
@@ -1339,7 +1339,7 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
         5_000L,
         0L,
         Wei.ZERO,
-        Bytes.of(0));
+        Bytes.EMPTY);
   }
 
   private static Frame expiryVerifierFrame(final long deadline) {

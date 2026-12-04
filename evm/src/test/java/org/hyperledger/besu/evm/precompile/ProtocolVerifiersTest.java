@@ -36,13 +36,12 @@ import org.apache.tuweni.bytes.Bytes32;
 import org.apache.tuweni.units.bigints.UInt256;
 import org.junit.jupiter.api.Test;
 
-/** The EIP-8141 verifier precompiles, on fixed keys and the deterministic signatures they make. */
-class FrameVerifierPrecompiledContractsTest {
+/** The EIP-8141 protocol verifiers, on fixed keys and the deterministic signatures they make. */
+class ProtocolVerifiersTest {
 
   private static final GasCalculator GAS_CALCULATOR = new AmsterdamGasCalculator();
   private static final Bytes32 MSG = Bytes32.fromHexString("0x" + "5e".repeat(32));
   private static final Bytes32 OTHER_MSG = Bytes32.fromHexString("0x" + "a1".repeat(32));
-  private static final Bytes WORD_ONE = Bytes32.leftPad(Bytes.of(1));
 
   private final MessageFrame messageFrame = mock(MessageFrame.class);
 
@@ -57,8 +56,8 @@ class FrameVerifierPrecompiledContractsTest {
   private final KeyPair secp256k1Keys =
       SECP256K1.createKeyPair(SECP256K1.createPrivateKey(BigInteger.valueOf(0x8141)));
   private final Address signer = Address.extract(secp256k1Keys.getPublicKey());
-  private final Secp256k1VerifierPrecompiledContract secp256k1Verifier =
-      new Secp256k1VerifierPrecompiledContract(GAS_CALCULATOR);
+  private final Secp256k1ProtocolVerifier secp256k1Verifier =
+      new Secp256k1ProtocolVerifier(GAS_CALCULATOR);
 
   private static Bytes secp256k1Proof(final int v, final BigInteger r, final BigInteger s) {
     return Bytes.concatenate(Bytes.of(v), UInt256.valueOf(r), UInt256.valueOf(s));
@@ -71,13 +70,18 @@ class FrameVerifierPrecompiledContractsTest {
 
   @Test
   void secp256k1SignatureOfTheSignerHolds() {
+    assertThat(secp256k1Verifier.verify(input(signer.getBytes(), MSG, secp256k1Proof()))).isTrue();
+    assertThat(secp256k1Verifier.gasCost()).isEqualTo(3_000L);
+  }
+
+  @Test
+  void aMessageCallHaltsEvenWithAValidSignature() {
     final Bytes input = input(signer.getBytes(), MSG, secp256k1Proof());
 
-    assertThat(secp256k1Verifier.gasRequirement(input)).isEqualTo(3_000L);
+    assertThat(secp256k1Verifier.gasRequirement(input)).isZero();
     final PrecompiledContract.PrecompileContractResult result =
         secp256k1Verifier.computePrecompile(input, messageFrame);
-    assertThat(result.state()).isEqualTo(MessageFrame.State.COMPLETED_SUCCESS);
-    assertThat(result.output()).isEqualTo(WORD_ONE);
+    assertThat(result.state()).isEqualTo(MessageFrame.State.EXCEPTIONAL_HALT);
   }
 
   @Test
@@ -95,9 +99,6 @@ class FrameVerifierPrecompiledContractsTest {
             secp256k1Verifier.verify(
                 input(signer.getBytes(), MSG, Bytes.concatenate(proof, Bytes.of(0)))))
         .isFalse();
-    final PrecompiledContract.PrecompileContractResult result =
-        secp256k1Verifier.computePrecompile(input(other.getBytes(), MSG, proof), messageFrame);
-    assertThat(result.state()).isEqualTo(MessageFrame.State.EXCEPTIONAL_HALT);
   }
 
   @Test
@@ -124,8 +125,7 @@ class FrameVerifierPrecompiledContractsTest {
       P256.createKeyPair(P256.createPrivateKey(BigInteger.valueOf(0x8143)));
   private final Bytes p256PublicKey = p256Keys.getPublicKey().getEncodedBytes();
   private final Bytes p256Key = Hash.keccak256(p256PublicKey).slice(12);
-  private final P256VerifierPrecompiledContract p256Verifier =
-      new P256VerifierPrecompiledContract(GAS_CALCULATOR);
+  private final P256ProtocolVerifier p256Verifier = new P256ProtocolVerifier(GAS_CALCULATOR);
 
   private Bytes p256Proof(final boolean lowS) {
     final SECPSignature signature = P256.sign(MSG, p256Keys);
@@ -138,10 +138,8 @@ class FrameVerifierPrecompiledContractsTest {
 
   @Test
   void p256SignatureOfTheKeyAddressHolds() {
-    final Bytes input = input(p256Key, MSG, p256Proof(true));
-
-    assertThat(p256Verifier.gasRequirement(input)).isEqualTo(6_900L);
-    assertThat(p256Verifier.computePrecompile(input, messageFrame).output()).isEqualTo(WORD_ONE);
+    assertThat(p256Verifier.verify(input(p256Key, MSG, p256Proof(true)))).isTrue();
+    assertThat(p256Verifier.gasCost()).isEqualTo(6_900L);
   }
 
   @Test
@@ -155,8 +153,8 @@ class FrameVerifierPrecompiledContractsTest {
 
   private static final Bytes PUBLIC_KEY = Bytes.repeat((byte) 0x0c, 32);
   private static final Bytes SIGNATURE = Bytes.repeat((byte) 0x51, 7_740);
-  private final LeanSphincsVerifierPrecompiledContract leanSphincsVerifier =
-      new LeanSphincsVerifierPrecompiledContract(
+  private final LeanSphincsProtocolVerifier leanSphincsVerifier =
+      new LeanSphincsProtocolVerifier(
           GAS_CALCULATOR,
           (publicKey, message, signature) ->
               publicKey.equals(PUBLIC_KEY) && message.equals(MSG) && signature.equals(SIGNATURE));
@@ -166,9 +164,8 @@ class FrameVerifierPrecompiledContractsTest {
     final Bytes input = input(PUBLIC_KEY, MSG, SIGNATURE);
 
     assertThat(input.size()).isEqualTo(64 + LeanSphincsVerifier.SIGNATURE_SIZE);
-    assertThat(leanSphincsVerifier.gasRequirement(input)).isEqualTo(13_200L);
-    assertThat(leanSphincsVerifier.computePrecompile(input, messageFrame).output())
-        .isEqualTo(WORD_ONE);
+    assertThat(leanSphincsVerifier.gasCost()).isEqualTo(13_200L);
+    assertThat(leanSphincsVerifier.verify(input)).isTrue();
     assertThat(leanSphincsVerifier.verify(input(PUBLIC_KEY, OTHER_MSG, SIGNATURE))).isFalse();
   }
 
