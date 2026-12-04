@@ -20,17 +20,17 @@ import static org.hyperledger.besu.evm.v2.operation.StackUtil.setLong;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.evm.EVM;
 import org.hyperledger.besu.evm.account.Account;
-import org.hyperledger.besu.evm.account.MutableAccount;
 import org.hyperledger.besu.evm.frame.ExceptionalHaltReason;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 import org.hyperledger.besu.evm.operation.SetCodeFromOperation;
 
+import java.util.Optional;
 import java.util.Set;
 
 /**
- * The EIP-8298 SETCODEFROM operation (0xA7). The source checks and the code adoption are shared
- * with {@link SetCodeFromOperation}.
+ * The EIP-8298 SETCODEFROM operation (0xA7). The halts, the source checks and the recording of the
+ * adopted code are shared with {@link SetCodeFromOperation}.
  */
 public class SetCodeFromOperationV2 extends AbstractOperationV2 {
 
@@ -50,11 +50,10 @@ public class SetCodeFromOperationV2 extends AbstractOperationV2 {
 
   @Override
   public OperationResult execute(final MessageFrame frame, final EVM evm) {
-    if (frame.isStatic()) {
-      return new OperationResult(0, ExceptionalHaltReason.ILLEGAL_STATE_CHANGE);
-    }
-    if (systemContracts.contains(frame.getRecipientAddress())) {
-      return new OperationResult(0, ExceptionalHaltReason.CODE_CHANGE_IN_SYSTEM_CONTRACT);
+    final Optional<ExceptionalHaltReason> halt =
+        SetCodeFromOperation.haltReason(frame, systemContracts);
+    if (halt.isPresent()) {
+      return new OperationResult(0, halt.get());
     }
     if (!frame.stackHasItemsV2(1)) return UNDERFLOW_RESPONSE;
     final long[] stack = frame.stackDataV2();
@@ -79,14 +78,13 @@ public class SetCodeFromOperationV2 extends AbstractOperationV2 {
       return haltPopping(
           frame, 1, new OperationResult(cost, ExceptionalHaltReason.INSUFFICIENT_GAS));
     }
-    final MutableAccount currentAccount = getMutableAccount(frame.getRecipientAddress(), frame);
-    if (!currentAccount.getCodeHash().equals(sourceAccount.getCodeHash())) {
+    if (!SetCodeFromOperation.replacedCodeHash(frame).equals(sourceAccount.getCodeHash())) {
       cost += gasCalculator().getAccountWriteGasCost();
       if (frame.getRemainingGas() < cost) {
         return haltPopping(
             frame, 1, new OperationResult(cost, ExceptionalHaltReason.INSUFFICIENT_GAS));
       }
-      SetCodeFromOperation.adoptCode(frame, currentAccount, sourceAccount);
+      SetCodeFromOperation.recordAdoption(frame, sourceAccount);
     }
     setLong(1L, stack, top - 1);
     return new OperationResult(cost, null);

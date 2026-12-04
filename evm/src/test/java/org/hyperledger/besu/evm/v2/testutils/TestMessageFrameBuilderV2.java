@@ -53,6 +53,7 @@ public class TestMessageFrameBuilderV2 {
   private Wei value = Wei.ZERO;
   private Bytes inputData = Bytes.EMPTY;
   private Code code = Code.EMPTY_CODE;
+  private MessageFrame.Type type = MessageFrame.Type.MESSAGE_CALL;
   private int pc = 0;
   private final List<Bytes> stackItems = new ArrayList<>();
   private Optional<BlockHashLookup> blockHashLookup = Optional.empty();
@@ -111,6 +112,11 @@ public class TestMessageFrameBuilderV2 {
     return this;
   }
 
+  public TestMessageFrameBuilderV2 type(final MessageFrame.Type type) {
+    this.type = type;
+    return this;
+  }
+
   public TestMessageFrameBuilderV2 code(final Code code) {
     this.code = code;
     return this;
@@ -160,7 +166,7 @@ public class TestMessageFrameBuilderV2 {
   public MessageFrame build() {
     final MessageFrame frame =
         MessageFrame.builder()
-            .type(MessageFrame.Type.MESSAGE_CALL)
+            .type(type)
             .worldUpdater(worldUpdater.orElseGet(this::createDefaultWorldUpdater))
             .initialGas(initialGas)
             .address(address)

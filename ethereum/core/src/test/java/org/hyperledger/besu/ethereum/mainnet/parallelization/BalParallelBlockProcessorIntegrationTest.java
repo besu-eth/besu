@@ -53,6 +53,7 @@ import java.util.Optional;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.tuweni.bytes.Bytes;
+import org.apache.tuweni.units.bigints.UInt256;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -387,9 +388,10 @@ class BalParallelBlockProcessorIntegrationTest {
         Address.fromHexStringStrict("0x" + "00".repeat(18) + "a7a7");
     // PUSH1 1 PUSH1 0 SSTORE STOP
     private static final Bytes SOURCE_CODE = Bytes.fromHexString("0x600160005500");
-    // PUSH20 SOURCE SETCODEFROM POP STOP
+    // PUSH20 SOURCE SETCODEFROM POP ADDRESS EXTCODEHASH PUSH1 1 SSTORE STOP
     private static final Bytes ADOPTER_CODE =
-        Bytes.concatenate(Bytes.of(0x73), SOURCE.getBytes(), Bytes.fromHexString("0xa75000"));
+        Bytes.concatenate(
+            Bytes.of(0x73), SOURCE.getBytes(), Bytes.fromHexString("0xa750303f60015500"));
 
     @Override
     protected ExecutionContextTestFixture createFreshContext() {
@@ -433,6 +435,10 @@ class BalParallelBlockProcessorIntegrationTest {
       for (final MutableWorldState worldState :
           List.of(result.seqWorldState(), result.parWorldState())) {
         assertThat(worldState.get(ADOPTER).getCode()).isEqualTo(SOURCE_CODE);
+        // The adoption is written when the transaction ends, so the adopting code still saw its
+        // own code hash.
+        assertThat(worldState.get(ADOPTER).getStorageValue(UInt256.ONE))
+            .isEqualTo(UInt256.fromBytes(Hash.hash(ADOPTER_CODE).getBytes()));
         assertContractStorage(worldState, ADOPTER, 0, 1);
       }
     }

@@ -14,29 +14,38 @@
  */
 package org.hyperledger.besu.evm.operation;
 
+import static org.hyperledger.besu.evm.worldstate.CodeDelegationHelper.getTargetAddress;
+import static org.hyperledger.besu.evm.worldstate.CodeDelegationHelper.hasCodeDelegation;
+
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
+import org.hyperledger.besu.evm.Code;
 import org.hyperledger.besu.evm.EVM;
 import org.hyperledger.besu.evm.account.Account;
-import org.hyperledger.besu.evm.account.MutableAccount;
 import org.hyperledger.besu.evm.frame.ExceptionalHaltReason;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 import org.hyperledger.besu.evm.internal.Words;
+import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 
+import java.util.Optional;
 import java.util.Set;
 
 import org.apache.tuweni.bytes.Bytes;
 
 /**
- * The SETCODEFROM operation (EIP-8298), which replaces the code of the executing account with the
- * code of another account.
+ * The SETCODEFROM operation (EIP-8298), which makes the executing account adopt the code of another
+ * account.
  *
- * <p>The executing account adopts the code hash of the source, which must exist, hold code that
- * does not start with {@code 0xEF}, and not have been created in the current transaction. Otherwise
- * nothing changes. It pushes 1 for a valid source and 0 otherwise. The running frame keeps
- * executing the code it loaded; later calls to the account run the adopted code. The code of a
- * system contract is never replaced.
+ * <p>The source must exist, hold code that does not start with {@code 0xEF}, and not have been
+ * created in the current transaction. For a valid source the operation records the source's code as
+ * the executing account's pending code and pushes 1; otherwise it changes nothing and pushes 0. The
+ * pending code is written when the top-level frame ends successfully, or when the account's
+ * creation completes, so until then every observer sees the account's old code.
+ *
+ * <p>The operation halts before any charge in a static frame, for a system contract, and in a frame
+ * that does not execute the account's own code: its initcode in its creation frame, the code its
+ * EIP-7702 delegation names, or the code it holds.
  */
 public class SetCodeFromOperation extends AbstractOperation {
 
@@ -77,11 +86,9 @@ public class SetCodeFromOperation extends AbstractOperation {
 
   @Override
   public OperationResult execute(final MessageFrame frame, final EVM evm) {
-    if (frame.isStatic()) {
-      return new OperationResult(0, ExceptionalHaltReason.ILLEGAL_STATE_CHANGE);
-    }
-    if (SYSTEM_CONTRACTS.contains(frame.getRecipientAddress())) {
-      return new OperationResult(0, ExceptionalHaltReason.CODE_CHANGE_IN_SYSTEM_CONTRACT);
+    final Optional<ExceptionalHaltReason> halt = haltReason(frame, SYSTEM_CONTRACTS);
+    if (halt.isPresent()) {
+      return new OperationResult(0, halt.get());
     }
     final Address source = Words.toAddress(frame.popStackItem());
 
@@ -103,16 +110,62 @@ public class SetCodeFromOperation extends AbstractOperation {
     if (frame.getRemainingGas() < cost) {
       return new OperationResult(cost, ExceptionalHaltReason.INSUFFICIENT_GAS);
     }
-    final MutableAccount currentAccount = getMutableAccount(frame.getRecipientAddress(), frame);
-    if (!currentAccount.getCodeHash().equals(sourceAccount.getCodeHash())) {
+    if (!replacedCodeHash(frame).equals(sourceAccount.getCodeHash())) {
       cost += gasCalculator().getAccountWriteGasCost();
       if (frame.getRemainingGas() < cost) {
         return new OperationResult(cost, ExceptionalHaltReason.INSUFFICIENT_GAS);
       }
-      adoptCode(frame, currentAccount, sourceAccount);
+      recordAdoption(frame, sourceAccount);
     }
     frame.pushStackItem(BYTES_ONE);
     return new OperationResult(cost, null);
+  }
+
+  /**
+   * Returns why SETCODEFROM halts before charging anything: in a static frame, for a system
+   * contract, or in a frame that does not execute the executing account's own code.
+   *
+   * @param frame the frame executing SETCODEFROM
+   * @param systemContracts the accounts whose code SETCODEFROM never replaces
+   * @return the halt reason, or empty if the operation proceeds
+   */
+  public static Optional<ExceptionalHaltReason> haltReason(
+      final MessageFrame frame, final Set<Address> systemContracts) {
+    if (frame.isStatic()) {
+      return Optional.of(ExceptionalHaltReason.ILLEGAL_STATE_CHANGE);
+    }
+    if (systemContracts.contains(frame.getRecipientAddress())) {
+      return Optional.of(ExceptionalHaltReason.CODE_CHANGE_IN_SYSTEM_CONTRACT);
+    }
+    if (!executesOwnCode(frame)) {
+      return Optional.of(ExceptionalHaltReason.CODE_CHANGE_IN_DELEGATED_CONTEXT);
+    }
+    return Optional.empty();
+  }
+
+  /**
+   * Returns whether the frame executes the executing account's own code. For an account without
+   * code that is its initcode, run in its creation frame. For an account with an EIP-7702
+   * delegation it is the code of the delegate, and for any other account the code it holds. Code is
+   * compared by hash, so a DELEGATECALL into an account's own code still qualifies.
+   *
+   * @param frame the frame executing SETCODEFROM
+   * @return true if the frame executes the account's own code
+   */
+  public static boolean executesOwnCode(final MessageFrame frame) {
+    final WorldUpdater world = frame.getWorldUpdater();
+    final Account current = world.get(frame.getRecipientAddress());
+    if (current == null || Hash.EMPTY.equals(current.getCodeHash())) {
+      return frame.getType() == MessageFrame.Type.CONTRACT_CREATION;
+    }
+    final Hash ownCodeHash;
+    if (hasCodeDelegation(current.getCode())) {
+      final Account delegate = world.get(getTargetAddress(current.getCode()));
+      ownCodeHash = delegate == null ? Hash.EMPTY : delegate.getCodeHash();
+    } else {
+      ownCodeHash = current.getCodeHash();
+    }
+    return ownCodeHash.equals(frame.getCode().getCodeHash());
   }
 
   /**
@@ -150,16 +203,35 @@ public class SetCodeFromOperation extends AbstractOperation {
   }
 
   /**
-   * Sets the code of the executing account to the code of the source, and records the account so
-   * the block access list carries the change as the code hash.
+   * Returns the code hash that an adoption would replace: the executing account's pending code hash
+   * if one is recorded, and the code hash it holds otherwise. The write cost is due only when the
+   * source's code hash differs from it.
    *
    * @param frame the frame executing SETCODEFROM
-   * @param currentAccount the executing account
+   * @return the code hash an adoption would replace
+   */
+  public static Hash replacedCodeHash(final MessageFrame frame) {
+    final Address current = frame.getRecipientAddress();
+    return frame
+        .getPendingCode(current)
+        .map(Code::getCodeHash)
+        .orElseGet(
+            () -> {
+              final Account account = frame.getWorldUpdater().get(current);
+              return account == null ? Hash.EMPTY : account.getCodeHash();
+            });
+  }
+
+  /**
+   * Records the source's code as the executing account's pending code, replacing any code recorded
+   * for it earlier.
+   *
+   * @param frame the frame executing SETCODEFROM
    * @param sourceAccount the valid source
    */
-  public static void adoptCode(
-      final MessageFrame frame, final MutableAccount currentAccount, final Account sourceAccount) {
-    currentAccount.setCode(sourceAccount.getCode());
-    frame.addAdoptedCode(currentAccount.getAddress());
+  public static void recordAdoption(final MessageFrame frame, final Account sourceAccount) {
+    frame.setPendingCode(
+        frame.getRecipientAddress(),
+        new Code(sourceAccount.getCode(), sourceAccount.getCodeHash()));
   }
 }
