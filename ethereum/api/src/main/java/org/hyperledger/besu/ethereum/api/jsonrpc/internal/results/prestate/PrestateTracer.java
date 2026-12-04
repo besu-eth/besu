@@ -276,6 +276,9 @@ public class PrestateTracer implements OperationTracer {
       final long gasUsed,
       final Set<Address> selfDestructs,
       final long timeNs) {
+    // A SELFDESTRUCT in a frame that later reverted does not delete the account. selfDestructs
+    // holds only the deletions that survived to the end of the transaction.
+    deleted.retainAll(selfDestructs);
     if (diffMode) {
       processDiffState(worldView);
     }
