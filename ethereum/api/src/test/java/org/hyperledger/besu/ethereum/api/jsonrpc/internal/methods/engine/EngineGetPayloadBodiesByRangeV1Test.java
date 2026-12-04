@@ -312,6 +312,34 @@ public class EngineGetPayloadBodiesByRangeV1Test extends AbstractScheduledApiTes
     assertThat(fromErrorResp(resp("0x539", "0x0")).getCode()).isEqualTo(INVALID_PARAMS.getCode());
   }
 
+  @Test
+  public void shouldReturnEmptyPayloadForStartAboveSignedLongRange() {
+    when(blockchain.getChainHeadBlockNumber()).thenReturn(123L);
+    final List<ExecutionPayloadBodiesV1> result =
+        fromSuccessResp(resp("0x8000000000000000", "0x1"));
+    assertThat(result).isEmpty();
+  }
+
+  @Test
+  public void shouldReturnEmptyPayloadForMaxStart() {
+    when(blockchain.getChainHeadBlockNumber()).thenReturn(123L);
+    final List<ExecutionPayloadBodiesV1> result =
+        fromSuccessResp(resp("0xffffffffffffffff", "0x1"));
+    assertThat(result).isEmpty();
+  }
+
+  @Test
+  public void shouldReturnErrorWhenCountIsAboveSignedLongRange() {
+    assertThat(fromErrorResp(resp("0x539", "0x8000000000000000")).getCode())
+        .isEqualTo(INVALID_RANGE_REQUEST_TOO_LARGE.getCode());
+  }
+
+  @Test
+  public void shouldReturnErrorWhenCountIsMax() {
+    assertThat(fromErrorResp(resp("0x539", "0xffffffffffffffff")).getCode())
+        .isEqualTo(INVALID_RANGE_REQUEST_TOO_LARGE.getCode());
+  }
+
   static Block blockWithBody(final long blockNumber, final BlockBody body) {
     return new Block(new BlockHeaderTestFixture().number(blockNumber).buildHeader(), body);
   }
