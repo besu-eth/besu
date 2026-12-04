@@ -46,7 +46,7 @@ public class BlockOverridesParameterTest {
           "baseFeePerGas": "0xecd579a",
           "blobBaseFee": "0x4a817c800",
           "stateRoot": "0xce92856dbb957e101d5393e9c68dbeef1ac0d63853a98f146112d614dd6748f0",
-          "difficulty": "1000000000000",
+          "difficulty": "0xe8d4a51000",
           "mixHash": "0xd9b793d34b9e642d2ee44b5a517c45dc39bae4fe14bfe41e3970645de8775471",
           "parentBeaconBlockRoot": "0x0000000000000000000000000000000000000000000000000000000000000001"
         }
@@ -83,5 +83,13 @@ public class BlockOverridesParameterTest {
                 Hash.fromHexString(
                         "0x0000000000000000000000000000000000000000000000000000000000000001")
                     .getBytes()));
+  }
+
+  @Test
+  public void shouldDeserializeDifficultyAsHexQuantity() throws Exception {
+    final BlockOverridesParameter param =
+        mapper.readValue("{\"difficulty\": \"0x1\"}", BlockOverridesParameter.class);
+
+    assertThat(param.getDifficulty()).contains(BigInteger.ONE);
   }
 }
