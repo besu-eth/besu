@@ -18,12 +18,14 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.FilterParam
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.LogResult;
 import org.hyperledger.besu.ethereum.api.jsonrpc.websocket.subscription.SubscriptionManager;
 import org.hyperledger.besu.ethereum.api.jsonrpc.websocket.subscription.request.SubscriptionType;
+import org.hyperledger.besu.ethereum.chain.BlockAddedEvent;
+import org.hyperledger.besu.ethereum.chain.BlockAddedObserver;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.LogWithMetadata;
 
-import java.util.function.Consumer;
+import java.util.List;
 
-public class LogsSubscriptionService implements Consumer<LogWithMetadata> {
+public class LogsSubscriptionService implements BlockAddedObserver {
 
   private final SubscriptionManager subscriptionManager;
 
@@ -32,8 +34,22 @@ public class LogsSubscriptionService implements Consumer<LogWithMetadata> {
   }
 
   @Override
-  public void accept(final LogWithMetadata logWithMetadata) {
-    subscriptionManager.subscriptionsOfType(SubscriptionType.LOGS, LogsSubscription.class).stream()
+  public void onBlockAdded(final BlockAddedEvent event) {
+    final List<LogsSubscription> subscriptions =
+        subscriptionManager.subscriptionsOfType(SubscriptionType.LOGS, LogsSubscription.class);
+    // a deep reorg reads its logs back from storage when they are streamed
+    if (subscriptions.isEmpty()) {
+      return;
+    }
+
+    event
+        .streamLogsWithMetadata()
+        .forEach(logWithMetadata -> sendToMatchingSubscriptions(logWithMetadata, subscriptions));
+  }
+
+  private void sendToMatchingSubscriptions(
+      final LogWithMetadata logWithMetadata, final List<LogsSubscription> subscriptions) {
+    subscriptions.stream()
         .filter(
             logsSubscription -> {
               final FilterParameter filterParameter = logsSubscription.getFilterParameter();
