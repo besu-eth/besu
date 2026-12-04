@@ -127,7 +127,7 @@ public sealed class EngineGetPayloadBodiesByRangeV1<EPB extends ExecutionPayload
 
   private long getStartBlockNumber(final JsonRpcRequestContext request) {
     try {
-      return request.getRequiredParameter(0, UnsignedLongParameter.class).getValue();
+      return getUnsignedQuantity(request, 0);
     } catch (JsonRpcParameter.JsonRpcParameterException e) {
       throw new InvalidJsonRpcParameters(
           "Invalid start block number parameter (index 0)",
@@ -138,10 +138,24 @@ public sealed class EngineGetPayloadBodiesByRangeV1<EPB extends ExecutionPayload
 
   private long getCount(final JsonRpcRequestContext request) {
     try {
-      return request.getRequiredParameter(1, UnsignedLongParameter.class).getValue();
+      return getUnsignedQuantity(request, 1);
     } catch (JsonRpcParameter.JsonRpcParameterException e) {
       throw new InvalidJsonRpcParameters(
           "Invalid block count params (index 1)", RpcErrorType.INVALID_BLOCK_COUNT_PARAMS, e);
     }
+  }
+
+  private static long getUnsignedQuantity(final JsonRpcRequestContext request, final int index)
+      throws JsonRpcParameter.JsonRpcParameterException {
+    // A JSON number is read as a signed long, so a negative number would wrap to 2^63 or more.
+    final Object[] params = request.getRequest().getParams();
+    if (params != null
+        && index < params.length
+        && params[index] instanceof Number number
+        && number.doubleValue() < 0) {
+      throw new JsonRpcParameter.JsonRpcParameterException(
+          "Negative number for unsigned quantity at index " + index);
+    }
+    return request.getRequiredParameter(index, UnsignedLongParameter.class).getValue();
   }
 }
