@@ -30,6 +30,7 @@
 
 ### Bug fixes
 - `engine_getPayloadBodiesByRangeV1` and `engine_getPayloadBodiesByRangeV2` treat `start` and `count` as unsigned 64-bit quantities. A `start` of 2^63 or more now returns an empty array and a `count` of 2^63 or more returns `Too large request` (-38004); both returned `Invalid params` (-32602). [#12134](https://github.com/besu-eth/besu/pull/12134)
+- `engine_newPayloadV3` and later answer a blob versioned hashes mismatch with a null `latestValidHash`, as the Engine API specifies, instead of the latest valid ancestor of the parent. [#12132](https://github.com/besu-eth/besu/pull/12132)
 - From Prague, a system call to an address holding an EIP-7702 delegation designator now runs the delegation target's code, as execution-specs does. It ran the designator as code before and rejected the block. [#12006](https://github.com/besu-eth/besu/issues/12006)
 - `engine_forkchoiceUpdatedV4` returns `Invalid payload attributes` (-38003) instead of `Invalid params` (-32602) when `slotNumber` is missing or malformed, or `targetGasLimit` is missing, since the payload attributes then do not match the `PayloadAttributesV4` structure the Engine API requires. [#12076](https://github.com/besu-eth/besu/pull/12076)
 - With `--Xdns-update-enabled`, a nodes allowlist or static node entry whose hostname does not resolve keeps its hostname instead of being stored as `127.0.0.1`. It is resolved again on use, and it no longer turns into the local node's own hostname when the allowlist file is read back. [#12045](https://github.com/besu-eth/besu/issues/12045)
