@@ -51,8 +51,10 @@ import org.slf4j.LoggerFactory;
  * order. The accounts with storage are noted in that order, and the slots of an account go into the
  * storage file once its storage is complete and every account before it is written. A storage that
  * grows too large to wait gets files of its own, one per stream of requests, and the storage file
- * ends before it so that the files do not overlap. When too much waits altogether, the account that
- * is waited for is given up: what it still gets goes through the regular write path. The runs of a
+ * ends before it so that the files do not overlap. When too much waits altogether, the storages
+ * that wait get files of their own, the one the storage file waits for first, and the accounts that
+ * wait go through the regular write path, as does the rest of their ranges. A storage the storage
+ * file waits for that got nothing yet goes through the regular write path too. The runs of a
  * storage with files of its own count as waiting until they are worth a file, and go through the
  * regular write path first when they hold more than the storages waiting for their turn.
  *
@@ -169,7 +171,7 @@ public final class SortedStateIngest implements SyncStateStorage.SortedWrites {
   }
 
   // what waits takes about twice its size on the heap: a twelfth of the heap may wait
-  private static long memoryLimit() {
+  static long memoryLimit() {
     return Math.clamp(Runtime.getRuntime().maxMemory() / 12, MIN_MEMORY_LIMIT, MAX_MEMORY_LIMIT);
   }
 

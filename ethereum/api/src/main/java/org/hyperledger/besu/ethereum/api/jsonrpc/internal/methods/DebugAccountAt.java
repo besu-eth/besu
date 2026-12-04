@@ -21,10 +21,9 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.internal.JsonRpcRequestContext;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.exception.InvalidJsonRpcParameters;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.BlockParameterOrBlockHash;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.JsonRpcParameter.JsonRpcParameterException;
-import org.hyperledger.besu.ethereum.api.jsonrpc.internal.processor.BlockTrace;
-import org.hyperledger.besu.ethereum.api.jsonrpc.internal.processor.BlockTracer;
+import org.hyperledger.besu.ethereum.api.jsonrpc.internal.processor.BlockReplay;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.processor.Tracer;
-import org.hyperledger.besu.ethereum.api.jsonrpc.internal.processor.TransactionTrace;
+import org.hyperledger.besu.ethereum.api.jsonrpc.internal.processor.Tracer.TraceableState;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcErrorResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.ImmutableDebugAccountAtResult;
@@ -32,33 +31,26 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.Quantity;
 import org.hyperledger.besu.ethereum.api.query.BlockWithMetadata;
 import org.hyperledger.besu.ethereum.api.query.BlockchainQueries;
 import org.hyperledger.besu.ethereum.api.query.TransactionWithMetadata;
-import org.hyperledger.besu.ethereum.vm.DebugOperationTracer;
 import org.hyperledger.besu.evm.account.Account;
-import org.hyperledger.besu.evm.tracing.OpCodeTracerConfigBuilder;
-import org.hyperledger.besu.evm.tracing.OpCodeTracerConfigBuilder.OpCodeTracerConfig;
 
-import java.util.Collections;
 import java.util.List;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Supplier;
 
 import org.apache.tuweni.bytes.Bytes;
 
 public class DebugAccountAt extends AbstractBlockParameterOrBlockHashMethod {
-  private final Supplier<BlockTracer> blockTracerSupplier;
+  private final BlockReplay blockReplay;
 
-  public DebugAccountAt(
-      final BlockchainQueries blockchainQueries, final Supplier<BlockTracer> blockTracerSupplier) {
+  public DebugAccountAt(final BlockchainQueries blockchainQueries, final BlockReplay blockReplay) {
     super(blockchainQueries);
-    this.blockTracerSupplier = blockTracerSupplier;
+    this.blockReplay = blockReplay;
   }
 
   public DebugAccountAt(
-      final Supplier<BlockchainQueries> blockchainQueries,
-      final Supplier<BlockTracer> blockTracerSupplier) {
+      final Supplier<BlockchainQueries> blockchainQueries, final BlockReplay blockReplay) {
     super(blockchainQueries);
-    this.blockTracerSupplier = blockTracerSupplier;
+    this.blockReplay = blockReplay;
   }
 
   @Override
@@ -110,62 +102,52 @@ public class DebugAccountAt extends AbstractBlockParameterOrBlockHashMethod {
           requestContext.getRequest().getId(), RpcErrorType.INVALID_TRANSACTION_PARAMS);
     }
 
+    final Hash transactionHash = transactions.get(txIndex).getTransaction().getHash();
     return Tracer.processTracing(
             blockchainQueries.get(),
             Optional.of(block.get().getHeader()),
             mutableWorldState -> {
-              final Optional<TransactionTrace> transactionTrace =
-                  blockTracerSupplier
-                      .get()
-                      .trace(
-                          mutableWorldState,
-                          blockHash,
-                          new DebugOperationTracer(
-                              OpCodeTracerConfigBuilder.createFrom(OpCodeTracerConfig.DEFAULT)
-                                  .traceStorage(false)
-                                  .traceMemory(true)
-                                  .traceStack(true)
-                                  .build(),
-                              false))
-                      .map(BlockTrace::getTransactionTraces)
-                      .orElse(Collections.emptyList())
-                      .stream()
-                      .filter(
-                          trxTrace ->
-                              trxTrace
-                                  .getTransaction()
-                                  .getHash()
-                                  .equals(transactions.get(txIndex).getTransaction().getHash()))
-                      .findFirst();
-
-              if (transactionTrace.isEmpty()) {
+              final Optional<PriorAccount> prior =
+                  accountBeforeTransaction(mutableWorldState, blockHash, transactionHash, address);
+              if (prior.isEmpty()) {
                 return Optional.of(
                     new JsonRpcErrorResponse(
                         requestContext.getRequest().getId(), RpcErrorType.TRANSACTION_NOT_FOUND));
               }
-
-              Optional<Account> account =
-                  transactionTrace.get().getTraceFrames().stream()
-                      .map(traceFrame -> traceFrame.getWorldUpdater().get(address))
-                      .filter(Objects::nonNull)
-                      .filter(a -> a.getAddress().equals(address))
-                      .findFirst();
-              if (account.isEmpty()) {
+              final Account account = prior.get().account();
+              if (account == null) {
                 return Optional.of(
                     new JsonRpcErrorResponse(
                         requestContext.getRequest().getId(), RpcErrorType.NO_ACCOUNT_FOUND));
               }
-
               return Optional.of(
                   debugAccountAtResult(
-                      account.get().getCode(),
-                      Quantity.create(account.get().getNonce()),
-                      Quantity.create(account.get().getBalance()),
-                      account.get().getCodeHash().getBytes().toHexString()));
+                      account.getCode(),
+                      Quantity.create(account.getNonce()),
+                      Quantity.create(account.getBalance()),
+                      account.getCodeHash().getBytes().toHexString()));
             })
         .orElse(
             new JsonRpcErrorResponse(
                 requestContext.getRequest().getId(), RpcErrorType.WORLD_STATE_UNAVAILABLE));
+  }
+
+  /**
+   * Replays the transactions before {@code transactionHash} and reads {@code address} from the
+   * resulting state. The selected transaction itself is not applied. An empty result means that
+   * hash is not in the block.
+   */
+  private Optional<PriorAccount> accountBeforeTransaction(
+      final TraceableState worldState,
+      final Hash blockHash,
+      final Hash transactionHash,
+      final Address address) {
+    return blockReplay.beforeTransactionInBlock(
+        worldState,
+        blockHash,
+        transactionHash,
+        (transaction, transactionIndex, block, blockchain, transactionProcessor, blobGasPrice) ->
+            new PriorAccount(worldState.updater().get(address)));
   }
 
   protected ImmutableDebugAccountAtResult debugAccountAtResult(
@@ -177,4 +159,7 @@ public class DebugAccountAt extends AbstractBlockParameterOrBlockHashMethod {
         .codehash(codeHash)
         .build();
   }
+
+  /** The account at the address before the transaction, or null when the account does not exist. */
+  private record PriorAccount(Account account) {}
 }

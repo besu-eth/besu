@@ -14,6 +14,8 @@
  */
 package org.hyperledger.besu.evm.processor;
 
+import static com.google.common.base.Preconditions.checkState;
+
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.evm.Code;
@@ -176,7 +178,7 @@ public abstract class AbstractMessageProcessor {
     handleStateGasOnFrameFailure(frame);
 
     frame.setState(MessageFrame.State.COMPLETED_FAILED);
-    traceFrameExit(frame, "HALT");
+    logFrameExit(frame, "HALT");
     frame.clearGasRemaining();
     frame.clearOutputData();
   }
@@ -190,7 +192,7 @@ public abstract class AbstractMessageProcessor {
     handleStateGasOnFrameFailure(frame);
 
     frame.setState(MessageFrame.State.COMPLETED_FAILED);
-    traceFrameExit(frame, "REVERT");
+    logFrameExit(frame, "REVERT");
   }
 
   /**
@@ -200,13 +202,13 @@ public abstract class AbstractMessageProcessor {
    */
   private void completedSuccess(final MessageFrame frame) {
     frame.getWorldUpdater().commit();
-    traceFrameExit(frame, "SUCCESS");
+    logFrameExit(frame, "SUCCESS");
     frame.getMessageFrameStack().removeFirst();
     frame.notifyCompletion();
     frame.releaseStackV2();
   }
 
-  private static void traceFrameExit(final MessageFrame frame, final String status) {
+  private static void logFrameExit(final MessageFrame frame, final String status) {
     if (LOG.isTraceEnabled()) {
       final var contractAddress = frame.getContractAddress();
       LOG.trace(
@@ -253,14 +255,7 @@ public abstract class AbstractMessageProcessor {
    */
   public void process(final MessageFrame frame, final OperationTracer operationTracer) {
     if (LOG.isTraceEnabled() && frame.getState() == MessageFrame.State.NOT_STARTED) {
-      final var contractAddress = frame.getContractAddress();
-      LOG.trace(
-          "EIP-8037 FRAME_ENTER depth={} contractAddress={} gasLimit={} reservoir={} stateGasUsed={}",
-          frame.getDepth(),
-          contractAddress == null ? "" : contractAddress.toHexString(),
-          frame.getRemainingGas(),
-          frame.getStateGasReservoir(),
-          frame.getStateGasUsed());
+      logFrameEnter(frame);
     }
     if (operationTracer != null) {
       if (frame.getState() == MessageFrame.State.NOT_STARTED) {
@@ -292,18 +287,58 @@ public abstract class AbstractMessageProcessor {
       revert(frame);
     }
 
+    // at this stage there's no other frame state than not COMPLETED_*
+    if (operationTracer != null) {
+      operationTracer.traceContextExit(frame);
+    }
+
     if (frame.getState() == MessageFrame.State.COMPLETED_SUCCESS) {
-      if (operationTracer != null) {
-        operationTracer.traceContextExit(frame);
-      }
       completedSuccess(frame);
-    }
-    if (frame.getState() == MessageFrame.State.COMPLETED_FAILED) {
-      if (operationTracer != null) {
-        operationTracer.traceContextExit(frame);
-      }
+    } else if (frame.getState() == MessageFrame.State.COMPLETED_FAILED) {
       completedFailed(frame);
+    } else {
+      throw new IllegalStateException("illegal frame state: " + frame.getState());
     }
+  }
+
+  /**
+   * Fails a frame that ran out of gas before it started, without executing it. It goes through the
+   * same halt path as a frame that runs out of gas while executing, and tracers still see it enter
+   * and exit like any other failed call.
+   *
+   * @param frame the frame, not started and with its exceptional halt reason already set
+   * @param operationTracer the operation tracer
+   * @throws IllegalStateException if the frame has started or has no exceptional halt reason
+   */
+  public void haltBeforeStart(final MessageFrame frame, final OperationTracer operationTracer) {
+    checkState(
+        frame.getState() == MessageFrame.State.NOT_STARTED,
+        "Frame already started, state %s",
+        frame.getState());
+    checkState(
+        frame.getExceptionalHaltReason().isPresent(), "Frame has no exceptional halt reason");
+    if (LOG.isTraceEnabled()) {
+      logFrameEnter(frame);
+    }
+    if (operationTracer != null) {
+      operationTracer.traceContextEnter(frame);
+    }
+    exceptionalHalt(frame);
+    if (operationTracer != null) {
+      operationTracer.traceContextExit(frame);
+    }
+    completedFailed(frame);
+  }
+
+  private static void logFrameEnter(final MessageFrame frame) {
+    final var contractAddress = frame.getContractAddress();
+    LOG.trace(
+        "EIP-8037 FRAME_ENTER depth={} contractAddress={} gasLimit={} reservoir={} stateGasUsed={}",
+        frame.getDepth(),
+        contractAddress == null ? "" : contractAddress.toHexString(),
+        frame.getRemainingGas(),
+        frame.getStateGasReservoir(),
+        frame.getStateGasUsed());
   }
 
   /**
