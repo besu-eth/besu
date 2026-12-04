@@ -29,6 +29,7 @@
 - The `evmstacksize` genesis option is deprecated and will be removed in a future release; system calls already ignore it and use a stack size of 1024. [#11871](https://github.com/besu-eth/besu/pull/11871)
 
 ### Bug fixes
+- A discv4 NEIGHBORS answer holds at most 12 peers, so that it stays within the 1280-byte packet limit; 13 IPv6 peers made a 1292-byte packet. [#12147](https://github.com/besu-eth/besu/pull/12147)
 - `engine_getPayloadBodiesByRangeV1` and `engine_getPayloadBodiesByRangeV2` treat `start` and `count` as unsigned 64-bit quantities. A `start` of 2^63 or more now returns an empty array and a `count` of 2^63 or more returns `Too large request` (-38004); both returned `Invalid params` (-32602). [#12134](https://github.com/besu-eth/besu/pull/12134)
 - `engine_newPayloadV3` and later answer a blob versioned hashes mismatch with a null `latestValidHash`, as the Engine API specifies, instead of the latest valid ancestor of the parent. [#12132](https://github.com/besu-eth/besu/pull/12132)
 - From Prague, a system call to an address holding an EIP-7702 delegation designator now runs the delegation target's code, as execution-specs does. It ran the designator as code before and rejected the block. [#12006](https://github.com/besu-eth/besu/issues/12006)
