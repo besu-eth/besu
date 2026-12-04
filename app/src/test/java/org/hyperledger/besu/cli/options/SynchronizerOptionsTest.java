@@ -22,6 +22,7 @@ import java.net.URI;
 import java.util.List;
 
 import com.google.common.collect.Range;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -106,6 +107,14 @@ public class SynchronizerOptionsTest
   @Override
   protected List<String> getFieldsToIgnore() {
     return List.of("syncMinimumPeerCount");
+  }
+
+  @Test
+  public void snapServerThreadsMustBePositive() {
+    internalTestFailure(
+        "Invalid value for option '--Xsnapsync-server-threads': cannot convert '0' to PositiveNumber",
+        "--Xsnapsync-server-threads",
+        "0");
   }
 
   @Override
