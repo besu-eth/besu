@@ -598,7 +598,7 @@ public class EthFeeHistoryTest {
             .number(BlockHeader.GENESIS_BLOCK_NUMBER)
             .baseFeePerGas(Wei.of(7))
             .withdrawalsRoot(Hash.EMPTY_TRIE_HASH)
-            .excessBlobGas(BlobGas.ZERO)
+            .excessBlobGas(BlobGas.of(10_000_000L))
             .blobGasUsed(0L)
             .buildHeader();
     final Blockchain genesisOnly =
@@ -610,8 +610,10 @@ public class EthFeeHistoryTest {
             miningCoordinator,
             ImmutableApiConfiguration.builder().build());
     final Object result = ((JsonRpcSuccessResponse) feeHistoryRequest("0x1", "0x0")).getResult();
+    // The genesis entry is priced from the genesis block's own excess blob gas of 10,000,000;
+    // the next-block entry uses the mocked gas limit calculator, which gives an excess of 0.
     assertThat(((FeeHistory.FeeHistoryResult) result).getBaseFeePerBlobGas())
-        .containsExactly("0x1", "0x1");
+        .containsExactly("0x13", "0x1");
   }
 
   @Test
