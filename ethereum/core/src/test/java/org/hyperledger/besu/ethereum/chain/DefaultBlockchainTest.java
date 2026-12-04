@@ -904,6 +904,7 @@ public class DefaultBlockchainTest {
 
     final BlockAddedEvent event = reorgEvent.get();
     assertThat(event.getEventType()).isEqualTo(AddedBlockContext.EventType.CHAIN_REORG);
+    assertThat(event.isDeepChainReorg()).isTrue();
     assertThat(event.getCommonAncestorHash()).isEqualTo(chain.get(1).getHash());
     assertThat(event.getRemovedTransactions()).isEmpty();
     assertThat(event.getAddedTransactions()).isEqualTo(fork.getLast().getBody().getTransactions());

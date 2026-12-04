@@ -37,6 +37,7 @@ public class BlockAddedEvent {
   private final Supplier<Stream<LogWithMetadata>> logsWithMetadata;
   private final Hash commonAncestorHash;
   private final BlockHeader header;
+  private final boolean deepChainReorg;
 
   private BlockAddedEvent(
       final EventType eventType,
@@ -46,7 +47,8 @@ public class BlockAddedEvent {
       final List<Transaction> removedTransactions,
       final List<TransactionReceipt> transactionReceipts,
       final Supplier<Stream<LogWithMetadata>> logsWithMetadata,
-      final Hash commonAncestorHash) {
+      final Hash commonAncestorHash,
+      final boolean deepChainReorg) {
     this.eventType = eventType;
     this.blockSupplier = blockSupplier;
     this.header = header;
@@ -55,6 +57,7 @@ public class BlockAddedEvent {
     this.transactionReceipts = transactionReceipts;
     this.logsWithMetadata = logsWithMetadata;
     this.commonAncestorHash = commonAncestorHash;
+    this.deepChainReorg = deepChainReorg;
   }
 
   public static BlockAddedEvent createForSyncHeadAdvancement(
@@ -70,7 +73,8 @@ public class BlockAddedEvent {
         Collections.emptyList(),
         transactionReceipts,
         logsWithMetadata::stream,
-        blockHeader.getParentHash());
+        blockHeader.getParentHash(),
+        false);
   }
 
   public static BlockAddedEvent createForHeadAdvancement(
@@ -85,7 +89,8 @@ public class BlockAddedEvent {
         Collections.emptyList(),
         transactionReceipts,
         logsWithMetadata::stream,
-        block.getHeader().getParentHash());
+        block.getHeader().getParentHash(),
+        false);
   }
 
   public static BlockAddedEvent createForChainReorg(
@@ -103,7 +108,8 @@ public class BlockAddedEvent {
         removedTransactions,
         transactionReceipts,
         logsWithMetadata::stream,
-        commonAncestorHash);
+        commonAncestorHash,
+        false);
   }
 
   /**
@@ -131,7 +137,8 @@ public class BlockAddedEvent {
         Collections.emptyList(),
         transactionReceipts,
         logsWithMetadata,
-        commonAncestorHash);
+        commonAncestorHash,
+        true);
   }
 
   public static BlockAddedEvent createForFork(final Block block) {
@@ -143,7 +150,8 @@ public class BlockAddedEvent {
         Collections.emptyList(),
         Collections.emptyList(),
         Stream::empty,
-        block.getHeader().getParentHash());
+        block.getHeader().getParentHash(),
+        false);
   }
 
   public static BlockAddedEvent createForStoredOnly(final Block block) {
@@ -155,7 +163,8 @@ public class BlockAddedEvent {
         Collections.emptyList(),
         Collections.emptyList(),
         Stream::empty,
-        block.getHeader().getParentHash());
+        block.getHeader().getParentHash(),
+        false);
   }
 
   public Block getBlock() {
@@ -207,6 +216,16 @@ public class BlockAddedEvent {
 
   public Hash getCommonAncestorHash() {
     return commonAncestorHash;
+  }
+
+  /**
+   * Whether this is a reorg too deep to list its transactions: the added transactions are only
+   * those of the new head, and the removed ones are not listed.
+   *
+   * @return true for a deep chain reorg
+   */
+  public boolean isDeepChainReorg() {
+    return deepChainReorg;
   }
 
   @Override
