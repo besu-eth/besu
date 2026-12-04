@@ -520,6 +520,92 @@ class BlockReadWriteSetsTest {
     assertThat(readWriteSet.writes).containsExactly(new Write(cell(1), UInt256.ZERO));
   }
 
+  @Test
+  void aReaderWhoseWriterIsRefreshedIsTakenOnceTheRefreshEnds() {
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(4);
+    readWriteSets.store(0, readWrite(10, 10, 11), true);
+    // read the parent's 10 where 0 leaves 11: invalidated, and writes 12
+    readWriteSets.store(1, readWrite(10, 10, 12), true);
+    // read 11 where 1 leaves 12: invalidated, and its writer 1 is invalidated too
+    readWriteSets.store(2, readWrite(10, 11, 13), true);
+
+    assertThat(readWriteSets.takeInvalidated(-1)).isEqualTo(1);
+    assertThat(readWriteSets.takeInvalidated(-1)).as("1 is refreshed").isEqualTo(-1);
+
+    readWriteSets.refreshEnds(1);
+    assertThat(readWriteSets.takeInvalidated(-1)).isEqualTo(2);
+  }
+
+  @Test
+  void aReaderWhoseWriterWaitsForARefreshIsSkipped() {
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(3);
+    // read slot 3 at 7 where the parent has 5: invalidated, and writes 11 over the parent's 10
+    readWriteSets.store(
+        0,
+        readWriteSet(
+            new Read[] {new Read(cell(3), v(7), v(5))},
+            new Write[] {new Write(SLOT, v(11))},
+            Set.of(),
+            false),
+        true);
+    // read the parent's 10 where 0 leaves 11, and writes 6 over the parent's 5
+    readWriteSets.store(
+        1,
+        readWriteSet(
+            new Read[] {new Read(SLOT, v(10), v(10)), new Read(OTHER_SLOT, v(5), v(5))},
+            new Write[] {new Write(OTHER_SLOT, v(6))},
+            Set.of(),
+            false),
+        true);
+    // read the parent's 5 where 1 leaves 6
+    readWriteSets.store(
+        2,
+        readWriteSet(new Read[] {new Read(OTHER_SLOT, v(5), v(5))}, new Write[0], Set.of(), false),
+        true);
+
+    assertThat(readWriteSets.takeInvalidated(-1)).isEqualTo(0);
+    assertThat(readWriteSets.takeInvalidated(-1)).as("0 is refreshed, 1 waits").isEqualTo(-1);
+
+    readWriteSets.refreshEnds(0);
+    assertThat(readWriteSets.takeInvalidated(-1)).isEqualTo(1);
+    readWriteSets.refreshEnds(1);
+    assertThat(readWriteSets.takeInvalidated(-1)).isEqualTo(2);
+  }
+
+  @Test
+  void aWriterBlockProcessingReachedIsSettled() {
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(4);
+    readWriteSets.store(0, readWrite(10, 10, 11), true);
+    readWriteSets.store(1, readWrite(10, 10, 12), true);
+    readWriteSets.store(2, readWrite(10, 11, 13), true);
+    assertThat(readWriteSets.takeInvalidated(-1)).isEqualTo(1);
+
+    readWriteSets.blockProcessingReached(1);
+
+    assertThat(readWriteSets.takeInvalidated(1)).isEqualTo(2);
+  }
+
+  @Test
+  void aSlotIsPredictedAtTheValueTheWritersBeforeLeave() {
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(4);
+    readWriteSets.store(0, readWrite(10, 10, 11), true);
+    readWriteSets.store(2, readWrite(10, 11, 13), true);
+
+    assertThat(readWriteSets.predicted(0, CONTRACT, SLOT.slot())).isNull();
+    assertThat(readWriteSets.predicted(1, CONTRACT, SLOT.slot())).isEqualTo(v(11));
+    assertThat(readWriteSets.predicted(3, CONTRACT, SLOT.slot())).isEqualTo(v(13));
+    assertThat(readWriteSets.predicted(3, CONTRACT, OTHER_SLOT.slot())).isNull();
+  }
+
+  @Test
+  void aSlotOfAClearedAccountIsNotPredicted() {
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(3);
+    readWriteSets.store(0, readWrite(10, 10, 11), true);
+    readWriteSets.store(1, readWriteSet(new Read[0], new Write[0], Set.of(CONTRACT), false), true);
+
+    assertThat(readWriteSets.predicted(2, CONTRACT, SLOT.slot())).isNull();
+  }
+
   private static Cell cell(final long slot) {
     return new Cell(CONTRACT, slotKey(slot));
   }
