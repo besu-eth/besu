@@ -1115,13 +1115,14 @@ public class DefaultBlockchain implements MutableBlockchain {
           }
         });
 
-    // Index the new branch
+    // Index the new branch. Its senders are read by the sender-nonce index, and by the transaction
+    // pool unless the reorg is deep
     final List<Transaction> addedTransactions = new ArrayList<>();
     final List<List<LogWithMetadata>> addedLogsByBlock = new ArrayList<>();
     forEachBlockWithReceipts(
         branches.newBranch(),
         newChainHeadWithReceipts,
-        true,
+        senderNonceIndexing || !deepReorg,
         blockWithReceipts -> {
           final Hash blockHash = blockWithReceipts.getHash();
           final List<Transaction> transactions =
@@ -1188,7 +1189,8 @@ public class DefaultBlockchain implements MutableBlockchain {
     for (final List<BlockHeader> chunk : chunks(Lists.reverse(branches.newBranch())).toList()) {
       commitChunk(
           updater -> {
-            for (final BlockWithReceipts blockWithReceipts : loadInParallel(chunk, null, true)) {
+            for (final BlockWithReceipts blockWithReceipts :
+                loadInParallel(chunk, null, senderNonceIndexing)) {
               final Hash blockHash = blockWithReceipts.getHash();
               updater.putBlockHash(blockWithReceipts.getNumber(), blockHash);
               indexTransactionsForBlock(
@@ -1322,7 +1324,8 @@ public class DefaultBlockchain implements MutableBlockchain {
    *
    * @param branchHeaders the headers of the branch, in the order to run the action on
    * @param branchHead the first block of the branch if it is not stored yet, or null
-   * @param recoverSenders whether the transaction index needs the senders of the transactions
+   * @param recoverSenders whether the senders of the transactions are read, by the transaction
+   *     index or the transaction pool
    */
   private void forEachBlockWithReceipts(
       final List<BlockHeader> branchHeaders,
