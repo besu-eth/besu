@@ -32,9 +32,9 @@ import static org.mockito.Mockito.when;
 
 import org.hyperledger.besu.config.GenesisAccount;
 import org.hyperledger.besu.config.GenesisConfig;
+import org.hyperledger.besu.config.JsonUtil;
 import org.hyperledger.besu.crypto.KeyPair;
 import org.hyperledger.besu.crypto.SECPPrivateKey;
-import org.hyperledger.besu.crypto.SECPSignature;
 import org.hyperledger.besu.crypto.SignatureAlgorithm;
 import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
 import org.hyperledger.besu.datatypes.Address;
@@ -60,10 +60,10 @@ import org.hyperledger.besu.ethereum.core.BlockHeaderBuilder;
 import org.hyperledger.besu.ethereum.core.Difficulty;
 import org.hyperledger.besu.ethereum.core.ExecutionContextTestFixture;
 import org.hyperledger.besu.ethereum.core.Frame;
-import org.hyperledger.besu.ethereum.core.FrameSignature;
 import org.hyperledger.besu.ethereum.core.ImmutableMiningConfiguration;
 import org.hyperledger.besu.ethereum.core.ImmutableMiningConfiguration.MutableInitValues;
 import org.hyperledger.besu.ethereum.core.MiningConfiguration;
+import org.hyperledger.besu.ethereum.core.ProofFrames;
 import org.hyperledger.besu.ethereum.core.Request;
 import org.hyperledger.besu.ethereum.core.SealableBlockHeader;
 import org.hyperledger.besu.ethereum.core.Transaction;
@@ -125,6 +125,7 @@ import org.hyperledger.besu.util.number.PositiveNumber;
 
 import java.math.BigInteger;
 import java.time.Clock;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
@@ -133,12 +134,13 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 import java.util.function.UnaryOperator;
 
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.google.common.base.Suppliers;
 import com.google.common.util.concurrent.Uninterruptibles;
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
-import org.apache.tuweni.units.bigints.UInt256;
 import org.apache.tuweni.units.bigints.UInt64;
+import org.ethereum.leanpq.SphincsSecretKey;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
@@ -388,6 +390,70 @@ class AbstractBlockCreatorTest extends TrustedSetupClassLoaderExtension {
         .containsExactly(frameTransaction);
   }
 
+  /**
+   * A leanSPHINCS account, whose code approves a leanSPHINCS proof by its key over the signature
+   * hash: the pool simulates its validation prefix, and the block executes the transaction.
+   */
+  @Test
+  public void selectsPooledFrameTransactionOfALeanSphincsAccount() {
+    try (SphincsSecretKey key = ProofFrames.leanSphincsKey()) {
+      final Bytes32 publicKey = Bytes32.wrap(key.publicKey());
+      final CreateOn miningOn =
+          createBlockCreator(
+              bogotaGenesisWith(LEANSPHINCS_ACCOUNT, ProofFrames.leanSphincsAccountCode(publicKey)),
+              ProtocolSpecAdapters.create(
+                  0, specBuilder -> specBuilder.requestProcessorCoordinator(null)),
+              AbstractBlockCreatorTest::layeredTransactionPool);
+      final Transaction unsigned =
+          Transaction.builder()
+              .type(TransactionType.FRAME)
+              .chainId(BigInteger.valueOf(42))
+              .nonce(0)
+              .sender(LEANSPHINCS_ACCOUNT)
+              .frames(
+                  List.of(
+                      ProofFrames.leanSphincs(publicKey),
+                      selfVerifyFrame(5_000L),
+                      new Frame(
+                          Frame.MODE_SENDER,
+                          0,
+                          Optional.of(
+                              Address.fromHexString("0x2000000000000000000000000000000000000002")),
+                          50_000L,
+                          0L,
+                          Wei.ONE,
+                          Bytes.EMPTY)))
+              .maxPriorityFeePerGas(Wei.ONE)
+              .maxFee(Wei.fromEth(1))
+              .build();
+      final Transaction frameTransaction = ProofFrames.signLeanSphincs(unsigned, 0, key);
+
+      assertThat(miningOn.transactionPool.addTransactionViaApi(frameTransaction))
+          .isEqualTo(ValidationResult.valid());
+      final BlockCreationResult blockCreationResult =
+          miningOn.blockCreator.createBlock(
+              Optional.empty(), Optional.empty(), 1L, miningOn.parentHeader);
+
+      assertThat(blockCreationResult.getBlock().getBody().getTransactions())
+          .containsExactly(frameTransaction);
+    }
+  }
+
+  private static final Address LEANSPHINCS_ACCOUNT =
+      Address.fromHexString("0x8141000000000000000000000000000000000014");
+
+  /** The Bogota genesis with a funded account holding the given code. */
+  private static GenesisConfig bogotaGenesisWith(final Address account, final Bytes code) {
+    final ObjectNode genesis =
+        JsonUtil.objectNodeFromURL(
+            AbstractBlockCreatorTest.class.getResource("/block-creation-bogota-genesis.json"),
+            false);
+    final ObjectNode allocation = ((ObjectNode) genesis.get("alloc")).putObject(account.toString());
+    allocation.put("balance", "0xad78ebc5ac6200000");
+    allocation.put("code", code.toHexString());
+    return GenesisConfig.fromConfig(genesis);
+  }
+
   private static Frame selfVerifyFrame(final long executionGasLimit) {
     return new Frame(
         Frame.MODE_VERIFY,
@@ -399,44 +465,27 @@ class AbstractBlockCreatorTest extends TrustedSetupClassLoaderExtension {
         Bytes.EMPTY);
   }
 
-  /** Builds a frame transaction whose single signature entry is by {@code keys}. */
+  /**
+   * Builds a frame transaction whose first frame proves the secp256k1 signature of {@code keys}.
+   */
   private static Transaction signedFrameTransaction(
       final KeyPair keys, final List<Frame> frames, final List<VersionedHash> versionedHashes) {
     final Address sender = Address.extract(keys.getPublicKey());
-    final Hash signatureHash =
-        frameTransaction(sender, frames, versionedHashes, Bytes.repeat((byte) 0, 65))
-            .getFrameSignatureHash();
-    final SECPSignature signature =
-        SIGNATURE_ALGORITHM.sign(Bytes32.wrap(signatureHash.getBytes()), keys);
-    return frameTransaction(
-        sender,
-        frames,
-        versionedHashes,
-        Bytes.concatenate(
-            Bytes.of(signature.getRecId()),
-            UInt256.valueOf(signature.getR()),
-            UInt256.valueOf(signature.getS())));
-  }
-
-  private static Transaction frameTransaction(
-      final Address sender,
-      final List<Frame> frames,
-      final List<VersionedHash> versionedHashes,
-      final Bytes rawSignature) {
-    return Transaction.builder()
-        .type(TransactionType.FRAME)
-        .chainId(BigInteger.valueOf(42))
-        .nonce(0)
-        .sender(sender)
-        .frames(frames)
-        .frameSignatures(
-            List.of(
-                new FrameSignature(
-                    FrameSignature.SCHEME_SECP256K1, Bytes.EMPTY, Bytes.EMPTY, rawSignature)))
-        .maxPriorityFeePerGas(Wei.ONE)
-        .maxFee(Wei.fromEth(1))
-        .versionedHashes(versionedHashes)
-        .build();
+    final List<Frame> withProof = new ArrayList<>();
+    withProof.add(ProofFrames.secp256k1(sender));
+    withProof.addAll(frames);
+    final Transaction unsigned =
+        Transaction.builder()
+            .type(TransactionType.FRAME)
+            .chainId(BigInteger.valueOf(42))
+            .nonce(0)
+            .sender(sender)
+            .frames(withProof)
+            .maxPriorityFeePerGas(Wei.ONE)
+            .maxFee(Wei.fromEth(1))
+            .versionedHashes(versionedHashes)
+            .build();
+    return ProofFrames.sign(unsigned, 0, keys);
   }
 
   private CreateOn blockCreatorWithBlobGasSupport() {

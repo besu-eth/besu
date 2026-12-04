@@ -31,8 +31,8 @@ import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.core.BlobTestFixture;
 import org.hyperledger.besu.ethereum.core.Frame;
-import org.hyperledger.besu.ethereum.core.FrameSignature;
 import org.hyperledger.besu.ethereum.core.FrameTransactionGas;
+import org.hyperledger.besu.ethereum.core.ProofFrames;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.TransactionTestFixture;
 import org.hyperledger.besu.ethereum.core.Util;
@@ -304,7 +304,8 @@ public class BaseTransactionPoolTest extends TrustedSetupClassLoaderExtension {
 
   /**
    * Creates the frame transaction of {@link #createFrameTransaction(long, Wei, Wei, KeyPair)} with
-   * {@code leadingFrames}, such as an expiry verifier frame, before its {@code self_verify} frame.
+   * {@code leadingFrames}, such as an expiry verifier frame, after its proof frame and before its
+   * {@code self_verify} frame.
    */
   protected Transaction createFrameTransaction(
       final long nonce,
@@ -331,24 +332,18 @@ public class BaseTransactionPoolTest extends TrustedSetupClassLoaderExtension {
                 0L,
                 Wei.ZERO,
                 Bytes.EMPTY));
-    final List<Frame> frames = Stream.concat(leadingFrames.stream(), prefixAndBody).toList();
-    final List<FrameSignature> signatures =
-        List.of(
-            new FrameSignature(
-                FrameSignature.SCHEME_SECP256K1,
-                Bytes.EMPTY,
-                Bytes.EMPTY,
-                Bytes.repeat((byte) 1, 65)));
+    final List<Frame> frames =
+        Stream.of(Stream.of(ProofFrames.secp256k1(sender)), leadingFrames.stream(), prefixAndBody)
+            .flatMap(f -> f)
+            .toList();
     final long gasLimit =
-        FrameTransactionGas.maxGas(
-            frames, signatures, sender, KeyedNonces.LEGACY_NONCE_KEYS, nonce);
+        FrameTransactionGas.maxGas(frames, sender, KeyedNonces.LEGACY_NONCE_KEYS, nonce);
     return Transaction.builder()
         .type(TransactionType.FRAME)
         .chainId(BigInteger.ONE)
         .nonce(nonce)
         .sender(sender)
         .frames(frames)
-        .frameSignatures(signatures)
         .maxPriorityFeePerGas(maxPriorityFeePerGas)
         .maxFee(maxGasPrice.multiply(gasLimit))
         .build();

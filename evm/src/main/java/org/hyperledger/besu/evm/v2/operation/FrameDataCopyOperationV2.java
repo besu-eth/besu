@@ -36,7 +36,10 @@ public class FrameDataCopyOperationV2 extends AbstractFrameDataCopyOperationV2 {
   @Override
   protected ExceptionalHaltReason check(
       final FrameTransactionContext context, final int frameIndex) {
-    return frameIndex < context.frames().size() ? null : ExceptionalHaltReason.OUT_OF_BOUNDS;
+    if (frameIndex >= context.frames().size()) {
+      return ExceptionalHaltReason.OUT_OF_BOUNDS;
+    }
+    return context.canReadFrameData(frameIndex) ? null : ExceptionalHaltReason.INVALID_OPERATION;
   }
 
   @Override

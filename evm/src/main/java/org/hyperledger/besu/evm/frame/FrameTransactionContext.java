@@ -19,8 +19,10 @@ import org.hyperledger.besu.collections.undo.UndoTable;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Wei;
 
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Supplier;
 
 import com.google.common.base.Suppliers;
@@ -55,6 +57,9 @@ public class FrameTransactionContext {
    */
   public static final int MODE_ASSERT = 3;
 
+  /** PROOF frame mode: prove a claim with the verifier at the target, in the pure context. */
+  public static final int MODE_PROOF = 4;
+
   /** Approval scope bit for payment. */
   public static final int APPROVE_PAYMENT = 0x1;
 
@@ -66,15 +71,6 @@ public class FrameTransactionContext {
 
   /** Flag bit marking a frame as atomically batched with its successor. */
   public static final int ATOMIC_BATCH_FLAG = 0x4;
-
-  /** ARBITRARY signature scheme. */
-  public static final int SCHEME_ARBITRARY = 0x0;
-
-  /** SECP256K1 signature scheme. */
-  public static final int SCHEME_SECP256K1 = 0x1;
-
-  /** P256 signature scheme. */
-  public static final int SCHEME_P256 = 0x2;
 
   /** Frame receipt status: failure. */
   public static final int STATUS_FAILURE = 0;
@@ -91,8 +87,8 @@ public class FrameTransactionContext {
   /**
    * Immutable description of one frame, with the target already resolved against the sender.
    *
-   * @param mode the frame mode ({@link #MODE_DEFAULT}, {@link #MODE_VERIFY}, {@link #MODE_SENDER}
-   *     or {@link #MODE_ASSERT})
+   * @param mode the frame mode ({@link #MODE_DEFAULT}, {@link #MODE_VERIFY}, {@link #MODE_SENDER},
+   *     {@link #MODE_ASSERT} or {@link #MODE_PROOF})
    * @param flags the frame flags
    * @param resolvedTarget the target address, already defaulted to the sender when absent
    * @param executionGasLimit the frame execution gas budget
@@ -107,21 +103,31 @@ public class FrameTransactionContext {
       long executionGasLimit,
       long stateGasLimit,
       Wei value,
-      Bytes data) {}
+      Bytes data) {
+
+    /**
+     * Whether this is a proof frame.
+     *
+     * @return true in {@link #MODE_PROOF}
+     */
+    public boolean isProof() {
+      return mode == MODE_PROOF;
+    }
+  }
 
   /**
-   * Immutable description of one signature entry.
+   * A claim a proof frame proves, as HASCLAIM compares it: whole 32-byte words, with a zero msg
+   * already resolved to the signature hash.
    *
-   * @param scheme the signature scheme
-   * @param resolvedSigner the signer resolved against the sender, or null for ARBITRARY entries
-   * @param msg the explicit 32-byte digest, or null when the entry signs the canonical hash
-   * @param arbitraryBytes the raw signature bytes for ARBITRARY entries, null otherwise
+   * @param verifier the verifier address, left-padded to 32 bytes
+   * @param key the key
+   * @param msg the message
    */
-  public record SignatureInfo(
-      int scheme, Address resolvedSigner, Bytes32 msg, Bytes arbitraryBytes) {}
+  private record Claim(Bytes32 verifier, Bytes32 key, Bytes32 msg) {}
 
   private final List<FrameInfo> frames;
-  private final List<SignatureInfo> signatures;
+  // The claims of the proof frames, built once: every claim of a valid transaction holds.
+  private final Set<Claim> claims;
   private final Address sender;
   private final Bytes32 signatureHash;
   private final long nonce;
@@ -156,7 +162,6 @@ public class FrameTransactionContext {
    * Creates the context.
    *
    * @param frames the transaction frames with resolved targets
-   * @param signatures the transaction signature entries
    * @param sender the transaction sender
    * @param signatureHash the canonical transaction signature hash
    * @param nonce the transaction nonce sequence (EIP-8250 {@code nonce_seq})
@@ -168,7 +173,6 @@ public class FrameTransactionContext {
    */
   public FrameTransactionContext(
       final List<FrameInfo> frames,
-      final List<SignatureInfo> signatures,
       final Address sender,
       final Bytes32 signatureHash,
       final long nonce,
@@ -178,7 +182,17 @@ public class FrameTransactionContext {
       final Wei maxFee,
       final Wei maxCost) {
     this.frames = frames;
-    this.signatures = signatures;
+    this.claims = new HashSet<>();
+    for (final FrameInfo frame : frames) {
+      if (frame.isProof()) {
+        final Bytes32 msg = Bytes32.wrap(frame.data().slice(Bytes32.SIZE, Bytes32.SIZE));
+        claims.add(
+            new Claim(
+                Bytes32.leftPad(frame.resolvedTarget().getBytes()),
+                Bytes32.wrap(frame.data().slice(0, Bytes32.SIZE)),
+                msg.isZero() ? signatureHash : msg));
+      }
+    }
     this.sender = sender;
     this.signatureHash = signatureHash;
     this.nonce = nonce;
@@ -222,12 +236,37 @@ public class FrameTransactionContext {
   }
 
   /**
-   * The transaction signature entries.
+   * Whether a proof frame proves the claim, as HASCLAIM tests it.
    *
-   * @return the signature entries
+   * @param verifier the verifier address, left-padded to 32 bytes
+   * @param key the key
+   * @param msg the message the verifier checked
+   * @return true if some proof frame proves the claim
    */
-  public List<SignatureInfo> signatures() {
-    return signatures;
+  public boolean hasClaim(final Bytes32 verifier, final Bytes32 key, final Bytes32 msg) {
+    return claims.contains(new Claim(verifier, key, msg));
+  }
+
+  /**
+   * Whether frame data introspection may read a frame's data from the current frame: no frame reads
+   * a proof frame's data, and a proof frame reads none.
+   *
+   * @param frameIndex the frame to read, already checked to be in range
+   * @return true if the read is allowed; false if it must halt
+   */
+  public boolean canReadFrameData(final int frameIndex) {
+    return !currentFrame().isProof() && !frames.get(frameIndex).isProof();
+  }
+
+  /**
+   * Whether the currently executing frame is a proof frame, which runs in the pure context.
+   *
+   * @return true while a proof frame executes
+   */
+  public boolean isCurrentFrameProof() {
+    return currentFrameIndex >= 0
+        && currentFrameIndex < frames.size()
+        && frames.get(currentFrameIndex).isProof();
   }
 
   /**

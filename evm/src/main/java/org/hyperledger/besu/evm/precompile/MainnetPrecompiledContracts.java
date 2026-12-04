@@ -16,6 +16,7 @@ package org.hyperledger.besu.evm.precompile;
 
 import static org.hyperledger.besu.datatypes.Address.P256_VERIFY;
 
+import org.hyperledger.besu.crypto.NativeLeanSphincsVerifier;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 
@@ -218,6 +219,13 @@ public interface MainnetPrecompiledContracts {
 
     // EIP-8151 - account code restricted ecrecover
     registry.put(Address.ECREC, new AccountCodeRestrictedECRECPrecompiledContract(gasCalculator));
+
+    // EIP-8141 - protocol verifiers: proof frames evaluate them, any other call halts
+    registry.put(Address.SECP256K1_VERIFIER, new Secp256k1ProtocolVerifier(gasCalculator));
+    registry.put(Address.P256_VERIFIER, new P256ProtocolVerifier(gasCalculator));
+    registry.put(
+        Address.LEANSPHINCS_VERIFIER,
+        new LeanSphincsProtocolVerifier(gasCalculator, new NativeLeanSphincsVerifier()));
   }
 
   /**

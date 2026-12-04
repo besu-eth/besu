@@ -97,7 +97,6 @@ class TxParamNonceParametersTest {
                 0L,
                 Wei.ZERO,
                 Bytes.EMPTY)),
-        List.of(),
         SENDER,
         Bytes32.ZERO,
         3L,

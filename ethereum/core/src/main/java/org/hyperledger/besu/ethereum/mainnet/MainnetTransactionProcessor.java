@@ -216,6 +216,36 @@ public class MainnetTransactionProcessor {
         Optional.empty());
   }
 
+  /**
+   * Simulates the validation prefix of a frame transaction for the mempool, as {@link
+   * FrameTransactionProcessor#simulateValidationPrefix} does.
+   *
+   * @param worldState the world state at the chain head, which the caller discards
+   * @param blockHeader the chain head
+   * @param transaction the frame transaction
+   * @param operationTracer the tracer that checks the trace rules
+   * @param lastPrefixFrame the index of the frame that ends the validation prefix
+   * @return valid if every frame of the prefix succeeds and the prefix approves the sender and a
+   *     payer
+   */
+  public ValidationResult<TransactionInvalidReason> simulateFrameValidationPrefix(
+      final WorldUpdater worldState,
+      final ProcessableBlockHeader blockHeader,
+      final Transaction transaction,
+      final OperationTracer operationTracer,
+      final int lastPrefixFrame) {
+    return maybeFrameTransactionProcessor
+        .map(
+            processor ->
+                processor.simulateValidationPrefix(
+                    worldState, blockHeader, transaction, operationTracer, lastPrefixFrame))
+        .orElseGet(
+            () ->
+                ValidationResult.invalid(
+                    TransactionInvalidReason.INVALID_TRANSACTION_FORMAT,
+                    "frame transactions are not supported at the current fork"));
+  }
+
   public TransactionProcessingResult processTransaction(
       final WorldUpdater worldState,
       final ProcessableBlockHeader blockHeader,
@@ -998,7 +1028,7 @@ public class MainnetTransactionProcessor {
     final CodeDelegationHelper.Target target =
         getTarget(
             worldUpdater,
-            gasCalculator::isPrecompile,
+            gasCalculator::isCodelessDelegationTarget,
             contract,
             stateGasActive ? Optional.empty() : accessLocationTracker);
     // EIP-2780: pre-warming the target here would make the warm/cold-aware access charged in

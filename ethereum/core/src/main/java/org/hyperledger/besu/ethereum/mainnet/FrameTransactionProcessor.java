@@ -14,6 +14,8 @@
  */
 package org.hyperledger.besu.ethereum.mainnet;
 
+import static org.hyperledger.besu.evm.worldstate.CodeDelegationHelper.hasCodeDelegation;
+
 import org.hyperledger.besu.collections.undo.UndoSet;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
@@ -21,7 +23,6 @@ import org.hyperledger.besu.datatypes.Log;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.core.Frame;
 import org.hyperledger.besu.ethereum.core.FrameReceipt;
-import org.hyperledger.besu.ethereum.core.FrameSignature;
 import org.hyperledger.besu.ethereum.core.FrameTransactionFees;
 import org.hyperledger.besu.ethereum.core.FrameTransactionGas;
 import org.hyperledger.besu.ethereum.core.ProcessableBlockHeader;
@@ -30,6 +31,7 @@ import org.hyperledger.besu.ethereum.mainnet.block.access.list.AccessLocationTra
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.PartialBlockAccessView;
 import org.hyperledger.besu.ethereum.processing.TransactionProcessingResult;
 import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
+import org.hyperledger.besu.evm.MainnetEVMs;
 import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.account.MutableAccount;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
@@ -40,6 +42,7 @@ import org.hyperledger.besu.evm.frame.TransactionDiff;
 import org.hyperledger.besu.evm.frame.TxValues;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 import org.hyperledger.besu.evm.operation.ApproveOperation;
+import org.hyperledger.besu.evm.precompile.ProtocolVerifier;
 import org.hyperledger.besu.evm.processor.ContractCreationProcessor;
 import org.hyperledger.besu.evm.processor.MessageCallProcessor;
 import org.hyperledger.besu.evm.tracing.OperationTracer;
@@ -49,6 +52,7 @@ import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.Set;
 import java.util.TreeSet;
 
@@ -59,9 +63,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Executes EIP-8141 frame transactions: validates the declared signatures, runs each frame as an
- * isolated top-level call with explicit execution and state gas budgets, applies the APPROVE-based
- * payment model, and settles gas per the EIP's two-dimensional accounting.
+ * Executes EIP-8141 frame transactions: verifies the claims of the leading proof frames, runs each
+ * frame as an isolated top-level call with explicit execution and state gas budgets, applies the
+ * APPROVE-based payment model, and settles gas per the EIP's two-dimensional accounting.
  */
 public class FrameTransactionProcessor {
 
@@ -70,6 +74,8 @@ public class FrameTransactionProcessor {
   private final GasCalculator gasCalculator;
   private final TransactionValidatorFactory transactionValidatorFactory;
   private final MessageCallProcessor messageCallProcessor;
+  // Runs proof frames: their verifiers execute in the pure context.
+  private final MessageCallProcessor proofMessageCallProcessor;
   private final ContractCreationProcessor contractCreationProcessor;
   private final TopLevelTransactionSupport topLevelSupport;
   private final boolean clearEmptyAccounts;
@@ -86,6 +92,9 @@ public class FrameTransactionProcessor {
     this.gasCalculator = gasCalculator;
     this.transactionValidatorFactory = transactionValidatorFactory;
     this.messageCallProcessor = messageCallProcessor;
+    this.proofMessageCallProcessor =
+        messageCallProcessor.withEvm(
+            evm -> MainnetEVMs.pureContext(evm, messageCallProcessor.getPrecompiles()));
     this.contractCreationProcessor = contractCreationProcessor;
     this.topLevelSupport = topLevelSupport;
     this.clearEmptyAccounts = clearEmptyAccounts;
@@ -136,7 +145,65 @@ public class FrameTransactionProcessor {
       LOG.debug("Invalid frame transaction: {}", validationResult.getErrorMessage());
       return TransactionProcessingResult.invalid(validationResult);
     }
+    return execute(
+        worldState,
+        blockHeader,
+        transaction,
+        miningBeneficiary,
+        operationTracer,
+        blockHashLookup,
+        blobGasPrice,
+        accessLocationTracker,
+        validationResult,
+        OptionalInt.empty());
+  }
 
+  /**
+   * Simulates the validation prefix of a frame transaction for the mempool (EIP-8141, "Validation
+   * Trace Rules"): runs the frames up to {@code lastPrefixFrame} and stops, without the transaction
+   * validator, which the pool runs first, and without settlement. The caller discards the world
+   * updater.
+   *
+   * @param worldState the world state at the chain head, which the caller discards
+   * @param blockHeader the chain head
+   * @param transaction the frame transaction
+   * @param operationTracer the tracer that checks the trace rules
+   * @param lastPrefixFrame the index of the frame that ends the validation prefix
+   * @return valid if every frame of the prefix succeeds and the prefix approves the sender and a
+   *     payer
+   */
+  public ValidationResult<TransactionInvalidReason> simulateValidationPrefix(
+      final WorldUpdater worldState,
+      final ProcessableBlockHeader blockHeader,
+      final Transaction transaction,
+      final OperationTracer operationTracer,
+      final int lastPrefixFrame) {
+    return execute(
+            worldState,
+            blockHeader,
+            transaction,
+            blockHeader.getCoinbase(),
+            operationTracer,
+            (frame, number) -> Hash.ZERO,
+            Wei.ZERO,
+            Optional.empty(),
+            ValidationResult.valid(),
+            OptionalInt.of(lastPrefixFrame))
+        .getValidationResult();
+  }
+
+  // Runs every frame, or only the validation prefix when lastPrefixFrame is present.
+  private TransactionProcessingResult execute(
+      final WorldUpdater worldState,
+      final ProcessableBlockHeader blockHeader,
+      final Transaction transaction,
+      final Address miningBeneficiary,
+      final OperationTracer operationTracer,
+      final BlockHashLookup blockHashLookup,
+      final Wei blobGasPrice,
+      final Optional<AccessLocationTracker> accessLocationTracker,
+      final ValidationResult<TransactionInvalidReason> validationResult,
+      final OptionalInt lastPrefixFrame) {
     final Address senderAddress = transaction.getSender();
     // EIP-7928: the declared sender is touched by the transaction regardless of which frames run.
     accessLocationTracker.ifPresent(t -> t.addTouchedAccount(senderAddress));
@@ -146,7 +213,7 @@ public class FrameTransactionProcessor {
     // A keyed set at MAX_NONCE_SEQ requires every selected key to be unused; any other keyed set
     // requires every selected key to hold the sequence. The nonce set is consumed by APPROVE.
     // EIP-3607 is deliberately not applied. The reference implementation checks the nonce set
-    // last, after the static rules, the signature entries and the fee budget the validator checks.
+    // last, after the static rules and the fee budget the validator checks.
     final long legacyNonce = senderAtStart == null ? 0L : senderAtStart.getNonce();
     final List<UInt256> nonceKeys =
         transaction.getNonceKeys().orElse(KeyedNonces.LEGACY_NONCE_KEYS);
@@ -192,16 +259,14 @@ public class FrameTransactionProcessor {
     }
 
     final List<Frame> frames = transaction.getFrames().orElseThrow();
-    final List<FrameSignature> signatures = transaction.getFrameSignatures().orElse(List.of());
     final Bytes32 signatureHash = Bytes32.wrap(transaction.getFrameSignatureHash().getBytes());
 
     // Gas anchors.
     final long intrinsicGas =
-        FrameTransactionGas.intrinsicGas(
-            frames, signatures, senderAddress, nonceKeys, transaction.getNonce());
+        FrameTransactionGas.intrinsicGas(frames, senderAddress, nonceKeys, transaction.getNonce());
     final long calldataFloorGas =
         FrameTransactionGas.calldataFloorGas(
-            frames, signatures, senderAddress, nonceKeys, transaction.getNonce());
+            frames, senderAddress, nonceKeys, transaction.getNonce());
     final long totalExecutionGas = FrameTransactionGas.totalExecutionGasLimit(frames);
     final long totalStateGas = FrameTransactionGas.totalStateGasLimit(frames);
     final long standardGasLimit = intrinsicGas + totalExecutionGas + totalStateGas;
@@ -232,21 +297,9 @@ public class FrameTransactionProcessor {
               frame.value(),
               frame.data()));
     }
-    final List<FrameTransactionContext.SignatureInfo> signatureInfos =
-        new ArrayList<>(signatures.size());
-    for (final FrameSignature signature : signatures) {
-      final boolean arbitrary = signature.scheme() == FrameSignature.SCHEME_ARBITRARY;
-      signatureInfos.add(
-          new FrameTransactionContext.SignatureInfo(
-              signature.scheme(),
-              arbitrary ? null : signature.resolvedSigner(senderAddress),
-              signature.msg().isEmpty() ? null : Bytes32.wrap(signature.msg()),
-              arbitrary ? signature.signature() : null));
-    }
     final FrameTransactionContext context =
         new FrameTransactionContext(
             frameInfos,
-            signatureInfos,
             senderAddress,
             signatureHash,
             transaction.getNonce(),
@@ -295,7 +348,8 @@ public class FrameTransactionProcessor {
     int bodyStart = -1; // the first frame of the execution body, once the prefix has ended
     boolean assertStarted = false;
 
-    for (int i = 0; i < frames.size(); i++) {
+    final int lastFrame = lastPrefixFrame.orElse(frames.size() - 1);
+    for (int i = 0; i <= lastFrame; i++) {
       final Frame frame = frames.get(i);
       final FrameExecution execution = new FrameExecution();
       executions[i] = execution;
@@ -343,12 +397,22 @@ public class FrameTransactionProcessor {
       txValues.stateGasReservoir().set(frame.stateGasLimit());
 
       final Address resolvedTarget = frame.resolvedTarget(senderAddress);
-      final Account targetAccount = activeUpdater.get(resolvedTarget);
       final boolean isPrecompile = gasCalculator.isPrecompile(resolvedTarget);
+      // A claim-only address: a proof frame evaluates it natively, any other frame halts on it.
+      final ProtocolVerifier protocolVerifier =
+          messageCallProcessor.getPrecompiles().get(resolvedTarget) instanceof ProtocolVerifier v
+              ? v
+              : null;
+      final boolean isProof = frame.isProof();
+      final boolean nativeProof = isProof && protocolVerifier != null;
+      // Native evaluation reads no state.
+      final Account targetAccount = nativeProof ? null : activeUpdater.get(resolvedTarget);
       final boolean hasEmptyCode =
           targetAccount == null
               || targetAccount.getCodeHash() == null
               || targetAccount.getCodeHash().equals(Hash.EMPTY);
+      final MessageCallProcessor frameCallProcessor =
+          isProof ? proofMessageCallProcessor : messageCallProcessor;
 
       final MessageFrame.Builder evmFrameBuilder =
           MessageFrame.builder()
@@ -358,7 +422,7 @@ public class FrameTransactionProcessor {
               .initialGas(frame.executionGasLimit())
               .address(resolvedTarget)
               .contract(resolvedTarget)
-              .inputData(frame.data())
+              .inputData(isProof ? frame.verifierInput(signatureHash) : frame.data())
               .sender(caller)
               .value(frame.value())
               .apparentValue(frame.value())
@@ -368,12 +432,14 @@ public class FrameTransactionProcessor {
                       delegated ->
                           CodeDelegationHelper.getTarget(
                                   activeUpdater,
-                                  gasCalculator::isPrecompile,
+                                  gasCalculator::isCodelessDelegationTarget,
                                   delegated,
                                   Optional.empty())
                               .code()))
               // EIP-7906: ASSERT frames assert the outcome read-only, as VERIFY frames validate.
-              .isStatic(frame.mode() == Frame.MODE_VERIFY || frame.mode() == Frame.MODE_ASSERT)
+              // A proof frame runs in the pure context, which adds to the STATICCALL rules.
+              .isStatic(
+                  frame.mode() == Frame.MODE_VERIFY || frame.mode() == Frame.MODE_ASSERT || isProof)
               .maxStackSize(maxStackSize)
               .originator(caller)
               .gasPrice(gasPrice)
@@ -382,7 +448,7 @@ public class FrameTransactionProcessor {
               .miningBeneficiary(miningBeneficiary)
               .blockHashLookup(blockHashLookup)
               .completer(__ -> {})
-              .enableEvmV2(messageCallProcessor.runsOnEvmV2());
+              .enableEvmV2(frameCallProcessor.runsOnEvmV2());
       // Shared across every frame: one tracker per transaction, as for a non-frame transaction.
       accessLocationTracker.ifPresent(evmFrameBuilder::eip7928AccessList);
       final MessageFrame evmFrame = evmFrameBuilder.build();
@@ -391,24 +457,43 @@ public class FrameTransactionProcessor {
       boolean exceptionalPreparation = false;
 
       // Charge the resolved target's warm/cold account access from the frame's execution pool.
-      if (!topLevelSupport.chargeAccountAccess(evmFrame, resolvedTarget)) {
+      final boolean entryCharged =
+          isProof
+              ? topLevelSupport.chargeProofFrameAccess(evmFrame, resolvedTarget, nativeProof)
+              : topLevelSupport.chargeAccountAccess(evmFrame, resolvedTarget);
+      if (!entryCharged) {
         prepared = false;
         exceptionalPreparation = true;
-      } else {
+      } else if (!nativeProof) {
         // EIP-7928: record the target only once its access has actually been paid for. A frame
         // that halts on the entry charge never accessed it, so it must not appear in the block
-        // access list -- including when the halt unrolls an atomic batch.
+        // access list -- including when the halt unrolls an atomic batch. Native evaluation of a
+        // protocol verifier reads no state and records nothing.
         accessLocationTracker.ifPresent(t -> t.addTouchedAccount(resolvedTarget));
       }
 
+      // A contract verifier is code that cannot change: an account without code, a delegation
+      // indicator or an active precompile fails the frame, which invalidates the transaction.
+      if (prepared
+          && isProof
+          && !nativeProof
+          && (isPrecompile || hasEmptyCode || hasCodeDelegation(targetAccount.getCode()))) {
+        prepared = false;
+        exceptionalPreparation = true;
+      }
+
       boolean nativeDefaultVerify = false;
-      if (prepared && frame.mode() == Frame.MODE_VERIFY && !isPrecompile && hasEmptyCode) {
+      if (prepared
+          && frame.mode() == Frame.MODE_VERIFY
+          && protocolVerifier == null
+          && !isPrecompile
+          && hasEmptyCode) {
         // Protocol-defined default code: draws no execution gas of its own.
         nativeDefaultVerify = true;
       }
 
       boolean valueBalanceFailure = false;
-      if (prepared && !nativeDefaultVerify) {
+      if (prepared && !nativeDefaultVerify && !nativeProof) {
         if (!frame.value().isZero() && balanceOf(activeUpdater, caller).lessThan(frame.value())) {
           // Revert-style failure: keeps the unspent execution gas.
           prepared = false;
@@ -435,6 +520,15 @@ public class FrameTransactionProcessor {
         if (valueBalanceFailure) {
           LOG.trace("Frame {} value transfer exceeds balance", i);
         }
+      } else if (nativeProof) {
+        // The claim holds if the proof is valid and the remaining gas covers the verifier's cost.
+        final boolean holds =
+            evmFrame.getRemainingGas() >= protocolVerifier.gasCost()
+                && protocolVerifier.verify(frame.verifierInput(signatureHash));
+        txValues.messageFrameStack().clear();
+        execution.status = holds ? FrameReceipt.STATUS_SUCCESS : FrameReceipt.STATUS_FAILURE;
+        execution.executionGasUsed = frame.executionGasLimit();
+        context.recordFrameCompletion(i, execution.status, execution.executionGasUsed, 0L);
       } else if (nativeDefaultVerify) {
         final boolean approved = executeDefaultVerifyCode(evmFrame, context, frame);
         txValues.messageFrameStack().clear();
@@ -461,12 +555,16 @@ public class FrameTransactionProcessor {
           // processor: run as a call it gets no nonce 1, no code deposit and no deposit charge.
           (current.getType() == MessageFrame.Type.CONTRACT_CREATION
                   ? contractCreationProcessor
-                  : messageCallProcessor)
+                  : frameCallProcessor)
               .process(current, operationTracer);
         }
         final boolean success = evmFrame.getState() == MessageFrame.State.COMPLETED_SUCCESS;
         execution.status = success ? FrameReceipt.STATUS_SUCCESS : FrameReceipt.STATUS_FAILURE;
-        execution.executionGasUsed = frame.executionGasLimit() - evmFrame.getRemainingGas();
+        // A proof frame is charged its full limit, so its usage does not depend on the proof.
+        execution.executionGasUsed =
+            isProof
+                ? frame.executionGasLimit()
+                : frame.executionGasLimit() - evmFrame.getRemainingGas();
         execution.logs = success ? List.copyOf(evmFrame.getLogs()) : List.of();
         context.recordFrameCompletion(
             i,
@@ -475,12 +573,19 @@ public class FrameTransactionProcessor {
             success ? frame.stateGasLimit() - evmFrame.getStateGasReservoir() : 0L);
       }
 
-      // A failed VERIFY frame invalidates the whole transaction.
+      // A failed VERIFY frame, or a proof frame whose claim does not hold, invalidates the whole
+      // transaction.
       if (frame.mode() == Frame.MODE_VERIFY && execution.status != FrameReceipt.STATUS_SUCCESS) {
         return TransactionProcessingResult.invalid(
             ValidationResult.invalid(
                 TransactionInvalidReason.FRAME_VERIFICATION_FAILED,
                 "VERIFY frame " + i + " failed"));
+      }
+      if (isProof && execution.status != FrameReceipt.STATUS_SUCCESS) {
+        return TransactionProcessingResult.invalid(
+            ValidationResult.invalid(
+                TransactionInvalidReason.FRAME_VERIFICATION_FAILED,
+                "the claim of PROOF frame " + i + " does not hold"));
       }
 
       // EIP-7906: a failed assertion reverts the execution body, whatever batches it held, and
@@ -561,6 +666,12 @@ public class FrameTransactionProcessor {
           ValidationResult.invalid(
               TransactionInvalidReason.FRAME_PAYMENT_NOT_APPROVED,
               "no frame approved payment for the transaction"));
+    }
+    // A mempool simulation stops after the validation prefix. APPROVE takes payment only once the
+    // sender is approved, so the prefix approved both.
+    if (lastPrefixFrame.isPresent()) {
+      return TransactionProcessingResult.successful(
+          List.of(), 0L, 0L, Bytes.EMPTY, Optional.empty(), validationResult);
     }
 
     // Settlement (EIP-8141 gas accounting).
@@ -689,29 +800,24 @@ public class FrameTransactionProcessor {
   }
 
   /**
-   * The protocol-defined default code of a VERIFY frame targeting an account without code: requires
-   * a matching SECP256K1 signature entry and applies {@code APPROVE(allowed_scope)}.
+   * The protocol-defined default code of a VERIFY frame targeting an account without code: with
+   * empty data, it applies {@code APPROVE(allowed_scope)} when the transaction proves the account's
+   * secp256k1 signature over the canonical signature hash.
    *
    * @return true when the approval succeeded
    */
   private boolean executeDefaultVerifyCode(
       final MessageFrame evmFrame, final FrameTransactionContext context, final Frame frame) {
     final int allowedScope = frame.allowedApprovalScope();
-    if (allowedScope == 0) {
+    if (allowedScope == 0 || !frame.data().isEmpty()) {
       return false;
     }
-    final int sigIndex = (allowedScope & Frame.FLAG_APPROVE_EXECUTION) != 0 ? 0 : 1;
-    final List<FrameTransactionContext.SignatureInfo> signatures = context.signatures();
-    if (sigIndex >= signatures.size()) {
-      return false;
-    }
-    final FrameTransactionContext.SignatureInfo signature = signatures.get(sigIndex);
-    if (signature.scheme() != FrameTransactionContext.SCHEME_SECP256K1
-        || signature.msg() != null
-        || !signature
-            .resolvedSigner()
-            .getBytes()
-            .equals(context.currentFrame().resolvedTarget().getBytes())) {
+    final boolean signed =
+        context.hasClaim(
+            Bytes32.leftPad(Address.SECP256K1_VERIFIER.getBytes()),
+            Bytes32.leftPad(context.currentFrame().resolvedTarget().getBytes()),
+            context.signatureHash());
+    if (!signed) {
       return false;
     }
     return ApproveOperation.attemptApproval(

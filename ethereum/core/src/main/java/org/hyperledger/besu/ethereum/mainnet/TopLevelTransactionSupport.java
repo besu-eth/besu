@@ -107,10 +107,30 @@ final class TopLevelTransactionSupport {
   }
 
   /**
+   * Charges an EIP-8141 proof frame's entry access to its verifier. A proof frame has its own
+   * access sets, holding only the precompiles and the protocol verifiers, so a contract verifier is
+   * charged as cold whatever else is warm, and nothing is warmed for later frames.
+   *
+   * @return true if the charge was afforded, false on out-of-gas
+   */
+  boolean chargeProofFrameAccess(
+      final MessageFrame frame, final Address verifier, final boolean protocolVerifier) {
+    final long cost =
+        protocolVerifier || gasCalculator.isPrecompile(verifier)
+            ? gasCalculator.getWarmStorageReadCost()
+            : gasCalculator.getColdAccountAccessCost();
+    if (frame.getRemainingGas() < cost) {
+      return false;
+    }
+    frame.decrementRemainingGas(cost);
+    return true;
+  }
+
+  /**
    * Charges the EIP-2780 dispatch-entry costs on a top-level call frame: NEW_ACCOUNT when value
-   * materialises an empty recipient leaf, then the access to a delegated recipient's target. {@code
-   * worldState} should already have the recipient cached from code resolution, so reading it
-   * pre-value-transfer costs no extra lookup.
+   * materialises an empty recipient leaf, then the access to a delegated recipient's target, which
+   * an EIP-8141 protocol verifier never has. {@code worldState} should already have the recipient
+   * cached from code resolution, so reading it pre-value-transfer costs no extra lookup.
    *
    * @return true if both charges were afforded, false on out-of-gas
    */
@@ -125,7 +145,9 @@ final class TopLevelTransactionSupport {
       return false;
     }
     // EIP-2780: the top-level access to a delegated recipient's target is warm/cold aware.
-    if (recipient != null && hasCodeDelegation(recipient.getCode())) {
+    if (recipient != null
+        && hasCodeDelegation(recipient.getCode())
+        && !gasCalculator.isProtocolVerifier(to)) {
       final Address target = CodeDelegationHelper.getTargetAddress(recipient.getCode());
       if (!chargeAccountAccess(frame, target)) {
         return false;

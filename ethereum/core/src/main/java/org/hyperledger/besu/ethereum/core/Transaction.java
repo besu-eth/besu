@@ -150,7 +150,6 @@ public class Transaction
   private final Optional<List<CodeDelegation>> maybeCodeDelegationList;
 
   private final Optional<List<Frame>> maybeFrames;
-  private final Optional<List<FrameSignature>> maybeFrameSignatures;
   private final Optional<List<UInt256>> maybeNonceKeys;
 
   private final Optional<Bytes> rawRlp;
@@ -234,7 +233,6 @@ public class Transaction
       final Optional<BlobsWithCommitments> blobsWithCommitments,
       final Optional<List<CodeDelegation>> maybeCodeDelegationList,
       final Optional<List<Frame>> maybeFrames,
-      final Optional<List<FrameSignature>> maybeFrameSignatures,
       final Optional<List<UInt256>> maybeNonceKeys,
       final Optional<Bytes> rawRlp,
       final Optional<Hash> hash,
@@ -298,7 +296,7 @@ public class Transaction
             "Must not specify a per-gas fee cap for a frame transaction");
       } else {
         checkArgument(
-            maybeFrames.isEmpty() && maybeFrameSignatures.isEmpty() && maybeNonceKeys.isEmpty(),
+            maybeFrames.isEmpty() && maybeNonceKeys.isEmpty(),
             "Must not specify frames for transaction not supporting them");
         checkArgument(
             maxFee.isEmpty(), "Must not specify a max fee for transaction not supporting frames");
@@ -324,7 +322,6 @@ public class Transaction
     this.blobsWithCommitments = blobsWithCommitments;
     this.maybeCodeDelegationList = maybeCodeDelegationList;
     this.maybeFrames = maybeFrames;
-    this.maybeFrameSignatures = maybeFrameSignatures;
     this.maybeNonceKeys = maybeNonceKeys;
     this.rawRlp = rawRlp;
     hash.ifPresent(h -> this.hash = h);
@@ -726,7 +723,7 @@ public class Transaction
 
   private void memoizeHashAndSizeForBlockInclusion() {
     final Bytes bytes = TransactionEncoder.encodeOpaqueBytes(this, EncodingContext.BLOCK_BODY);
-    hash = Hash.hash(bytes);
+    hash = hashOf(bytes);
     sizeForBlockInclusion = bytes.size();
     if (!transactionType.supportsBlob() || this.getBlobsWithCommitments().isEmpty()) {
       // for transactions not containing blobs the encoding is the same, so we can set this as well:
@@ -772,9 +769,34 @@ public class Transaction
       // well:
       sizeForBlockInclusion = sizeForAnnouncement;
       if (hash == null) {
-        hash = Hash.hash(pooledBytes);
+        hash = hashOf(pooledBytes);
       }
     }
+  }
+
+  // The hash of the canonical encoding, except for an EIP-8141 frame transaction.
+  private Hash hashOf(final Bytes canonicalBytes) {
+    return transactionType.supportsFrames() ? frameTransactionHash() : Hash.hash(canonicalBytes);
+  }
+
+  /**
+   * The EIP-8141 transaction hash: {@code keccak(type || rlp([sig_hash, witness_hash]))}, where
+   * {@code witness_hash} is the keccak of the proof digests of the proof frames, in frame order.
+   */
+  private Hash frameTransactionHash() {
+    final Bytes proofDigests =
+        Bytes.concatenate(
+            getFrames().orElseThrow().stream()
+                .filter(Frame::isProof)
+                .map(frame -> Hash.hash(frame.proof()).getBytes())
+                .toArray(Bytes[]::new));
+    final BytesValueRLPOutput out = new BytesValueRLPOutput();
+    out.startList();
+    out.writeBytes(getFrameSignatureHash().getBytes());
+    out.writeBytes(Hash.hash(proofDigests).getBytes());
+    out.endList();
+    return Hash.hash(
+        Bytes.concatenate(Bytes.of(transactionType.getSerializedType()), out.encoded()));
   }
 
   @Override
@@ -924,15 +946,6 @@ public class Transaction
   }
 
   /**
-   * Returns the EIP-8141 signature entries of a frame transaction.
-   *
-   * @return the signature entries, or empty for other transaction types
-   */
-  public Optional<List<FrameSignature>> getFrameSignatures() {
-    return maybeFrameSignatures;
-  }
-
-  /**
    * Returns the EIP-8250 nonce keys of a frame transaction. {@link #getNonce()} is the sequence
    * every selected key must hold.
    *
@@ -944,7 +957,7 @@ public class Transaction
 
   /**
    * Computes the EIP-8141 canonical signature hash: the keccak of the type byte and the payload
-   * with the raw signature bytes of canonical-hash entries replaced by their length.
+   * with the proof of each proof frame replaced by its length, and its digest when committed.
    *
    * @return the canonical frame transaction signature hash
    */
@@ -1483,10 +1496,6 @@ public class Transaction
                 codeDelegations.stream().map(this::codeDelegationDetachedCopy).toList());
     final Optional<List<Frame>> detachedFrames =
         maybeFrames.map(frames -> frames.stream().map(this::frameDetachedCopy).toList());
-    final Optional<List<FrameSignature>> detachedFrameSignatures =
-        maybeFrameSignatures.map(
-            frameSignatures ->
-                frameSignatures.stream().map(this::frameSignatureDetachedCopy).toList());
 
     final var copiedTx =
         new Transaction(
@@ -1510,7 +1519,6 @@ public class Transaction
             detachedBlobsWithCommitments,
             detachedCodeDelegationList,
             detachedFrames,
-            detachedFrameSignatures,
             maybeNonceKeys,
             Optional.empty(),
             Optional.ofNullable(hash),
@@ -1551,14 +1559,6 @@ public class Transaction
         frame.data().copy());
   }
 
-  private FrameSignature frameSignatureDetachedCopy(final FrameSignature frameSignature) {
-    return new FrameSignature(
-        frameSignature.scheme(),
-        frameSignature.signer().copy(),
-        frameSignature.msg().copy(),
-        frameSignature.signature().copy());
-  }
-
   public static class Builder {
     private static final Optional<List<AccessListEntry>> EMPTY_ACCESS_LIST = Optional.of(List.of());
 
@@ -1594,7 +1594,6 @@ public class Transaction
     private BlobsWithCommitments blobsWithCommitments;
     protected Optional<List<CodeDelegation>> codeDelegationAuthorizations = Optional.empty();
     protected Optional<List<Frame>> frames = Optional.empty();
-    protected Optional<List<FrameSignature>> frameSignatures = Optional.empty();
     protected Optional<List<UInt256>> nonceKeys = Optional.empty();
     protected Bytes rawRlp = null;
     private Optional<Hash> hash = Optional.empty();
@@ -1622,7 +1621,6 @@ public class Transaction
       this.blobsWithCommitments = toCopy.blobsWithCommitments.orElse(null);
       this.codeDelegationAuthorizations = toCopy.maybeCodeDelegationList;
       this.frames = toCopy.maybeFrames;
-      this.frameSignatures = toCopy.maybeFrameSignatures;
       this.nonceKeys = toCopy.maybeNonceKeys;
       return this;
     }
@@ -1730,11 +1728,6 @@ public class Transaction
       return this;
     }
 
-    public Builder frameSignatures(final List<FrameSignature> frameSignatures) {
-      this.frameSignatures = Optional.ofNullable(frameSignatures);
-      return this;
-    }
-
     public Builder rawRlp(final Bytes rawRlp) {
       this.rawRlp = rawRlp;
       return this;
@@ -1788,9 +1781,7 @@ public class Transaction
         // Frame transactions carry no explicit fields for gas limit, value or payload; the gas
         // limit is derived as the EIP-8141 max_gas the payer can be charged for.
         if (gasLimit == -1L && frames.isPresent() && sender != null) {
-          gasLimit =
-              FrameTransactionGas.maxGas(
-                  frames.get(), frameSignatures.orElse(List.of()), sender, nonceKeys.get(), nonce);
+          gasLimit = FrameTransactionGas.maxGas(frames.get(), sender, nonceKeys.get(), nonce);
         }
         if (value == null) {
           value = Wei.ZERO;
@@ -1820,7 +1811,6 @@ public class Transaction
           Optional.ofNullable(blobsWithCommitments),
           codeDelegationAuthorizations,
           frames,
-          frameSignatures,
           nonceKeys,
           Optional.ofNullable(rawRlp),
           hash,

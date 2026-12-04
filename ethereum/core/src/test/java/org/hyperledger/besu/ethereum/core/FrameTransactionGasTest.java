@@ -43,8 +43,8 @@ class FrameTransactionGasTest {
 
   /**
    * A self-verified transfer with the nonce keys [0xbeef], shaped like a bogota-devnet-1 spamoor
-   * transaction: a VERIFY frame approving both scopes and a 1 wei SENDER frame, with one SECP256K1
-   * entry.
+   * transaction: a proof frame with the sender's secp256k1 signature, a VERIFY frame approving both
+   * scopes and a 1 wei SENDER frame.
    */
   private static Transaction keyedTransaction() {
     final Address sender = Address.fromHexString("0xbe59fef26b0b6cee61e6125b265130b8fa50d597");
@@ -56,6 +56,10 @@ class FrameTransactionGasTest {
         .sender(sender)
         .frames(
             List.of(
+                secp256k1Proof(
+                    sender,
+                    "0x01e9347ef4d93ed05357f580423f6b4f467e076b14a53ed2660887cfaf37893fda15a862"
+                        + "61e0927c6a2eb4c7cbb475a14c3ca7cfab4f5e2a33aeee7b85825650d8"),
                 new Frame(
                     Frame.MODE_VERIFY,
                     Frame.APPROVE_SCOPE_MASK,
@@ -63,7 +67,7 @@ class FrameTransactionGasTest {
                     50_000L,
                     97_920L,
                     Wei.ZERO,
-                    Bytes.EMPTY),
+                    Bytes.of(0)),
                 new Frame(
                     Frame.MODE_SENDER,
                     0,
@@ -72,15 +76,6 @@ class FrameTransactionGasTest {
                     183_600L,
                     Wei.ONE,
                     Bytes.EMPTY)))
-        .frameSignatures(
-            List.of(
-                new FrameSignature(
-                    FrameSignature.SCHEME_SECP256K1,
-                    sender.getBytes(),
-                    Bytes.EMPTY,
-                    Bytes.fromHexString(
-                        "0x01e9347ef4d93ed05357f580423f6b4f467e076b14a53ed2660887cfaf37893fda15a862"
-                            + "61e0927c6a2eb4c7cbb475a14c3ca7cfab4f5e2a33aeee7b85825650d8"))))
         .maxFee(Wei.fromEth(1))
         .maxPriorityFeePerGas(Wei.of(1_000_000_000L))
         .build();
@@ -88,17 +83,22 @@ class FrameTransactionGasTest {
 
   /**
    * A transfer behind an expiry verifier frame with the empty (legacy) key set, shaped like a
-   * bogota-devnet-1 spamoor transaction: the expiry frame, a VERIFY frame approving both scopes and
-   * a SENDER frame, with one SECP256K1 entry.
+   * bogota-devnet-1 spamoor transaction: a proof frame with the sender's secp256k1 signature, the
+   * expiry frame, a VERIFY frame approving both scopes and a SENDER frame.
    */
   private static Transaction legacyTransaction() {
+    final Address sender = Address.fromHexString("0x16f7d57da54f962220a557858b134a14fdae43ab");
     return Transaction.builder()
         .type(TransactionType.FRAME)
         .chainId(CHAIN_ID)
         .nonce(666)
-        .sender(Address.fromHexString("0x16f7d57da54f962220a557858b134a14fdae43ab"))
+        .sender(sender)
         .frames(
             List.of(
+                secp256k1Proof(
+                    sender,
+                    "0x01177d11083ec49b2d969a9f20b7cca634c1a204c2fba9e5d82ca262976b56093d3ce316"
+                        + "721346ce060595b081d944226f997ec30b81dad6faa405d1609b3e0a62"),
                 new Frame(
                     Frame.MODE_VERIFY,
                     0,
@@ -115,7 +115,7 @@ class FrameTransactionGasTest {
                     5_000L,
                     0L,
                     Wei.ZERO,
-                    Bytes.EMPTY),
+                    Bytes.of(0)),
                 new Frame(
                     Frame.MODE_SENDER,
                     0,
@@ -125,18 +125,27 @@ class FrameTransactionGasTest {
                     0L,
                     Wei.ZERO,
                     Bytes.EMPTY)))
-        .frameSignatures(
-            List.of(
-                new FrameSignature(
-                    FrameSignature.SCHEME_SECP256K1,
-                    Bytes.EMPTY,
-                    Bytes.EMPTY,
-                    Bytes.fromHexString(
-                        "0x01177d11083ec49b2d969a9f20b7cca634c1a204c2fba9e5d82ca262976b56093d3ce316"
-                            + "721346ce060595b081d944226f997ec30b81dad6faa405d1609b3e0a62"))))
         .maxFee(Wei.fromEth(1))
         .maxPriorityFeePerGas(Wei.of(2_000_000_000L))
         .build();
+  }
+
+  private static Frame secp256k1Proof(final Address sender, final String signature) {
+    return ProofFrames.withProof(
+            Transaction.builder()
+                .type(TransactionType.FRAME)
+                .chainId(CHAIN_ID)
+                .nonce(0)
+                .sender(sender)
+                .frames(List.of(ProofFrames.secp256k1(sender)))
+                .maxFee(Wei.ONE)
+                .maxPriorityFeePerGas(Wei.ZERO)
+                .build(),
+            0,
+            Bytes.fromHexString(signature))
+        .getFrames()
+        .orElseThrow()
+        .getFirst();
   }
 
   @Test
@@ -163,24 +172,38 @@ class FrameTransactionGasTest {
         .isEqualTo(24_200L);
   }
 
-  /** Without the keyed nonce access cost, the intrinsic gas and max_gas come out 12,100 short. */
+  /**
+   * Without the keyed nonce access cost, the intrinsic gas and max_gas come out 12,100 short.
+   *
+   * <p>The spec fixture of the signature-list encoding gave 35,290 intrinsic and 39,610 floor. The
+   * signature entry cost 2,800 + 320 (signer) + 1,040 (65 bytes at 16) = 4,160, and 8,240 under the
+   * floor. The proof frame costs 475 (frame) + 1,536 (124 claim tokens and 260 proof tokens at 4),
+   * and the VERIFY frame's index byte 4: 2,015, so 33,145. Under the floor it costs 475 + 520
+   * tokens at 16 = 8,795, so 40,165. max_gas adds the 103,100 execution and 281,520 state gas.
+   */
   @Test
   void keyedTransactionPaysTheKeyedNonceAccessCost() {
     final Transaction transaction = keyedTransaction();
 
-    assertThat(FrameTransactionGas.intrinsicGas(transaction)).isEqualTo(35_290L);
-    assertThat(FrameTransactionGas.calldataFloorGas(transaction)).isEqualTo(39_610L);
-    assertThat(transaction.getGasLimit()).isEqualTo(416_810L);
+    assertThat(FrameTransactionGas.intrinsicGas(transaction)).isEqualTo(33_145L);
+    assertThat(FrameTransactionGas.calldataFloorGas(transaction)).isEqualTo(40_165L);
+    assertThat(transaction.getGasLimit()).isEqualTo(417_765L);
   }
 
+  /**
+   * The spec fixture of the signature-list encoding gave 17,409 intrinsic and 21,153 floor. Its
+   * signature entry, without a signer, cost 3,840 and 6,960 under the floor; the proof frame and
+   * the index byte cost 2,015 and 8,795, as in {@link
+   * #keyedTransactionPaysTheKeyedNonceAccessCost}.
+   */
   @Test
   void legacyTransactionPaysNoKeyedNonceAccessCost() {
     final Transaction transaction = legacyTransaction();
 
     // The nonce calldata is rlp([]) ++ rlp(666): 0xc0 0x82029a, four non-zero bytes.
-    assertThat(FrameTransactionGas.intrinsicGas(transaction)).isEqualTo(17_409L);
-    assertThat(FrameTransactionGas.calldataFloorGas(transaction)).isEqualTo(21_153L);
-    assertThat(transaction.getGasLimit()).isEqualTo(57_409L);
+    assertThat(FrameTransactionGas.intrinsicGas(transaction)).isEqualTo(15_584L);
+    assertThat(FrameTransactionGas.calldataFloorGas(transaction)).isEqualTo(22_988L);
+    assertThat(transaction.getGasLimit()).isEqualTo(58_684L);
   }
 
   /**
@@ -248,57 +271,58 @@ class FrameTransactionGasTest {
   }
 
   /**
-   * The cost of a 32-byte ARBITRARY signature over an empty one, after test_elided_signatures.py::
-   * test_elided_signature_priced_by_length: an empty-msg entry pays 16 gas per byte, zero or not,
-   * while an explicit-msg entry keeps the 4 gas price of a zero byte. The floor prices every byte
-   * at 64 gas either way.
+   * A proof is elided from the signature hash, which commits only to its length, so its bytes cost
+   * 16 gas each, zero or not. The floor prices every byte at 64 gas either way.
    */
   @ParameterizedTest(name = "{0}")
-  @CsvSource({
-    "empty_msg-zero_bytes, 0x, 0x00, 512",
-    "empty_msg-nonzero_bytes, 0x, 0xab, 512",
-    "explicit_msg-zero_bytes, 0x5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a, 0x00, 128",
-    "explicit_msg-nonzero_bytes, 0x5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a, 0xab, 512"
-  })
-  void elidedSignatureBytesArePricedByLength(
-      final String name, final String msg, final String fill, final long expectedIntrinsicCost) {
+  @CsvSource({"zero_bytes, 0x00", "nonzero_bytes, 0xab"})
+  void proofBytesArePricedByLength(final String name, final String fill) {
     final Address sender = Address.fromHexString("0x1111111111111111111111111111111111111111");
-    final List<Frame> frames =
-        List.of(
-            new Frame(
-                Frame.MODE_VERIFY,
-                Frame.APPROVE_SCOPE_MASK,
-                Optional.empty(),
-                50_000L,
-                0L,
-                Wei.ZERO,
-                Bytes.EMPTY));
-    final Bytes witness = Bytes.repeat(Bytes.fromHexString(fill).get(0), 32);
-    final List<FrameSignature> withWitness =
-        List.of(
-            new FrameSignature(
-                FrameSignature.SCHEME_ARBITRARY, Bytes.EMPTY, Bytes.fromHexString(msg), witness));
-    final List<FrameSignature> withoutWitness =
-        List.of(
-            new FrameSignature(
-                FrameSignature.SCHEME_ARBITRARY,
-                Bytes.EMPTY,
-                Bytes.fromHexString(msg),
-                Bytes.EMPTY));
+    final Frame withoutProof = ProofFrames.secp256k1(sender);
+    final Bytes claim = withoutProof.claim();
+    final Bytes proof = Bytes.repeat(Bytes.fromHexString(fill).get(0), 32);
+    final List<Frame> withProof = List.of(withData(withoutProof, Bytes.concatenate(claim, proof)));
+    final List<Frame> claimOnly = List.of(withData(withoutProof, claim));
     final List<UInt256> keys = KeyedNonces.LEGACY_NONCE_KEYS;
 
     assertThat(
-            FrameTransactionGas.intrinsicGas(frames, withWitness, sender, keys, 1L)
-                - FrameTransactionGas.intrinsicGas(frames, withoutWitness, sender, keys, 1L))
-        .isEqualTo(expectedIntrinsicCost);
+            FrameTransactionGas.intrinsicGas(withProof, sender, keys, 1L)
+                - FrameTransactionGas.intrinsicGas(claimOnly, sender, keys, 1L))
+        .isEqualTo(512L);
     assertThat(
-            FrameTransactionGas.calldataFloorGas(frames, withWitness, sender, keys, 1L)
-                - FrameTransactionGas.calldataFloorGas(frames, withoutWitness, sender, keys, 1L))
+            FrameTransactionGas.calldataFloorGas(withProof, sender, keys, 1L)
+                - FrameTransactionGas.calldataFloorGas(claimOnly, sender, keys, 1L))
         .isEqualTo(2_048L);
   }
 
+  /** Outside a proof frame, frame data is priced by value: a zero byte costs 4 gas. */
   @Test
-  void floorCapVectorMatchesTheSpecFixture() {
+  void otherFrameDataIsPricedByValue() {
+    final Address sender = Address.fromHexString("0x1111111111111111111111111111111111111111");
+    final Frame empty =
+        new Frame(Frame.MODE_DEFAULT, 0, Optional.of(sender), 0L, 0L, Wei.ZERO, Bytes.EMPTY);
+    final List<UInt256> keys = KeyedNonces.LEGACY_NONCE_KEYS;
+
+    assertThat(
+            FrameTransactionGas.intrinsicGas(
+                    List.of(withData(empty, Bytes.wrap(new byte[32]))), sender, keys, 1L)
+                - FrameTransactionGas.intrinsicGas(List.of(empty), sender, keys, 1L))
+        .isEqualTo(128L);
+  }
+
+  private static Frame withData(final Frame frame, final Bytes data) {
+    return new Frame(
+        frame.mode(),
+        frame.flags(),
+        frame.target(),
+        frame.executionGasLimit(),
+        frame.stateGasLimit(),
+        frame.value(),
+        data);
+  }
+
+  @Test
+  void floorCapVectorReencodesToItsBytes() {
     assertThat(
             TransactionEncoder.encodeOpaqueBytes(
                 KeyedNonceGasCapVectors.atCapFloor(), EncodingContext.BLOCK_BODY))
