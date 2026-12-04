@@ -83,6 +83,22 @@ class RequestSchedulerPeersTest {
     scheduler.stop();
   }
 
+  // snap/2 dropped the trie node requests the heals send
+  @Test
+  void sendsTheTrieNodeRequestsToSnap1PeersOnly() {
+    final EthPeer snap1 =
+        connect(List.of(), EthProtocol.LATEST, SnapProtocolVersion.V1.getCapability());
+    final EthPeer snap2 =
+        connect(List.of(), EthProtocol.LATEST, SnapProtocolVersion.V2.getCapability());
+    assertThat(scheduler.peerCount(Protocol.SNAP1)).isEqualTo(1);
+
+    scheduler.submit(trieNodes());
+    scheduler.submit(trieNodes());
+
+    await().until(() -> sent(snap1).size() == 2);
+    assertThat(sent(snap2)).isEmpty();
+  }
+
   @Test
   void sendsTheSnap2OnlyRequestsToSnap2Peers() {
     final EthPeer snap1 =
@@ -265,6 +281,13 @@ class RequestSchedulerPeersTest {
         Protocol.SNAP2,
         Priority.PIVOT,
         SnapMessages.getBlockAccessLists(List.of(Hash.ZERO), 1_000));
+  }
+
+  private static SyncRequest<Void> trieNodes() {
+    return new TestRequest(
+        Protocol.SNAP1,
+        Priority.PIVOT,
+        SnapMessages.getTrieNodes(Bytes32.ZERO, List.of(List.of(Bytes.of(0))), 1_000));
   }
 
   private static SyncRequest<Void> accountRange() {

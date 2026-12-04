@@ -72,6 +72,7 @@ public class SnapSyncConfiguration {
   public static final Boolean DEFAULT_SNAP_SYNC_TRANSACTION_INDEXING_ENABLED = Boolean.FALSE;
   public static final Boolean DEFAULT_SNAP_SYNC_SAVE_PRE_MERGE_HEADERS_ONLY_ENABLED = Boolean.TRUE;
   public static final Boolean DEFAULT_SNAP2_BACKFILL_ENABLED = Boolean.TRUE;
+  public static final Boolean DEFAULT_SNAP2_ENGINE_ENABLED = Boolean.FALSE;
   public static final Boolean DEFAULT_SNAP2_SORTED_INGEST_ENABLED = Boolean.TRUE;
 
   public static SnapSyncConfiguration getDefault() {
@@ -136,6 +137,17 @@ public class SnapSyncConfiguration {
   @Value.Default
   public Boolean isSnap2BackfillEnabled() {
     return DEFAULT_SNAP2_BACKFILL_ENABLED;
+  }
+
+  /**
+   * Whether the SNAP sync runs on the SNAP2 engine, healing the state at each pivot move from the
+   * trie nodes of snap/1 peers.
+   *
+   * @return whether the SNAP sync runs on the SNAP2 engine
+   */
+  @Value.Default
+  public Boolean isSnap2EngineEnabled() {
+    return DEFAULT_SNAP2_ENGINE_ENABLED;
   }
 
   /**

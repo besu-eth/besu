@@ -54,9 +54,12 @@ final class SyncFixture {
 
   // a move once the head is six blocks ahead, to four blocks behind it
   static final PivotMoves.Settings MOVES = new PivotMoves.Settings(4, 2);
+  private static final PivotMoves.Settings HEALING_MOVES = new PivotMoves.Settings(4, 2, true);
   static final int WINDOW = 4;
   // 16 account ranges, 4 KiB answers, 8 storages a request, 8 ranges of a storage, 16 bytecodes
   private static final StateSync.Settings STATE = new StateSync.Settings(16, 4096, 8, 8, 16);
+  private static final StateSync.Settings HEALING_STATE =
+      new StateSync.Settings(16, 4096, 8, 8, 16, true);
   // far more than a sync of these worlds takes
   private static final int MAX_ROUNDS = 10_000;
 
@@ -80,24 +83,44 @@ final class SyncFixture {
   // the tasks that wait for a delay, run when the test wakes them up
   final List<Runnable> waiting = new ArrayList<>();
   final Function<Duration, Executor> delays = delay -> waiting::add;
+  // whether the moves heal the state from trie nodes rather than apply block access lists
+  private final boolean heals;
 
   SyncFixture(final long seed) {
-    this(seed, TestWorld.random(new Random(seed), 60, 2, 50));
+    this(seed, false);
+  }
+
+  SyncFixture(final long seed, final boolean heals) {
+    this(seed, TestWorld.random(new Random(seed), 60, 2, 50), heals);
   }
 
   SyncFixture(final long seed, final TestWorld genesisWorld) {
-    this(seed, genesisWorld, Format.BONSAI);
+    this(seed, genesisWorld, false);
   }
 
   SyncFixture(final long seed, final Format format) {
-    this(seed, TestWorld.random(new Random(seed), 60, 2, 50), format);
+    this(seed, false, format);
   }
 
-  SyncFixture(final long seed, final TestWorld genesisWorld, final Format format) {
+  SyncFixture(final long seed, final TestWorld genesisWorld, final boolean heals) {
+    this(seed, genesisWorld, heals, Format.BONSAI);
+  }
+
+  SyncFixture(final long seed, final boolean heals, final Format format) {
+    this(seed, TestWorld.random(new Random(seed), 60, 2, 50), heals, format);
+  }
+
+  SyncFixture(
+      final long seed, final TestWorld genesisWorld, final boolean heals, final Format format) {
+    this.heals = heals;
     storages = SyncStorageFixture.create(format);
     storage = spy(storages.sync());
     bonsai = storages.worldState().getStrategy(BonsaiWorldStateKeyValueStorage.class);
     chain = new TestChain(new Random(seed), genesisWorld, network);
+    if (heals) {
+      // a chain the moves of a heal follow, before the fork that adds block access lists
+      chain.withoutAccessLists();
+    }
     blockchain = InMemoryKeyValueStorageProvider.createInMemoryBlockchain(chain.genesisBlock());
     fetcher = new HeaderFetcher(network, ProtocolScheduleFixture.MAINNET, chain, 8);
   }
@@ -113,7 +136,7 @@ final class SyncFixture {
 
   /** Returns a state download whose loop and writes run on {@link #tasks}. */
   StateSync stateSync() {
-    return TestStateSync.create(storage, network, STATE, tasks);
+    return TestStateSync.create(storage, network, heals ? HEALING_STATE : STATE, tasks);
   }
 
   /** Returns what the attempts share, the checkpoint as their floor. */
@@ -124,7 +147,7 @@ final class SyncFixture {
         chain,
         fetcher,
         balFetcher,
-        MOVES,
+        heals ? HEALING_MOVES : MOVES,
         this::stateSync,
         () ->
             new SyncChain(

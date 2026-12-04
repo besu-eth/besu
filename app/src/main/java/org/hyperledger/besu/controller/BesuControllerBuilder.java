@@ -1206,8 +1206,8 @@ public abstract class BesuControllerBuilder implements MiningConfigurationOverri
             cleanups.forEach(Runnable::run);
           };
 
-      if (syncConfig.getSyncMode() == SyncMode.SNAP2) {
-        // the SNAP2 sync follows the head of the consensus client and selects its own pivots
+      if (syncConfig.usesSnap2Engine()) {
+        // the SNAP2 engine follows the head of the consensus client and selects its own pivots
         return subscribe(new ForkchoiceHeadTracker(cleanupAction), mergeContext, cleanups);
       }
       return subscribe(

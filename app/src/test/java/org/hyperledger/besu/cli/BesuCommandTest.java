@@ -1387,6 +1387,22 @@ public class BesuCommandTest extends CommandTestAbstract {
             "--sync-mode=SNAP2 needs --data-storage-format=BONSAI or FOREST, not X_BONSAI_ARCHIVE");
   }
 
+  @Test
+  public void snap2EngineRefusesAnArchive() {
+    parseCommand(
+        "--sync-mode",
+        "SNAP",
+        "--Xsnapsync-snap2-engine-enabled",
+        "--data-storage-format",
+        "X_BONSAI_ARCHIVE");
+    verifyNoInteractions(mockRunnerBuilder);
+
+    assertThat(commandErrorOutput.toString(UTF_8))
+        .contains(
+            "--Xsnapsync-snap2-engine-enabled needs --data-storage-format=BONSAI or FOREST, not"
+                + " X_BONSAI_ARCHIVE");
+  }
+
   // any other node leaves them out, so that it can still go back to an older version
   @Test
   public void syncMode_snap2OnForestCreatesTheSegmentsItStagesTheStateIn() {
