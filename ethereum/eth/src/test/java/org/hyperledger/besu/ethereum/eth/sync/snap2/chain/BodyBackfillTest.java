@@ -35,6 +35,7 @@ import org.hyperledger.besu.ethereum.core.BlockDataGenerator.BlockOptions;
 import org.hyperledger.besu.ethereum.core.Difficulty;
 import org.hyperledger.besu.ethereum.core.InMemoryKeyValueStorageProvider;
 import org.hyperledger.besu.ethereum.core.ProtocolScheduleFixture;
+import org.hyperledger.besu.ethereum.core.SyncBlockWithReceipts;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.TransactionReceipt;
 import org.hyperledger.besu.ethereum.core.encoding.receipt.TransactionReceiptEncoder;
@@ -263,6 +264,36 @@ class BodyBackfillTest {
   }
 
   @Test
+  void recordsOnceItStoredTheBytesBetweenTwoRecords() {
+    blockchain = spy(chain(51));
+    final List<Long> rangeBytes = new ArrayList<>();
+    doAnswer(
+            invocation -> {
+              rangeBytes.add(bytes(invocation.getArgument(0)));
+              return invocation.callRealMethod();
+            })
+        .when(blockchain)
+        .unsafeStoreSyncBodiesAndReceipts(anyList(), anyBoolean());
+    // the first range, 43 to 50, for the size of one
+    runToEnd(backfill(head -> 43));
+    final List<Long> recorded = new ArrayList<>();
+    doAnswer(
+            invocation -> {
+              recorded.add(invocation.getArgument(0));
+              return invocation.callRealMethod();
+            })
+        .when(blockchain)
+        .unsafeSetBodiesFrom(anyLong());
+
+    // the ranges of these blocks differ in size by a few percent
+    runToEnd(backfill(rangeBytes.getFirst() * 3 / 2, () -> true, head -> 1));
+
+    assertBodiesStored(1, HEAD);
+    // every second range, then the last two when it ends
+    assertThat(recorded).containsExactly(27L, 11L, 1L);
+  }
+
+  @Test
   void dropsARangeAReorgReplacedAndAsksItAgain() {
     blockchain = chain(51);
     final Block fork =
@@ -400,6 +431,20 @@ class BodyBackfillTest {
   }
 
   @Test
+  void theWindowStoresWithoutHoldingBack() {
+    blockchain = spy(chain(51));
+    doReturn(true).when(blockchain).isBlockStorageBehindOnWrites();
+    final BodyBackfill window = backfill(Long.MAX_VALUE, () -> true, head -> 1, false);
+
+    runToEnd(window);
+
+    assertThat(window.done()).isCompleted();
+    assertBodiesStored(1, HEAD);
+    // nothing is imported yet
+    assertThat(pauses).isEmpty();
+  }
+
+  @Test
   void storesAfterHoldingBackForThirtySecondsAtMost() {
     blockchain = spy(chain(51));
     doReturn(true).when(blockchain).isBlockStorageBehindOnWrites();
@@ -522,9 +567,18 @@ class BodyBackfillTest {
     return backfill(Long.MAX_VALUE, () -> true, lowestNeeded);
   }
 
-  // one worker, ranges of eight blocks, no wait, and the lowest block recorded every so many bytes
   private BodyBackfill backfill(
       final long recordBytes, final BooleanSupplier inSync, final LongUnaryOperator lowestNeeded) {
+    return backfill(recordBytes, inSync, lowestNeeded, true);
+  }
+
+  // one worker, ranges of eight blocks, no wait, and the lowest block recorded every so many bytes;
+  // the window unless it runs in the background
+  private BodyBackfill backfill(
+      final long recordBytes,
+      final BooleanSupplier inSync,
+      final LongUnaryOperator lowestNeeded,
+      final boolean background) {
     return new BodyBackfill(
         blockchain,
         ProtocolScheduleFixture.MAINNET,
@@ -533,7 +587,7 @@ class BodyBackfillTest {
         blockchain.getBodiesFrom().orElseThrow(),
         lowestNeeded,
         new Settings(
-            "test", 1, recordBytes, Duration.ZERO, Duration.ZERO, RANGE_BLOCKS, false, true),
+            "test", 1, recordBytes, Duration.ZERO, Duration.ZERO, RANGE_BLOCKS, false, background),
         new NoOpMetricsSystem(),
         pauses::add);
   }
@@ -595,6 +649,18 @@ class BodyBackfillTest {
     stored.unsafeSetChainHead(blocks.get(HEAD).getHeader(), Difficulty.ONE);
     stored.unsafeSetBodiesFrom(bodiesFrom);
     return stored;
+  }
+
+  // the bytes of the bodies and receipts, as the back-fill counts them
+  private static long bytes(final List<SyncBlockWithReceipts> blocks) {
+    long bytes = 0;
+    for (final SyncBlockWithReceipts block : blocks) {
+      bytes += block.getBlock().getBody().getRlp().size();
+      for (final var receipt : block.getReceipts()) {
+        bytes += receipt.getRlpBytes().size();
+      }
+    }
+    return bytes;
   }
 
   private long number(final Hash hash) {
