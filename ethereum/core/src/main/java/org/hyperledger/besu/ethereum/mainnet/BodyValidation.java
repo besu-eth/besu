@@ -35,11 +35,17 @@ import org.hyperledger.besu.ethereum.rlp.RLP;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Function;
+import java.util.stream.Stream;
 
 import org.apache.tuweni.bytes.Bytes;
 
 /** A utility class for body validation tasks. */
 public final class BodyValidation {
+
+  // Block import waits for both roots, so the transactions and receipts of a block this long are
+  // encoded and hashed in parallel.
+  private static final int MIN_ENTRIES_TO_ROOT_IN_PARALLEL = 32;
 
   private BodyValidation() {
     // Utility Class
@@ -52,11 +58,11 @@ public final class BodyValidation {
    * @return the transaction root
    */
   public static Hash transactionsRoot(final List<Transaction> transactions) {
-    final ArrayList<Bytes> bytesList = new ArrayList<>(transactions.size());
-    transactions.forEach(
-        t -> bytesList.add(TransactionEncoder.encodeOpaqueBytes(t, EncodingContext.BLOCK_BODY)));
+    final List<Bytes> encoded =
+        encode(
+            transactions, t -> TransactionEncoder.encodeOpaqueBytes(t, EncodingContext.BLOCK_BODY));
 
-    return Util.getRootFromListOfBytes(bytesList);
+    return Util.getRootFromListOfBytes(encoded, MIN_ENTRIES_TO_ROOT_IN_PARALLEL);
   }
 
   /**
@@ -98,18 +104,27 @@ public final class BodyValidation {
    * @return the receipt root
    */
   public static Hash receiptsRoot(final List<TransactionReceipt> receipts) {
-    final ArrayList<Bytes> bytesList = new ArrayList<>(receipts.size());
-    receipts.forEach(
-        receipt ->
-            bytesList.add(
+    final List<Bytes> encoded =
+        encode(
+            receipts,
+            receipt ->
                 RLP.encode(
                     rlpOutput ->
                         TransactionReceiptEncoder.writeTo(
                             receipt,
                             rlpOutput,
-                            TransactionReceiptEncodingConfiguration.TRIE_ROOT))));
+                            TransactionReceiptEncodingConfiguration.TRIE_ROOT)));
 
-    return Util.getRootFromListOfBytes(bytesList);
+    return Util.getRootFromListOfBytes(encoded, MIN_ENTRIES_TO_ROOT_IN_PARALLEL);
+  }
+
+  private static <T> List<Bytes> encode(final List<T> entries, final Function<T, Bytes> encoder) {
+    final Stream<T> stream =
+        entries.size() >= MIN_ENTRIES_TO_ROOT_IN_PARALLEL
+            ? entries.parallelStream()
+            : entries.stream();
+
+    return stream.map(encoder).toList();
   }
 
   /**

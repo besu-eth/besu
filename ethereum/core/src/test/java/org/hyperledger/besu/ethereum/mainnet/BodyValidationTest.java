@@ -20,11 +20,21 @@ import org.hyperledger.besu.ethereum.core.BlockBody;
 import org.hyperledger.besu.ethereum.core.BlockDataGenerator;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.Request;
+import org.hyperledger.besu.ethereum.core.Transaction;
+import org.hyperledger.besu.ethereum.core.TransactionReceipt;
+import org.hyperledger.besu.ethereum.core.Util;
+import org.hyperledger.besu.ethereum.core.encoding.EncodingContext;
+import org.hyperledger.besu.ethereum.core.encoding.TransactionEncoder;
+import org.hyperledger.besu.ethereum.core.encoding.receipt.TransactionReceiptEncoder;
+import org.hyperledger.besu.ethereum.core.encoding.receipt.TransactionReceiptEncodingConfiguration;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
+import org.hyperledger.besu.ethereum.rlp.RLP;
+import org.hyperledger.besu.ethereum.trie.patricia.SimpleMerklePatriciaTrie;
 
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.List;
+import java.util.stream.Stream;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
@@ -96,5 +106,53 @@ public final class BodyValidationTest {
 
     Assertions.assertThat(BodyValidation.balHash(decoded))
         .isEqualTo(BodyValidation.balHash(notDecoded));
+  }
+
+  @Test
+  public void transactionsRootOfALongBlockIsTheRootOfTheIndexedTrie() {
+    final BlockDataGenerator generator = new BlockDataGenerator();
+    for (final int size : new int[] {31, 32, 200}) {
+      final List<Transaction> transactions =
+          Stream.generate(generator::transaction).limit(size).toList();
+      final List<Bytes> encoded =
+          transactions.stream()
+              .map(t -> TransactionEncoder.encodeOpaqueBytes(t, EncodingContext.BLOCK_BODY))
+              .toList();
+
+      final Hash root = BodyValidation.transactionsRoot(transactions);
+
+      Assertions.assertThat(root).as("size %d", size).isEqualTo(rootOfIndexedTrie(encoded));
+    }
+  }
+
+  @Test
+  public void receiptsRootOfALongBlockIsTheRootOfTheIndexedTrie() {
+    final BlockDataGenerator generator = new BlockDataGenerator();
+    for (final int size : new int[] {31, 32, 200}) {
+      final List<TransactionReceipt> receipts =
+          Stream.generate(generator::receipt).limit(size).toList();
+      final List<Bytes> encoded =
+          receipts.stream()
+              .map(
+                  receipt ->
+                      RLP.encode(
+                          out ->
+                              TransactionReceiptEncoder.writeTo(
+                                  receipt, out, TransactionReceiptEncodingConfiguration.TRIE_ROOT)))
+              .toList();
+
+      final Hash root = BodyValidation.receiptsRoot(receipts);
+
+      Assertions.assertThat(root).as("size %d", size).isEqualTo(rootOfIndexedTrie(encoded));
+    }
+  }
+
+  private static Hash rootOfIndexedTrie(final List<Bytes> entries) {
+    final SimpleMerklePatriciaTrie<Bytes, Bytes> trie = new SimpleMerklePatriciaTrie<>(b -> b);
+    for (int i = 0; i < entries.size(); i++) {
+      trie.put(Util.indexKey(i), entries.get(i));
+    }
+
+    return Hash.wrap(trie.getRootHash());
   }
 }
