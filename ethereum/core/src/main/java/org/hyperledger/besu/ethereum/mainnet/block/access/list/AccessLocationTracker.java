@@ -42,7 +42,6 @@ public class AccessLocationTracker implements Eip7928AccessList {
   private final long blockAccessIndex;
   private final boolean sharedIndex;
   private final Map<Address, AccountAccessList> touchedAccounts = new ConcurrentHashMap<>();
-  private final Map<Address, Wei> explicitlyTrackedPostBalances = new ConcurrentHashMap<>();
 
   /**
    * Accounts as they were when a shared index began, captured the first time the index writes them,
@@ -58,25 +57,12 @@ public class AccessLocationTracker implements Eip7928AccessList {
   @Override
   public void clear() {
     touchedAccounts.clear();
-    explicitlyTrackedPostBalances.clear();
     indexStartAccounts.clear();
   }
 
   @Override
   public void addTouchedAccount(final Address address) {
     touchedAccounts.computeIfAbsent(address, AccountAccessList::new);
-  }
-
-  /**
-   * Records an account balance after a state change made outside the updater observed by this
-   * tracker.
-   *
-   * @param address the account whose balance changed
-   * @param postBalance the account balance after the change
-   */
-  public void addPostBalance(final Address address, final Wei postBalance) {
-    addTouchedAccount(address);
-    explicitlyTrackedPostBalances.put(address, postBalance);
   }
 
   @Override
@@ -222,9 +208,6 @@ public class AccessLocationTracker implements Eip7928AccessList {
         }
       }
     }
-    explicitlyTrackedPostBalances.forEach(
-        ((address, postBalance) ->
-            builder.getOrCreateAccountBuilder(address).withPostBalance(postBalance)));
     return builder.build();
   }
 

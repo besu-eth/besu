@@ -38,18 +38,23 @@ import org.hyperledger.besu.ethereum.chain.Blockchain;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.BlockHeaderBuilder;
 import org.hyperledger.besu.ethereum.core.Difficulty;
+import org.hyperledger.besu.ethereum.core.InMemoryKeyValueStorageProvider;
 import org.hyperledger.besu.ethereum.core.MiningConfiguration;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.TransactionReceipt;
 import org.hyperledger.besu.ethereum.mainnet.AbstractBlockProcessor;
 import org.hyperledger.besu.ethereum.mainnet.BlockGasAccountingStrategy;
+import org.hyperledger.besu.ethereum.mainnet.BodyValidation;
 import org.hyperledger.besu.ethereum.mainnet.MainnetBlockHeaderFunctions;
+import org.hyperledger.besu.ethereum.mainnet.MainnetBlockRewardProcessor;
 import org.hyperledger.besu.ethereum.mainnet.MainnetTransactionProcessor;
 import org.hyperledger.besu.ethereum.mainnet.MiningBeneficiaryCalculator;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
 import org.hyperledger.besu.ethereum.mainnet.TransactionValidationParams;
 import org.hyperledger.besu.ethereum.mainnet.ValidationResult;
+import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
+import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessListFactory;
 import org.hyperledger.besu.ethereum.mainnet.blockhash.PreExecutionProcessor;
 import org.hyperledger.besu.ethereum.mainnet.feemarket.FeeMarket;
 import org.hyperledger.besu.ethereum.processing.TransactionProcessingResult;
@@ -138,6 +143,34 @@ public class BlockSimulatorTest {
     when(gasCalculator.stateGasCostCalculator()).thenReturn(StateGasCostCalculator.NONE);
     when(protocolSpec.getGasCalculator()).thenReturn(gasCalculator);
     when(gasLimitCalculator.computeExcessBlobGas(anyLong(), anyLong(), anyLong())).thenReturn(0L);
+  }
+
+  @Test
+  public void simulationIncludesRewardInBlockAccessListHash() {
+    final MutableWorldState worldState = InMemoryKeyValueStorageProvider.createInMemoryWorldState();
+    final Wei reward = Wei.fromEth(2);
+    when(protocolSpec.getBlockAccessListFactory())
+        .thenReturn(Optional.of(new BlockAccessListFactory()));
+    when(protocolSpec.getBlockRewardProcessor())
+        .thenReturn(new MainnetBlockRewardProcessor(reward));
+
+    final BlockStateCall call = new BlockStateCall(List.of(), null, null);
+    final BlockSimulationResult result =
+        blockSimulator.process(blockHeader, createSimulationParameter(call), worldState).getFirst();
+    final Address beneficiary = result.getBlock().getHeader().getCoinbase();
+    final BlockAccessList bal = result.getBlockAccessList().orElseThrow();
+
+    assertThat(worldState.get(beneficiary).getBalance()).isEqualTo(reward);
+    assertThat(bal.accountChanges())
+        .anySatisfy(
+            changes -> {
+              assertThat(changes.address()).isEqualTo(beneficiary);
+              assertThat(changes.balanceChanges())
+                  .containsExactly(new BlockAccessList.BalanceChange(1, reward));
+            });
+    assertThat(result.getBlock().getHeader().getBalHash()).contains(BodyValidation.balHash(bal));
+    assertThat(result.getBlock().getHeader().getStateRoot())
+        .isEqualTo(worldState.frontierRootHash());
   }
 
   @Test
