@@ -196,8 +196,8 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
     final BlockRun run = blockRun;
     if (refreshExecutor.isEmpty() && run != null) {
       // the refreshes the worker runs before block processing gets here
-      while (refreshNext(sets, run)) {
-        // each call takes one invalidated position
+      for (int position = nextInvalidated(sets); position >= 0; position = nextInvalidated(sets)) {
+        refresh(sets, run, position);
       }
     }
 
@@ -299,8 +299,11 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
   private void refreshInvalidated(final BlockReadWriteSets sets, final BlockRun run) {
     try {
       while (!sets.isFinished() && sets.blockProcessingAt() < sets.size() - 1) {
-        if (!refreshNext(sets, run)) {
+        final int position = nextInvalidated(sets);
+        if (position < 0) {
           sets.waitForWork();
+        } else {
+          refresh(sets, run, position);
         }
       }
     } catch (final InterruptedException e) {
@@ -311,20 +314,14 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
   }
 
   /**
-   * Indexes what block processing reported and refreshes the invalidated read/write set nearest to
-   * it. The transaction block processing reaches next is left to it.
+   * Indexes what block processing reported and takes the invalidated position nearest to it. The
+   * transaction block processing reaches next is left to it.
    *
-   * @return whether there was one to refresh
+   * @return the position to refresh, or -1 if there is none
    */
-  private boolean refreshNext(final BlockReadWriteSets sets, final BlockRun run) {
+  private static int nextInvalidated(final BlockReadWriteSets sets) {
     sets.applyReported();
-    final int position = sets.takeInvalidated(sets.blockProcessingAt() + 1);
-    if (position < 0) {
-      return false;
-    }
-
-    refresh(sets, run, position);
-    return true;
+    return sets.takeInvalidated(sets.blockProcessingAt() + 1);
   }
 
   private void refresh(final BlockReadWriteSets sets, final BlockRun run, final int position) {
