@@ -56,6 +56,7 @@ import org.hyperledger.besu.ethereum.eth.messages.BlockAccessListsMessage;
 import org.hyperledger.besu.ethereum.eth.messages.BlockBodiesMessage;
 import org.hyperledger.besu.ethereum.eth.messages.BlockHeadersMessage;
 import org.hyperledger.besu.ethereum.eth.messages.CellsMessage;
+import org.hyperledger.besu.ethereum.eth.messages.EthProtocolMessages;
 import org.hyperledger.besu.ethereum.eth.messages.GetBlockAccessListsMessage;
 import org.hyperledger.besu.ethereum.eth.messages.GetBlockBodiesMessage;
 import org.hyperledger.besu.ethereum.eth.messages.GetBlockHeadersMessage;
@@ -69,6 +70,7 @@ import org.hyperledger.besu.ethereum.eth.messages.ReceiptsMessage;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPool;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.MessageData;
+import org.hyperledger.besu.ethereum.p2p.rlpx.wire.RawMessage;
 import org.hyperledger.besu.ethereum.rlp.BytesValueRLPOutput;
 import org.hyperledger.besu.ethereum.rlp.RLP;
 
@@ -142,6 +144,46 @@ public class EthServerTest {
     final BlockHeadersMessage expectedMsg = BlockHeadersMessage.create(expectedHeaders);
     final Optional<MessageData> result = ethMessages.dispatch(ethMsg, EthProtocol.LATEST);
     assertThat(result).contains(expectedMsg);
+  }
+
+  @Test
+  public void shouldReturnNoBlockHeadersWhenLimitIsZero() {
+    final List<Block> blocks = setupBlocks(10);
+    final long start = blocks.get(3).getHeader().getNumber();
+    setupEthServer();
+
+    final BlockHeadersMessage expectedMsg = BlockHeadersMessage.create(Collections.emptyList());
+    assertThat(requestBlockHeaders(start, 0, 0, false)).contains(expectedMsg);
+    assertThat(requestBlockHeaders(start, 0, 0, true)).contains(expectedMsg);
+  }
+
+  @Test
+  public void shouldNotRepeatOrReverseBlockHeadersWhenSkipExceedsIntRange() {
+    final List<Block> blocks = setupBlocks(10);
+    final BlockHeader startHeader = blocks.get(5).getHeader();
+    final long start = startHeader.getNumber();
+    setupEthServer();
+
+    // No block lies 2^31 or more away from the start, so only the start header can be returned.
+    final BlockHeadersMessage expectedMsg = BlockHeadersMessage.create(List.of(startHeader));
+    for (final long skip : new long[] {0x7FFFFFFFL, 0x80000000L, 0xFFFFFFFEL, 0xFFFFFFFFL}) {
+      assertThat(requestBlockHeaders(start, 5, skip, false)).contains(expectedMsg);
+      assertThat(requestBlockHeaders(start, 5, skip, true)).contains(expectedMsg);
+    }
+  }
+
+  @Test
+  public void shouldServeBlockHeadersWhenLimitExceedsIntRange() {
+    final List<Block> blocks = setupBlocks(10);
+    final List<BlockHeader> allHeaders =
+        blocks.stream().map(Block::getHeader).collect(Collectors.toList());
+    final long start = allHeaders.get(0).getNumber();
+    setupEthServer();
+
+    final BlockHeadersMessage expectedMsg = BlockHeadersMessage.create(allHeaders);
+    for (final long limit : new long[] {0x7FFFFFFFL, 0x80000000L, 0xFFFFFFFFL}) {
+      assertThat(requestBlockHeaders(start, limit, 0, false)).contains(expectedMsg);
+    }
   }
 
   @Test
@@ -495,6 +537,21 @@ public class EthServerTest {
   }
 
   @Test
+  public void shouldThrowProtocolViolationWhenFirstBlockReceiptIndexExceedsIntRange() {
+    final Hash blockHash = dataGenerator.hash();
+    final List<TransactionReceipt> receipts =
+        List.of(dataGenerator.receipt(), dataGenerator.receipt());
+    when(blockchain.getTxReceipts(blockHash)).thenReturn(Optional.of(receipts));
+    setupEthServer();
+
+    for (final long firstIndex : new long[] {0x7FFFFFFFL, 0x80000000L, 0xFFFFFFFFL}) {
+      assertThatThrownBy(() -> requestPaginatedReceipts(List.of(blockHash), firstIndex))
+          .isInstanceOf(ProtocolViolationException.class)
+          .hasMessageContaining("firstBlockReceiptIndex " + firstIndex);
+    }
+  }
+
+  @Test
   public void shouldTreatFirstBlockReceiptIndexEqualToSizeAsValidAndReturnEmptyFirstBlock() {
     // skipBefore == blockReceipts.size() is valid (condition is strictly >):
     // the first block contributes an empty receipt list and subsequent blocks are returned
@@ -694,6 +751,42 @@ public class EthServerTest {
     final EthProtocolConfiguration ethConfig = configModifier.apply(configBuilder).build();
 
     new EthServer(blockchain, transactionPool, ethMessages, ethConfig);
+  }
+
+  /**
+   * Sends a GetBlockHeaders request by number and returns the response. The request is encoded by
+   * hand, since limit and skip are unsigned on the wire and {@link GetBlockHeadersMessage#create}
+   * takes ints.
+   */
+  private Optional<MessageData> requestBlockHeaders(
+      final long blockNumber, final long limit, final long skip, final boolean reverse) {
+    final BytesValueRLPOutput out = new BytesValueRLPOutput();
+    out.startList();
+    out.writeLongScalar(blockNumber);
+    out.writeLongScalar(limit);
+    out.writeLongScalar(skip);
+    out.writeLongScalar(reverse ? 1 : 0);
+    out.endList();
+    final MessageData request =
+        new RawMessage(EthProtocolMessages.GET_BLOCK_HEADERS, out.encoded());
+    return ethMessages.dispatch(new EthMessage(ethPeer, request), EthProtocol.LATEST);
+  }
+
+  /**
+   * Sends an eth/70 GetReceipts request and returns the response. The request is encoded by hand,
+   * since firstBlockReceiptIndex is unsigned on the wire and {@link
+   * GetPaginatedReceiptsMessage#create} takes an int.
+   */
+  private Optional<MessageData> requestPaginatedReceipts(
+      final List<Hash> blockHashes, final long firstBlockReceiptIndex) {
+    final BytesValueRLPOutput out = new BytesValueRLPOutput();
+    out.writeLongScalar(firstBlockReceiptIndex);
+    out.startList();
+    blockHashes.forEach(hash -> out.writeBytes(hash.getBytes()));
+    out.endList();
+    final MessageData request = new RawMessage(EthProtocolMessages.GET_RECEIPTS, out.encoded());
+    return ethMessages.dispatch(
+        new EthMessage(ethPeer, request), EthProtocolVersion.V70.getCapability());
   }
 
   private List<Block> setupBlocks(final int count) {
