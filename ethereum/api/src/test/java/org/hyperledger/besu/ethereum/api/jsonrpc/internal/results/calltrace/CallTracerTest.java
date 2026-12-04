@@ -34,6 +34,7 @@ import org.hyperledger.besu.ethereum.debug.TraceOptions;
 import org.hyperledger.besu.ethereum.debug.TracerType;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
 import org.hyperledger.besu.ethereum.processing.TransactionProcessingResult;
+import org.hyperledger.besu.evm.Code;
 import org.hyperledger.besu.evm.frame.ExceptionalHaltReason;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.frame.SoftFailureReason;
@@ -51,6 +52,8 @@ import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 @DisplayName("CallTracer")
 class CallTracerTest {
@@ -121,6 +124,34 @@ class CallTracerTest {
     assertThat(precompileNode.getError()).isEqualTo("execution reverted");
     assertThat(precompileNode.getOutput()).isEqualTo(revertData.toHexString());
     assertThat(precompileNode.getRevertReason()).isEqualTo("reason");
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"0x", "0xdeadbeef"})
+  @DisplayName("omits revertReason when a reverting deployment's revert data does not decode")
+  void rootCreateRevertOmitsUndecodableReason(final String revertHex) {
+    final CallTracer tracer = new CallTracer(callTracerOptions(false), null, 0);
+    final Bytes revertData = Bytes.fromHexString(revertHex);
+    final MessageFrame root = frame(Address.fromHexString("0x00"), Address.fromHexString("0x01"));
+    when(root.getType()).thenReturn(MessageFrame.Type.CONTRACT_CREATION);
+    when(root.getCode()).thenReturn(new Code(Bytes.fromHexString("0x5f5ffd")));
+    when(root.getState()).thenReturn(MessageFrame.State.COMPLETED_FAILED);
+    when(root.getRevertReason()).thenReturn(Optional.of(revertData));
+
+    final Transaction tx = mockTransaction();
+    when(tx.isContractCreation()).thenReturn(true);
+    tracer.traceStartTransaction(null, tx);
+    tracer.traceContextEnter(root);
+    tracer.traceContextExit(root);
+
+    final TransactionProcessingResult result = mockResult(0L, false);
+    when(result.getRevertReason()).thenReturn(Optional.of(revertData));
+    final CallTracerResult callResult = tracer.buildResult(tx, result);
+
+    assertThat(callResult.getType()).isEqualTo("CREATE");
+    assertThat(callResult.getError()).isEqualTo("execution reverted");
+    assertThat(callResult.getOutput()).isEqualTo(revertData.isEmpty() ? null : revertHex);
+    assertThat(callResult.getRevertReason()).isNull();
   }
 
   private static MessageFrame frame(final Address sender, final Address ownAddress) {
