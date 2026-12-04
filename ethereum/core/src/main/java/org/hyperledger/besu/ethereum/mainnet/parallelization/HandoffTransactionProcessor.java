@@ -41,6 +41,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 
+import com.google.common.annotations.VisibleForTesting;
 import org.apache.tuweni.units.bigints.UInt256;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -79,7 +80,7 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
 
   private volatile @Nullable BlockReadWriteSets readWriteSets;
   // the read/write set each run stored, which a refresh replaces among the latest ones
-  private volatile @Nullable AtomicReferenceArray<ReadWriteSet> runReadWriteSets;
+  @VisibleForTesting volatile @Nullable AtomicReferenceArray<ReadWriteSet> runReadWriteSets;
   private volatile @Nullable BlockRun blockRun;
 
   /**
@@ -165,6 +166,11 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
 
     final ReadWriteSet readWriteSet = ReadWriteSet.of(context, null);
     runs.set(transactionLocation, readWriteSet);
+    // block processing passed the transaction while it ran, and took its entry out before
+    if (sets.blockProcessingAt() >= transactionLocation) {
+      runs.compareAndSet(transactionLocation, readWriteSet, null);
+    }
+
     sets.store(transactionLocation, readWriteSet, true);
   }
 
@@ -191,7 +197,7 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
     if (refreshExecutor.isEmpty() && run != null) {
       // the refreshes the worker runs before block processing gets here
       while (refreshNext(sets, run)) {
-        // each call runs one
+        // each call takes one invalidated position
       }
     }
 
@@ -199,6 +205,10 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
     final ReadWriteSet latest = sets.latest(transactionLocation);
     final ParallelizedTransactionContext runResult =
         finishedRun(transaction, takeOverRuns(transactionLocation));
+    // Taken out so that the block doesn't hold every run's accumulators until it ends. A run
+    // stores its set before its future completes, so the set of a finished run is there.
+    final AtomicReferenceArray<ReadWriteSet> runs = runReadWriteSets;
+    final ReadWriteSet storedRun = runs == null ? null : runs.getAndSet(transactionLocation, null);
     if (latest != null && latest.refreshed) {
       final Optional<TransactionProcessingResult> refreshed =
           takeOrRejectRefresh(
@@ -232,17 +242,15 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
             confirmedParallelizedTransactionCounter,
             conflictingButCachedTransactionCounter);
     if (result.isPresent()) {
-      sets.reportTaken(transactionLocation, runReadWriteSet(transactionLocation, runResult));
+      sets.reportTaken(transactionLocation, runReadWriteSet(storedRun, runResult));
     }
 
     return result;
   }
 
   // the read/write set the run stored, which a refresh may have replaced among the latest ones
-  private ReadWriteSet runReadWriteSet(
-      final int transactionLocation, final ParallelizedTransactionContext runResult) {
-    final AtomicReferenceArray<ReadWriteSet> runs = runReadWriteSets;
-    final ReadWriteSet stored = runs == null ? null : runs.get(transactionLocation);
+  private static ReadWriteSet runReadWriteSet(
+      final @Nullable ReadWriteSet stored, final ParallelizedTransactionContext runResult) {
     return stored != null && stored.context.equals(runResult)
         ? stored
         : ReadWriteSet.of(runResult, null);

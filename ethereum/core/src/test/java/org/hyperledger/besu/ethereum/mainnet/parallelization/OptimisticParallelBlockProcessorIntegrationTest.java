@@ -206,19 +206,14 @@ class OptimisticParallelBlockProcessorIntegrationTest {
     // refreshes before each transaction rather than whenever its worker gets to them.
     @Override
     protected BlockProcessor createParallelProcessor(final ExecutionContextTestFixture ctx) {
+      if (onHandoff()) {
+        return HandoffParallelBlockProcessorIntegrationTest.refreshingInOrder(
+            ctx, getBalConfiguration());
+      }
+
       final ProtocolSpec spec =
           ctx.getProtocolSchedule()
               .getByBlockHeader(new BlockHeaderTestFixture().number(0L).buildHeader());
-      if (onHandoff()) {
-        return new NoFallbackParallelBlockProcessor(
-            spec.getTransactionProcessor(),
-            spec.getTransactionReceiptFactory(),
-            BlockHeader::getCoinbase,
-            ctx.getProtocolSchedule(),
-            getBalConfiguration(),
-            Optional.empty());
-      }
-
       return new NoFallbackParallelBlockProcessor(
           spec.getTransactionProcessor(),
           spec.getTransactionReceiptFactory(),
