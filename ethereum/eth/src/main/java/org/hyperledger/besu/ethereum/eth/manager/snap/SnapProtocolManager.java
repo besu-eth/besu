@@ -59,8 +59,8 @@ import org.slf4j.LoggerFactory;
 
 public class SnapProtocolManager implements ProtocolManager {
   private static final Logger LOG = LoggerFactory.getLogger(SnapProtocolManager.class);
-  // well below the request timeout of a snap client, so that an answer can still reach it
-  static final long MAX_QUEUE_WAIT_NANOS = TimeUnit.SECONDS.toNanos(5);
+  // with the 4 s read limit, an answer still reaches a snap/1 client, which waits 5 s
+  static final long MAX_QUEUE_WAIT_NANOS = TimeUnit.SECONDS.toNanos(1);
 
   // replaced when snap/2 is added
   private volatile List<Capability> supportedCapabilities;
