@@ -264,6 +264,34 @@ public class SimulationTransactionProcessorFactoryTest {
     assertThat(result).containsExactly(OVERRIDE_ADDRESS);
   }
 
+  @Test
+  void shouldReplacePrecompileAtDestinationWhenMovedOntoAnotherPrecompile() {
+    final PrecompiledContract sha256 = mock(PrecompiledContract.class, "sha256");
+    final PrecompiledContract identity = mock(PrecompiledContract.class, "identity");
+    final PrecompileContractRegistry registry = new PrecompileContractRegistry();
+    registry.put(Address.SHA256, sha256);
+    registry.put(Address.ID, identity);
+    final MainnetTransactionProcessor baseProcessor =
+        MainnetTransactionProcessor.builder()
+            .messageCallProcessor(new MessageCallProcessor(mock(EVM.class), registry))
+            .build();
+    when(protocolSpec.getTransactionProcessor()).thenReturn(baseProcessor);
+
+    final StateOverrideMap stateOverrideMap = new StateOverrideMap();
+    stateOverrideMap.put(
+        Address.SHA256,
+        new StateOverride.Builder().withMovePrecompileToAddress(Address.ID).build());
+
+    final PrecompileContractRegistry precompiles =
+        factory
+            .getTransactionProcessor(null, Optional.of(stateOverrideMap))
+            .getMessageCallProcessor()
+            .getPrecompiles();
+
+    assertThat(precompiles.getPrecompileAddresses()).containsExactly(Address.ID);
+    assertThat(precompiles.get(Address.ID)).isSameAs(sha256);
+  }
+
   private Function<PrecompileContractRegistry, PrecompileContractRegistry> createSupplier(
       final Map<Address, Address> overrides) {
     return (originalRegistry) -> overridePrecompileAddresses(originalRegistry, overrides);
