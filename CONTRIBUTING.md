@@ -148,7 +148,7 @@ Besu maintains a [`CHANGELOG.md`](CHANGELOG.md) so users can see what changed be
 - A new feature, with a short description of the functionality.
 - A fixed bug, with a description of the user impact.
 
-Add your entry under the `## Unreleased` section, in the appropriate subsection (for example, **Breaking Changes**, **Additions and Improvements**, or **Bug fixes**), as a single line ending with a link to your PR or issue. Where several PRs contribute to the same feature, the feature developer can add a single entry covering the whole feature.
+Add your entry under the `## Unreleased` section, in the appropriate subsection (for example, **Breaking Changes**, **Additions and Improvements**, or **Bug fixes**), as a single line ending with a link to your PR, for example `[#1234](https://github.com/besu-eth/besu/pull/1234)`. Where several PRs contribute to the same feature, the feature developer can add a single entry covering the whole feature.
 
 ## Code reviews
 
