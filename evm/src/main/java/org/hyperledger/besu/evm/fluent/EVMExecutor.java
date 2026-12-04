@@ -173,6 +173,9 @@ public class EVMExecutor {
           })
           .process(messageFrame);
     }
+    if (initialMessageFrame.getState() == MessageFrame.State.COMPLETED_SUCCESS) {
+      initialMessageFrame.writePendingCode(worldUpdater);
+    }
     initialMessageFrame.getSelfDestructs().forEach(worldUpdater::deleteAccount);
     if (commitWorldState) {
       worldUpdater.commit();

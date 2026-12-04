@@ -66,6 +66,14 @@ public interface ExceptionalHaltReason {
   ExceptionalHaltReason CODE_CHANGE_IN_SYSTEM_CONTRACT =
       DefaultExceptionalHaltReason.CODE_CHANGE_IN_SYSTEM_CONTRACT;
 
+  /** EIP-8298: SETCODEFROM ran in a frame that does not execute the account's own code. */
+  ExceptionalHaltReason CODE_CHANGE_IN_DELEGATED_CONTEXT =
+      DefaultExceptionalHaltReason.CODE_CHANGE_IN_DELEGATED_CONTEXT;
+
+  /** EIP-8298: a creation that adopted code through SETCODEFROM also returned data. */
+  ExceptionalHaltReason CODE_ADOPTION_WITH_RETURN_DATA =
+      DefaultExceptionalHaltReason.CODE_ADOPTION_WITH_RETURN_DATA;
+
   /**
    * Name string.
    *
@@ -138,7 +146,11 @@ public interface ExceptionalHaltReason {
     /** Nonce overflow. */
     NONCE_OVERFLOW("Nonce overflow"),
     /** Code change in a system contract. */
-    CODE_CHANGE_IN_SYSTEM_CONTRACT("Code change in system contract");
+    CODE_CHANGE_IN_SYSTEM_CONTRACT("Code change in system contract"),
+    /** Code change in a delegated context. */
+    CODE_CHANGE_IN_DELEGATED_CONTEXT("Code change in delegated context"),
+    /** Code adoption with return data. */
+    CODE_ADOPTION_WITH_RETURN_DATA("Code adoption with return data");
 
     /** The Description. */
     final String description;

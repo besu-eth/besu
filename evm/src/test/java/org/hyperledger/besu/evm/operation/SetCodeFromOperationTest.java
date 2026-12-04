@@ -18,8 +18,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.hyperledger.besu.evm.v2.testutils.TestMessageFrameBuilderV2.getV2StackItem;
 
 import org.hyperledger.besu.datatypes.Address;
+import org.hyperledger.besu.evm.Code;
 import org.hyperledger.besu.evm.EVM;
 import org.hyperledger.besu.evm.MainnetEVMs;
+import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.frame.ExceptionalHaltReason;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.gascalculator.AmsterdamGasCalculator;
@@ -50,6 +52,11 @@ class SetCodeFromOperationTest {
   private static final Address SOURCE = Address.fromHexString("0x5005ce");
   private static final Bytes ADOPTER_CODE = Bytes.fromHexString("0x6001");
   private static final Bytes SOURCE_CODE = Bytes.fromHexString("0x6002");
+  private static final Address DELEGATE = Address.fromHexString("0xde1e");
+  private static final Bytes DELEGATE_CODE = Bytes.fromHexString("0x6003");
+  private static final Bytes LIBRARY_CODE = Bytes.fromHexString("0x6004");
+  private static final MessageFrame.Type CALL = MessageFrame.Type.MESSAGE_CALL;
+  private static final MessageFrame.Type CREATION = MessageFrame.Type.CONTRACT_CREATION;
   private static final long GAS = 1_000_000L;
 
   private static final GasCalculator GAS_CALCULATOR = new AmsterdamGasCalculator();
@@ -84,7 +91,7 @@ class SetCodeFromOperationTest {
 
   @ParameterizedTest
   @EnumSource(Interpreter.class)
-  void adoptsTheCodeOfTheSource(final Interpreter interpreter) {
+  void recordsTheCodeOfTheSourceAndDefersTheWrite(final Interpreter interpreter) {
     account(ADOPTER, ADOPTER_CODE);
     account(SOURCE, SOURCE_CODE);
     final MessageFrame frame = frame(interpreter, GAS, false);
@@ -94,11 +101,17 @@ class SetCodeFromOperationTest {
     assertThat(result.getHaltReason()).isNull();
     assertThat(result.getGasCost()).isEqualTo(COLD + WARM + WARM + ACCOUNT_WRITE);
     assertThat(pushed(interpreter, frame)).isEqualTo(1);
-    assertThat(worldUpdater.get(ADOPTER).getCode()).isEqualTo(SOURCE_CODE);
+    assertThat(frame.isAddressWarm(SOURCE)).isTrue();
+    // Until the top-level frame ends, every observer sees the old code.
+    assertThat(worldUpdater.get(ADOPTER).getCode()).isEqualTo(ADOPTER_CODE);
+    assertThat(frame.getPendingCode(ADOPTER).map(Code::getBytes)).contains(SOURCE_CODE);
+    assertThat(frame.getAdoptedCode()).isEmpty();
+
+    frame.writePendingCode(worldUpdater);
+
     assertThat(worldUpdater.get(ADOPTER).getCodeHash())
         .isEqualTo(worldUpdater.get(SOURCE).getCodeHash());
     assertThat(frame.getAdoptedCode()).containsExactly(ADOPTER);
-    assertThat(frame.isAddressWarm(SOURCE)).isTrue();
   }
 
   @ParameterizedTest
@@ -114,6 +127,41 @@ class SetCodeFromOperationTest {
     assertThat(result.getHaltReason()).isNull();
     assertThat(result.getGasCost()).isEqualTo(WARM + WARM + WARM);
     assertThat(pushed(interpreter, frame)).isEqualTo(1);
+    assertThat(frame.getPendingCode(ADOPTER)).isEmpty();
+  }
+
+  @ParameterizedTest
+  @EnumSource(Interpreter.class)
+  void repeatingAnAdoptionChargesNoSecondWrite(final Interpreter interpreter) {
+    account(ADOPTER, ADOPTER_CODE);
+    account(SOURCE, SOURCE_CODE);
+    final MessageFrame frame = frame(interpreter, GAS, false);
+    frame.warmUpAddress(SOURCE);
+    frame.setPendingCode(ADOPTER, new Code(SOURCE_CODE));
+
+    final Operation.OperationResult result = operation(interpreter).execute(frame, null);
+
+    assertThat(result.getGasCost()).isEqualTo(WARM + WARM + WARM);
+    assertThat(pushed(interpreter, frame)).isEqualTo(1);
+  }
+
+  @ParameterizedTest
+  @EnumSource(Interpreter.class)
+  void adoptingTheHeldCodeReplacesThePendingCodeAndWritesNothing(final Interpreter interpreter) {
+    final Address heldCodeSource = Address.fromHexString("0x5005cf");
+    account(ADOPTER, ADOPTER_CODE);
+    account(heldCodeSource, ADOPTER_CODE);
+    final MessageFrame frame = frame(interpreter, heldCodeSource, GAS);
+    frame.warmUpAddress(heldCodeSource);
+    frame.setPendingCode(ADOPTER, new Code(SOURCE_CODE));
+
+    final Operation.OperationResult result = operation(interpreter).execute(frame, null);
+
+    // The source differs from the pending code, so the write is charged.
+    assertThat(result.getGasCost()).isEqualTo(WARM + WARM + WARM + ACCOUNT_WRITE);
+    assertThat(frame.getPendingCode(ADOPTER).map(Code::getBytes)).contains(ADOPTER_CODE);
+    frame.writePendingCode(worldUpdater);
+    assertThat(worldUpdater.get(ADOPTER).getCode()).isEqualTo(ADOPTER_CODE);
     assertThat(frame.getAdoptedCode()).isEmpty();
   }
 
@@ -162,8 +210,7 @@ class SetCodeFromOperationTest {
     assertThat(result.getHaltReason()).isNull();
     assertThat(result.getGasCost()).isEqualTo(COLD + WARM);
     assertThat(pushed(interpreter, frame)).isZero();
-    assertThat(worldUpdater.get(ADOPTER).getCode()).isEqualTo(ADOPTER_CODE);
-    assertThat(frame.getAdoptedCode()).isEmpty();
+    assertThat(frame.getPendingCode(ADOPTER)).isEmpty();
   }
 
   @ParameterizedTest
@@ -178,7 +225,7 @@ class SetCodeFromOperationTest {
     assertThat(result.getHaltReason()).isEqualTo(ExceptionalHaltReason.ILLEGAL_STATE_CHANGE);
     assertThat(result.getGasCost()).isZero();
     assertThat(frame.isAddressWarm(SOURCE)).isFalse();
-    assertThat(worldUpdater.get(ADOPTER).getCode()).isEqualTo(ADOPTER_CODE);
+    assertThat(frame.getPendingCode(ADOPTER)).isEmpty();
   }
 
   static Stream<Arguments> systemContracts() {
@@ -210,7 +257,94 @@ class SetCodeFromOperationTest {
     assertThat(result.getHaltReason().getDescription()).isNotEmpty();
     assertThat(result.getGasCost()).isZero();
     assertThat(frame.isAddressWarm(SOURCE)).isFalse();
-    assertThat(worldUpdater.get(systemContract).getCode()).isEqualTo(ADOPTER_CODE);
+    assertThat(frame.getPendingCode(systemContract)).isEmpty();
+  }
+
+  static Stream<Arguments> ownCode() {
+    final Bytes delegation =
+        Bytes.concatenate(Bytes.fromHexString("0xef0100"), DELEGATE.getBytes());
+    final Bytes initCode = Bytes.fromHexString("0x60a7");
+    return Stream.of(Interpreter.values())
+        .flatMap(
+            interpreter ->
+                Stream.of(
+                    // name, code held, delegate code, frame type, frame code, own code
+                    Arguments.of(
+                        interpreter, "regular code", ADOPTER_CODE, null, CALL, ADOPTER_CODE, true),
+                    Arguments.of(
+                        interpreter,
+                        "a library through DELEGATECALL",
+                        ADOPTER_CODE,
+                        null,
+                        CALL,
+                        LIBRARY_CODE,
+                        false),
+                    Arguments.of(
+                        interpreter,
+                        "the delegate of an EIP-7702 account",
+                        delegation,
+                        DELEGATE_CODE,
+                        CALL,
+                        DELEGATE_CODE,
+                        true),
+                    Arguments.of(
+                        interpreter,
+                        "a library that the delegate runs",
+                        delegation,
+                        DELEGATE_CODE,
+                        CALL,
+                        LIBRARY_CODE,
+                        false),
+                    Arguments.of(
+                        interpreter,
+                        "initcode in the creation frame",
+                        Bytes.EMPTY,
+                        null,
+                        CREATION,
+                        initCode,
+                        true),
+                    Arguments.of(
+                        interpreter,
+                        "a helper that initcode runs through DELEGATECALL",
+                        Bytes.EMPTY,
+                        null,
+                        CALL,
+                        initCode,
+                        false)));
+  }
+
+  @ParameterizedTest(name = "{0} {1}")
+  @MethodSource("ownCode")
+  void adoptsOnlyFromTheAccountsOwnCode(
+      final Interpreter interpreter,
+      final String name,
+      final Bytes heldCode,
+      final Bytes delegateCode,
+      final MessageFrame.Type frameType,
+      final Bytes frameCode,
+      final boolean ownCode) {
+    account(ADOPTER, heldCode);
+    if (delegateCode != null) {
+      account(DELEGATE, delegateCode);
+    }
+    account(SOURCE, SOURCE_CODE);
+    final MessageFrame frame =
+        frame(interpreter, ADOPTER, SOURCE, GAS, false, frameType, new Code(frameCode));
+
+    final Operation.OperationResult result = operation(interpreter).execute(frame, null);
+
+    if (ownCode) {
+      assertThat(result.getHaltReason()).isNull();
+      assertThat(pushed(interpreter, frame)).isEqualTo(1);
+      assertThat(frame.getPendingCode(ADOPTER).map(Code::getBytes)).contains(SOURCE_CODE);
+    } else {
+      assertThat(result.getHaltReason())
+          .isEqualTo(ExceptionalHaltReason.CODE_CHANGE_IN_DELEGATED_CONTEXT);
+      assertThat(result.getHaltReason().getDescription()).isNotEmpty();
+      assertThat(result.getGasCost()).isZero();
+      assertThat(frame.isAddressWarm(SOURCE)).isFalse();
+      assertThat(frame.getPendingCode(ADOPTER)).isEmpty();
+    }
   }
 
   static Stream<Arguments> outOfGasCases() {
@@ -244,8 +378,7 @@ class SetCodeFromOperationTest {
     assertThat(result.getHaltReason()).isEqualTo(ExceptionalHaltReason.INSUFFICIENT_GAS);
     assertThat(result.getGasCost()).isEqualTo(expectedCost);
     assertThat(frame.isAddressWarm(SOURCE)).isEqualTo(sourceWarmed);
-    assertThat(worldUpdater.get(ADOPTER).getCode()).isEqualTo(ADOPTER_CODE);
-    assertThat(frame.getAdoptedCode()).isEmpty();
+    assertThat(frame.getPendingCode(ADOPTER)).isEmpty();
   }
 
   private void account(final Address address, final Bytes code) {
@@ -257,17 +390,35 @@ class SetCodeFromOperationTest {
     return frame(interpreter, ADOPTER, gas, isStatic);
   }
 
+  private MessageFrame frame(final Interpreter interpreter, final Address source, final long gas) {
+    return frame(interpreter, ADOPTER, source, gas, false, CALL, heldCode(ADOPTER));
+  }
+
   private MessageFrame frame(
       final Interpreter interpreter,
       final Address adopter,
       final long gas,
       final boolean isStatic) {
-    final Bytes32 sourceWord = Bytes32.leftPad(SOURCE.getBytes());
+    return frame(interpreter, adopter, SOURCE, gas, isStatic, CALL, heldCode(adopter));
+  }
+
+  /** Builds a frame of the given type at the adopter, running the given code. */
+  private MessageFrame frame(
+      final Interpreter interpreter,
+      final Address adopter,
+      final Address source,
+      final long gas,
+      final boolean isStatic,
+      final MessageFrame.Type type,
+      final Code code) {
+    final Bytes32 sourceWord = Bytes32.leftPad(source.getBytes());
     return switch (interpreter) {
       case V1 ->
           new TestMessageFrameBuilder()
+              .type(type)
               .address(adopter)
               .contract(adopter)
+              .code(code)
               .worldUpdater(worldUpdater)
               .initialGas(gas)
               .isStatic(isStatic)
@@ -275,14 +426,21 @@ class SetCodeFromOperationTest {
               .build();
       case V2 ->
           new TestMessageFrameBuilderV2()
+              .type(type)
               .address(adopter)
               .contract(adopter)
+              .code(code)
               .worldUpdater(worldUpdater)
               .initialGas(gas)
               .isStatic(isStatic)
               .pushStackItem(sourceWord)
               .build();
     };
+  }
+
+  private Code heldCode(final Address address) {
+    final Account account = worldUpdater.get(address);
+    return account == null ? Code.EMPTY_CODE : new Code(account.getCode());
   }
 
   private static int pushed(final Interpreter interpreter, final MessageFrame frame) {

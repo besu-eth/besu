@@ -183,10 +183,15 @@ public class SystemCallProcessor {
       mainnetTransactionProcessor.getMessageProcessor(current.getType()).process(current);
     }
 
+    final boolean succeeded = frame.getState() == MessageFrame.State.COMPLETED_SUCCESS;
+    if (succeeded) {
+      // EIP-8298: a system call is a top-level frame, so it writes the code adopted in it.
+      frame.writePendingCode(systemCallUpdater);
+    }
     applyAccessLocationTracker(
         accessLocationTracker, context, systemCallUpdater, frame.getAdoptedCode());
 
-    if (frame.getState() == MessageFrame.State.COMPLETED_SUCCESS) {
+    if (succeeded) {
       systemCallUpdater.commit();
       blockUpdater.commit();
     }
