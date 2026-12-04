@@ -1022,6 +1022,24 @@ class FrameTransactionProcessorTest {
     assertThat(receipt(result, 2).executionGasUsed()).isEqualTo(EXEC_LIMIT);
   }
 
+  /** A delegation to a protocol verifier runs no code, even with code stored at the verifier. */
+  @Test
+  void aFrameTargetingADelegationToAProtocolVerifierRunsNoCode() {
+    deploy(Address.P256_VERIFIER, STORE_ONE_CODE);
+    deploy(
+        contractAddress,
+        Bytes.concatenate(Bytes.fromHexString("0xef0100"), Address.P256_VERIFIER.getBytes()));
+
+    final TransactionProcessingResult result =
+        process(
+            signedFrameTransaction(
+                0, List.of(selfVerifyFrame(), bodyFrame(Frame.MODE_DEFAULT, 0, contractAddress))));
+
+    assertThat(statuses(result)).containsExactly(1, 1, 1);
+    assertThat(worldState.get(contractAddress).getStorageValue(UInt256.ZERO))
+        .isEqualTo(UInt256.ZERO);
+  }
+
   /**
    * A call to a protocol verifier halts in the callee, whatever its balance, as a call to code that
    * halts does: the caller gets 0 and goes on, the value goes back, the access is cold and

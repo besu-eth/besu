@@ -230,7 +230,9 @@ public abstract class AbstractCallOperation extends AbstractOperation {
       return new OperationResult(cost, ExceptionalHaltReason.INSUFFICIENT_GAS);
     }
 
-    final Account contract = getAccount(to, frame);
+    final Account callee = getAccount(to, frame);
+    // EIP-8141: a call resolves no code at a protocol verifier, not even a delegation stored there.
+    final Account contract = gasCalculator().isProtocolVerifier(to) ? null : callee;
     cost = clampedAdd(cost, gasCalculator().calculateCodeDelegationResolutionGas(frame, contract));
 
     if (frame.getRemainingGas() < cost) {
@@ -433,7 +435,7 @@ public abstract class AbstractCallOperation extends AbstractOperation {
     final CodeDelegationHelper.Target target =
         getTarget(
             frame.getWorldUpdater(),
-            evm.getGasCalculator()::isPrecompile,
+            evm.getGasCalculator()::isCodelessDelegationTarget,
             account,
             frame.getEip7928AccessList());
 

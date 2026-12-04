@@ -432,7 +432,7 @@ public class FrameTransactionProcessor {
                       delegated ->
                           CodeDelegationHelper.getTarget(
                                   activeUpdater,
-                                  gasCalculator::isPrecompile,
+                                  gasCalculator::isCodelessDelegationTarget,
                                   delegated,
                                   Optional.empty())
                               .code()))

@@ -1028,7 +1028,7 @@ public class MainnetTransactionProcessor {
     final CodeDelegationHelper.Target target =
         getTarget(
             worldUpdater,
-            gasCalculator::isPrecompile,
+            gasCalculator::isCodelessDelegationTarget,
             contract,
             stateGasActive ? Optional.empty() : accessLocationTracker);
     // EIP-2780: pre-warming the target here would make the warm/cold-aware access charged in
