@@ -65,6 +65,7 @@
 - Upgrade snappy from 1.1.10.9 to 1.1.10.12, which fixes a `SnappyFramedInputStream` bug where a failed allocation while reading an era1 file could leave two streams sharing the same pooled buffer. [#12083](https://github.com/besu-eth/besu/pull/12083)
 - A `--sync-mode=SNAP2` sync on Bonsai writes the state it downloads as sorted files that RocksDB adds as they are, instead of through its regular write path; `--Xsnap2-sorted-ingest-enabled=false` turns this off. [#11856](https://github.com/besu-eth/besu/pull/11856)
 - A warning is logged at startup when `--Xplugin-rocksdb-high-spec-enabled`, which `--profile=PERFORMANCE` and `PERFORMANCE_RPC` turn on, is used with less than 24 GiB of memory, where its block caches may not fit next to a consensus client. [#11762](https://github.com/besu-eth/besu/pull/11762)
+- A message call that sends no value no longer looks up its sender's account. [#11872](https://github.com/besu-eth/besu/pull/11872)
 
 ## 26.11.3
 

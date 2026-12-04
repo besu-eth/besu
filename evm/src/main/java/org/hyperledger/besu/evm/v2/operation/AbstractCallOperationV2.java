@@ -17,7 +17,9 @@ package org.hyperledger.besu.evm.v2.operation;
 import static org.hyperledger.besu.evm.frame.SoftFailureReason.LEGACY_INSUFFICIENT_BALANCE;
 import static org.hyperledger.besu.evm.frame.SoftFailureReason.LEGACY_MAX_CALL_DEPTH;
 import static org.hyperledger.besu.evm.internal.Words.clampedAdd;
+import static org.hyperledger.besu.evm.v2.operation.StackUtil.isZeroAt;
 import static org.hyperledger.besu.evm.v2.operation.StackUtil.readClampedLongAt;
+import static org.hyperledger.besu.evm.v2.operation.StackUtil.readWeiAt;
 import static org.hyperledger.besu.evm.v2.operation.StackUtil.setLong;
 import static org.hyperledger.besu.evm.worldstate.CodeDelegationHelper.getTarget;
 import static org.hyperledger.besu.evm.worldstate.CodeDelegationHelper.getTargetAddress;
@@ -89,6 +91,18 @@ public abstract class AbstractCallOperationV2 extends AbstractOperationV2 {
    * @return the value being transferred in the call
    */
   protected abstract Wei value(MessageFrame frame);
+
+  /**
+   * Reads the value of a CALL or CALLCODE, the third item on the stack.
+   *
+   * @param stack the flat limb array
+   * @param top current stack-top (item count)
+   * @return the value the call sends
+   */
+  static Wei readCallValue(final long[] stack, final int top) {
+    // most calls send no value
+    return isZeroAt(stack, top, 2) ? Wei.ZERO : readWeiAt(stack, top, 2);
+  }
 
   /**
    * Returns the apparent value being transferred in the call
@@ -245,16 +259,12 @@ public abstract class AbstractCallOperationV2 extends AbstractOperationV2 {
 
     frame.clearReturnData();
 
-    final Account account = getAccount(frame.getRecipientAddress(), frame);
-
-    final Wei balance = account == null ? Wei.ZERO : account.getBalance();
+    boolean insufficientBalance = false;
     if (!transferValue.isZero()) {
+      final Wei balance = callerBalance(frame);
       frame.getWorldUpdater().observeSpending(frame.getRecipientAddress(), balance, transferValue);
+      insufficientBalance = transferValue.compareTo(balance) > 0;
     }
-
-    // If the call is sending more value than the account has or the message frame is too deep
-    // return a failed call
-    final boolean insufficientBalance = transferValue.compareTo(balance) > 0;
     final boolean isFrameDepthTooDeep = frame.getDepth() >= 1024;
     if (insufficientBalance || isFrameDepthTooDeep) {
       // EIP-8037: no child frame runs, so no account is created — undo the charge above.
@@ -275,28 +285,20 @@ public abstract class AbstractCallOperationV2 extends AbstractOperationV2 {
 
     final Code code = getCode(evm, frame, contract);
 
-    MessageFrame.Builder builder =
-        MessageFrame.builder()
-            .enableEvmV2(true)
-            .parentMessageFrame(frame)
-            .type(MessageFrame.Type.MESSAGE_CALL)
-            .initialGas(gasAvailableForChildCall(frame))
-            .address(recipientAddress)
-            .contract(to)
-            .inputData(inputData)
-            .sender(sender(frame))
-            .value(transferValue)
-            .apparentValue(apparentValue(frame))
-            .code(code)
-            .isStatic(isStatic(frame))
-            .completer(child -> complete(frame, child));
-
-    if (frame.getEip7928AccessList().isPresent()) {
-      builder.eip7928AccessList(frame.getEip7928AccessList().get());
-    }
-
     // the callee reads its call data straight from this frame's memory, without copying it
-    builder.build().inputDataFromCallerMemoryV2(frame, inputDataOffset, inputDataLength);
+    MessageFrame.childCallFrameV2(
+            frame,
+            gasAvailableForChildCall(frame),
+            recipientAddress,
+            to,
+            inputData,
+            sender(frame),
+            transferValue,
+            apparentValue(frame),
+            code,
+            isStatic(frame),
+            child -> complete(frame, child))
+        .inputDataFromCallerMemoryV2(frame, inputDataOffset, inputDataLength);
     // see note in stack depth check about incrementing cost
     frame.incrementRemainingGas(cost);
 
@@ -376,6 +378,11 @@ public abstract class AbstractCallOperationV2 extends AbstractOperationV2 {
     if (callCreatesNewAccount(frame, recipientAddress, transferValue)) {
       frame.refillStateGasReservoir(gasCalculator().stateGasCostCalculator().newAccountStateGas());
     }
+  }
+
+  private Wei callerBalance(final MessageFrame frame) {
+    final Account account = getAccount(frame.getRecipientAddress(), frame);
+    return account == null ? Wei.ZERO : account.getBalance();
   }
 
   /**
