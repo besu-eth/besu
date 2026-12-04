@@ -379,6 +379,30 @@ class BodyBackfillTest {
   }
 
   @Test
+  void holdsBackWhenTheStorageFellBehindWhileItsTurnToStoreCame() {
+    blockchain = spy(chain(51));
+    // not behind when the worker looks, then behind once the workers before it stored, for a poll
+    doReturn(false, true, true, false).when(blockchain).isBlockStorageBehindOnWrites();
+    final List<Integer> pausesBeforeStores = new ArrayList<>();
+    doAnswer(
+            invocation -> {
+              pausesBeforeStores.add(pauses.size());
+              return invocation.callRealMethod();
+            })
+        .when(blockchain)
+        .unsafeStoreSyncBodiesAndReceipts(anyList(), anyBoolean());
+    final BodyBackfill backfill = backfill();
+
+    runToEnd(backfill);
+
+    assertThat(backfill.done()).isCompleted();
+    assertBodiesStored(1, HEAD);
+    assertThat(pauses).containsExactly(10L, 10L);
+    // the first range only after the hold-back
+    assertThat(pausesBeforeStores).first().isEqualTo(2);
+  }
+
+  @Test
   void storesAfterHoldingBackForThirtySecondsAtMost() {
     blockchain = spy(chain(51));
     doReturn(true).when(blockchain).isBlockStorageBehindOnWrites();

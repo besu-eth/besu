@@ -396,11 +396,7 @@ public final class BodyBackfill {
     try {
       final List<SyncBlockWithReceipts> blocks = receipts(bodies(headers(range)));
       updateAverages(blocks);
-      // the window runs before the node imports blocks
-      if (settings.background()) {
-        awaitTurnToStore();
-      }
-      if (store(range, blocks)) {
+      if (storeInTurn(range, blocks)) {
         recordStored();
       }
     } catch (final RuntimeException e) {
@@ -425,21 +421,45 @@ public final class BodyBackfill {
 
   // The import comes first. A node behind the chain head needs the disk to catch up, and RocksDB
   // stops every write to the database, the commit of an imported block included, once it falls too
-  // far behind with the writes of the blocks. A worker stores once neither is the case.
-  private void awaitTurnToStore() throws InterruptedException {
-    holdBackWhileStorageBehind();
+  // far behind with the writes of the blocks. A worker stores once neither is the case; the window
+  // stores at once, as nothing is imported yet. Returns whether the lowest block is due to be
+  // recorded.
+  private boolean storeInTurn(final Gap range, final List<SyncBlockWithReceipts> blocks)
+      throws InterruptedException {
+    if (!settings.background()) {
+      return store(range, blocks);
+    }
+
+    while (true) {
+      final boolean heldBackLongest = awaitTurnToStore();
+      // checked again under the lock of the stores: the workers queued behind a batch that left
+      // the storage behind hold back as well
+      synchronized (this) {
+        if (ended || heldBackLongest || !blockchain.isBlockStorageBehindOnWrites()) {
+          return store(range, blocks);
+        }
+      }
+    }
+  }
+
+  // returns whether the last hold-back lasted as long as one can
+  private boolean awaitTurnToStore() throws InterruptedException {
+    boolean heldBackLongest = holdBackWhileStorageBehind();
 
     // the node may have fallen behind the head while the blocks downloaded or the worker held back
     while (!ended && !inSync.getAsBoolean()) {
       pause();
       Thread.sleep(settings.pollInterval().toMillis());
-      holdBackWhileStorageBehind();
+      heldBackLongest = holdBackWhileStorageBehind();
     }
+
+    return heldBackLongest;
   }
 
   // nothing stored while the storage is behind, then nothing as long again, so that the back-fill
-  // is never what stops an import and leaves the disk to the storage while it catches up
-  private void holdBackWhileStorageBehind() throws InterruptedException {
+  // is never what stops an import and leaves the disk to the storage while it catches up; returns
+  // whether it gave up waiting for the storage
+  private boolean holdBackWhileStorageBehind() throws InterruptedException {
     long waited = 0;
     while (waited < MAX_HOLD_BACK_MILLIS && blockchain.isBlockStorageBehindOnWrites()) {
       holdBack(HOLD_BACK_POLL_MILLIS);
@@ -449,6 +469,8 @@ public final class BodyBackfill {
     for (long left = waited; left > 0; left -= HOLD_BACK_STEP_MILLIS) {
       holdBack(Math.min(left, HOLD_BACK_STEP_MILLIS));
     }
+
+    return waited >= MAX_HOLD_BACK_MILLIS;
   }
 
   private void holdBack(final long millis) throws InterruptedException {
