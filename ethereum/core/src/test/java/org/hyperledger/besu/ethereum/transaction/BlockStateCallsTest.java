@@ -249,6 +249,30 @@ class BlockStateCallsTest {
         blockStateCalls.getLast().getBlockOverrides().getBlockNumber().orElseThrow());
   }
 
+  /**
+   * Tests that a call without a block number before a numbered call one past the limit is still
+   * rejected.
+   */
+  @Test
+  void shouldRejectUnnumberedCallBeforeLastBlockPastTheLimit() {
+    // BlockHeader is at block number 1
+    // The first call takes block number 2, the second is at block number 1 + 257
+    long lastBlockNumber = 1L + MAX_BLOCK_CALL_SIZE + 1;
+    BlockStateCallException exception =
+        assertThrows(
+            BlockStateCallException.class,
+            () ->
+                BlockStateCalls.fillBlockStateCalls(
+                    List.of(
+                        createBlockStateCall(null, null),
+                        createBlockStateCall(lastBlockNumber, null)),
+                    mockBlockHeader));
+    assertThat(exception.getError()).isEqualTo(BlockStateCallError.TOO_MANY_BLOCK_CALLS);
+    assertEquals(
+        "Block number 258 exceeds the limit of 257 (header: 1 + MAX_BLOCK_CALL_SIZE: 256)",
+        exception.getMessage());
+  }
+
   private BlockStateCall createBlockStateCall(final Long blockNumber, final Long timestamp) {
     BlockOverrides blockOverrides =
         BlockOverrides.builder().blockNumber(blockNumber).timestamp(timestamp).build();
