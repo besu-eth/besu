@@ -595,12 +595,14 @@ public abstract class RocksDBColumnarKeyValueStorageTest extends AbstractKeyValu
   @Test
   public void aWriteBufferWaitsForItsFlushOnceItIsFull() throws Exception {
     try (RocksDBColumnarKeyValueStorage store =
-        (RocksDBColumnarKeyValueStorage) createSegmentedStore()) {
+            (RocksDBColumnarKeyValueStorage) createSegmentedStore();
+        WriteOptions noSlowdown = new WriteOptions().setNoSlowdown(true)) {
       final KeyValueStorage foo = new SegmentedKeyValueStorageAdapter(TestSegment.FOO, store);
       assertThat(foo.isBehindOnWrites()).isFalse();
 
       // a megabyte at a time until a full write buffer waits to be flushed, which no flush ends
-      // meanwhile; one full buffer stops no write
+      // meanwhile; one full buffer stops no write, and a write that would wait fails the test
+      final ColumnFamilyHandle fooHandle = store.safeColumnHandle(TestSegment.FOO);
       final byte[] value = new byte[1024 * 1024];
       final Random random = new Random(1);
       boolean waiting = false;
@@ -608,9 +610,7 @@ public abstract class RocksDBColumnarKeyValueStorageTest extends AbstractKeyValu
       try {
         for (int i = 0; i < 256 && !waiting; i++) {
           random.nextBytes(value);
-          final SegmentedKeyValueStorageTransaction tx = store.startTransaction();
-          tx.put(TestSegment.FOO, intKey(i), value);
-          tx.commit();
+          store.getDB().put(fooHandle, noSlowdown, intKey(i), value);
           waiting = foo.isBehindOnWrites();
         }
 
@@ -628,31 +628,71 @@ public abstract class RocksDBColumnarKeyValueStorageTest extends AbstractKeyValu
   @Test
   public void everySegmentIsBehindWhileTheDatabaseStopsWrites() throws Exception {
     try (RocksDBColumnarKeyValueStorage store =
-            (RocksDBColumnarKeyValueStorage) createSegmentedStore();
-        WriteOptions noStall = new WriteOptions().setNoSlowdown(true)) {
-      // no flush runs, so the write buffers of FOO fill up until RocksDB stops the writes
+        (RocksDBColumnarKeyValueStorage) createSegmentedStore()) {
       store.getDB().pauseBackgroundWork();
-      final byte[] value = new byte[1024 * 1024];
-      final Random random = new Random(1);
-      boolean stopped = false;
-      for (int i = 0; i < 512 && !stopped; i++) {
-        random.nextBytes(value);
-        try {
-          store.getDB().put(store.safeColumnHandle(TestSegment.FOO), noStall, intKey(i), value);
-        } catch (final RocksDBException e) {
-          assertThat(e.getStatus().getCode()).isEqualTo(Status.Code.Incomplete);
-          stopped = true;
-        }
+      try {
+        writeUntilAWriteWouldWait(store);
+
+        assertThat(store.getDB().getLongProperty("rocksdb.is-write-stopped")).isOne();
+        assertThat(store.isBehindOnWrites(TestSegment.BAR)).isTrue();
+      } finally {
+        store.getDB().continueBackgroundWork();
       }
 
-      assertThat(stopped).isTrue();
-      assertThat(store.isBehindOnWrites(TestSegment.BAR)).isTrue();
-      store.getDB().continueBackgroundWork();
       // the full write buffers of FOO on disk lift the stop
       store.flush(TestSegment.FOO);
       assertThat(store.isBehindOnWrites(TestSegment.BAR)).isFalse();
       assertThat(store.isBehindOnWrites(TestSegment.FOO)).isFalse();
     }
+  }
+
+  @Test
+  public void everySegmentIsBehindWhileTheDatabaseSlowsWritesDown() throws Exception {
+    try (RocksDBColumnarKeyValueStorage store =
+        (RocksDBColumnarKeyValueStorage) createSegmentedStore()) {
+      // from four write buffers on, RocksDB slows the writes down one buffer before it stops them
+      store
+          .getDB()
+          .setOptions(
+              store.safeColumnHandle(TestSegment.FOO),
+              MutableColumnFamilyOptions.builder().setMaxWriteBufferNumber(4).build());
+      store.getDB().pauseBackgroundWork();
+      try {
+        writeUntilAWriteWouldWait(store);
+
+        assertThat(store.getDB().getLongProperty("rocksdb.is-write-stopped")).isZero();
+        assertThat(store.getDB().getLongProperty("rocksdb.actual-delayed-write-rate")).isPositive();
+        assertThat(store.isBehindOnWrites(TestSegment.BAR)).isTrue();
+      } finally {
+        store.getDB().continueBackgroundWork();
+      }
+
+      store.flush(TestSegment.FOO);
+      assertThat(store.isBehindOnWrites(TestSegment.BAR)).isFalse();
+      assertThat(store.isBehindOnWrites(TestSegment.FOO)).isFalse();
+    }
+  }
+
+  // a megabyte at a time into FOO, with no flush running, until RocksDB refuses a write that would
+  // have to wait for one
+  private static void writeUntilAWriteWouldWait(final RocksDBColumnarKeyValueStorage store)
+      throws RocksDBException {
+    try (WriteOptions noSlowdown = new WriteOptions().setNoSlowdown(true)) {
+      final ColumnFamilyHandle foo = store.safeColumnHandle(TestSegment.FOO);
+      final byte[] value = new byte[1024 * 1024];
+      final Random random = new Random(1);
+      for (int i = 0; i < 512; i++) {
+        random.nextBytes(value);
+        try {
+          store.getDB().put(foo, noSlowdown, intKey(i), value);
+        } catch (final RocksDBException e) {
+          assertThat(e.getStatus().getCode()).isEqualTo(Status.Code.Incomplete);
+          return;
+        }
+      }
+    }
+
+    fail("RocksDB took every write without making one wait");
   }
 
   @Test

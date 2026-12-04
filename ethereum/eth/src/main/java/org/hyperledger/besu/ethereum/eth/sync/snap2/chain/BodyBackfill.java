@@ -430,16 +430,21 @@ public final class BodyBackfill {
       return store(range, blocks);
     }
 
-    while (true) {
+    boolean turnCame = false;
+    boolean recordDue = false;
+    while (!turnCame) {
       final boolean heldBackLongest = awaitTurnToStore();
       // checked again under the lock of the stores: the workers queued behind a batch that left
       // the storage behind hold back as well
       synchronized (this) {
-        if (ended || heldBackLongest || !blockchain.isBlockStorageBehindOnWrites()) {
-          return store(range, blocks);
+        turnCame = ended || heldBackLongest || !blockchain.isBlockStorageBehindOnWrites();
+        if (turnCame) {
+          recordDue = store(range, blocks);
         }
       }
     }
+
+    return recordDue;
   }
 
   // returns whether the last hold-back lasted as long as one can
