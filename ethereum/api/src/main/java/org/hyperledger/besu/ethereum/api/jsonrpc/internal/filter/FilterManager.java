@@ -27,6 +27,7 @@ import org.hyperledger.besu.ethereum.chain.BlockAddedEvent;
 import org.hyperledger.besu.ethereum.core.LogWithMetadata;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPool;
+import org.hyperledger.besu.plugin.data.AddedBlockContext.EventType;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -146,21 +147,23 @@ public class FilterManager extends AbstractVerticle {
           }
         });
 
+    // a reorg carries the logs of every block of both branches, while the number and the bloom of
+    // the new head only cover its own logs, so its logs are checked one by one
+    final boolean chainReorg = event.getEventType() == EventType.CHAIN_REORG;
+    final long blockNumber = event.getHeader().getNumber();
     final LogsBloomFilter blockBloom = event.getHeader().getLogsBloom();
     final List<LogFilter> logFilters =
         filterRepository.getFiltersOfType(LogFilter.class).stream()
             .filter(
-                // Only keep filters where the "to" block could include the block in the event
-                filter -> {
-                  final Optional<Long> maybeToBlockNumber = filter.getToBlock().getNumber();
-                  return maybeToBlockNumber.isEmpty()
-                      || maybeToBlockNumber.get() >= event.getHeader().getNumber();
-                })
-            .filter(filter -> filter.getLogsQuery().couldMatch(blockBloom))
+                filter ->
+                    chainReorg
+                        || (toBlockIncludes(filter, blockNumber)
+                            && filter.getLogsQuery().couldMatch(blockBloom)))
             .toList();
     if (logFilters.isEmpty()) {
       return;
     }
+
     // a deep reorg reads its logs back from storage when they are streamed, so they are streamed
     // once for all filters
     final List<List<LogWithMetadata>> matchingLogs = new ArrayList<>();
@@ -170,7 +173,9 @@ public class FilterManager extends AbstractVerticle {
         .forEach(
             log -> {
               for (int i = 0; i < logFilters.size(); i++) {
-                if (logFilters.get(i).getLogsQuery().matches(log)) {
+                final LogFilter filter = logFilters.get(i);
+                if (toBlockIncludes(filter, log.getBlockNumber())
+                    && filter.getLogsQuery().matches(log)) {
                   matchingLogs.get(i).add(log);
                 }
               }
@@ -178,6 +183,11 @@ public class FilterManager extends AbstractVerticle {
     for (int i = 0; i < logFilters.size(); i++) {
       logFilters.get(i).addLogs(Collections.unmodifiableList(matchingLogs.get(i)));
     }
+  }
+
+  private static boolean toBlockIncludes(final LogFilter filter, final long blockNumber) {
+    final Optional<Long> maybeToBlockNumber = filter.getToBlock().getNumber();
+    return maybeToBlockNumber.isEmpty() || maybeToBlockNumber.get() >= blockNumber;
   }
 
   @VisibleForTesting
