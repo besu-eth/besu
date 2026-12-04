@@ -61,6 +61,7 @@ public class ProcessKnownAncestorsStepTest {
   private GenericKeyValueStorageFacade<Hash, Block> blocksStorage;
   private GenericKeyValueStorageFacade<Hash, Hash> chainStorage;
   private GenericKeyValueStorageFacade<String, BlockHeader> sessionDataStorage;
+  private GenericKeyValueStorageFacade<Hash, BlockAccessList> blockAccessListsStorage;
 
   @BeforeEach
   void setUp() {
@@ -84,6 +85,11 @@ public class ProcessKnownAncestorsStepTest {
             key -> key.getBytes(StandardCharsets.UTF_8),
             new BlocksHeadersConvertor(new MainnetBlockHeaderFunctions()),
             new InMemoryKeyValueStorage());
+    blockAccessListsStorage =
+        new GenericKeyValueStorageFacade<>(
+            hash -> hash.getBytes().toArrayUnsafe(),
+            new BlockAccessListConvertor(),
+            new InMemoryKeyValueStorage());
 
     final Block genesis = blockDataGenerator.genesisBlock();
     localBlockchain = createInMemoryBlockchain(genesis);
@@ -105,7 +111,12 @@ public class ProcessKnownAncestorsStepTest {
     when(blockchain.getBlockAccessList(block.getHash())).thenReturn(Optional.of(bal));
 
     final BackwardChain backwardChain =
-        new BackwardChain(headersStorage, blocksStorage, chainStorage, sessionDataStorage);
+        new BackwardChain(
+            headersStorage,
+            blocksStorage,
+            chainStorage,
+            sessionDataStorage,
+            blockAccessListsStorage);
     backwardChain.appendTrustedBlock(block);
 
     new ProcessKnownAncestorsStep(context, backwardChain).processKnownAncestors();
@@ -131,7 +142,12 @@ public class ProcessKnownAncestorsStepTest {
     stubParentPresentButBlockNotImported(block);
 
     final BackwardChain backwardChain =
-        new BackwardChain(headersStorage, blocksStorage, chainStorage, sessionDataStorage);
+        new BackwardChain(
+            headersStorage,
+            blocksStorage,
+            chainStorage,
+            sessionDataStorage,
+            blockAccessListsStorage);
     backwardChain.appendTrustedBlock(block, Optional.of(bal));
 
     new ProcessKnownAncestorsStep(context, backwardChain).processKnownAncestors();
@@ -153,7 +169,12 @@ public class ProcessKnownAncestorsStepTest {
     stubParentPresentButBlockNotImported(block);
 
     final BackwardChain backwardChain =
-        new BackwardChain(headersStorage, blocksStorage, chainStorage, sessionDataStorage);
+        new BackwardChain(
+            headersStorage,
+            blocksStorage,
+            chainStorage,
+            sessionDataStorage,
+            blockAccessListsStorage);
     backwardChain.appendTrustedBlock(block);
 
     new ProcessKnownAncestorsStep(context, backwardChain).processKnownAncestors();
