@@ -67,6 +67,8 @@
 - A `--sync-mode=SNAP2` sync on Bonsai writes the state it downloads as sorted files that RocksDB adds as they are, instead of through its regular write path; `--Xsnap2-sorted-ingest-enabled=false` turns this off. [#11856](https://github.com/besu-eth/besu/pull/11856)
 - A warning is logged at startup when `--Xplugin-rocksdb-high-spec-enabled`, which `--profile=PERFORMANCE` and `PERFORMANCE_RPC` turn on, is used with less than 24 GiB of memory, where its block caches may not fit next to a consensus client. [#11762](https://github.com/besu-eth/besu/pull/11762)
 - Parallel transaction execution runs a transaction again on the values earlier transactions of the block leave, before block processing reaches it, when the values its speculative run read have changed. [#12054](https://github.com/besu-eth/besu/pull/12054)
+- The `--sync-mode=SNAP2` back-fill writes the bodies and receipts of the chain history to disk once instead of twice, skipping the write-ahead log, and holds back while RocksDB is behind with its writes. [#12107](https://github.com/besu-eth/besu/pull/12107)
+- RocksDB no longer reuses the files of its write-ahead log, in every database, since it refuses writes that skip the log while it does. [#12107](https://github.com/besu-eth/besu/pull/12107)
 
 ## 26.11.3
 

@@ -846,7 +846,7 @@ public class DefaultBlockchain implements MutableBlockchain {
   @Override
   public void unsafeStoreSyncBodiesAndReceipts(
       final List<SyncBlockWithReceipts> blocksAndReceipts, final boolean indexTransactions) {
-    final BlockchainStorage.Updater updater = blockchainStorage.batchUpdater();
+    final BlockchainStorage.Updater updater = blockchainStorage.unloggedBatchUpdater();
     blocksAndReceipts.forEach(block -> putSyncBlock(updater, block, indexTransactions));
     updater.commit();
   }
@@ -908,9 +908,16 @@ public class DefaultBlockchain implements MutableBlockchain {
 
   @Override
   public void unsafeSetBodiesFrom(final long blockNumber) {
+    // the bodies skipped the write-ahead log, so they are on disk before the record that they are
+    blockchainStorage.flush();
     final BlockchainStorage.Updater updater = blockchainStorage.updater();
     updater.setBodiesFrom(blockNumber);
     updater.commit();
+  }
+
+  @Override
+  public boolean isBlockStorageBehindOnWrites() {
+    return blockchainStorage.isBehindOnWrites();
   }
 
   @Override
