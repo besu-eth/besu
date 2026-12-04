@@ -38,6 +38,7 @@ import org.hyperledger.besu.evm.operation.AddOperationOptimized;
 import org.hyperledger.besu.evm.operation.AddressOperation;
 import org.hyperledger.besu.evm.operation.AndOperation;
 import org.hyperledger.besu.evm.operation.AndOperationOptimized;
+import org.hyperledger.besu.evm.operation.ApproveOperation;
 import org.hyperledger.besu.evm.operation.BalanceOperation;
 import org.hyperledger.besu.evm.operation.BaseFeeOperation;
 import org.hyperledger.besu.evm.operation.BlobBaseFeeOperation;
@@ -140,6 +141,7 @@ import org.hyperledger.besu.evm.operation.SwapOperation;
 import org.hyperledger.besu.evm.operation.TLoadOperation;
 import org.hyperledger.besu.evm.operation.TStoreOperation;
 import org.hyperledger.besu.evm.operation.TimestampOperation;
+import org.hyperledger.besu.evm.operation.TxParamOperation;
 import org.hyperledger.besu.evm.operation.XorOperation;
 import org.hyperledger.besu.evm.operation.XorOperationOptimized;
 
@@ -1235,6 +1237,8 @@ public class MainnetEVMs {
     registerAmsterdamOperations(registry, gasCalculator, chainID, evmConfiguration);
 
     // EIP-8141: frame transaction approval and introspection operations
+    registry.put(new ApproveOperation(gasCalculator));
+    registry.put(new TxParamOperation(gasCalculator));
     registry.put(new FrameDataLoadOperation(gasCalculator));
     registry.put(new FrameDataCopyOperation(gasCalculator));
     registry.put(new FrameParamOperation(gasCalculator));
