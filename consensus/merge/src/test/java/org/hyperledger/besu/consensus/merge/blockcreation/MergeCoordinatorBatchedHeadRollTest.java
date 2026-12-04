@@ -17,6 +17,7 @@ package org.hyperledger.besu.consensus.merge.blockcreation;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hyperledger.besu.ethereum.core.InMemoryKeyValueStorageProvider.createBonsaiInMemoryWorldStateArchive;
 import static org.hyperledger.besu.ethereum.core.InMemoryKeyValueStorageProvider.createInMemoryBlockchain;
+import static org.hyperledger.besu.ethereum.worldstate.WorldStateQueryParams.withBlockHeaderAndUpdateNodeHead;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -26,6 +27,7 @@ import org.hyperledger.besu.consensus.merge.PostMergeContext;
 import org.hyperledger.besu.consensus.merge.blockcreation.MergeMiningCoordinator.ForkchoiceResult;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
+import org.hyperledger.besu.ethereum.BlockProcessingResult;
 import org.hyperledger.besu.ethereum.ProtocolContext;
 import org.hyperledger.besu.ethereum.chain.BadBlockManager;
 import org.hyperledger.besu.ethereum.chain.GenesisState;
@@ -52,6 +54,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -63,14 +66,16 @@ import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 
 /**
- * Fork choices to a head too far from the head world state to move to within the call: the world
- * state and the chain head are moved in the background, and a later fork choice finds them there.
+ * Fork choices to a head too far from the head world state or the chain head to move to within the
+ * call: the world state and the chain head are moved in the background, and a later fork choice
+ * finds them there.
  */
 @ExtendWith(MockitoExtension.class)
 @MockitoSettings(strictness = Strictness.LENIENT)
 public class MergeCoordinatorBatchedHeadRollTest implements MergeGenesisConfigHelper {
 
-  private static final int TRIE_LOGS_PER_BATCH = 2;
+  // blocks moved, in the world state or in the chain, within a fork choice
+  private static final int BLOCKS_PER_FORK_CHOICE = 2;
 
   @Mock private SyncState syncState;
   @Mock private EthScheduler ethScheduler;
@@ -100,7 +105,7 @@ public class MergeCoordinatorBatchedHeadRollTest implements MergeGenesisConfigHe
 
     blockchain = createInMemoryBlockchain(genesisState.getBlock());
     worldStateArchive = createBonsaiInMemoryWorldStateArchive(blockchain);
-    worldStateArchive.setTrieLogsPerRollBatch(TRIE_LOGS_PER_BATCH);
+    worldStateArchive.setTrieLogsPerRollBatch(BLOCKS_PER_FORK_CHOICE);
 
     mergeContext.setTerminalTotalDifficulty(genesisState.getBlock().getHeader().getDifficulty());
     mergeContext.setSyncState(syncState);
@@ -143,6 +148,7 @@ public class MergeCoordinatorBatchedHeadRollTest implements MergeGenesisConfigHe
                 .mutableInitValues(MutableInitValues.builder().coinbase(coinbase).build())
                 .build(),
             mock(BackwardSyncContext.class));
+    coordinator.setMaxChainMoveInForkChoice(BLOCKS_PER_FORK_CHOICE);
 
     // a common chain, then a one block branch that becomes the head and a four block branch that
     // is only imported, so either tip is five trie logs from the other
@@ -178,6 +184,41 @@ public class MergeCoordinatorBatchedHeadRollTest implements MergeGenesisConfigHe
   }
 
   @Test
+  void deepForkChoiceMovesChainHeadInBackgroundWhenWorldStateIsAlreadyThere() {
+    // as after a restart while the chain head was being moved in the background
+    worldStateArchive.getWorldState(withBlockHeaderAndUpdateNodeHead(longBranchTip.getHeader()));
+    assertThat(worldStateArchive.requiresBatchedHeadRoll(longBranchTip.getHeader())).isFalse();
+
+    assertDeepForkChoiceCompletesAfterBackgroundMove(longBranchTip, shortBranchTip);
+  }
+
+  @Test
+  void newPayloadAnswersSyncingWhileHeadMovesInBackground() {
+    final Block child = nextEmptyBlock(longBranchTip.getHeader());
+    final AtomicReference<Hash> worldStateDuringChainMove = new AtomicReference<>();
+    final AtomicReference<BlockProcessingResult> newPayloadDuringChainMove =
+        new AtomicReference<>();
+    // notified within the chain head move, which comes after the world state move
+    blockchain.observeBlockAdded(
+        event -> {
+          if (newPayloadDuringChainMove.get() == null) {
+            worldStateDuringChainMove.set(headWorldStateBlockHash());
+            newPayloadDuringChainMove.set(coordinator.rememberBlock(child));
+          }
+        });
+
+    assertThat(forkChoice(longBranchTip).getStatus()).isEqualTo(ForkchoiceResult.Status.SYNCING);
+    assertThat(coordinator.rememberBlock(child).isWorldStateUnavailable()).isTrue();
+
+    serviceTasks.getFirst().run();
+    assertThat(worldStateDuringChainMove.get()).isEqualTo(longBranchTip.getHash());
+    assertThat(newPayloadDuringChainMove.get().isWorldStateUnavailable()).isTrue();
+    assertThat(blockchain.getBlockByHash(child.getHash())).isEmpty();
+
+    assertThat(coordinator.rememberBlock(child).isSuccessful()).isTrue();
+  }
+
+  @Test
   void failedBackgroundMoveIsReportedOnceThenRetried() {
     worldStateArchive
         .getWorldStateKeyValueStorage()
@@ -205,13 +246,16 @@ public class MergeCoordinatorBatchedHeadRollTest implements MergeGenesisConfigHe
     assertThat(blockchain.getChainHeadHash()).isEqualTo(oldHead.getHash());
 
     serviceTasks.getFirst().run();
-    assertThat(((PathBasedWorldState) worldStateArchive.getWorldState()).blockHash())
-        .isEqualTo(newHead.getHash());
+    assertThat(headWorldStateBlockHash()).isEqualTo(newHead.getHash());
     assertThat(blockchain.getChainHeadHash()).isEqualTo(newHead.getHash());
 
     assertThat(forkChoice(newHead).getStatus()).isEqualTo(ForkchoiceResult.Status.VALID);
     assertThat(blockchain.getChainHeadHash()).isEqualTo(newHead.getHash());
     assertThat(serviceTasks).hasSize(1);
+  }
+
+  private Hash headWorldStateBlockHash() {
+    return ((PathBasedWorldState) worldStateArchive.getWorldState()).blockHash();
   }
 
   private ForkchoiceResult forkChoice(final Block head) {

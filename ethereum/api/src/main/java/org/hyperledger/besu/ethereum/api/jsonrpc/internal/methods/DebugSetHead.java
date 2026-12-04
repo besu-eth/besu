@@ -72,43 +72,36 @@ public class DebugSetHead extends AbstractBlockParameterOrBlockHashMethod {
       return new JsonRpcErrorResponse(request.getRequest().getId(), UNKNOWN_BLOCK);
     }
 
-    // Optionally move the worldstate to the specified blockhash, if it is present in the chain
-    if (maybeMoveWorldstate.orElse(Boolean.FALSE)) {
-      var archive = blockchainQueries.getWorldStateArchive();
-
-      // Only PathBasedWorldState's need to be moved:
-      if (archive instanceof PathBasedWorldStateProvider pathBasedArchive
-          && moveWorldState(maybeBlockHeader.get(), pathBasedArchive)) {
-        blockchain.rewindToBlock(maybeBlockHeader.get().getBlockHash());
-        return JsonRpcSuccessResponse.SUCCESS_RESULT;
-      }
+    // Optionally move the worldstate to the specified blockhash, if it is present in the chain.
+    // Only PathBasedWorldState's need to be moved
+    if (maybeMoveWorldstate.orElse(Boolean.FALSE)
+        && blockchainQueries.getWorldStateArchive()
+            instanceof PathBasedWorldStateProvider pathBasedArchive) {
+      moveWorldState(maybeBlockHeader.get(), pathBasedArchive);
     }
 
-    // If we are not moving the worldstate or if moving it failed,
-    // move the blockchain to the requested hash:
+    // the blockchain moves to the requested hash even if the worldstate could not be moved
     blockchain.rewindToBlock(maybeBlockHeader.get().getBlockHash());
 
     return JsonRpcSuccessResponse.SUCCESS_RESULT;
   }
 
-  private boolean moveWorldState(
-      final BlockHeader target, final PathBasedWorldStateProvider archive) {
+  private void moveWorldState(final BlockHeader target, final PathBasedWorldStateProvider archive) {
     try {
-      if (archive.isWorldStateAvailable(target.getStateRoot(), target.getBlockHash())) {
-        // WARNING, this can be dangerous for a PathBasedWorldstate if a concurrent
-        //          process attempts to move or modify the head worldstate.
-        //          Ensure no block processing is occuring when using this feature.
-        //          No engine-api, block import, sync, mining or other rpc calls should be running.
-        // the archive rolls deep moves in batches, persisting each one
-        if (archive.getWorldState(withBlockHeaderAndUpdateNodeHead(target)).isPresent()) {
-          LOG.info("finished rolling worldstate to {}", target.toLogString());
-          return true;
-        }
+      // WARNING, this can be dangerous for a PathBasedWorldstate if a concurrent
+      //          process attempts to move or modify the head worldstate.
+      //          Ensure no block processing is occuring when using this feature.
+      //          No engine-api, block import, sync, mining or other rpc calls should be running.
+      // the archive rolls deep moves in batches, persisting each one
+      if (archive.isWorldStateAvailable(target.getStateRoot(), target.getBlockHash())
+          && archive.getWorldState(withBlockHeaderAndUpdateNodeHead(target)).isPresent()) {
+        LOG.info("finished rolling worldstate to {}", target.toLogString());
+      } else {
+        LOG.warn("Could not roll worldstate to {}", target.toLogString());
       }
     } catch (Exception ex) {
       LOG.error("Failed to roll worldstate to " + target.toLogString(), ex);
     }
-    return false;
   }
 
   private Optional<Boolean> shouldMoveWorldstate(final JsonRpcRequestContext request) {

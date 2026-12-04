@@ -81,6 +81,9 @@ import org.slf4j.LoggerFactory;
 /** The Merge coordinator. */
 public class MergeCoordinator implements MergeMiningCoordinator, BadChainListener {
   private static final Logger LOG = LoggerFactory.getLogger(MergeCoordinator.class);
+  // a fork choice moving the chain head by more blocks than this, counting the blocks taken off
+  // and put on the canonical chain, does it in the background
+  private static final int DEFAULT_MAX_CHAIN_MOVE_IN_FORK_CHOICE = 512;
 
   /** The Mining parameters. */
   protected final MiningConfiguration miningConfiguration;
@@ -112,6 +115,7 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
   // at most one head move runs in the background
   private final AtomicBoolean headMoveInBackground = new AtomicBoolean(false);
   private final AtomicReference<Hash> failedHeadMoveInBackground = new AtomicReference<>();
+  private int maxChainMoveInForkChoice = DEFAULT_MAX_CHAIN_MOVE_IN_FORK_CHOICE;
   private final AtomicReference<CompletableFuture<Void>> backwardSyncWithFinalizedUpdate =
       new AtomicReference<>();
 
@@ -827,6 +831,12 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
       final InclusionListTransactions inclusionListTransactions,
       final Executor blockWriter) {
     LOG.atDebug().setMessage("Remember block {}").addArgument(block::toLogString).log();
+    // storing the block would wait for the chain head move, and the engine calls behind it too
+    if (headMoveInBackground.get()) {
+      return BlockProcessingResult.worldStateUnavailable(
+          "Head is being moved in the background, block " + block.toLogString() + " not imported");
+    }
+
     mempoolPrewarmer.ifPresent(prewarmer -> prewarmer.stopForExecution(block));
     final var chain = protocolContext.getBlockchain();
     try {
@@ -886,7 +896,8 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
       return ForkchoiceResult.withSyncing();
     }
     // checked without the head world state lock, so a deep move never blocks the fork choice
-    if (protocolContext.getWorldStateArchive().requiresBatchedHeadRoll(newHead)) {
+    if (protocolContext.getWorldStateArchive().requiresBatchedHeadRoll(newHead)
+        || isDeepChainMove(blockchain, newHead)) {
       // a failed move is reported once, the next fork choice starts another one
       if (newHead.getHash().equals(failedHeadMoveInBackground.getAndSet(null))) {
         return ForkchoiceResult.withFailure(
@@ -957,6 +968,44 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
           .log();
       return blockchain.rewindToBlock(newHead.getHash());
     }
+  }
+
+  /**
+   * Whether moving the chain head to a new head takes more than {@link #maxChainMoveInForkChoice}
+   * blocks off and onto the canonical chain. This also catches a world state that is already at the
+   * new head while the chain head is not, as after a restart during a background move. Reads at
+   * most that many headers.
+   */
+  private boolean isDeepChainMove(final Blockchain blockchain, final BlockHeader newHead) {
+    BlockHeader ancestor = newHead;
+    long blocksToAdd = 0;
+    while (!isCanonical(blockchain, ancestor)) {
+      if (++blocksToAdd > maxChainMoveInForkChoice) {
+        return true;
+      }
+
+      final Optional<BlockHeader> parent = blockchain.getBlockHeader(ancestor.getParentHash());
+      if (parent.isEmpty()) {
+        // the move fails, and is reported, when it is attempted
+        return false;
+      }
+      ancestor = parent.get();
+    }
+
+    final long blocksToRemove = blockchain.getChainHeadBlockNumber() - ancestor.getNumber();
+    return blocksToAdd + blocksToRemove > maxChainMoveInForkChoice;
+  }
+
+  private static boolean isCanonical(final Blockchain blockchain, final BlockHeader header) {
+    return blockchain
+        .getBlockHashByNumber(header.getNumber())
+        .filter(header.getHash()::equals)
+        .isPresent();
+  }
+
+  @VisibleForTesting
+  void setMaxChainMoveInForkChoice(final int maxChainMoveInForkChoice) {
+    this.maxChainMoveInForkChoice = maxChainMoveInForkChoice;
   }
 
   /**
