@@ -33,10 +33,9 @@ on:
         default: '4'
         type: string
       besu_ref:
-        required: true
+        required: false
         type: string
-        default: main
-        description: Branch to test
+        description: 'Branch or commit to test. Blank tests the branch the workflow is run from, or the default branch of besu_repo if that is another repository.'
       besu_repo:
         required: false
         type: string
@@ -48,8 +47,10 @@ on:
 
 env:
   GRADLE_OPTS: "-Xmx6g -Dorg.gradle.daemon=false -Dorg.gradle.parallel=true"
-  # A push run tests the commit pushed, not whatever main is when the job starts.
-  BESU_REF: ${{ inputs.besu_ref || github.sha }}
+  # A push run tests the commit pushed, not whatever main is when the job starts. A manual run
+  # left blank tests the head of the branch it is run from, so no branch name is hard-coded; for
+  # another besu_repo it is left empty, and actions/checkout takes that repository's default branch.
+  BESU_REF: ${{ inputs.besu_ref || ((!inputs.besu_repo || inputs.besu_repo == github.repository) && github.sha) || '' }}
   BESU_REPO: ${{ inputs.besu_repo || github.repository }}
   # ethereum/hive master at 2026-10-22. Update deliberately: simulator behaviour changes with it.
   HIVE_REF: ${{ inputs.hive_ref || 'e1ad81006c63555915e05a121df3e68953fa9138' }}
@@ -79,7 +80,8 @@ jobs:
             # A "|" in a value would split its table cell.
             limit="${SIM_LIMIT:-(all)}"
             echo "| Repository | ${BESU_REPO//|/\\|} |"
-            echo "| Ref (branch/commit) | ${BESU_REF//|/\\|} |"
+            ref="${BESU_REF:-(default branch)}"
+            echo "| Ref (branch/commit) | ${ref//|/\\|} |"
             echo "| Simulator | $SIMULATOR |"
             echo "| --sim.limit | ${limit//|/\\|} |"
             echo "| --sim.parallelism | $SIM_PARALLELISM |"
