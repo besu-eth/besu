@@ -21,8 +21,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.hyperledger.besu.config.GenesisConfig;
 import org.hyperledger.besu.crypto.KeyPair;
+import org.hyperledger.besu.datatypes.AccountValue;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
+import org.hyperledger.besu.datatypes.StorageSlotKey;
 import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.BlockProcessingOutputs;
@@ -41,16 +43,21 @@ import org.hyperledger.besu.ethereum.mainnet.MainnetBlockProcessor;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList.BalanceChange;
+import org.hyperledger.besu.ethereum.rlp.RLP;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.account.BonsaiAccount;
+import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.provider.PathBasedWorldStateProvider;
 import org.hyperledger.besu.ethereum.worldstate.WorldStateQueryParams;
 import org.hyperledger.besu.plugin.services.storage.DataStorageFormat;
+import org.hyperledger.besu.plugin.services.trielogs.TrieLog;
 import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
 
 import java.math.BigInteger;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.TreeMap;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.units.bigints.UInt256;
@@ -332,6 +339,9 @@ public abstract class AbstractParallelBlockProcessorIntegrationTest {
     assertThat(parWs.rootHash())
         .as(getVariantName() + " parallel state root must match sequential")
         .isEqualTo(seqWs.rootHash());
+    assertThat(trieLogChanges(parCtx, parBlock))
+        .as(getVariantName() + " parallel trie log must match sequential")
+        .isEqualTo(trieLogChanges(seqCtx, seqBlock));
 
     final Optional<BlockAccessList> seqBal = getBlockAccessList(seqResult);
     final Optional<BlockAccessList> parBal = getBlockAccessList(parResult);
@@ -442,6 +452,11 @@ public abstract class AbstractParallelBlockProcessorIntegrationTest {
         .as(getVariantName() + " parallel state root must match sequential")
         .isEqualTo(seqWs.rootHash());
 
+    // Trie log comparison
+    assertThat(trieLogChanges(parCtx, parBlock))
+        .as(getVariantName() + " parallel trie log must match sequential")
+        .isEqualTo(trieLogChanges(seqCtx, block));
+
     // BAL hash comparison
     final Optional<BlockAccessList> seqBal = getBlockAccessList(seqResult);
     final Optional<BlockAccessList> parBal = getBlockAccessList(parResult);
@@ -458,6 +473,55 @@ public abstract class AbstractParallelBlockProcessorIntegrationTest {
 
     return new ComparisonResult(
         seqWs.rootHash(), parWs.rootHash(), seqResult, parResult, seqWs, parWs);
+  }
+
+  // The changes the block's trie log records, which a reorg rolls back to their priors. Values the
+  // block only read are left out: the parallel processors also keep what their runs read.
+  private static Map<String, String> trieLogChanges(
+      final ExecutionContextTestFixture ctx, final Block block) {
+    final TrieLog trieLog =
+        ((PathBasedWorldStateProvider) ctx.getStateArchive())
+            .getTrieLogManager()
+            .getTrieLogLayer(block.getHash())
+            .orElseThrow();
+    final Map<String, String> changes = new TreeMap<>();
+
+    final Map<Address, TrieLog.LogTuple<AccountValue>> accounts = trieLog.getAccountChanges();
+    accounts.forEach(
+        (address, change) -> {
+          if (!change.isUnchanged()) {
+            changes.put(
+                "account " + address,
+                encoded(change.getPrior()) + " -> " + encoded(change.getUpdated()));
+          }
+        });
+
+    final Map<Address, TrieLog.LogTuple<Bytes>> code = trieLog.getCodeChanges();
+    code.forEach(
+        (address, change) -> {
+          if (!change.isUnchanged()) {
+            changes.put("code " + address, change.getPrior() + " -> " + change.getUpdated());
+          }
+        });
+
+    final Map<Address, Map<StorageSlotKey, TrieLog.LogTuple<UInt256>>> storage =
+        trieLog.getStorageChanges();
+    storage.forEach(
+        (address, slots) ->
+            slots.forEach(
+                (slot, change) -> {
+                  if (!change.isUnchanged()) {
+                    changes.put(
+                        "storage " + address + " " + slot.getSlotHash(),
+                        change.getPrior() + " -> " + change.getUpdated());
+                  }
+                }));
+
+    return changes;
+  }
+
+  private static String encoded(final AccountValue account) {
+    return account == null ? "null" : RLP.encode(account::writeTo).toHexString();
   }
 
   // ==================== Transaction Builders ====================
