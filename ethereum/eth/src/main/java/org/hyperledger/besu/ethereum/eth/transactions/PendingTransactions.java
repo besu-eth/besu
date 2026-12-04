@@ -101,6 +101,17 @@ public interface PendingTransactions {
       final List<Transaction> reorgTransactions,
       FeeMarket feeMarket);
 
+  /**
+   * Manages a reorg too deep to list the transactions it confirmed: the confirmed ones are those
+   * below the nonce their sender has at the new head.
+   *
+   * @param blockHeader the new head
+   * @param senderNonces the nonces at the new head of the senders with pending transactions
+   * @param feeMarket the fee market of the new head
+   */
+  void manageDeepChainReorg(
+      BlockHeader blockHeader, Map<Address, Long> senderNonces, FeeMarket feeMarket);
+
   String toTraceLog();
 
   String logStats();

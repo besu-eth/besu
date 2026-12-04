@@ -233,6 +233,29 @@ public abstract class AbstractPendingTransactionsSorter implements PendingTransa
     }
   }
 
+  @Override
+  public void manageDeepChainReorg(
+      final BlockHeader blockHeader,
+      final Map<Address, Long> senderNonces,
+      final FeeMarket feeMarket) {
+    synchronized (lock) {
+      senderNonces.forEach(
+          (sender, nonce) -> {
+            final PendingTransactionsForSender senderTxs = transactionsBySender.get(sender);
+            if (senderTxs != null) {
+              senderTxs
+                  .streamPendingTransactions()
+                  .filter(pendingTx -> pendingTx.getNonce() < nonce)
+                  .map(PendingTransaction::getTransaction)
+                  .toList()
+                  .forEach(this::transactionAddedToBlock);
+            }
+          });
+
+      manageBlockAdded(blockHeader);
+    }
+  }
+
   protected abstract void manageBlockAdded(final BlockHeader blockHeader);
 
   public void transactionAddedToBlock(final Transaction transaction) {

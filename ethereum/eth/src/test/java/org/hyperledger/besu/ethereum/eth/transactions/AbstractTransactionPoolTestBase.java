@@ -35,6 +35,8 @@ import static org.mockito.quality.Strictness.LENIENT;
 import org.hyperledger.besu.config.GenesisConfig;
 import org.hyperledger.besu.crypto.KeyPair;
 import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
+import org.hyperledger.besu.datatypes.Address;
+import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.ProtocolContext;
@@ -75,11 +77,13 @@ import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 import org.hyperledger.besu.ethereum.util.TrustedSetupClassLoaderExtension;
 import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
+import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 import org.hyperledger.besu.plugin.services.MetricsSystem;
 import org.hyperledger.besu.plugin.services.TransactionPoolValidatorService;
 import org.hyperledger.besu.plugin.services.txvalidator.PluginTransactionPoolValidator;
 import org.hyperledger.besu.plugin.services.txvalidator.PluginTransactionPoolValidatorFactory;
+import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
 import org.hyperledger.besu.testutil.DeterministicEthScheduler;
 
 import java.math.BigInteger;
@@ -646,6 +650,47 @@ public abstract class AbstractTransactionPoolTestBase extends TrustedSetupClassL
             .collect(toList());
     blockchain.appendBlock(block, transactionReceipts);
     return block;
+  }
+
+  /**
+   * Creates a block without adding it to the chain. Its base fee is the one of its parent, so it
+   * fits the fee market of the test.
+   */
+  protected Block createBlock(
+      final Difficulty difficulty,
+      final BlockHeader parentBlock,
+      final Hash stateRoot,
+      final Transaction... transactions) {
+    final BlockHeaderTestFixture header =
+        new BlockHeaderTestFixture()
+            .gasLimit(parentBlock.getGasLimit())
+            .difficulty(difficulty)
+            .parentHash(parentBlock.getHash())
+            .number(parentBlock.getNumber() + 1)
+            .stateRoot(stateRoot);
+    parentBlock.getBaseFee().ifPresent(header::baseFeePerGas);
+    return new Block(header.buildHeader(), new BlockBody(asList(transactions), emptyList()));
+  }
+
+  protected static List<TransactionReceipt> receiptsOf(final Block block) {
+    return block.getBody().getTransactions().stream()
+        .map(transaction -> new TransactionReceipt(1, 1, emptyList(), Optional.empty()))
+        .toList();
+  }
+
+  /**
+   * Persists a world state where the sender has the given nonce, as executing the transactions of a
+   * branch leaves it, since the blocks of these tests are not executed.
+   *
+   * @return its state root
+   */
+  protected Hash stateRootWithSenderNonce(final Address sender, final long nonce) {
+    final MutableWorldState worldState = getExecutionContext().getStateArchive().getWorldState();
+    final WorldUpdater updater = worldState.updater();
+    updater.getOrCreate(sender).setNonce(nonce);
+    updater.commit();
+    worldState.persist(null);
+    return worldState.rootHash();
   }
 
   protected List<Transaction> getPriorityTransactions() {
