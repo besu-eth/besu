@@ -620,7 +620,8 @@ public abstract class RocksDBColumnarKeyValueStorageTest extends AbstractKeyValu
         store.getDB().continueBackgroundWork();
       }
 
-      awaitWritesCaughtUp(store, TestSegment.FOO);
+      store.flush(TestSegment.FOO);
+      assertThat(foo.isBehindOnWrites()).isFalse();
     }
   }
 
@@ -647,18 +648,11 @@ public abstract class RocksDBColumnarKeyValueStorageTest extends AbstractKeyValu
       assertThat(stopped).isTrue();
       assertThat(store.isBehindOnWrites(TestSegment.BAR)).isTrue();
       store.getDB().continueBackgroundWork();
-      awaitWritesCaughtUp(store, TestSegment.BAR);
-      awaitWritesCaughtUp(store, TestSegment.FOO);
+      // the full write buffers of FOO on disk lift the stop
+      store.flush(TestSegment.FOO);
+      assertThat(store.isBehindOnWrites(TestSegment.BAR)).isFalse();
+      assertThat(store.isBehindOnWrites(TestSegment.FOO)).isFalse();
     }
-  }
-
-  private static void awaitWritesCaughtUp(
-      final SegmentedKeyValueStorage store, final SegmentIdentifier segment) throws Exception {
-    final long deadline = System.nanoTime() + Duration.ofSeconds(60).toNanos();
-    while (store.isBehindOnWrites(segment) && System.nanoTime() < deadline) {
-      Thread.sleep(10);
-    }
-    assertThat(store.isBehindOnWrites(segment)).isFalse();
   }
 
   @Test

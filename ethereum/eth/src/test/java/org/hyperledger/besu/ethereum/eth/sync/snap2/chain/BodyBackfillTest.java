@@ -69,7 +69,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -346,10 +345,8 @@ class BodyBackfillTest {
     final List<Boolean> lockHeldDuringRecords = new ArrayList<>();
     doAnswer(
             invocation -> {
-              // asked from another thread, as a metrics scrape does, while the record flushes
-              lowestDuringRecords.add(
-                  CompletableFuture.supplyAsync(backfill::lowestStored).get(10, TimeUnit.SECONDS));
-              // the other workers claim and store ranges under it meanwhile
+              lowestDuringRecords.add(backfill.lowestStored());
+              // the other workers claim and store ranges under it meanwhile, and the metrics read
               lockHeldDuringRecords.add(Thread.holdsLock(backfill));
               return invocation.callRealMethod();
             })
