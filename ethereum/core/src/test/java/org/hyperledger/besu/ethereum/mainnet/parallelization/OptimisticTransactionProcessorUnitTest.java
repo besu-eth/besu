@@ -73,7 +73,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.junit.jupiter.api.BeforeEach;
@@ -1580,6 +1584,92 @@ class OptimisticTransactionProcessorUnitTest {
           .processTransaction(any(), any(), eq(tx1), any(), any(), any(), any(), any(), any());
       verify(transactionProcessor)
           .processTransaction(any(), any(), eq(tx2), any(), any(), any(), any(), any(), any());
+    }
+  }
+
+  @Nested
+  @DisplayName("Read/write sets of the handoff processor's runs")
+  class HandoffRunReadWriteSetTests {
+    private HandoffTransactionProcessor handoff;
+
+    @BeforeEach
+    void setUpHandoff() {
+      handoff =
+          new HandoffTransactionProcessor(
+              transactionProcessor, Optional.empty(), Optional.empty(), Optional.empty());
+    }
+
+    private Optional<TransactionProcessingResult> reach(final Transaction transaction) {
+      return handoff.getProcessingResult(
+          env.worldState(), MINING_BENEFICIARY, transaction, 0, Optional.empty(), Optional.empty());
+    }
+
+    @Test
+    @DisplayName("Block processing drops the read/write set of a run it reaches")
+    void blockProcessingDropsTheReadWriteSetOfARunItReaches() {
+      final Transaction transaction = mockTransaction();
+      stubSuccessfulTransaction(Optional.empty());
+
+      handoff.runAsyncBlock(
+          env.protocolContext(),
+          env.blockHeader(),
+          List.of(transaction),
+          MINING_BENEFICIARY,
+          EMPTY_BLOCK_HASH_LOOKUP,
+          BLOB_GAS_PRICE,
+          sameThreadExecutor,
+          Optional.empty(),
+          env.maybeParentHeader());
+      assertThat(handoff.runReadWriteSets.get(0)).isNotNull();
+
+      assertThat(reach(transaction)).isPresent();
+      assertThat(handoff.runReadWriteSets.get(0)).isNull();
+    }
+
+    @Test
+    @DisplayName("A run that block processing passed while it ran leaves no read/write set")
+    void runPassedWhileItRanLeavesNoReadWriteSet() throws InterruptedException {
+      final Transaction transaction = mockTransaction();
+      final CountDownLatch running = new CountDownLatch(1);
+      final CountDownLatch passed = new CountDownLatch(1);
+      when(transactionProcessor.processTransaction(
+              any(), any(), any(), any(), any(), any(), any(), any(), any()))
+          .thenAnswer(
+              invocation -> {
+                running.countDown();
+                passed.await();
+                return TransactionProcessingResult.successful(
+                    Collections.emptyList(),
+                    0,
+                    0,
+                    Bytes.EMPTY,
+                    Optional.empty(),
+                    ValidationResult.valid());
+              });
+
+      final ExecutorService runner = Executors.newSingleThreadExecutor();
+      try {
+        handoff.runAsyncBlock(
+            env.protocolContext(),
+            env.blockHeader(),
+            List.of(transaction),
+            MINING_BENEFICIARY,
+            EMPTY_BLOCK_HASH_LOOKUP,
+            BLOB_GAS_PRICE,
+            runner,
+            Optional.empty(),
+            env.maybeParentHeader());
+        assertTrue(running.await(10, TimeUnit.SECONDS));
+
+        assertThat(reach(transaction)).isEmpty();
+        passed.countDown();
+        runner.shutdown();
+        assertTrue(runner.awaitTermination(10, TimeUnit.SECONDS));
+      } finally {
+        runner.shutdownNow();
+      }
+
+      assertThat(handoff.runReadWriteSets.get(0)).isNull();
     }
   }
 
