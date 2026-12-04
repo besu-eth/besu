@@ -537,6 +537,21 @@ public class EthServerTest {
   }
 
   @Test
+  public void shouldThrowProtocolViolationWhenFirstBlockReceiptIndexExceedsIntRange() {
+    final Hash blockHash = dataGenerator.hash();
+    final List<TransactionReceipt> receipts =
+        List.of(dataGenerator.receipt(), dataGenerator.receipt());
+    when(blockchain.getTxReceipts(blockHash)).thenReturn(Optional.of(receipts));
+    setupEthServer();
+
+    for (final long firstIndex : new long[] {0x7FFFFFFFL, 0x80000000L, 0xFFFFFFFFL}) {
+      assertThatThrownBy(() -> requestPaginatedReceipts(List.of(blockHash), firstIndex))
+          .isInstanceOf(ProtocolViolationException.class)
+          .hasMessageContaining("firstBlockReceiptIndex " + firstIndex);
+    }
+  }
+
+  @Test
   public void shouldTreatFirstBlockReceiptIndexEqualToSizeAsValidAndReturnEmptyFirstBlock() {
     // skipBefore == blockReceipts.size() is valid (condition is strictly >):
     // the first block contributes an empty receipt list and subsequent blocks are returned
@@ -755,6 +770,23 @@ public class EthServerTest {
     final MessageData request =
         new RawMessage(EthProtocolMessages.GET_BLOCK_HEADERS, out.encoded());
     return ethMessages.dispatch(new EthMessage(ethPeer, request), EthProtocol.LATEST);
+  }
+
+  /**
+   * Sends an eth/70 GetReceipts request and returns the response. The request is encoded by hand,
+   * since firstBlockReceiptIndex is unsigned on the wire and {@link
+   * GetPaginatedReceiptsMessage#create} takes an int.
+   */
+  private Optional<MessageData> requestPaginatedReceipts(
+      final List<Hash> blockHashes, final long firstBlockReceiptIndex) {
+    final BytesValueRLPOutput out = new BytesValueRLPOutput();
+    out.writeLongScalar(firstBlockReceiptIndex);
+    out.startList();
+    blockHashes.forEach(hash -> out.writeBytes(hash.getBytes()));
+    out.endList();
+    final MessageData request = new RawMessage(EthProtocolMessages.GET_RECEIPTS, out.encoded());
+    return ethMessages.dispatch(
+        new EthMessage(ethPeer, request), EthProtocolVersion.V70.getCapability());
   }
 
   private List<Block> setupBlocks(final int count) {

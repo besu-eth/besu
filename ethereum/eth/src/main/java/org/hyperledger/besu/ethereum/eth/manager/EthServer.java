@@ -318,7 +318,9 @@ class EthServer {
 
     final var blockReceiptsRLPs = new ArrayList<BytesValueRLPOutput>(requestLimit);
 
-    int skipBefore = getPaginatedReceipts.firstBlockReceiptIndex();
+    // The index is unsigned on the wire and decoded into an int, so a value of 2^31 or more arrives
+    // as a negative int. Widen it before use.
+    long skipBefore = Integer.toUnsignedLong(getPaginatedReceipts.firstBlockReceiptIndex());
     // Account for the outer list header and the lastBlockIncomplete scalar (max 2 bytes).
     int responseSizeEstimate = RLP.MAX_PREFIX_SIZE + 2;
     boolean lastBlockIncomplete = false;
@@ -347,7 +349,7 @@ class EthServer {
       }
 
       if (skipBefore > 0) {
-        requestedReceipts = blockReceipts.subList(skipBefore, blockReceipts.size());
+        requestedReceipts = blockReceipts.subList((int) skipBefore, blockReceipts.size());
         skipBefore = 0;
       } else {
         requestedReceipts = blockReceipts;
