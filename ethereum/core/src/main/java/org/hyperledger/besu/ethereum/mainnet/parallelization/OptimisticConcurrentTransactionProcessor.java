@@ -209,6 +209,7 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
                             null),
                 executor);
       } else if (chain.get(0) == i) {
+        onChained(chain);
         final List<CompletableFuture<ParallelizedTransactionContext>> chainFutures =
             new ArrayList<>(chain.size());
         for (final int member : chain) {
@@ -345,6 +346,7 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
           // in block order, the order they are needed in
           lateChains.sort(Comparator.comparing(chain -> chain.get(0)));
           for (final List<Integer> chain : lateChains) {
+            onChained(chain);
             final List<CompletableFuture<ParallelizedTransactionContext>> chainFutures =
                 new ArrayList<>(chain.size());
             chainFutures.add(runs[chain.get(0)]);
@@ -646,6 +648,13 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
         previousOfSender,
         seeds);
   }
+
+  /**
+   * Called when the transactions of a sender are chained, before the members after the first run.
+   *
+   * @param chain the positions of the chain's members, in block order
+   */
+  protected void onChained(final List<Integer> chain) {}
 
   /**
    * Called on the worker once a run of the transaction finished, with its result, before the run's

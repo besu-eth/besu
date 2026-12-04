@@ -37,7 +37,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicReferenceArray;
@@ -76,16 +75,9 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
       Optional<BlockAccessListBuilder> blockAccessListBuilder,
       Optional<BlockHeader> maybeParentHeader) {}
 
-  /** A transaction of the block by its sender and nonce. */
-  private record SenderNonce(Address sender, long nonce) {}
-
   private final Optional<Executor> refreshExecutor;
   private final Optional<Counter> refreshCounter;
   private final Optional<Counter> refreshedTransactionCounter;
-
-  // the positions of the transactions whose runs finished, so that a chain member's refresh finds
-  // the latest result of its sender's previous transaction
-  private final Map<SenderNonce, Integer> positionsBySenderNonce = new ConcurrentHashMap<>();
 
   private volatile @Nullable BlockReadWriteSets readWriteSets;
   // the read/write set each run stored, which a refresh replaces among the latest ones
@@ -161,6 +153,18 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
   }
 
   @Override
+  protected void onChained(final List<Integer> chain) {
+    final BlockReadWriteSets sets = readWriteSets;
+    if (sets == null) {
+      return;
+    }
+
+    for (int k = 1; k < chain.size(); k++) {
+      sets.chained(chain.get(k - 1), chain.get(k));
+    }
+  }
+
+  @Override
   protected void onRunFinished(
       final int transactionLocation, final ParallelizedTransactionContext context) {
     final BlockReadWriteSets sets = readWriteSets;
@@ -171,17 +175,6 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
         || context.seeds() != null
         || context.transactionProcessingResult().isInvalid()) {
       return;
-    }
-
-    final BlockRun run = blockRun;
-    if (run != null) {
-      final Transaction transaction = run.transactions().get(transactionLocation);
-      transaction
-          .getSenderIfKnown()
-          .ifPresent(
-              sender ->
-                  positionsBySenderNonce.put(
-                      new SenderNonce(sender, transaction.getNonce()), transactionLocation));
     }
 
     final ReadWriteSet readWriteSet = ReadWriteSet.of(context, null);
@@ -353,7 +346,7 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
     final Transaction transaction = run.transactions().get(position);
     // a chain member runs again on the latest result of its sender's previous transaction
     final boolean chained = invalidated.context.chainPredecessorAccumulator() != null;
-    final ReadWriteSet predecessor = chained ? latestOfPrevious(sets, transaction) : null;
+    final ReadWriteSet predecessor = chained ? latestOfPredecessor(sets, position) : null;
     if (chained && predecessor == null) {
       return;
     }
@@ -405,18 +398,12 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
   }
 
   /**
-   * The read/write set stored last for the sender's previous transaction, or the one block
-   * processing took, or null if none.
+   * The read/write set stored last for the chain member's predecessor, or the one block processing
+   * took, or null if none.
    */
-  private @Nullable ReadWriteSet latestOfPrevious(
-      final BlockReadWriteSets sets, final Transaction transaction) {
-    final Optional<Address> sender = transaction.getSenderIfKnown();
-    if (sender.isEmpty() || transaction.getNonce() == 0) {
-      return null;
-    }
-
-    final Integer previous =
-        positionsBySenderNonce.get(new SenderNonce(sender.get(), transaction.getNonce() - 1));
-    return previous == null ? null : sets.latestOrTaken(previous);
+  private static @Nullable ReadWriteSet latestOfPredecessor(
+      final BlockReadWriteSets sets, final int position) {
+    final int predecessor = sets.chainPredecessor(position);
+    return predecessor < 0 ? null : sets.latestOrTaken(predecessor);
   }
 }

@@ -291,6 +291,7 @@ class BlockReadWriteSetsTest {
   @Test
   void latestOrTakenFindsTheTakenReadWriteSetOnceTheLatestIsCleared() {
     final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(2);
+    readWriteSets.chained(0, 1);
     final ReadWriteSet run = readWrite(10, 10, 11);
     readWriteSets.store(0, run, true);
     assertThat(readWriteSets.latestOrTaken(0)).isSameAs(run);
@@ -300,6 +301,38 @@ class BlockReadWriteSetsTest {
 
     assertThat(readWriteSets.latest(0)).isNull();
     assertThat(readWriteSets.latestOrTaken(0)).isSameAs(run);
+  }
+
+  @Test
+  void theTakenReadWriteSetIsReleasedOnceTheChainMemberIsReported() {
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(3);
+    readWriteSets.chained(0, 2);
+    final ReadWriteSet run = readWrite(10, 10, 11);
+    readWriteSets.store(0, run, true);
+    readWriteSets.reportTaken(0, run);
+    readWriteSets.applyReported();
+
+    // the transaction between them is no chain member of the first
+    readWriteSets.reportExecuted(1, List.of(), Set.of());
+    readWriteSets.applyReported();
+    assertThat(readWriteSets.latestOrTaken(0)).isSameAs(run);
+
+    readWriteSets.reportExecuted(2, List.of(), Set.of());
+    readWriteSets.applyReported();
+    assertThat(readWriteSets.latestOrTaken(0)).isNull();
+  }
+
+  @Test
+  void theTakenReadWriteSetIsNotKeptWithoutAChainMemberAfterIt() {
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(2);
+    readWriteSets.chained(0, 1);
+    final ReadWriteSet run = readWrite(10, 10, 11);
+    readWriteSets.store(1, run, true);
+
+    readWriteSets.reportTaken(1, run);
+    readWriteSets.applyReported();
+
+    assertThat(readWriteSets.latestOrTaken(1)).isNull();
   }
 
   @Test

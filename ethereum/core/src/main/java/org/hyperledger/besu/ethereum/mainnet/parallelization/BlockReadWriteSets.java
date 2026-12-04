@@ -32,6 +32,7 @@ import java.util.TreeMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicIntegerArray;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -184,7 +185,9 @@ final class BlockReadWriteSets {
   }
 
   /** What block processing reported for a transaction. */
-  private sealed interface Report permits Taken, Executed {}
+  private sealed interface Report permits Taken, Executed {
+    int position();
+  }
 
   /** Block processing took the result of the read/write set's run. */
   private record Taken(int position, ReadWriteSet readWriteSet) implements Report {}
@@ -206,7 +209,11 @@ final class BlockReadWriteSets {
   private final int size;
   private final Object lock = new Object();
   private final AtomicReferenceArray<ReadWriteSet> latest;
-  // what block processing took, which a chain member's refresh runs on
+  // the chain member before and after each position, or -1
+  private final AtomicIntegerArray chainPredecessors;
+  private final AtomicIntegerArray chainSuccessors;
+  // What block processing took of a chain member's predecessor, which the member's refresh runs on.
+  // Kept until block processing's report of the member is applied.
   private final AtomicReferenceArray<ReadWriteSet> taken;
   // guarded by lock
   // the read/write set whose reads are indexed, until block processing takes or executes the
@@ -229,6 +236,12 @@ final class BlockReadWriteSets {
   BlockReadWriteSets(final int size) {
     this.size = size;
     this.latest = new AtomicReferenceArray<>(size);
+    this.chainPredecessors = new AtomicIntegerArray(size);
+    this.chainSuccessors = new AtomicIntegerArray(size);
+    for (int position = 0; position < size; position++) {
+      chainPredecessors.set(position, -1);
+      chainSuccessors.set(position, -1);
+    }
     this.taken = new AtomicReferenceArray<>(size);
     this.indexedReads = new ReadWriteSet[size];
     this.indexedWrites = new Write[size][];
@@ -250,11 +263,24 @@ final class BlockReadWriteSets {
 
   /**
    * The read/write set stored last for the position or, once block processing's report of taking it
-   * is applied, the one block processing took.
+   * is applied, the one block processing took if a chain member follows the position, until block
+   * processing's report of that member is applied.
    */
   @Nullable ReadWriteSet latestOrTaken(final int position) {
     final ReadWriteSet stored = latest.get(position);
     return stored != null ? stored : taken.get(position);
+  }
+
+  /** Records that the member's runs follow the predecessor's in a chain. */
+  void chained(final int predecessor, final int member) {
+    // set first, as applying the member's report reads it to release the predecessor's taken set
+    chainPredecessors.set(member, predecessor);
+    chainSuccessors.set(predecessor, member);
+  }
+
+  /** The chain member before the position, or -1 if it has none. */
+  int chainPredecessor(final int position) {
+    return chainPredecessors.get(position);
   }
 
   /** The position block processing has reached, or -1 before it reached the first. */
@@ -326,13 +352,23 @@ final class BlockReadWriteSets {
         case Taken taken -> applyTaken(taken);
         case Executed executedReport -> applyExecuted(executedReport);
       }
+
+      // block processing passed the member, the only one whose refresh runs on the taken set
+      final int predecessor = chainPredecessors.get(report.position());
+      if (predecessor >= 0) {
+        taken.set(predecessor, null);
+      }
     }
   }
 
   private void applyTaken(final Taken taken) {
     final ReadWriteSet readWriteSet = taken.readWriteSet();
-    // set before settling clears the latest, so that latestOrTaken always finds one of them
-    this.taken.set(taken.position(), readWriteSet);
+    // Kept only for the chain member after it, and set before settling clears the latest, so that
+    // the member's refresh always finds one of them.
+    if (chainSuccessors.get(taken.position()) >= 0) {
+      this.taken.set(taken.position(), readWriteSet);
+    }
+
     synchronized (lock) {
       settle(taken.position(), readWriteSet.writes, readWriteSet.cleared);
     }
