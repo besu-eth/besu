@@ -53,7 +53,9 @@ public class UnresolvedBlockTagTest {
                     Arguments.of(
                         "eth_getTransactionByBlockNumberAndIndex", new Object[] {tag, "0x0"}),
                     Arguments.of("eth_getBlockReceipts", new Object[] {tag}),
-                    Arguments.of("eth_getBlockAccessList", new Object[] {tag})));
+                    Arguments.of("eth_getBlockAccessList", new Object[] {tag}),
+                    Arguments.of("eth_getUncleCountByBlockNumber", new Object[] {tag}),
+                    Arguments.of("eth_getUncleByBlockNumberAndIndex", new Object[] {tag, "0x0"})));
   }
 
   @ParameterizedTest
@@ -97,6 +99,9 @@ public class UnresolvedBlockTagTest {
       case "eth_getBlockReceipts" ->
           new EthGetBlockReceipts(blockchainQueries, mock(ProtocolSchedule.class));
       case "eth_getBlockAccessList" -> new EthGetBlockAccessList(blockchainQueries);
+      case "eth_getUncleCountByBlockNumber" -> new EthGetUncleCountByBlockNumber(blockchainQueries);
+      case "eth_getUncleByBlockNumberAndIndex" ->
+          new EthGetUncleByBlockNumberAndIndex(blockchainQueries);
       case "eth_getBalance" -> new EthGetBalance(blockchainQueries);
       default -> throw new IllegalArgumentException(name);
     };
