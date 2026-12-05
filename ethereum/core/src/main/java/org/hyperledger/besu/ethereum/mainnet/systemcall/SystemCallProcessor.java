@@ -37,6 +37,7 @@ import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 import org.hyperledger.besu.plugin.services.tracer.BlockAwareOperationTracer;
 
 import java.util.Deque;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 
@@ -186,9 +187,14 @@ public class SystemCallProcessor {
 
     final boolean succeeded = frame.getState() == MessageFrame.State.COMPLETED_SUCCESS;
     if (succeeded) {
-      // EIP-161: like a transaction, a system call leaves no empty account behind, such as the
-      // recipient of a zero-value CALL that did not exist.
-      systemCallUpdater.clearAccountsThatAreEmpty();
+      // EIP-161: a system call leaves no empty account it created behind, such as the recipient of
+      // a zero-value CALL that did not exist. An empty account that existed before the call, such
+      // as SYSTEM_ADDRESS under an eth_simulateV1 state override, is kept, as in EELS and geth.
+      for (final Account account : List.copyOf(systemCallUpdater.getTouchedAccounts())) {
+        if (account.isEmpty() && blockUpdater.get(account.getAddress()) == null) {
+          systemCallUpdater.deleteAccount(account.getAddress());
+        }
+      }
     }
 
     applyAccessLocationTracker(accessLocationTracker, context, systemCallUpdater);

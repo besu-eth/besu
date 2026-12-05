@@ -25,6 +25,7 @@ import static org.mockito.Mockito.when;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.StorageSlotKey;
+import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.core.InMemoryKeyValueStorageProvider;
 import org.hyperledger.besu.ethereum.core.ProcessableBlockHeader;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
@@ -46,6 +47,7 @@ import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 import org.hyperledger.besu.evm.gascalculator.StateGasCostCalculator;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
+import org.hyperledger.besu.evm.precompile.MainnetPrecompiledContracts;
 import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
 import org.hyperledger.besu.evm.processor.AbstractMessageProcessor;
 import org.hyperledger.besu.evm.processor.MessageCallProcessor;
@@ -65,12 +67,15 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 public class MainnetBlockContextProcessorTest {
-  private static final Address CALL_ADDRESS = Address.fromHexString("0x1");
+  // The EIP-4788 beacon roots address. It is not a precompile, so the tests can call real ones.
+  private static final Address CALL_ADDRESS =
+      Address.fromHexString("0x000F3df6D732807Ef1319fB7B8bB8522d0Beac02");
   private static final Bytes EXPECTED_OUTPUT = Bytes.fromHexString("0x01");
   private static final Address DELEGATION_TARGET = Address.fromHexString("0x1234");
   private static final Address SYSTEM_ADDRESS =
@@ -81,8 +86,15 @@ public class MainnetBlockContextProcessorTest {
       Bytes.fromHexString("0x6001600055600160005360016000f3");
   private static final long COLD_ACCOUNT_ACCESS_COST = 2600L;
   private static final long WARM_STORAGE_READ_COST = 100L;
+  private static final Address CALL_TARGET = Address.fromHexString("0x1234");
   // PUSH0 PUSH0 PUSH0 PUSH0 PUSH0 PUSH2 0x1234 PUSH2 0x2710 CALL POP STOP
   private static final String ZERO_VALUE_CALL_TO_0X1234 = "0x5f5f5f5f5f611234612710f15000";
+  // PUSH0 PUSH0 PUSH0 PUSH0 PUSH2 0x1234 PUSH2 0x2710 STATICCALL POP STOP
+  private static final String STATICCALL_TO_0X1234 = "0x5f5f5f5f611234612710fa5000";
+  // PUSH0 PUSH0 PUSH0 PUSH0 PUSH0 PUSH1 0x01 PUSH2 0x2710 CALL POP STOP (ecrecover precompile)
+  private static final String ZERO_VALUE_CALL_TO_ECRECOVER = "0x5f5f5f5f5f6001612710f15000";
+  // PUSH0 PUSH0 PUSH0 PUSH0 PUSH1 0x01 PUSH2 0x1234 PUSH2 0x2710 CALL POP STOP
+  private static final String ONE_WEI_CALL_TO_0X1234 = "0x5f5f5f5f6001611234612710f15000";
   private ProcessableBlockHeader mockBlockHeader;
   private MainnetTransactionProcessor mockTransactionProcessor;
   private BlockHashLookup mockBlockHashLookup;
@@ -269,15 +281,49 @@ public class MainnetBlockContextProcessorTest {
     assertThat(worldState.get(CALL_ADDRESS).getStorageValue(UInt256.ZERO)).isEqualTo(UInt256.ZERO);
   }
 
-  @Test
-  void systemCallLeavesNoEmptyAccountAfterZeroValueCall() {
+  @ParameterizedTest
+  @CsvSource({
+    ZERO_VALUE_CALL_TO_0X1234 + ", 0x1234",
+    STATICCALL_TO_0X1234 + ", 0x1234",
+    ZERO_VALUE_CALL_TO_ECRECOVER + ", 0x01"
+  })
+  void systemCallLeavesNoEmptyAccountItCreated(final String code, final String target) {
     useRealMessageCallProcessor();
-    final MutableWorldState worldState =
-        createWorldState(CALL_ADDRESS, Bytes.fromHexString(ZERO_VALUE_CALL_TO_0X1234));
+    final MutableWorldState worldState = createWorldState(CALL_ADDRESS, Bytes.fromHexString(code));
 
     processSystemCall(worldState);
 
-    assertThat(worldState.get(Address.fromHexString("0x1234"))).isNull();
+    assertThat(worldState.get(Address.fromHexString(target))).isNull();
+  }
+
+  @Test
+  void systemCallKeepsAccountThatReceivedValue() {
+    useRealMessageCallProcessor();
+    final MutableWorldState worldState =
+        createWorldState(CALL_ADDRESS, Bytes.fromHexString(ONE_WEI_CALL_TO_0X1234), Wei.ONE);
+
+    processSystemCall(worldState);
+
+    assertThat(worldState.get(CALL_TARGET).getBalance()).isEqualTo(Wei.ONE);
+    assertThat(worldState.get(CALL_ADDRESS).getBalance()).isEqualTo(Wei.ZERO);
+  }
+
+  @Test
+  void systemCallKeepsEmptyAccountsThatExistedBefore() {
+    useRealMessageCallProcessor();
+    final MutableWorldState worldState =
+        createWorldState(CALL_ADDRESS, Bytes.fromHexString(ZERO_VALUE_CALL_TO_0X1234));
+    final WorldUpdater updater = worldState.updater();
+    updater.getOrCreate(SYSTEM_ADDRESS);
+    updater.getOrCreate(CALL_TARGET);
+    updater.commit();
+    assertThat(worldState.get(SYSTEM_ADDRESS)).isNotNull();
+    assertThat(worldState.get(CALL_TARGET)).isNotNull();
+
+    processSystemCall(worldState);
+
+    assertThat(worldState.get(SYSTEM_ADDRESS)).isNotNull();
+    assertThat(worldState.get(CALL_TARGET)).isNotNull();
   }
 
   @Test
@@ -289,9 +335,12 @@ public class MainnetBlockContextProcessorTest {
 
     processUncheckedSystemCall(worldState, balBuilder);
 
-    assertThat(worldState.get(Address.fromHexString("0x1234"))).isNull();
-    assertThat(balBuilder.build().accountChanges())
-        .allSatisfy(accountChanges -> assertThat(accountChanges.hasAnyChange()).isFalse());
+    assertThat(worldState.get(CALL_TARGET)).isNull();
+    final List<AccountChanges> accountChanges = balBuilder.build().accountChanges();
+    assertThat(accountChanges)
+        .extracting(AccountChanges::address)
+        .containsExactlyInAnyOrder(CALL_ADDRESS, CALL_TARGET);
+    assertThat(accountChanges).noneMatch(AccountChanges::hasAnyChange);
   }
 
   @Test
@@ -411,8 +460,10 @@ public class MainnetBlockContextProcessorTest {
   }
 
   private void useRealMessageCallProcessor(final EVM evm) {
+    final PrecompileContractRegistry precompiles = new PrecompileContractRegistry();
+    MainnetPrecompiledContracts.populateForFrontier(precompiles, evm.getGasCalculator());
     when(mockTransactionProcessor.getMessageProcessor(any()))
-        .thenReturn(new MessageCallProcessor(evm, new PrecompileContractRegistry()));
+        .thenReturn(new MessageCallProcessor(evm, precompiles));
   }
 
   private static Bytes delegationTo(final Address target) {
@@ -491,10 +542,16 @@ public class MainnetBlockContextProcessorTest {
   }
 
   private MutableWorldState createWorldState(final Address address, final Bytes code) {
+    return createWorldState(address, code, Wei.ZERO);
+  }
+
+  private MutableWorldState createWorldState(
+      final Address address, final Bytes code, final Wei balance) {
     final MutableWorldState worldState = InMemoryKeyValueStorageProvider.createInMemoryWorldState();
     final WorldUpdater updater = worldState.updater();
     MutableAccount account = updater.getOrCreate(address);
     account.setCode(code);
+    account.setBalance(balance);
     updater.commit();
     return worldState;
   }
