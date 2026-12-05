@@ -29,6 +29,7 @@
 - The `evmstacksize` genesis option is deprecated and will be removed in a future release; system calls already ignore it and use a stack size of 1024. [#11871](https://github.com/besu-eth/besu/pull/11871)
 
 ### Bug fixes
+- A blob transaction whose maximum cost, blob gas included, is 2^256 wei or more is now rejected as `UPFRONT_COST_EXCEEDS_UINT256`. The 256-bit check left the blob gas out, and the balance check caps the cost at 2^256 - 1 wei, so a sender holding 2^256 - 1 wei could include it. [#12077](https://github.com/besu-eth/besu/pull/12077)
 - `engine_getPayloadBodiesByRangeV1` and `engine_getPayloadBodiesByRangeV2` treat `start` and `count` as unsigned 64-bit quantities. A `start` of 2^63 or more now returns an empty array and a `count` of 2^63 or more returns `Too large request` (-38004); both returned `Invalid params` (-32602). [#12134](https://github.com/besu-eth/besu/pull/12134)
 - `engine_newPayloadV3` and later answer a blob versioned hashes mismatch with a null `latestValidHash`, as the Engine API specifies, instead of the latest valid ancestor of the parent. [#12132](https://github.com/besu-eth/besu/pull/12132)
 - From Prague, a system call to an address holding an EIP-7702 delegation designator now runs the delegation target's code, as execution-specs does. It ran the designator as code before and rejected the block. [#12006](https://github.com/besu-eth/besu/issues/12006)
@@ -54,6 +55,7 @@
 - `eth_simulateV1` returns only a call's own logs when two calls in a block have the same transaction hash, as unsigned calls that differ only in `from` do. Each call previously returned the logs of both, and their logs all reported the `transactionIndex` of the first. [#12062](https://github.com/besu-eth/besu/pull/12062)
 - `debug_accountAt` returns the account from the state before the selected transaction, so the sender's nonce and balance no longer include that transaction. [#11950](https://github.com/besu-eth/besu/pull/11950)
 - `eth_simulateV1` now rejects an empty `authorizationList`, a call that sets `gasPrice` together with `maxFeePerGas` or `maxPriorityFeePerGas`, and a call that sets both `authorizationList` and `blobVersionedHashes`, each with `Invalid params` (`-32602`). An empty authorization list was previously treated as absent and simulated as type `0x2`; mixed fee fields were accepted; both lists returned `Internal error` (`-32603`). An explicit `authorizationList` of `null` is still treated as omitted. [#12050](https://github.com/besu-eth/besu/pull/12050)
+- Backward sync keeps the block access lists received with `newPayload` on disk until their blocks are imported, so a node far behind the head of an Amsterdam chain no longer runs out of heap. [#12086](https://github.com/besu-eth/besu/pull/12086)
 
 ### Additions and Improvements
 - The sequenced transaction pool penalises a transaction whose selection result asks for it, for example one that took longer than the block selection time to execute, as the layered pool does. A penalised transaction is selected after the others, so it cannot monopolise the selection time of every block. [#11681](https://github.com/besu-eth/besu/pull/11681)
@@ -65,6 +67,7 @@
 - Upgrade snappy from 1.1.10.9 to 1.1.10.12, which fixes a `SnappyFramedInputStream` bug where a failed allocation while reading an era1 file could leave two streams sharing the same pooled buffer. [#12083](https://github.com/besu-eth/besu/pull/12083)
 - A `--sync-mode=SNAP2` sync on Bonsai writes the state it downloads as sorted files that RocksDB adds as they are, instead of through its regular write path; `--Xsnap2-sorted-ingest-enabled=false` turns this off. [#11856](https://github.com/besu-eth/besu/pull/11856)
 - A warning is logged at startup when `--Xplugin-rocksdb-high-spec-enabled`, which `--profile=PERFORMANCE` and `PERFORMANCE_RPC` turn on, is used with less than 24 GiB of memory, where its block caches may not fit next to a consensus client. [#11762](https://github.com/besu-eth/besu/pull/11762)
+- Parallel transaction execution runs a transaction again on the values earlier transactions of the block leave, before block processing reaches it, when the values its speculative run read have changed. [#12054](https://github.com/besu-eth/besu/pull/12054)
 
 ## 26.11.3
 
