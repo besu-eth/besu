@@ -43,6 +43,9 @@ public final class KeyedNonces {
   public static final Address NONCE_MANAGER =
       Address.fromHexString("0x8250968C12e01A19d6F667b9B2F3b3A4d0e51cB7");
 
+  /** The canonical runtime code of the nonce manager, which reverts on every call. */
+  public static final Bytes NONCE_MANAGER_CODE = Bytes.fromHexString("0x60006000fd");
+
   /** Maximum number of nonce keys a frame transaction may select. */
   public static final int MAX_NONCE_KEYS = 16;
 
@@ -130,6 +133,19 @@ public final class KeyedNonces {
     accessList.ifPresent(list -> list.addSlotAccessForAccount(NONCE_MANAGER, slot));
     final Account manager = world.get(NONCE_MANAGER);
     return manager == null ? UInt256.ZERO : manager.getStorageValue(slot);
+  }
+
+  /**
+   * Whether the nonce manager holds its canonical code.
+   *
+   * <p>Keyed nonces live in its storage, so a keyed transaction is invalid without it.
+   *
+   * @param world the state to read
+   * @return true if the nonce manager is deployed
+   */
+  public static boolean isNonceManagerDeployed(final WorldView world) {
+    final Account manager = world.get(NONCE_MANAGER);
+    return manager != null && manager.getCode().equals(NONCE_MANAGER_CODE);
   }
 
   /**
