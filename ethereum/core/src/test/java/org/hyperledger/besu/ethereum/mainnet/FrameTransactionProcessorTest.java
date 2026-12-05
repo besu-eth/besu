@@ -60,6 +60,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** End-to-end EIP-8141 frame transaction execution against a real Bogota protocol spec. */
 class FrameTransactionProcessorTest {
@@ -752,8 +753,8 @@ class FrameTransactionProcessorTest {
    */
   @Test
   void theZeroKeyIgnoresTheAccountNonce() {
-    // Genesis deploys the nonce manager; as an empty account its slot writes would be cleared.
-    deploy(KeyedNonces.NONCE_MANAGER, STOP_CODE);
+    // Genesis deploys the nonce manager with its canonical code.
+    deploy(KeyedNonces.NONCE_MANAGER, KeyedNonces.NONCE_MANAGER_CODE);
     deploy(sender, APPROVE_BOTH_CODE);
     setSenderNonce(3);
     final List<UInt256> zeroKey = List.of(UInt256.ZERO);
@@ -779,7 +780,7 @@ class FrameTransactionProcessorTest {
    */
   @Test
   void aSingleUseTransactionExhaustsEveryKey() {
-    deploy(KeyedNonces.NONCE_MANAGER, STOP_CODE);
+    deploy(KeyedNonces.NONCE_MANAGER, KeyedNonces.NONCE_MANAGER_CODE);
     deploy(sender, APPROVE_BOTH_CODE);
     final List<UInt256> keys = List.of(UInt256.ONE, UInt256.valueOf(2));
 
@@ -807,7 +808,7 @@ class FrameTransactionProcessorTest {
 
   @Test
   void aSingleUseTransactionWithOneUsedKeyIsTooLow() {
-    deploy(KeyedNonces.NONCE_MANAGER, STOP_CODE);
+    deploy(KeyedNonces.NONCE_MANAGER, KeyedNonces.NONCE_MANAGER_CODE);
     deploy(sender, APPROVE_BOTH_CODE);
     assertThat(process(keyedTransaction(List.of(UInt256.valueOf(2)), 0)).isSuccessful()).isTrue();
 
@@ -820,6 +821,32 @@ class FrameTransactionProcessorTest {
         .isEqualTo(TransactionInvalidReason.NONCE_TOO_LOW);
     assertThat(result.getValidationResult().getErrorMessage())
         .isEqualTo("transaction nonce 18446744073709551615 below nonce key 0x2 sequence 1");
+  }
+
+  /**
+   * EIP-8250: keyed nonces live in the nonce manager's storage, so a keyed transaction is invalid
+   * unless the manager holds its canonical code.
+   */
+  @ParameterizedTest
+  @ValueSource(strings = {"absent", "codeless", "other code"})
+  void aKeyedTransactionRequiresTheNonceManagerCode(final String manager) {
+    deploy(sender, APPROVE_BOTH_CODE);
+    // Each case breaks the activation requirement in one way.
+    if (manager.equals("codeless")) {
+      final WorldUpdater setup = worldState.updater();
+      setup.getOrCreate(KeyedNonces.NONCE_MANAGER).setBalance(Wei.ONE);
+      setup.commit();
+    } else if (manager.equals("other code")) {
+      deploy(KeyedNonces.NONCE_MANAGER, STOP_CODE);
+    }
+
+    // Key 1 at sequence 0 reads as unused, so only the manager's code can reject it.
+    final TransactionProcessingResult result = process(keyedTransaction(List.of(UInt256.ONE), 0));
+
+    assertThat(result.isInvalid()).isTrue();
+    assertThat(result.getValidationResult().getInvalidReason())
+        .isEqualTo(TransactionInvalidReason.INVALID_FRAMES);
+    assertThat(result.getValidationResult().getErrorMessage()).isEqualTo("nonce manager missing");
   }
 
   private Transaction keyedTransaction(final List<UInt256> nonceKeys, final long nonce) {

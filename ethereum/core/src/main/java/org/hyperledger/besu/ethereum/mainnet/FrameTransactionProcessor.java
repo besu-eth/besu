@@ -165,6 +165,12 @@ public class FrameTransactionProcessor {
                     Long.toUnsignedString(legacyNonce))));
       }
     }
+    // A keyed set also requires the nonce manager to hold its canonical code.
+    if (!KeyedNonces.isLegacy(nonceKeys) && !KeyedNonces.isNonceManagerDeployed(worldState)) {
+      return TransactionProcessingResult.invalid(
+          ValidationResult.invalid(
+              TransactionInvalidReason.INVALID_FRAMES, "nonce manager missing"));
+    }
     final boolean singleUse = KeyedNonces.isSingleUse(nonceKeys, transaction.getNonce());
     for (final UInt256 nonceKey : nonceKeys) {
       final UInt256 current =
