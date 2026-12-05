@@ -79,7 +79,8 @@ public class FlatTraceGenerator {
     final Optional<String> smartContractAddress =
         smartContractCode.map(
             __ -> Address.contractAddress(tx.getSender(), tx.getNonce()).getBytes().toHexString());
-    final Optional<Bytes> revertReason = transactionTrace.getResult().getRevertReason();
+    final Optional<Bytes> revertReason =
+        TracingUtils.revertReasonUnlessHalted(transactionTrace.getResult());
 
     // set code field in result node
     smartContractCode.ifPresent(firstFlatTraceBuilder.getResultBuilder()::code);
