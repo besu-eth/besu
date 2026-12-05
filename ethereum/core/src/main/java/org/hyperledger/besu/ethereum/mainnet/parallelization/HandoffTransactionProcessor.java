@@ -53,8 +53,8 @@ import org.slf4j.LoggerFactory;
  * OptimisticConcurrentTransactionProcessor}, and runs a transaction again before block processing
  * reaches it once the values its run read have changed.
  *
- * <p>Each finished run leaves a read/write set, which {@link BlockReadWriteSets} indexes by slot. A
- * refresh worker runs the transactions whose read/write sets the writes before them invalidate
+ * <p>Each finished run leaves a read/write set, which {@link BlockReadWriteSets} indexes by slot.
+ * Refresh workers run the transactions whose read/write sets the writes before them invalidate
  * again, nearest to block processing first, with the slots they read seeded with the values the
  * transactions before them leave. Block processing takes a refreshed result when the block holds
  * every value the refresh read, and otherwise checks the transaction's run as the optimistic
@@ -92,8 +92,9 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
    * Creates the processor of one block.
    *
    * @param transactionProcessor the processor of single transactions
-   * @param refreshExecutor runs the block's refresh worker, or empty for block processing to run
-   *     the refreshes the worker would before each transaction, so that tests know when they happen
+   * @param refreshExecutor runs the block's refresh workers, or empty for block processing to run
+   *     the refreshes the workers would before each transaction, so that tests know when they
+   *     happen
    * @param refreshCounter counts the refreshes the block runs
    * @param refreshedTransactionCounter counts the transactions whose refreshed result is taken
    */
@@ -210,7 +211,7 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
 
     final BlockRun run = blockRun;
     if (refreshExecutor.isEmpty() && run != null) {
-      // the refreshes the worker runs before block processing gets here
+      // the refreshes the workers run before block processing gets here
       for (int position = nextInvalidated(sets); position >= 0; position = nextInvalidated(sets)) {
         refresh(sets, run, position);
       }
@@ -278,7 +279,7 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
       return;
     }
 
-    // read from the updater on this thread before the commit, hashed on the refresh worker
+    // read from the updater on this thread before the commit, hashed on a refresh worker
     final List<RawWrite> writes = new ArrayList<>();
     for (final Account account : transactionUpdater.getTouchedAccounts()) {
       if (account instanceof MutableAccount mutable) {
@@ -314,9 +315,11 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
   private void refreshInvalidated(final BlockReadWriteSets sets, final BlockRun run) {
     try {
       while (!sets.isFinished() && sets.blockProcessingAt() < sets.size() - 1) {
+        // read first, so that a change while it looks for work doesn't leave it waiting
+        final long seen = sets.changes();
         final int position = nextInvalidated(sets);
         if (position < 0) {
-          sets.waitForWork();
+          sets.waitForWork(seen);
         } else {
           refresh(sets, run, position);
         }
@@ -358,11 +361,10 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
     }
 
     final Map<Address, Map<StorageSlotKey, UInt256>> seeds = sets.seedsFor(position, invalidated);
-    if (seeds == null || sets.blockProcessingAt() >= position) {
+    if (seeds == null || sets.blockProcessingAt() >= position || !sets.refreshStarts()) {
       return;
     }
 
-    sets.refreshStarts();
     final ParallelizedTransactionContext context;
     try {
       context =

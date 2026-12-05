@@ -30,7 +30,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
-import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 
@@ -45,9 +44,9 @@ import org.jspecify.annotations.Nullable;
  * run again on those values. Block processing reports the transactions it takes or executes itself,
  * and their writes take the place of what was indexed for them.
  *
- * <p>Workers store read/write sets and a refresh worker indexes reports under a lock. Block
- * processing only reads the latest read/write set of a position and queues reports, so it never
- * waits for the lock.
+ * <p>Runs and refreshes store read/write sets and the refresh workers index reports under a lock.
+ * Block processing only reads the latest read/write set of a position and queues reports, so it
+ * never waits for the lock.
  */
 final class BlockReadWriteSets {
 
@@ -60,6 +59,9 @@ final class BlockReadWriteSets {
 
   /** Refreshes one block may start. */
   static final int MAX_REFRESHES_PER_BLOCK = 128;
+
+  // how long a refresh worker waits for a change before it looks for work again
+  private static final long MAX_WAIT_NANOS = TimeUnit.MILLISECONDS.toNanos(2);
 
   /** A storage slot of an account. The slot key compares by its hash. */
   record Cell(Address address, StorageSlotKey slot) {}
@@ -221,7 +223,10 @@ final class BlockReadWriteSets {
   private int refreshesStarted;
 
   private final ConcurrentLinkedQueue<Report> reported = new ConcurrentLinkedQueue<>();
-  private final Semaphore changed = new Semaphore(0);
+  // a refresh worker waits on it until the changes counted move on
+  private final Object changeMonitor = new Object();
+  // guarded by changeMonitor
+  private long changeCount;
   private volatile boolean finished;
   private volatile int blockProcessingAt = -1;
 
@@ -261,10 +266,10 @@ final class BlockReadWriteSets {
     return finished;
   }
 
-  /** Ends the block: the refresh worker stops at its next check. */
+  /** Ends the block: the refresh workers stop at their next check. */
   void finish() {
     finished = true;
-    changed.release();
+    signalChange();
   }
 
   /**
@@ -291,8 +296,8 @@ final class BlockReadWriteSets {
       refreshing.clear(position);
     }
 
-    // the readers of what it writes may be settled now
-    changed.release();
+    // the readers of what it writes may be settled now, and it can be taken again
+    signalChange();
   }
 
   /** Queues that block processing took the result of the read/write set's run. */
@@ -304,21 +309,46 @@ final class BlockReadWriteSets {
   void reportExecuted(
       final int position, final List<RawWrite> writes, final Set<Address> clearedAccounts) {
     reported.add(new Executed(position, writes, clearedAccounts));
-    changed.release();
+    signalChange();
   }
 
-  /**
-   * Waits for an invalidation, a report of an executed transaction or the end of the block, or for
-   * 2 ms. Block processing does not wake the worker when it takes a result, so the timeout bounds
-   * how long such a report waits.
-   */
-  void waitForWork() throws InterruptedException {
-    if (changed.tryAcquire(2, TimeUnit.MILLISECONDS)) {
-      changed.drainPermits();
+  /** The changes so far, which {@link #waitForWork} waits to move on from. */
+  long changes() {
+    synchronized (changeMonitor) {
+      return changeCount;
     }
   }
 
-  /** Indexes what block processing reported, in the order it processed the transactions. */
+  /**
+   * Waits until an invalidation, the end of a refresh, a report of an executed transaction or the
+   * end of the block moves the changes on from {@code seen}, or for 2 ms. Every waiting worker
+   * wakes. Block processing does not wake the workers when it takes a result, so the timeout bounds
+   * how long such a report waits.
+   *
+   * @param seen the {@link #changes} the worker read before it last looked for work
+   */
+  void waitForWork(final long seen) throws InterruptedException {
+    synchronized (changeMonitor) {
+      final long deadline = System.nanoTime() + MAX_WAIT_NANOS;
+      long left = MAX_WAIT_NANOS;
+      while (changeCount == seen && left > 0) {
+        TimeUnit.NANOSECONDS.timedWait(changeMonitor, left);
+        left = deadline - System.nanoTime();
+      }
+    }
+  }
+
+  private void signalChange() {
+    synchronized (changeMonitor) {
+      changeCount++;
+      changeMonitor.notifyAll();
+    }
+  }
+
+  /**
+   * Indexes what block processing reported. Each worker applies the reports it polls, so two can
+   * apply theirs out of order; the writes indexed come out the same.
+   */
   void applyReported() {
     Report report;
     while ((report = reported.poll()) != null) {
@@ -350,9 +380,9 @@ final class BlockReadWriteSets {
   }
 
   /**
-   * Takes the first settled invalidated position after {@code after}, dropping the ones up to it,
+   * Takes the first settled invalidated position after {@code after} that is not being refreshed,
    * while the block has refreshes left. The position counts as refreshing until {@link
-   * #refreshEnds}.
+   * #refreshEnds}. One invalidated again during its refresh is taken again after it.
    *
    * @return the position, or -1 if none
    */
@@ -362,12 +392,9 @@ final class BlockReadWriteSets {
         return -1;
       }
 
-      if (after >= 0) {
-        invalidated.clear(0, Math.min(size, after + 1));
-      }
-
+      // the ones up to it stay invalidated, which keeps their readers waiting for their reports
       int position = invalidated.nextSetBit(after + 1);
-      while (position >= 0 && !isSettled(position)) {
+      while (position >= 0 && (refreshing.get(position) || !isSettled(position))) {
         position = invalidated.nextSetBit(position + 1);
       }
 
@@ -381,17 +408,27 @@ final class BlockReadWriteSets {
     }
   }
 
-  /** Counts a refresh against the block's refreshes, once it starts running. */
-  void refreshStarts() {
+  /**
+   * Counts a refresh against the block's refreshes, once it starts running.
+   *
+   * @return whether the block had a refresh left for it
+   */
+  boolean refreshStarts() {
     synchronized (lock) {
+      if (refreshesStarted >= MAX_REFRESHES_PER_BLOCK) {
+        return false;
+      }
+
       refreshesStarted++;
+      return true;
     }
   }
 
   // Called under the lock. Whether the latest writer before the position of each slot it read
-  // holds its value: it neither waits for a refresh nor runs one. A refresh started from a value
-  // about to change would be invalidated again. Block processing executes or takes the
-  // transactions it reached, whatever their refreshes leave.
+  // holds its value: block processing's report of it is indexed, or it neither waits for a refresh
+  // nor runs one. A refresh started from a value about to change would be invalidated again. A
+  // writer block processing reached counts only once its report is indexed: when block processing
+  // executes it itself, its writes change.
   private boolean isSettled(final int position) {
     final ReadWriteSet readWriteSet = latest.get(position);
     if (readWriteSet == null) {
@@ -399,7 +436,7 @@ final class BlockReadWriteSets {
     }
 
     for (final Read read : readWriteSet.reads) {
-      final SlotHistory slot = trackedSlot(read.cell());
+      final SlotHistory slot = knownSlot(read.cell());
       if (slot == null) {
         continue;
       }
@@ -414,7 +451,7 @@ final class BlockReadWriteSets {
   }
 
   private boolean isUnsettled(final int position) {
-    return position > blockProcessingAt && (invalidated.get(position) || refreshing.get(position));
+    return !executed[position] && (invalidated.get(position) || refreshing.get(position));
   }
 
   /**
@@ -425,7 +462,7 @@ final class BlockReadWriteSets {
   @Nullable UInt256 predicted(
       final int position, final Address address, final StorageSlotKey slotKey) {
     synchronized (lock) {
-      final SlotHistory slot = trackedSlot(new Cell(address, slotKey));
+      final SlotHistory slot = knownSlot(new Cell(address, slotKey));
       return slot == null ? null : valueBefore(slot, position);
     }
   }
@@ -581,6 +618,17 @@ final class BlockReadWriteSets {
     return slot.untracked ? null : slot;
   }
 
+  // The slot's history without creating one, or null if none has been created or the slot or its
+  // account is no longer tracked. A slot without one has no writers.
+  private @Nullable SlotHistory knownSlot(final Cell cell) {
+    if (untrackedAccounts.contains(cell.address())) {
+      return null;
+    }
+
+    final SlotHistory slot = slots.get(cell);
+    return slot == null || slot.untracked ? null : slot;
+  }
+
   // Marks the later read/write sets whose runs read the slot at a value other than the one the
   // block now leaves before them.
   private void invalidateReaders(final Cell cell, final int position) {
@@ -603,7 +651,7 @@ final class BlockReadWriteSets {
     }
 
     invalidated.set(position);
-    changed.release();
+    signalChange();
   }
 
   // the value the writes before the position leave, or the parent's if none writes the slot

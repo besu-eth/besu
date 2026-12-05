@@ -584,7 +584,9 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
   /**
    * Runs a transaction on the parent state with the given slots set first, as the transactions
    * before it are expected to leave them. Only the seeds of accounts the parent state has, and of
-   * slots whose key is known, are set; the result holds the ones that were.
+   * slots whose key is known, are set. A slot it reads beyond them starts from {@link
+   * #predictedValues} when that gives a value. The result holds the seeds set and the values it
+   * started from that way.
    *
    * @param seeds the slot values to start from, by account
    * @return the run's result, or null if it could not run

@@ -368,16 +368,17 @@ class BonsaiWorldStateUpdateAccumulatorTest {
   void seededLoad_startsFromTheSeedAndKeepsTheParentValueAsPriorAfterTheRunCloses() {
     try (BonsaiWorldState worldState = newEmptyWorldState()) {
       persistAccountWithSlot(worldState);
-      final BonsaiWorldState run = newWorldStateOnTheSameStorage(worldState);
-      final BonsaiWorldStateUpdateAccumulator accumulator =
-          (BonsaiWorldStateUpdateAccumulator) run.updater();
-      accumulator.setStorageLoadSeeder(
-          (address, slotKey) -> address.equals(ACCOUNT) && slotKey.equals(SLOT) ? V1 : null);
+      final BonsaiWorldStateUpdateAccumulator accumulator;
+      try (BonsaiWorldState run = newWorldStateOnTheSameStorage(worldState)) {
+        accumulator = (BonsaiWorldStateUpdateAccumulator) run.updater();
+        accumulator.setStorageLoadSeeder(
+            (address, slotKey) -> address.equals(ACCOUNT) && slotKey.equals(SLOT) ? V1 : null);
 
-      assertThat(accumulator.getStorageValueByStorageSlotKey(ACCOUNT, SLOT)).contains(V1);
-      assertThat(accumulator.getPriorStorageValue(ACCOUNT, SLOT.getSlotKey().orElseThrow()))
-          .isEqualTo(V1);
-      run.close();
+        assertThat(accumulator.getStorageValueByStorageSlotKey(ACCOUNT, SLOT)).contains(V1);
+        assertThat(accumulator.getPriorStorageValue(ACCOUNT, SLOT.getSlotKey().orElseThrow()))
+            .isEqualTo(V1);
+      }
+
       // the storage moves on after the run: a prior loaded only now would read the new value
       final BonsaiWorldStateUpdateAccumulator head =
           (BonsaiWorldStateUpdateAccumulator) worldState.updater();
@@ -395,13 +396,13 @@ class BonsaiWorldStateUpdateAccumulatorTest {
   void seededLoad_ofASlotTheSeederLeavesLoadsTheParentValue() {
     try (BonsaiWorldState worldState = newEmptyWorldState()) {
       persistAccountWithSlot(worldState);
-      final BonsaiWorldState run = newWorldStateOnTheSameStorage(worldState);
-      final BonsaiWorldStateUpdateAccumulator accumulator =
-          (BonsaiWorldStateUpdateAccumulator) run.updater();
-      accumulator.setStorageLoadSeeder((address, slotKey) -> null);
+      try (BonsaiWorldState run = newWorldStateOnTheSameStorage(worldState)) {
+        final BonsaiWorldStateUpdateAccumulator accumulator =
+            (BonsaiWorldStateUpdateAccumulator) run.updater();
+        accumulator.setStorageLoadSeeder((address, slotKey) -> null);
 
-      assertThat(accumulator.getStorageValueByStorageSlotKey(ACCOUNT, SLOT)).contains(V0);
-      run.close();
+        assertThat(accumulator.getStorageValueByStorageSlotKey(ACCOUNT, SLOT)).contains(V0);
+      }
     }
   }
 
