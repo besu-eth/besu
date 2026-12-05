@@ -31,6 +31,7 @@ import org.hyperledger.besu.ethereum.core.SyncTransactionReceipt;
 import org.hyperledger.besu.ethereum.core.encoding.receipt.SyncTransactionReceiptEncoder;
 import org.hyperledger.besu.ethereum.eth.manager.EthPeer;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.PeerTask;
+import org.hyperledger.besu.ethereum.eth.manager.peertask.task.CutBlockContinuation;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.task.GetSyncBlockBodiesFromPeerTask;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.task.GetSyncReceiptsFromPeerTask;
 import org.hyperledger.besu.ethereum.eth.sync.StorageExceptionManager;
@@ -49,7 +50,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -706,33 +706,20 @@ public final class BodyBackfill {
     // about one response per group, a block cut by the peer completed with the next request
     for (final List<SyncBlock> group : Lists.partition(needed, receiptBlocks())) {
       List<SyncBlock> remaining = group;
-      List<SyncTransactionReceipt> partial = List.of();
-      Optional<EthPeer> partialPeer = Optional.empty();
-      int continuations = 0;
-      // the peers that failed to complete the first block, which its restart leaves out while
-      // another peer serves it: the scheduler would otherwise favor the peer that cut it
-      final Set<EthPeer> failedFirstBlock = new HashSet<>();
+      // a restart of the first block leaves out the peers that failed it while another peer serves
+      // it: the scheduler would otherwise favor the peer that cut it
+      final CutBlockContinuation continuation = new CutBlockContinuation();
       while (!remaining.isEmpty()) {
         // a block the peer that cut it left, or keeps cut, is asked for again from its first
         // receipt; holding it is blamed on that peer
-        if (partialPeer.isPresent()) {
-          final boolean atLimit =
-              continuations
-                  >= GetSyncReceiptsFromPeerTask.maxContinuations(remaining.getFirst().getHeader());
-          if (atLimit) {
-            partialPeer
-                .get()
-                .recordUselessResponse(GetSyncReceiptsFromPeerTask.class.getSimpleName());
-            failedFirstBlock.add(partialPeer.get());
-          }
-          if (atLimit || partialPeer.get().isDisconnected()) {
-            partial = List.of();
-            partialPeer = Optional.empty();
-            continuations = 0;
-          }
+        continuation.restartAtLimit(remaining.getFirst().getHeader());
+        if (continuation.peer().filter(EthPeer::isDisconnected).isPresent()) {
+          continuation.restart();
         }
+        final Optional<EthPeer> partialPeer = continuation.peer();
         final GetSyncReceiptsFromPeerTask.Request request =
-            new GetSyncReceiptsFromPeerTask.Request(List.copyOf(remaining), partial, partialPeer);
+            new GetSyncReceiptsFromPeerTask.Request(
+                List.copyOf(remaining), continuation.partialReceipts(), partialPeer);
         final RequestSender.Response<GetSyncReceiptsFromPeerTask.Response> answer;
         try {
           // the rest of a cut block is asked once, of the peer that cut it
@@ -742,15 +729,13 @@ public final class BodyBackfill {
                   remaining.getLast().getHeader().getNumber(),
                   () -> new GetSyncReceiptsFromPeerTask(request, protocolSchedule, receiptEncoder),
                   partialPeer,
-                  failedFirstBlock);
+                  continuation.excludedPeers());
         } catch (final CompletionException e) {
           if (partialPeer.isEmpty()) {
             throw e;
           }
           // that peer failed to complete it: the block is asked for again from its first receipt
-          failedFirstBlock.add(partialPeer.get());
-          partial = List.of();
-          partialPeer = Optional.empty();
+          continuation.restartWithoutPeer();
           continue;
         }
         final GetSyncReceiptsFromPeerTask.Response response = answer.value();
@@ -758,15 +743,9 @@ public final class BodyBackfill {
         response
             .completeReceiptsByBlock()
             .forEach((block, blockReceipts) -> receipts.put(block.getHash(), blockReceipts));
-        if (response.completeCount() > 0) {
-          failedFirstBlock.clear();
-        }
+        continuation.onAnswer(response, Optional.of(answer.peer()));
         // a peer completes the first blocks asked
-        continuations =
-            partialPeer.isPresent() && response.completeCount() == 0 ? continuations + 1 : 0;
         remaining = remaining.subList(response.completeCount(), remaining.size());
-        partial = response.lastBlockPartialReceipts();
-        partialPeer = partial.isEmpty() ? Optional.empty() : Optional.of(answer.peer());
       }
     }
     return blocks.stream()
