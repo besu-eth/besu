@@ -50,6 +50,7 @@
 - Snap sync rejects an account or storage range proof whose first key is below the requested start key. [#12126](https://github.com/besu-eth/besu/pull/12126)
 - Keep `vmTrace` parent instructions, top-level and child bytecode and CALL resumption gas correct after omitted halted opcodes. [#11352](https://github.com/besu-eth/besu/pull/11352)
 - Omit `vmTrace` execution effects and subtraces for root out-of-gas steps, avoiding fabricated stack results and negative remaining gas, and keep them for the RETURN of a nested creation whose code deposit fails. [#11353](https://github.com/besu-eth/besu/pull/11353)
+- Stop reporting later caller return bytes, or the memory write of the opcode after a call, as CALL-family memory writes in `vmTrace`. [#11350](https://github.com/besu-eth/besu/pull/11350)
 - `besu validate-config` exits with a non-zero status when configuration validation fails, allowing scripts and CI jobs to detect the failure. [#12081](https://github.com/besu-eth/besu/pull/12081)
 - `callTracer` and `flatCallTracer` no longer fail with `NoSuchElementException` on an Amsterdam transaction that runs out of gas before its execution starts. [#11505](https://github.com/besu-eth/besu/pull/11505)
 - `eth_simulateV1` returns only a call's own logs when two calls in a block have the same transaction hash, as unsigned calls that differ only in `from` do. Each call previously returned the logs of both, and their logs all reported the `transactionIndex` of the first. [#12062](https://github.com/besu-eth/besu/pull/12062)
