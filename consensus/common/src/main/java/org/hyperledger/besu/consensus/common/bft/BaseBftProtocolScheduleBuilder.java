@@ -36,6 +36,7 @@ import org.hyperledger.besu.ethereum.mainnet.ProtocolScheduleBuilder;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSpecAdapters;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSpecBuilder;
 import org.hyperledger.besu.ethereum.mainnet.WithdrawalsValidator;
+import org.hyperledger.besu.ethereum.mainnet.staterootcommitter.StateRootCommitterFactory;
 import org.hyperledger.besu.ethereum.mainnet.feemarket.FeeMarket;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.plugin.services.MetricsSystem;
@@ -170,6 +171,12 @@ public abstract class BaseBftProtocolScheduleBuilder {
         .withdrawalsValidator(new WithdrawalsValidator.NotApplicableWithdrawals())
         .miningBeneficiaryCalculator(
             header -> configOptions.getMiningBeneficiary().orElseGet(header::getCoinbase))
+        // Amsterdam enables BalStateRootCommitter by default, but BFT block rewards are applied
+        // after the BAL is finalized and are not recorded in it. Create-time state roots use the
+        // world-state accumulator (which includes rewards), so BAL-based roots diverge on every
+        // non-zero-reward empty Amsterdam block. Keep building/validating BALs; only the state-root
+        // path stays on the accumulator.
+        .stateRootCommitterFactory(new StateRootCommitterFactory(BalConfiguration.DISABLED))
         .gasLimitCalculatorBuilder(createCustomGasCalculator(builder, configOptions));
   }
 
@@ -192,14 +199,34 @@ public abstract class BaseBftProtocolScheduleBuilder {
               + ")");
     }
 
-    final long effectiveCap = cap == 0 ? Long.MAX_VALUE : cap;
-
-    final ProtocolSpecBuilder.GasLimitCalculatorBuilder delegateBuilder =
+    // Pass the raw configured cap. 0 disables the BFT override (keep fork caps); N > 0 overrides
+    // tx.gas, intrinsic/storage, and EIP-8037 execution-gas caps to N (can raise above
+    // Osaka/Amsterdam defaults). Do not rewrite 0 to Long.MAX_VALUE — that used to disable
+    // EIP-7825 via the "no cap" sentinel.
+    //
+    // ProtocolScheduleBuilder reuses the previous milestone's ProtocolSpecBuilder when inserting a
+    // BFT transition, so the builder may already carry an earlier fork's override. An explicit 0
+    // must unwrap those overrides; otherwise block N would keep the previous pertxgaslimit.
+    final ProtocolSpecBuilder.GasLimitCalculatorBuilder currentBuilder =
         builder.getGasLimitCalculatorBuilder();
+    if (cap == 0L) {
+      return (feeMarket, gasCalculator, blobSchedule) ->
+          unwrapBftTransactionGasLimitOverride(
+              currentBuilder.apply(feeMarket, gasCalculator, blobSchedule));
+    }
     return (feeMarket, gasCalculator, blobSchedule) -> {
       final GasLimitCalculator delegate =
-          delegateBuilder.apply(feeMarket, gasCalculator, blobSchedule);
-      return new TransactionGasLimitOverrideGasLimitCalculator(delegate, effectiveCap);
+          currentBuilder.apply(feeMarket, gasCalculator, blobSchedule);
+      return new TransactionGasLimitOverrideGasLimitCalculator(delegate, cap);
     };
+  }
+
+  private static GasLimitCalculator unwrapBftTransactionGasLimitOverride(
+      final GasLimitCalculator calculator) {
+    GasLimitCalculator current = calculator;
+    while (current instanceof TransactionGasLimitOverrideGasLimitCalculator override) {
+      current = override.getDelegate();
+    }
+    return current;
   }
 }

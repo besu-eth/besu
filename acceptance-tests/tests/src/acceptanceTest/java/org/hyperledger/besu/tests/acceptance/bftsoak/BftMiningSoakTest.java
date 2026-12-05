@@ -28,6 +28,7 @@ import org.hyperledger.besu.tests.acceptance.bft.BftAcceptanceTestParameterizati
 import org.hyperledger.besu.tests.acceptance.bft.ParameterizedBftTestBase;
 import org.hyperledger.besu.tests.acceptance.dsl.account.Account;
 import org.hyperledger.besu.tests.acceptance.dsl.node.BesuNode;
+import org.hyperledger.besu.tests.web3j.generated.HighGasTxnsContract;
 import org.hyperledger.besu.tests.web3j.generated.SimpleStorage;
 import org.hyperledger.besu.tests.web3j.generated.SimpleStorageOsaka;
 import org.hyperledger.besu.tests.web3j.generated.SimpleStorageShanghai;
@@ -38,6 +39,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Consumer;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.tuweni.bytes.Bytes;
@@ -47,6 +49,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.web3j.abi.FunctionEncoder;
+import org.web3j.abi.datatypes.Function;
+import org.web3j.abi.datatypes.generated.Uint256;
 import org.web3j.protocol.core.DefaultBlockParameter;
 import org.web3j.protocol.core.methods.response.TransactionReceipt;
 import org.web3j.tx.exceptions.ContractCallException;
@@ -75,6 +80,17 @@ public class BftMiningSoakTest extends ParameterizedBftTestBase {
 
   // Above the EIP-7825 default cap, below the pertxgaslimit override and the block gas limit.
   private static final long LARGE_TX_GAS_LIMIT = 30_000_000L;
+
+  // EIP-8037 (Amsterdam) caps execution gas per transaction at 2^24. The BFT pertxgaslimit override
+  // must override it, if set, to support > 2^24 gas on execution
+  private static final long TX_MAX_EXECUTION_GAS_LIMIT = 16_777_216L; // 2^24
+
+  // Leave ample execution gas after the burn loop for the trailing SSTORE/return.
+  private static final BigInteger BURN_RESERVE_GAS = BigInteger.valueOf(1_000_000L);
+
+  // Comfortably above 2^24 and below the 40M override: distinguishes "execution capped at 2^24"
+  // (before the execution cap is overridden) from "execution allowed up to pertxgaslimit" (after).
+  private static final BigInteger EXECUTION_ABOVE_CAP_THRESHOLD = BigInteger.valueOf(25_000_000L);
 
   static int getTestDurationMins() {
     // Use a default soak time of 70 mins
@@ -326,12 +342,13 @@ public class BftMiningSoakTest extends ParameterizedBftTestBase {
 
     // Upgrade the chain to shanghai in 120 seconds, then deploy a shanghai-era contract to verify
     Instant shanghaiUpgradeStartTime = Instant.now();
-    upgradeToShanghai(
+    upgradeToFork(
+        "shanghai",
+        shanghaiUpgradeStartTime.getEpochSecond() + 120,
         minerNode1,
         minerNode2,
         minerNode3,
-        minerNode4,
-        shanghaiUpgradeStartTime.getEpochSecond() + 120);
+        minerNode4);
 
     cluster.verify(blockchain.reachesHeight(minerNode4, 1, 180));
 
@@ -354,12 +371,13 @@ public class BftMiningSoakTest extends ParameterizedBftTestBase {
 
     // Upgrade the chain to osaka in 120 seconds. Then try to deploy osaka-era contracts
     Instant osakaUpgradeStartTime = Instant.now();
-    upgradeToOsaka(
+    upgradeToFork(
+        "osaka",
+        node -> updateGenesisConfigToOsaka(node, osakaUpgradeStartTime.getEpochSecond() + 120),
         minerNode1,
         minerNode2,
         minerNode3,
-        minerNode4,
-        osakaUpgradeStartTime.getEpochSecond() + 120);
+        minerNode4);
 
     cluster.verify(blockchain.reachesHeight(minerNode4, 1, 180));
 
@@ -510,6 +528,61 @@ public class BftMiningSoakTest extends ParameterizedBftTestBase {
       assertThat(e.getMessage()).containsIgnoringCase("gas limit");
     }
 
+    // Deploy the high-gas contract on Osaka and confirm a compute-heavy transaction both is
+    // admitted (pertxgaslimit raises the EIP-7825 admission cap) and executes to completion above
+    // 2^24. Osaka has no EIP-8037 execution cap, so this is a control: it must pass regardless of
+    // later forks. The same contract is reused after the Amsterdam upgrade, which also checks it
+    // survives the fork.
+    final Address sponsorAddress = Address.extract(sponsorKeyPair.getPublicKey());
+    final HighGasTxnsContract highGasContract =
+        minerNode1.execute(contractTransactions.createSmartContract(HighGasTxnsContract.class));
+    assertThat(highGasContract.getContractAddress()).isNotNull();
+
+    LOG.info("Osaka: running a transaction that consumes more than 2^24 gas on execution");
+    final TransactionReceipt osakaBurnReceipt =
+        sendHighGasBurnTransaction(
+            minerNode1, sponsorAddress, sponsorKeyPair, highGasContract.getContractAddress());
+    assertThat(osakaBurnReceipt.getStatus()).isEqualTo("0x1");
+    assertThat(osakaBurnReceipt.getGasUsed())
+        .as(
+            "Osaka has no execution cap, so this compute transaction should burn far more than 2^24 (%s)",
+            TX_MAX_EXECUTION_GAS_LIMIT)
+        .isGreaterThan(EXECUTION_ABOVE_CAP_THRESHOLD);
+
+    // Upgrade the chain to Amsterdam. The pertxgaslimit override set at Osaka persists in the
+    // genesis, so it stays in force here and keeps overriding any fork-specific/EIP-specific gas
+    // limits. EIP-8037 adds a 2^24 cap on *execution* gas, separate from the admission caps, so
+    // re-running the same compute transaction on the same contract confirms the BFT override also
+    // reaches that cap.
+    final Instant amsterdamUpgradeStartTime = Instant.now();
+    upgradeToFork(
+        "amsterdam",
+        amsterdamUpgradeStartTime.getEpochSecond() + 120,
+        minerNode1,
+        minerNode2,
+        minerNode3,
+        minerNode4);
+
+    cluster.verify(blockchain.reachesHeight(minerNode4, 1, 180));
+
+    while (Instant.now().getEpochSecond() < amsterdamUpgradeStartTime.getEpochSecond() + 130) {
+      Thread.sleep(TEN_SECONDS);
+    }
+
+    LOG.info(
+        "Amsterdam: running a transaction that must consume more than the EIP-8037 2^24 "
+            + "execution-gas cap");
+    final TransactionReceipt amsterdamBurnReceipt =
+        sendHighGasBurnTransaction(
+            minerNode1, sponsorAddress, sponsorKeyPair, highGasContract.getContractAddress());
+    assertThat(amsterdamBurnReceipt.getStatus()).isEqualTo("0x1");
+
+    // Ensure that not only was a large transaction admitted by the node, it was also able to
+    // execute and consume the configured max gas limit, not the Amsterdam fork limit
+    assertThat(amsterdamBurnReceipt.getGasUsed())
+        .as("execution gas used must exceed the EIP-8037 2^24 cap (%s)", TX_MAX_EXECUTION_GAS_LIMIT)
+        .isGreaterThan(EXECUTION_ABOVE_CAP_THRESHOLD);
+
     // Archive node test. Check the state of the contract when it was first updated in the test
     LOG.info(
         "Checking that the archive node shows us the original smart contract value if we set a historic block number");
@@ -536,6 +609,48 @@ public class BftMiningSoakTest extends ParameterizedBftTestBase {
     // and then serve historic block and transaction queries. We deliberately do NOT check historic
     // state (eth_call/getBalance at old blocks) - that needs an archive node.
     verifySnapSyncNodeRetrievesHistoricData(minerNode1, earlyContractDeployTxHash);
+  }
+
+  // Sends a compute-heavy transaction to HighGasTxnsContract.burnDownTo with the full pertxgaslimit
+  // gas limit, as a raw transaction so the gas limit is controlled explicitly. The nonce is looked
+  // up live so the call can be reused across forks without tracking the sponsor's nonce by hand.
+  // Returns the mined receipt (its gasUsed reveals whether execution ran above the EIP-8037 2^24
+  // cap).
+  private TransactionReceipt sendHighGasBurnTransaction(
+      final BesuNode node,
+      final Address sponsorAddress,
+      final KeyPair sponsorKeyPair,
+      final String contractAddress)
+      throws Exception {
+    final BigInteger nonce =
+        node.execute(ethTransactions.getTransactionCount(sponsorAddress.toHexString()));
+    final Function burnFn =
+        new Function("burnDownTo", List.of(new Uint256(BURN_RESERVE_GAS)), List.of());
+    final Transaction burnTx =
+        Transaction.builder()
+            .type(TransactionType.EIP1559)
+            .chainId(BigInteger.valueOf(4))
+            .nonce(nonce.longValueExact())
+            .maxPriorityFeePerGas(Wei.of(1000))
+            .maxFeePerGas(Wei.of(1000))
+            .gasLimit(OSAKA_PER_TX_GAS_LIMIT_OVERRIDE) // 40M, the overridden per-transaction cap
+            .to(Address.fromHexString(contractAddress))
+            .value(Wei.ZERO)
+            .payload(Bytes.fromHexString(FunctionEncoder.encode(burnFn)))
+            .accessList(List.of())
+            .signAndBuild(sponsorKeyPair);
+
+    final String burnTxHash =
+        node.execute(ethTransactions.sendRawTransaction(burnTx.encoded().toHexString()));
+
+    Optional<TransactionReceipt> burnReceipt = Optional.empty();
+    final long burnWaitStart = System.currentTimeMillis();
+    while (burnReceipt.isEmpty() && System.currentTimeMillis() - burnWaitStart < 120_000) {
+      Thread.sleep(TEN_SECONDS);
+      burnReceipt = node.execute(ethTransactions.getTransactionReceipt(burnTxHash));
+    }
+    assertThat(burnReceipt).isPresent();
+    return burnReceipt.get();
   }
 
   private void verifySnapSyncNodeRetrievesHistoricData(
@@ -565,8 +680,7 @@ public class BftMiningSoakTest extends ParameterizedBftTestBase {
 
     // 2) Historic transaction retrieval: because the snap node was started with transaction
     // indexing enabled, an early transaction must resolve by hash, via both
-    // eth_getTransactionByHash
-    // and eth_getTransactionReceipt.
+    // eth_getTransactionByHash and eth_getTransactionReceipt.
     final Optional<org.web3j.protocol.core.methods.response.Transaction> historicTx =
         snapNode.execute(ethTransactions.getTransactionByHash(earlyTxHash));
     assertThat(historicTx).isPresent();
@@ -591,28 +705,30 @@ public class BftMiningSoakTest extends ParameterizedBftTestBase {
     }
   }
 
-  private static void updateGenesisConfigToShanghai(
-      final BesuNode minerNode, final long shanghaiTime) {
+  // Activates a timestamp-based fork (everything after London) by setting <forkName>Time in the
+  // genesis config. Forks that need no change beyond their activation time (e.g. shanghai,
+  // amsterdam) use this directly; a fork with a fork-specific genesis change (osaka) uses its own updater.
+  private static void updateGenesisConfigForkTime(
+      final BesuNode minerNode, final String forkName, final long forkActivationTime) {
 
     if (minerNode.getGenesisConfig().isPresent()) {
       final ObjectNode genesisConfigNode =
           JsonUtil.objectNodeFromString(minerNode.getGenesisConfig().get());
       final ObjectNode config = (ObjectNode) genesisConfigNode.get("config");
-      config.put("shanghaiTime", shanghaiTime);
+      config.put(forkName + "Time", forkActivationTime);
       minerNode.setGenesisConfig(genesisConfigNode.toString());
     }
   }
 
-  private static void updateGenesisConfigToOsaka(
-      final BesuNode minerNode, final long blockTimestamp) {
-
+  // Osaka introduces the EIP-7825 per-transaction gas cap (16,777,216 gas); set pertxgaslimit to
+  // raise it for the high-gas transaction tests. pertxgaslimit persists in the genesis across later
+  // forks, so only the Osaka upgrade (the first fork where a per-transaction cap applies) sets it.
+  private static void updateGenesisConfigToOsaka(final BesuNode minerNode, final long osakaTime) {
     if (minerNode.getGenesisConfig().isPresent()) {
       final ObjectNode genesisConfigNode =
           JsonUtil.objectNodeFromString(minerNode.getGenesisConfig().get());
       final ObjectNode config = (ObjectNode) genesisConfigNode.get("config");
-      config.put("osakaTime", blockTimestamp);
-      // Osaka activates the EIP-7825 per-transaction gas limit cap (16,777,216 gas). Raise it
-      // via the BFT pertxgaslimit
+      config.put("osakaTime", osakaTime);
       final String bftConfigKey = config.has("qbft") ? "qbft" : "ibft2";
       ((ObjectNode) config.get(bftConfigKey)).put("pertxgaslimit", OSAKA_PER_TX_GAS_LIMIT_OVERRIDE);
       minerNode.setGenesisConfig(genesisConfigNode.toString());
@@ -636,90 +752,36 @@ public class BftMiningSoakTest extends ParameterizedBftTestBase {
       final BesuNode minerNode4,
       final int londonBlockNumber)
       throws InterruptedException {
-    // Node 1
-
-    LOG.info("Upgrading node 1 to london fork");
-    stopNode(minerNode1);
-    updateGenesisConfigToLondon(minerNode1, true, londonBlockNumber);
-    startNode(minerNode1);
-
-    // Node 2
-    LOG.info("Upgrading node 2 to london fork");
-    stopNode(minerNode2);
-    updateGenesisConfigToLondon(minerNode2, true, londonBlockNumber);
-    startNode(minerNode2);
-
-    // Node 3
-    LOG.info("Upgrading node 3 to london fork");
-    stopNode(minerNode3);
-    updateGenesisConfigToLondon(minerNode3, true, londonBlockNumber);
-    startNode(minerNode3);
-
-    // Node 4
-    LOG.info("Upgrading node 4 to london fork");
-    stopNode(minerNode4);
-    updateGenesisConfigToLondon(minerNode4, true, londonBlockNumber);
-    startNode(minerNode4);
+    upgradeToFork(
+        "london",
+        node -> updateGenesisConfigToLondon(node, true, londonBlockNumber),
+        minerNode1,
+        minerNode2,
+        minerNode3,
+        minerNode4);
   }
 
-  private void upgradeToShanghai(
-      final BesuNode minerNode1,
-      final BesuNode minerNode2,
-      final BesuNode minerNode3,
-      final BesuNode minerNode4,
-      final long shanghaiTime)
+  // Upgrades to a timestamp-activated fork that needs no change beyond its activation time (e.g.
+  // shanghai, amsterdam). Forks with a fork-specific genesis change (osaka) pass their own updater
+  // to the Consumer overload below instead.
+  private void upgradeToFork(
+      final String forkName, final long forkActivationTime, final BesuNode... nodes)
       throws InterruptedException {
-    LOG.info("Upgrading node 1 to shanghai fork");
-    stopNode(minerNode1);
-    updateGenesisConfigToShanghai(minerNode1, shanghaiTime);
-    startNode(minerNode1);
-
-    LOG.info("Upgrading node 2 to shanghai fork");
-    stopNode(minerNode2);
-    updateGenesisConfigToShanghai(minerNode2, shanghaiTime);
-    startNode(minerNode2);
-
-    LOG.info("Upgrading node 3 to shanghai fork");
-    stopNode(minerNode3);
-    updateGenesisConfigToShanghai(minerNode3, shanghaiTime);
-    startNode(minerNode3);
-
-    LOG.info("Upgrading node 4 to shanghai fork");
-    stopNode(minerNode4);
-    updateGenesisConfigToShanghai(minerNode4, shanghaiTime);
-    startNode(minerNode4);
+    upgradeToFork(
+        forkName, node -> updateGenesisConfigForkTime(node, forkName, forkActivationTime), nodes);
   }
 
-  private void upgradeToOsaka(
-      final BesuNode minerNode1,
-      final BesuNode minerNode2,
-      final BesuNode minerNode3,
-      final BesuNode minerNode4,
-      final long osakaTime)
+  // Upgrades each node to a fork in turn: stop it, apply the fork-specific genesis change, start it
+  // again. Nodes are upgraded one at a time, in the order given, as a rolling upgrade.
+  private void upgradeToFork(
+      final String forkName, final Consumer<BesuNode> genesisUpdater, final BesuNode... nodes)
       throws InterruptedException {
-    // Node 1
-    LOG.info("Upgrading node 1 to osaka fork");
-    stopNode(minerNode1);
-    updateGenesisConfigToOsaka(minerNode1, osakaTime);
-    startNode(minerNode1);
-
-    // Node 2
-    LOG.info("Upgrading node 2 to osaka fork");
-    stopNode(minerNode2);
-    updateGenesisConfigToOsaka(minerNode2, osakaTime);
-    startNode(minerNode2);
-
-    // Node 3
-    LOG.info("Upgrading node 3 to osaka fork");
-    stopNode(minerNode3);
-    updateGenesisConfigToOsaka(minerNode3, osakaTime);
-    startNode(minerNode3);
-
-    // Node 4
-    LOG.info("Upgrading node 4 to osaka fork");
-    stopNode(minerNode4);
-    updateGenesisConfigToOsaka(minerNode4, osakaTime);
-    startNode(minerNode4);
+    for (final BesuNode node : nodes) {
+      LOG.info("Upgrading {} to {} fork", node.getName(), forkName);
+      stopNode(node);
+      genesisUpdater.accept(node);
+      startNode(node);
+    }
   }
 
   // Start a node with a delay before returning to give it time to start
