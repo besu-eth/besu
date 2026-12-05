@@ -1,5 +1,5 @@
 /*
- * Copyright contributors to Hyperledger Besu.
+ * Copyright contributors to Besu.
  *
  * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except in compliance with
  * the License. You may obtain a copy of the License at
@@ -16,30 +16,19 @@ package org.hyperledger.besu.ethereum.mainnet.feemarket;
 
 import org.hyperledger.besu.datatypes.Wei;
 
-import java.util.Optional;
-
 /**
- * A blob fee market whose base fee per gas is fixed, for the {@code fixedBaseFee} genesis option on
- * forks with blobs. Only the base fee is fixed; the blob base fee follows EIP-4844.
+ * The {@code fixedBaseFee} fee market for forks with blobs. Like {@link ZeroBlobFeeMarket}, it only
+ * reports that it implements blob fees, so blocks carry the blob gas fields. The blob base fee
+ * stays 0, as with {@link FixedBaseFeeMarket}.
  */
-public class FixedBlobFeeMarket extends BlobFeeMarket {
+public class FixedBlobFeeMarket extends FixedBaseFeeMarket {
 
-  FixedBlobFeeMarket(
-      final long londonForkBlockNumber, final Wei fixedBaseFee, final long baseFeeUpdateFraction) {
-    super(londonForkBlockNumber, Optional.of(fixedBaseFee), baseFeeUpdateFraction);
+  FixedBlobFeeMarket(final long londonForkBlockNumber, final Wei fixedBaseFee) {
+    super(londonForkBlockNumber, fixedBaseFee);
   }
 
   @Override
-  public Wei computeBaseFee(
-      final long blockNumber,
-      final Wei parentBaseFee,
-      final long parentBlockGasUsed,
-      final long targetGasUsed) {
-    return baseFeeInitialValue;
-  }
-
-  @Override
-  public ValidationMode baseFeeValidationMode(final long blockNumber) {
-    return ValidationMode.NONE;
+  public boolean implementsBlobFee() {
+    return true;
   }
 }

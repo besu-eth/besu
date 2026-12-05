@@ -1,5 +1,5 @@
 /*
- * Copyright contributors to Hyperledger Besu.
+ * Copyright contributors to Besu.
  *
  * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except in compliance with
  * the License. You may obtain a copy of the License at
@@ -16,19 +16,15 @@ package org.hyperledger.besu.ethereum.mainnet.feemarket;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import org.hyperledger.besu.config.BlobSchedule;
 import org.hyperledger.besu.datatypes.BlobGas;
 import org.hyperledger.besu.datatypes.Wei;
-
-import java.util.Optional;
 
 import org.junit.jupiter.api.Test;
 
 class FixedBlobFeeMarketTest {
 
   private static final long FORK_BLOCK = 0;
-  private final BaseFeeMarket fixedBlobFeeMarket =
-      FeeMarket.fixedBlobFee(FORK_BLOCK, Wei.of(7), BlobSchedule.PRAGUE_DEFAULT);
+  private final BaseFeeMarket fixedBlobFeeMarket = FeeMarket.fixedBlobFee(FORK_BLOCK, Wei.of(7));
 
   @Test
   void implementsBlobFee() {
@@ -46,15 +42,14 @@ class FixedBlobFeeMarketTest {
         .isEqualTo(BaseFeeMarket.ValidationMode.NONE);
   }
 
+  // Existing fixedBaseFee chains on Cancun price blobs at 0, so the blob base fee must not change.
   @Test
-  void blobGasPriceFollowsTheBlobSchedule() {
-    final BaseFeeMarket blobFeeMarket =
-        FeeMarket.cancun(FORK_BLOCK, Optional.empty(), BlobSchedule.PRAGUE_DEFAULT);
+  void blobGasPriceStaysZeroAsWithFixedBaseFeeMarket() {
+    final BaseFeeMarket fixedBaseFeeMarket = FeeMarket.fixedBaseFee(FORK_BLOCK, Wei.of(7));
     for (final long excessBlobGas : new long[] {0L, 10_000_000L, 100_000_000L}) {
       assertThat(fixedBlobFeeMarket.blobGasPricePerGas(BlobGas.of(excessBlobGas)))
-          .isEqualTo(blobFeeMarket.blobGasPricePerGas(BlobGas.of(excessBlobGas)));
+          .isEqualTo(Wei.ZERO)
+          .isEqualTo(fixedBaseFeeMarket.blobGasPricePerGas(BlobGas.of(excessBlobGas)));
     }
-    assertThat(fixedBlobFeeMarket.blobGasPricePerGas(BlobGas.of(100_000_000L)))
-        .isGreaterThan(Wei.ONE);
   }
 }

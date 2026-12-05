@@ -1537,7 +1537,7 @@ public abstract class MainnetProtocolSpecs {
     if (isFixedBaseFee) {
       return blobSchedule ->
           supportsBlobs
-              ? FeeMarket.fixedBlobFee(londonForkBlockNumber, minTransactionGasPrice, blobSchedule)
+              ? FeeMarket.fixedBlobFee(londonForkBlockNumber, minTransactionGasPrice)
               : FeeMarket.fixedBaseFee(londonForkBlockNumber, minTransactionGasPrice);
     }
     return feeMarketBuilder;

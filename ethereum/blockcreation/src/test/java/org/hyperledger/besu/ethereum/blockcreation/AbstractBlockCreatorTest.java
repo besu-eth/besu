@@ -15,6 +15,9 @@
 package org.hyperledger.besu.ethereum.blockcreation;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hyperledger.besu.datatypes.HardforkId.MainnetHardforkId.CANCUN;
+import static org.hyperledger.besu.datatypes.HardforkId.MainnetHardforkId.OSAKA;
+import static org.hyperledger.besu.datatypes.HardforkId.MainnetHardforkId.PRAGUE;
 import static org.hyperledger.besu.ethereum.worldstate.WorldStateQueryParams.withBlockHeaderAndNoUpdateNodeHead;
 import static org.hyperledger.besu.ethereum.worldstate.WorldStateQueryParams.withBlockHeaderAndUpdateNodeHead;
 import static org.hyperledger.besu.plugin.data.TransactionSelectionResult.SELECTED;
@@ -39,6 +42,7 @@ import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.BlobGas;
 import org.hyperledger.besu.datatypes.GWei;
+import org.hyperledger.besu.datatypes.HardforkId.MainnetHardforkId;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.Log;
 import org.hyperledger.besu.datatypes.LogTopic;
@@ -82,6 +86,7 @@ import org.hyperledger.besu.ethereum.mainnet.BlockExecutionContext;
 import org.hyperledger.besu.ethereum.mainnet.BodyValidation;
 import org.hyperledger.besu.ethereum.mainnet.HeaderValidationMode;
 import org.hyperledger.besu.ethereum.mainnet.ImmutableBalConfiguration;
+import org.hyperledger.besu.ethereum.mainnet.MainnetBlockHeaderFunctions;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolScheduleBuilder;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
@@ -97,6 +102,8 @@ import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessListFa
 import org.hyperledger.besu.ethereum.mainnet.requests.DepositRequestProcessor;
 import org.hyperledger.besu.ethereum.mainnet.requests.RequestProcessingContext;
 import org.hyperledger.besu.ethereum.mainnet.systemcall.BlockProcessingContext;
+import org.hyperledger.besu.ethereum.rlp.BytesValueRLPOutput;
+import org.hyperledger.besu.ethereum.rlp.RLP;
 import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.provider.PathBasedWorldStateProvider;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiWorldStateKeyValueStorage;
@@ -127,6 +134,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.UnaryOperator;
+import java.util.stream.Stream;
 
 import com.google.common.base.Suppliers;
 import com.google.common.util.concurrent.Uninterruptibles;
@@ -136,7 +144,8 @@ import org.apache.tuweni.units.bigints.UInt64;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -566,13 +575,29 @@ class AbstractBlockCreatorTest extends TrustedSetupClassLoaderExtension {
     assertThat(worldStateArchive.getTrieLogManager().getTrieLogLayer(block.getHash())).isEmpty();
   }
 
-  // The genesis activates Cancun at block 0. zeroBaseFee is the control.
-  @ParameterizedTest
-  @ValueSource(strings = {"fixedBaseFee", "zeroBaseFee"})
-  void createsValidCancunBlockWithFixedOrZeroBaseFee(final String baseFeeOption) {
+  static Stream<Arguments> forksWithFixedOrZeroBaseFee() {
+    return Stream.of(CANCUN, PRAGUE, OSAKA)
+        .flatMap(fork -> Stream.of("fixedBaseFee", "zeroBaseFee").map(o -> Arguments.of(fork, o)));
+  }
+
+  // zeroBaseFee is the control. The empty withdrawals list makes the blob gas fields, and from
+  // Prague requestsHash, part of the encoded header.
+  @ParameterizedTest(name = "{0} {1}")
+  @MethodSource("forksWithFixedOrZeroBaseFee")
+  void createsValidBlockWithFixedOrZeroBaseFee(
+      final MainnetHardforkId fork, final String baseFeeOption) {
     final GenesisConfig genesis =
-        GenesisConfig.fromResource("/block-creation-genesis.json")
-            .withOverrides(Map.of(baseFeeOption, "true"));
+        switch (fork) {
+          case CANCUN ->
+              GenesisConfig.fromResource("/block-creation-genesis.json")
+                  .withOverrides(Map.of(baseFeeOption, "true"));
+          case PRAGUE ->
+              GenesisConfig.fromResource("/block-creation-prague-genesis.json")
+                  .withOverrides(Map.of(baseFeeOption, "true"));
+          default ->
+              GenesisConfig.fromResource("/block-creation-prague-genesis.json")
+                  .withOverrides(Map.of(baseFeeOption, "true", "osakaTime", "0"));
+        };
     final CreateOn miningOn =
         createBlockCreator(
             genesis, ProtocolSpecAdapters.create(0, specBuilder -> specBuilder), false);
@@ -580,23 +605,40 @@ class AbstractBlockCreatorTest extends TrustedSetupClassLoaderExtension {
 
     final BlockHeader header =
         blockCreator
-            .createBlock(Optional.of(List.of()), Optional.empty(), 1L, miningOn.parentHeader)
+            .createBlock(
+                Optional.of(List.of()),
+                Optional.empty(),
+                Optional.of(List.of()),
+                1L,
+                miningOn.parentHeader)
             .getBlock()
             .getHeader();
+    final BytesValueRLPOutput rlp = new BytesValueRLPOutput();
+    header.writeTo(rlp);
+    final BlockHeader decoded =
+        BlockHeader.readFrom(RLP.input(rlp.encoded()), new MainnetBlockHeaderFunctions());
 
-    final ProtocolSpec protocolSpec = blockCreator.protocolSchedule.getByBlockHeader(header);
+    final ProtocolSpec protocolSpec = blockCreator.protocolSchedule.getByBlockHeader(decoded);
+    assertThat(protocolSpec.getHardforkId()).isEqualTo(fork);
     assertThat(
             protocolSpec
                 .getBlockHeaderValidator()
                 .validateHeader(
-                    header,
+                    decoded,
                     miningOn.parentHeader,
                     blockCreator.protocolContext,
                     HeaderValidationMode.DETACHED_ONLY))
         .isTrue();
-    // From Prague, RLP writes requestsHash only after the blob gas fields
-    assertThat(header.getExcessBlobGas()).isPresent();
-    assertThat(header.getBlobGasUsed()).isPresent();
+    assertThat(decoded.getBlobGasUsed()).isPresent();
+    assertThat(decoded.getExcessBlobGas()).isPresent();
+    if (fork == CANCUN) {
+      assertThat(decoded.getRequestsHash()).isEmpty();
+    } else {
+      assertThat(decoded.getRequestsHash()).isPresent().isEqualTo(header.getRequestsHash());
+    }
+    // The blob base fee stays 0, as it was for fixedBaseFee chains before blob gas fields
+    assertThat(protocolSpec.getFeeMarket().blobGasPricePerGas(decoded.getExcessBlobGas().get()))
+        .isEqualTo(Wei.ZERO);
   }
 
   private Transaction transferTransaction() {
