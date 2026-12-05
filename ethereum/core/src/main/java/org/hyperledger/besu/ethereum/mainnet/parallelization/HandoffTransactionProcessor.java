@@ -25,6 +25,7 @@ import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList.B
 import org.hyperledger.besu.ethereum.mainnet.parallelization.BlockReadWriteSets.RawWrite;
 import org.hyperledger.besu.ethereum.mainnet.parallelization.BlockReadWriteSets.ReadWriteSet;
 import org.hyperledger.besu.ethereum.processing.TransactionProcessingResult;
+import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.accumulator.PathBasedWorldStateUpdateAccumulator.StorageLoadSeeder;
 import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.account.MutableAccount;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
@@ -63,6 +64,10 @@ import org.slf4j.LoggerFactory;
 public class HandoffTransactionProcessor extends OptimisticConcurrentTransactionProcessor {
 
   private static final Logger LOG = LoggerFactory.getLogger(HandoffTransactionProcessor.class);
+
+  // refresh workers per block; each takes only settled positions, so one rarely refreshes on a
+  // value another is about to replace
+  private static final int REFRESH_THREADS = 3;
 
   private record BlockRun(
       ProtocolContext protocolContext,
@@ -144,7 +149,9 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
     // block processing reaches the first two transactions before a worker could refresh them
     if (refreshExecutor.isPresent() && maybeParentHeader.isPresent() && transactions.size() > 2) {
       try {
-        refreshExecutor.get().execute(() -> refreshInvalidated(sets, run));
+        for (int i = 0; i < REFRESH_THREADS; i++) {
+          refreshExecutor.get().execute(() -> refreshInvalidated(sets, run));
+        }
       } catch (final RejectedExecutionException e) {
         LOG.debug("Could not start refreshing the block's runs", e);
       }
@@ -172,6 +179,14 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
     }
 
     sets.store(transactionLocation, readWriteSet, true);
+  }
+
+  @Override
+  protected @Nullable StorageLoadSeeder predictedValues(final int transactionLocation) {
+    final BlockReadWriteSets sets = readWriteSets;
+    return sets == null
+        ? null
+        : (address, slotKey) -> sets.predicted(transactionLocation, address, slotKey);
   }
 
   @Override
@@ -325,6 +340,15 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
   }
 
   private void refresh(final BlockReadWriteSets sets, final BlockRun run, final int position) {
+    try {
+      runRefresh(sets, run, position);
+    } finally {
+      // after the store, so that the readers of what it writes see them settled
+      sets.refreshEnds(position);
+    }
+  }
+
+  private void runRefresh(final BlockReadWriteSets sets, final BlockRun run, final int position) {
     final ReadWriteSet invalidated = sets.latest(position);
     // a chain member runs on its predecessor's result, which a refresh on the parent state lacks
     if (invalidated == null

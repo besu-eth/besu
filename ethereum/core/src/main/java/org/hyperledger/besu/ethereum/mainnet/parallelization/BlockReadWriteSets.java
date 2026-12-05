@@ -217,6 +217,7 @@ final class BlockReadWriteSets {
   private final Map<Cell, SlotHistory> slots = new HashMap<>();
   private final Set<Address> untrackedAccounts = new HashSet<>();
   private final BitSet invalidated;
+  private final BitSet refreshing;
   private int refreshesStarted;
 
   private final ConcurrentLinkedQueue<Report> reported = new ConcurrentLinkedQueue<>();
@@ -231,6 +232,7 @@ final class BlockReadWriteSets {
     this.indexedWrites = new Write[size][];
     this.executed = new boolean[size];
     this.invalidated = new BitSet(size);
+    this.refreshing = new BitSet(size);
   }
 
   int size() {
@@ -281,6 +283,16 @@ final class BlockReadWriteSets {
       index(position, readWriteSet);
       return true;
     }
+  }
+
+  /** Ends the refresh of a position {@link #takeInvalidated} returned, after its store. */
+  void refreshEnds(final int position) {
+    synchronized (lock) {
+      refreshing.clear(position);
+    }
+
+    // the readers of what it writes may be settled now
+    changed.release();
   }
 
   /** Queues that block processing took the result of the read/write set's run. */
@@ -338,8 +350,9 @@ final class BlockReadWriteSets {
   }
 
   /**
-   * Takes the first invalidated position after {@code after}, dropping the ones up to it, while the
-   * block has refreshes left.
+   * Takes the first settled invalidated position after {@code after}, dropping the ones up to it,
+   * while the block has refreshes left. The position counts as refreshing until {@link
+   * #refreshEnds}.
    *
    * @return the position, or -1 if none
    */
@@ -353,12 +366,17 @@ final class BlockReadWriteSets {
         invalidated.clear(0, Math.min(size, after + 1));
       }
 
-      final int position = invalidated.nextSetBit(after + 1);
+      int position = invalidated.nextSetBit(after + 1);
+      while (position >= 0 && !isSettled(position)) {
+        position = invalidated.nextSetBit(position + 1);
+      }
+
       if (position < 0) {
         return -1;
       }
 
       invalidated.clear(position);
+      refreshing.set(position);
       return position;
     }
   }
@@ -367,6 +385,48 @@ final class BlockReadWriteSets {
   void refreshStarts() {
     synchronized (lock) {
       refreshesStarted++;
+    }
+  }
+
+  // Called under the lock. Whether the latest writer before the position of each slot it read
+  // holds its value: it neither waits for a refresh nor runs one. A refresh started from a value
+  // about to change would be invalidated again. Block processing executes or takes the
+  // transactions it reached, whatever their refreshes leave.
+  private boolean isSettled(final int position) {
+    final ReadWriteSet readWriteSet = latest.get(position);
+    if (readWriteSet == null) {
+      return true;
+    }
+
+    for (final Read read : readWriteSet.reads) {
+      final SlotHistory slot = trackedSlot(read.cell());
+      if (slot == null) {
+        continue;
+      }
+
+      final Integer writer = slot.writers.lowerKey(position);
+      if (writer != null && isUnsettled(writer)) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+
+  private boolean isUnsettled(final int position) {
+    return position > blockProcessingAt && (invalidated.get(position) || refreshing.get(position));
+  }
+
+  /**
+   * The value the read/write sets and writes before the position leave in the slot.
+   *
+   * @return the value, or null if none of them writes it or it is not tracked
+   */
+  @Nullable UInt256 predicted(
+      final int position, final Address address, final StorageSlotKey slotKey) {
+    synchronized (lock) {
+      final SlotHistory slot = trackedSlot(new Cell(address, slotKey));
+      return slot == null ? null : valueBefore(slot, position);
     }
   }
 
