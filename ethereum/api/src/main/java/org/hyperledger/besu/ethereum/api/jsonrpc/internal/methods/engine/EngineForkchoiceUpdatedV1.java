@@ -346,6 +346,7 @@ public sealed class EngineForkchoiceUpdatedV1<
           requestContext.getOptionalParameter(
               1, getPayloadAttributesClass(), FAIL_ON_UNKNOWN_BUT_NULL);
     } catch (JsonRpcParameter.JsonRpcParameterException e) {
+      // Spec: malformed payloadAttributes (including a non-QUANTITY timestamp) -> -38003.
       throw new InvalidRequestParametersException(
           "Invalid payload attributes parameter (index 1)", getInvalidPayloadAttributesError(), e);
     }

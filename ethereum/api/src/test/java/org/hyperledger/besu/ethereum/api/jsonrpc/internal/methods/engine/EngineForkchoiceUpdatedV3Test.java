@@ -36,6 +36,8 @@ import org.hyperledger.besu.ethereum.eth.manager.EthPeers;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 
 import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
 
@@ -43,6 +45,8 @@ import org.apache.tuweni.bytes.Bytes32;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 @ExtendWith(MockitoExtension.class)
@@ -125,6 +129,27 @@ public class EngineForkchoiceUpdatedV3Test extends EngineForkchoiceUpdatedV2Test
   }
 
   // ---- V3-specific tests ----
+
+  @ParameterizedTest
+  @ValueSource(strings = {"number", "decimalString"})
+  public void shouldReturnInvalidPayloadAttributesForNonQuantityTimestamp(final String form) {
+    // Regression for #12026: a decimal timestamp must not be read as hex digits.
+    final BlockHeader mockHeader = setupValidForkchoiceUpdate();
+    final Object timestamp = form.equals("number") ? 1793629250L : "1793629250";
+    final Map<String, Object> attrs = new LinkedHashMap<>();
+    attrs.put("timestamp", timestamp);
+    attrs.put("prevRandao", Bytes32.fromHexStringLenient("0xDEADBEEF").toHexString());
+    attrs.put("suggestedFeeRecipient", Address.ECREC.toString());
+    attrs.put("withdrawals", Collections.emptyList());
+    attrs.put("parentBeaconBlockRoot", Bytes32.ZERO.toHexString());
+
+    final JsonRpcResponse resp =
+        resp(
+            new ForkchoiceStateV1(mockHeader.getBlockHash(), Hash.ZERO, Hash.ZERO),
+            Optional.of(attrs));
+
+    assertInvalidForkchoiceState(resp, RpcErrorType.INVALID_PAYLOAD_ATTRIBUTES);
+  }
 
   @Test
   public void shouldReturnUnsupportedForkIfBlockTimestampIsBeforeSupportedForkWindow() {

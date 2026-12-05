@@ -15,6 +15,7 @@
 package org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.WithdrawalParameterTestFixture.WITHDRAWAL_PARAM_1;
 
 import org.hyperledger.besu.datatypes.Address;
@@ -23,6 +24,8 @@ import org.hyperledger.besu.ethereum.core.Withdrawal;
 
 import org.apache.tuweni.units.bigints.UInt64;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 public class WithdrawalParameterTest {
 
@@ -46,5 +49,16 @@ public class WithdrawalParameterTest {
             Address.fromHexString("0x0000000000000000000000000000000000000000"),
             GWei.of(0L));
     assertThat(WithdrawalParameter.fromWithdrawal(withdrawal)).isEqualTo(WITHDRAWAL_PARAM_1);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"1793629250", "0x01", "0X1", "ffff"})
+  public void toWithdrawalRejectsNonQuantityIndex(final String index) {
+    final WithdrawalParameter param =
+        new WithdrawalParameter(
+            index, "0xffff", "0x0000000000000000000000000000000000000000", "0x0");
+    assertThatThrownBy(param::toWithdrawal)
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("Invalid QUANTITY");
   }
 }
