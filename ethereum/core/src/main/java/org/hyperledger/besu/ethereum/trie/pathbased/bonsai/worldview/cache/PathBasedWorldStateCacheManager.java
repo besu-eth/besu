@@ -274,6 +274,16 @@ public abstract class PathBasedWorldStateCacheManager implements StorageSubscrib
                         }));
   }
 
+  /**
+   * Returns the header of a cached world state by its state root, without lock.
+   *
+   * @param rootHash the state root of the world state
+   * @return the header, empty when the cache has no block with this root
+   */
+  public Optional<BlockHeader> getBlockHeaderByRootHash(final Hash rootHash) {
+    return Optional.ofNullable(stateRootToBlockHeaderCache.get(rootHash));
+  }
+
   @Override
   public void onClearStorage() {
     this.cachedWorldStatesByHash.clear();
