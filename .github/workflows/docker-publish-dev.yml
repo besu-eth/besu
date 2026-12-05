@@ -1,0 +1,202 @@
+name: docker-publish-dev
+
+# Builds a Besu image from a development branch of this repository and pushes it to
+# GHCR as ghcr.io/besu-eth/devel:<tag>, for devnets and other testing. Dev images get
+# their own devel package, so nobody pulls one thinking it's a release.
+#
+# Run it from main ("Use workflow from: main") and name the branch to build in the
+# `branch` input, so the branch itself doesn't need to contain this workflow:
+#
+#   gh workflow run docker-publish-dev.yml -R besu-eth/besu --ref main \
+#     -f branch=<dev-branch> -f tag=<image-tag>
+#
+# Only branches in besu-eth/besu can be built. main, tags, commit SHAs and pull request
+# refs (including PRs from forks) are rejected. Re-running with the same tag overwrites it.
+# The branch must build with main's JDK (JAVA_VERSION below), so rebase older branches onto main.
+#
+# The branch's code is untrusted here, so the work is split across three jobs:
+#   validate  checks the inputs and resolves the branch to a commit. Runs no branch code.
+#   build     builds the image from that commit into an OCI archive. Has no write access,
+#             and runs Gradle in a container that sees only the checkout.
+#   publish   pushes the archive on a fresh runner. Runs no branch code, so nothing the
+#             build did can reach the package-write token or change the target tag.
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: "Branch in besu-eth/besu to build (not main)"
+        required: true
+        type: string
+      tag:
+        description: "Image tag, for example frames-focil-devnet-0"
+        required: true
+        type: string
+
+permissions: {}
+
+env:
+  # main's JDK, as in gradle/gradle-daemon-jvm.properties. Change both values together.
+  JAVA_VERSION: 25
+  JDK_IMAGE: mirror.gcr.io/library/eclipse-temurin:25.0.5.1_2-jdk-resolute@sha256:0b7981c0306dc94e3ecb33daa687a2c0f6f9b8f47b099c0b5f808e2cd84ebbd2
+
+# Serialise pushes to the same tag, so the last run dispatched is the one that wins
+concurrency:
+  group: docker-publish-dev-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    if: github.repository == 'besu-eth/besu'
+    runs-on: ubuntu-24.04
+    permissions: {}
+    outputs:
+      sha: ${{ steps.inputs.outputs.sha }}
+      tag: ${{ steps.inputs.outputs.tag }}
+      image: ${{ steps.inputs.outputs.image }}
+    steps:
+      - name: Validate inputs
+        id: inputs
+        env:
+          BRANCH: ${{ inputs.branch }}
+          TAG: ${{ inputs.tag }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          if ! git check-ref-format --branch "$BRANCH" > /dev/null 2>&1 || [[ "$BRANCH" == refs/* ]]; then
+            echo "::error::'$BRANCH' is not a branch name. Give the bare name, for example my-devnet-branch."
+            exit 1
+          fi
+          if [[ "$BRANCH" == "main" ]]; then
+            echo "::error::Images from main are published as 'develop' by ci.yml. This workflow only builds development branches."
+            exit 1
+          fi
+          # Docker tag grammar: up to 128 characters from [A-Za-z0-9_.-], not starting with '.' or '-'
+          if [[ ! "$TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
+            echo "::error::'$TAG' is not a valid image tag."
+            exit 1
+          fi
+          # Without a latest tag, pulling devel with no tag fails instead of fetching
+          # whichever branch was pushed last
+          if [[ "$TAG" == "latest" ]]; then
+            echo "::error::'latest' isn't allowed. Name the tag after what it's for, for example frames-focil-devnet-0."
+            exit 1
+          fi
+          # ls-remote --heads only lists branches of this repository, so pull request refs
+          # (refs/pull/*), tags and SHAs can't resolve. Build the SHA resolved here, so a push
+          # to the branch during the run can't change what gets built.
+          SHA=$(git ls-remote --heads "https://github.com/$REPO" "refs/heads/$BRANCH" \
+            | awk -v ref="refs/heads/$BRANCH" '$2 == ref { print $1 }')
+          if [[ -z "$SHA" ]]; then
+            echo "::error::Branch '$BRANCH' doesn't exist in $REPO."
+            exit 1
+          fi
+          {
+            echo "sha=$SHA"
+            echo "tag=$TAG"
+            echo "image=ghcr.io/${OWNER,,}/devel:$TAG"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: validate
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ needs.validate.outputs.sha }}
+          submodules: 'recursive'
+          persist-credentials: false
+      - name: Check the branch's JDK
+        run: |
+          PROPS=gradle/gradle-daemon-jvm.properties
+          BRANCH_JDK=$(sed -n 's/^toolchainVersion=\([0-9]*\).*/\1/p' "$PROPS" 2> /dev/null || true)
+          if [[ "$BRANCH_JDK" != "$JAVA_VERSION" ]]; then
+            echo "::error::This workflow builds with JDK $JAVA_VERSION, main's JDK, but the branch's $PROPS asks for '${BRANCH_JDK:-nothing}'. Rebase the branch onto main."
+            exit 1
+          fi
+      - name: Stage Docker build context
+        # The branch's Gradle scripts run in a container that sees only the checkout. On the
+        # runner they could rewrite the actions that run after them in this job and take the
+        # Actions runtime token. That token writes cache entries in main's scope, which ci.yml,
+        # docker-publish.yml and release.yml restore the Gradle cache from. The container
+        # can't see the runner's Gradle home, so this build starts without the Gradle cache.
+        # No version override, so the distribution reports <date>-develop-<commit>.
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" \
+            --env HOME=/tmp --env GRADLE_USER_HOME=/tmp/gradle \
+            --volume "$GITHUB_WORKSPACE:/src" --workdir /src \
+            "$JDK_IMAGE" ./gradlew --no-daemon distDockerCopy
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd # v4.0.0
+      - name: Build multi-arch image
+        uses: docker/build-push-action@d08e5c354a6adb9ed34480a06d141179aa583294 # v7.0.0
+        env:
+          DOCKER_BUILD_SUMMARY: false
+        with:
+          context: build/docker-besu
+          platforms: linux/amd64,linux/arm64
+          provenance: false
+          push: false
+          outputs: type=oci,dest=${{ runner.temp }}/image.tar
+          build-args: |
+            VERSION=${{ needs.validate.outputs.tag }}
+            VCS_REF=${{ needs.validate.outputs.sha }}
+          # GHCR links the package to the repository through this label. The Dockerfile's
+          # value ends in .git, which GHCR doesn't match.
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.description=Development build of Besu. Not a release; don't run it in production.
+      - name: Upload image archive
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: devel-image
+          path: ${{ runner.temp }}/image.tar
+          retention-days: 1
+          compression-level: 0 # the layers are already compressed
+
+  publish:
+    needs: [validate, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: write
+    steps:
+      - name: Download image archive
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: devel-image
+          path: ${{ runner.temp }}/image
+      - name: Push to GHCR
+        env:
+          IMAGE: ${{ needs.validate.outputs.image }}
+          ACTOR: ${{ github.actor }}
+          TOKEN: ${{ github.token }}
+        run: |
+          command -v skopeo > /dev/null || { sudo apt-get update -q && sudo apt-get install -y -q skopeo; }
+          echo "$TOKEN" | skopeo login ghcr.io --username "$ACTOR" --password-stdin
+          # --preserve-digests fails the push if the registry would get a different image than the build made
+          skopeo copy --all --preserve-digests --digestfile "$RUNNER_TEMP/digest" \
+            "oci-archive:$RUNNER_TEMP/image/image.tar" "docker://$IMAGE"
+          skopeo logout ghcr.io
+      - name: Summary
+        env:
+          IMAGE: ${{ needs.validate.outputs.image }}
+          BRANCH: ${{ inputs.branch }}
+          SHA: ${{ needs.validate.outputs.sha }}
+        run: |
+          DIGEST=$(cat "$RUNNER_TEMP/digest")
+          {
+            echo "### Published \`$IMAGE\`"
+            echo ""
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Branch | \`$BRANCH\` |"
+            echo "| Commit | \`$SHA\` |"
+            echo "| Digest | \`$DIGEST\` |"
+            echo ""
+            echo "\`docker pull $IMAGE\`"
+          } >> "$GITHUB_STEP_SUMMARY"
