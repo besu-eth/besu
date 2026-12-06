@@ -30,17 +30,18 @@ import com.fasterxml.jackson.databind.JavaType;
 import com.fasterxml.jackson.databind.JsonDeserializer;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.deser.ContextualDeserializer;
+import org.jspecify.annotations.Nullable;
 
 public class BlockAccessListDeserializer extends JsonDeserializer<BlockAccessList>
     implements ContextualDeserializer {
 
-  private final String propertyName;
+  @Nullable private final String propertyName;
 
   public BlockAccessListDeserializer() {
     this.propertyName = null;
   }
 
-  private BlockAccessListDeserializer(final String propertyName) {
+  private BlockAccessListDeserializer(@Nullable final String propertyName) {
     this.propertyName = propertyName;
   }
 
@@ -52,8 +53,8 @@ public class BlockAccessListDeserializer extends JsonDeserializer<BlockAccessLis
   }
 
   @Override
-  public BlockAccessList deserialize(final JsonParser p, final DeserializationContext ctxt)
-      throws IOException {
+  public @Nullable BlockAccessList deserialize(
+      final JsonParser p, final DeserializationContext ctxt) throws IOException {
     final ObjectCodec codec = p.getCodec();
     final JsonNode node = codec.readTree(p);
 
@@ -78,8 +79,8 @@ public class BlockAccessListDeserializer extends JsonDeserializer<BlockAccessLis
     return AccountChangesJson.toBlockAccessList(list);
   }
 
-  private JsonNode findArrayNode(
-      final JsonNode node, final String fieldName, final boolean isRoot) {
+  private @Nullable JsonNode findArrayNode(
+      @Nullable final JsonNode node, @Nullable final String fieldName, final boolean isRoot) {
     if (node == null || node.isNull()) {
       return null;
     }

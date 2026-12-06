@@ -41,6 +41,7 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Loads all available protocol schedules into memory and lets users select the appropriate one.
@@ -414,7 +415,7 @@ public class ReferenceTestProtocolSchedules {
     this.schedules = schedules;
   }
 
-  public ProtocolSchedule getByName(final String name) {
+  public @Nullable ProtocolSchedule getByName(final String name) {
     return schedules.get(canonicalForkName(name));
   }
 
@@ -450,7 +451,7 @@ public class ReferenceTestProtocolSchedules {
     return canonicalForkName(fork).equals(canonicalForkName(other));
   }
 
-  public ProtocolSpec geSpecByName(final String name) {
+  public @Nullable ProtocolSpec geSpecByName(final String name) {
     ProtocolSchedule schedule = getByName(name);
     if (schedule == null) {
       return null;
