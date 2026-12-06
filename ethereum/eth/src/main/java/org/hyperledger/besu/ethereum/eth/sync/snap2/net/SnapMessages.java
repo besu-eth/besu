@@ -20,6 +20,8 @@ import org.hyperledger.besu.ethereum.eth.messages.snap.GetAccountRangeMessage;
 import org.hyperledger.besu.ethereum.eth.messages.snap.GetBlockAccessListsMessage;
 import org.hyperledger.besu.ethereum.eth.messages.snap.GetByteCodesMessage;
 import org.hyperledger.besu.ethereum.eth.messages.snap.GetStorageRangeMessage;
+import org.hyperledger.besu.ethereum.eth.messages.snap.GetTrieNodesMessage;
+import org.hyperledger.besu.ethereum.eth.messages.snap.SnapV1;
 import org.hyperledger.besu.ethereum.eth.messages.snap.SnapV2;
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.MessageData;
 import org.hyperledger.besu.ethereum.rlp.BytesValueRLPOutput;
@@ -81,6 +83,24 @@ public final class SnapMessages {
     out.writeLongScalar(bytes);
     out.endList();
     return new GetByteCodesMessage(out.encoded());
+  }
+
+  /**
+   * A snap/1 GetTrieNodes request.
+   *
+   * @param pathSets each the compact path of an account trie node, or an account hash followed by
+   *     the compact paths of nodes of its storage trie
+   */
+  public static MessageData getTrieNodes(
+      final Bytes32 root, final List<List<Bytes>> pathSets, final long bytes) {
+    final BytesValueRLPOutput out = new BytesValueRLPOutput();
+    out.startList();
+    out.writeBytes(root);
+    out.writeList(
+        pathSets, (paths, list) -> list.writeList(paths, (path, inner) -> inner.writeBytes(path)));
+    out.writeLongScalar(bytes);
+    out.endList();
+    return new GetTrieNodesMessage(out.encoded());
   }
 
   /** A snap/2 GetBlockAccessLists request. */
@@ -150,6 +170,12 @@ public final class SnapMessages {
     in.leaveList();
     final List<Bytes> proof = readByteList(in);
     return new StorageRanges(slotHashes, slotValues, proof);
+  }
+
+  /** Decodes a TrieNodes response: the nodes served, in the order asked. */
+  public static List<Bytes> trieNodes(final MessageData message) {
+    checkCode(message, SnapV1.TRIE_NODES);
+    return readByteList(enterResponse(message));
   }
 
   // a slim account in its trie encoding; the nonce and balance are copied as they are, a range

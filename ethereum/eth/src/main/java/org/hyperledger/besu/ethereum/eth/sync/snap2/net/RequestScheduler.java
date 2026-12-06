@@ -516,6 +516,7 @@ public final class RequestScheduler implements RequestSender {
     int eth = 0;
     int snap = 0;
     int snap2 = 0;
+    int snap1 = 0;
     int ethBusy = 0;
     int snapBusy = 0;
     for (final PeerState state : candidates) {
@@ -527,10 +528,15 @@ public final class RequestScheduler implements RequestSender {
       if (speaks(state.peer, Protocol.SNAP2)) {
         snap2 += snapLane;
       }
+      if (speaks(state.peer, Protocol.SNAP1)) {
+        snap1 += snapLane;
+      }
       ethBusy += state.eth.inFlight;
       snapBusy += state.snap.inFlight;
     }
-    capacities = Map.of(Protocol.ETH, eth, Protocol.SNAP, snap, Protocol.SNAP2, snap2);
+    capacities =
+        Map.of(
+            Protocol.ETH, eth, Protocol.SNAP, snap, Protocol.SNAP2, snap2, Protocol.SNAP1, snap1);
     ethInFlight = ethBusy;
     snapInFlight = snapBusy;
     queued = queue.size();
@@ -848,6 +854,7 @@ public final class RequestScheduler implements RequestSender {
       // range requests are the same in snap/1 and snap/2, so any snap peer serves them
       case SNAP -> SnapProtocol.isAgreed(peer.getAgreedCapabilities());
       case SNAP2 -> peer.getAgreedCapabilities().contains(SnapProtocolVersion.V2.getCapability());
+      case SNAP1 -> peer.getAgreedCapabilities().contains(SnapProtocolVersion.V1.getCapability());
     };
   }
 

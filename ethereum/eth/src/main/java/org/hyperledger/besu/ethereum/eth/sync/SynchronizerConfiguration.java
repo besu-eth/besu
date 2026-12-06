@@ -219,6 +219,17 @@ public class SynchronizerConfiguration {
   }
 
   /**
+   * Whether the sync runs on the SNAP2 engine: the SNAP2 sync, or the SNAP sync with its engine
+   * enabled.
+   *
+   * @return whether the sync runs on the SNAP2 engine
+   */
+  public boolean usesSnap2Engine() {
+    return syncMode == SyncMode.SNAP2
+        || (syncMode == SyncMode.SNAP && snapSyncConfiguration.isSnap2EngineEnabled());
+  }
+
+  /**
    * All the configuration related to snapsync
    *
    * @return snapsync configuration
