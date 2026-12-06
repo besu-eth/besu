@@ -17,10 +17,13 @@ package org.hyperledger.besu.ethereum.eth.manager.peertask.task;
 import static org.hyperledger.besu.ethereum.eth.core.transactions.DevP2PUtils.createPooledTransactionsMessage;
 import static org.hyperledger.besu.ethereum.eth.core.transactions.SetCodeTransactionFixture.createSetCodeTransaction;
 
+import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
 import org.hyperledger.besu.datatypes.Hash;
+import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.ethereum.core.BlockDataGenerator;
 import org.hyperledger.besu.ethereum.core.CellsOnlyBlobTransactionFixture;
 import org.hyperledger.besu.ethereum.core.Transaction;
+import org.hyperledger.besu.ethereum.core.TransactionTestFixture;
 import org.hyperledger.besu.ethereum.core.encoding.EncodingContext;
 import org.hyperledger.besu.ethereum.core.encoding.TransactionEncoder;
 import org.hyperledger.besu.ethereum.core.kzg.CellMask;
@@ -265,5 +268,23 @@ public class GetPooledTransactionsFromPeerTaskTest {
         transaction.getType(),
         (long) transaction.getSizeForAnnouncement(),
         null);
+  }
+
+  @Test
+  public void testProcessResponseRejectsAFrameTransactionThisNodeCannotDecode() {
+    // Type 0x06 is defined, but has no decoder registered. A peer that sends one has sent data this
+    // node cannot decode, as with an undefined type: a malformed response, not a server error.
+    final Transaction frameTransaction =
+        new TransactionTestFixture()
+            .type(TransactionType.FRAME)
+            .createTransaction(SignatureAlgorithmFactory.getInstance().generateKeyPair());
+    final GetPooledTransactionsFromPeerTask task =
+        new GetPooledTransactionsFromPeerTask(List.of(frameTransaction.getHash()));
+
+    Assertions.assertThrows(
+        MalformedRlpFromPeerException.class,
+        () ->
+            task.processResponse(
+                createPooledTransactionsMessage(List.of(frameTransaction)), AGREED_CAPABILITIES));
   }
 }
