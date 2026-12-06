@@ -30,6 +30,7 @@
 - The `evmstacksize` genesis option is deprecated and will be removed in a future release; system calls already ignore it and use a stack size of 1024. [#11871](https://github.com/besu-eth/besu/pull/11871)
 
 ### Bug fixes
+- Era1 import rejects an entry header whose reserved bytes are not zero, skips entries of types it does not know instead of failing, and reports a file that ends inside an entry as an `EOFException`. [#12142](https://github.com/besu-eth/besu/pull/12142)
 - A blob transaction whose maximum cost, blob gas included, is 2^256 wei or more is now rejected as `UPFRONT_COST_EXCEEDS_UINT256`. The 256-bit check left the blob gas out, and the balance check caps the cost at 2^256 - 1 wei, so a sender holding 2^256 - 1 wei could include it. [#12077](https://github.com/besu-eth/besu/pull/12077)
 - `engine_getPayloadBodiesByRangeV1` and `engine_getPayloadBodiesByRangeV2` treat `start` and `count` as unsigned 64-bit quantities. A `start` of 2^63 or more now returns an empty array and a `count` of 2^63 or more returns `Too large request` (-38004); both returned `Invalid params` (-32602). [#12134](https://github.com/besu-eth/besu/pull/12134)
 - `engine_newPayloadV3` and later answer a blob versioned hashes mismatch with a null `latestValidHash`, as the Engine API specifies, instead of the latest valid ancestor of the parent. [#12132](https://github.com/besu-eth/besu/pull/12132)
