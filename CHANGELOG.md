@@ -33,6 +33,8 @@
 - The `evmstacksize` genesis option is deprecated and will be removed in a future release; system calls already ignore it and use a stack size of 1024. [#11871](https://github.com/besu-eth/besu/pull/11871)
 
 ### Bug fixes
+- `GetBlockHeaders` requests with a limit of 0 now get an empty response, and a limit or `skip` from 2^31 to 2^32 - 1 is no longer read as a negative number, which made Besu return only the start header, repeat it, or return headers in the wrong direction. [#12125](https://github.com/besu-eth/besu/pull/12125)
+- An eth/70 `GetReceipts` request with a `firstBlockReceiptIndex` from 2^31 to 2^32 - 1 now disconnects the peer, as any other index past the end of the block's receipts does. The index was read as a negative number, and Besu served the block's receipts from index 0. [#12125](https://github.com/besu-eth/besu/pull/12125)
 - `eth_simulateV1` accepts a request whose blocks end at the base block number plus 256 when a call without a block number comes before a numbered call. It counted that call twice and answered `-38026`. [#12135](https://github.com/besu-eth/besu/pull/12135)
 - A discv4 NEIGHBORS answer holds at most 12 peers, so that it stays within the 1280-byte packet limit; 13 IPv6 peers made a 1292-byte packet. [#12147](https://github.com/besu-eth/besu/pull/12147)
 - A blob transaction whose maximum cost, blob gas included, is 2^256 wei or more is now rejected as `UPFRONT_COST_EXCEEDS_UINT256`. The 256-bit check left the blob gas out, and the balance check caps the cost at 2^256 - 1 wei, so a sender holding 2^256 - 1 wei could include it. [#12077](https://github.com/besu-eth/besu/pull/12077)
