@@ -274,6 +274,14 @@ public class BlockSimulator {
             .blockHeaderFunctions(new MainnetBlockHeaderFunctions())
             .buildBlockHeader();
     ProtocolSpec protocolSpec = protocolSchedule.getByBlockHeader(syntheticNextBlockHeader);
+    // After the merge the difficulty of a block is 0, so a difficulty override is rejected.
+    if (protocolSpec.isPoS() && blockOverrides.getDifficulty().isPresent()) {
+      throw new BlockStateCallException(
+          String.format(
+              "block %d: difficulty override is not allowed after the merge",
+              blockOverrides.getBlockNumber().orElseThrow()),
+          BlockStateCallError.DIFFICULTY_OVERRIDE_AFTER_MERGE);
+    }
 
     BlockHeader overridenBaseBlockHeader =
         overrideBlockHeader(
