@@ -274,16 +274,39 @@ public class VmTraceGenerator {
       case "MSTORE":
       case "MSTORE8":
       case "RETURNDATACOPY":
-        currentTraceFrame
-            .getMaybeUpdatedMemory()
-            .map(
-                updatedMemory ->
-                    new Mem(updatedMemory.getValue().toHexString(), updatedMemory.getOffset()))
-            .ifPresent(report::setMem);
+        addUpdatedMemory(report);
+        break;
+      case "MCOPY":
+        if (mcopyWroteMemory()) {
+          addUpdatedMemory(report);
+        }
         break;
       default:
         break;
     }
+  }
+
+  private void addUpdatedMemory(final VmOperationExecutionReport report) {
+    currentTraceFrame
+        .getMaybeUpdatedMemory()
+        .map(
+            updatedMemory ->
+                new Mem(updatedMemory.getValue().toHexString(), updatedMemory.getOffset()))
+        .ifPresent(report::setMem);
+  }
+
+  /**
+   * MCOPY records no memory update when its length is zero, so the frame's updated memory may still
+   * hold the write of a preceding CALL's return data. Only trust it when this MCOPY copied bytes.
+   * vmTrace leaves out an MCOPY that underflows the stack, and one that runs out of gas has no
+   * report.
+   */
+  private boolean mcopyWroteMemory() {
+    // the traced stack is the pre-execution snapshot, bottom to top: [..., length, src, dst]
+    return currentTraceFrame
+        .getStack()
+        .map(stack -> stack.length >= 3 && !stack[stack.length - 3].isZero())
+        .orElse(true);
   }
 
   private void generateTracingPush(final VmOperationExecutionReport report) {
