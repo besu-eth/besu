@@ -46,6 +46,34 @@ public class TraceJsonRpcHttpBySpecTest extends AbstractJsonRpcHttpBySpecTest {
   }
 
   @ParameterizedTest
+  @CsvSource({
+    "f1,0,50", "f1,4,50", "f4,0,50", "f4,4,50",
+    "f1,0,53", "f1,4,53", "f4,0,53", "f4,4,53"
+  })
+  void callMemoryHoldsOnlyCopiedOutput(
+      final String opcode, final int outputSize, final String afterCall) throws Exception {
+    // Store input, call identity with output at offset 32, then either POP the result or MSTORE8
+    // 0xaa at the result as offset, and return unrelated bytes at offset 0.
+    final String beforeCall =
+        "63deadbeef60005260aa600"
+            + outputSize
+            + "60206004601c"
+            + (opcode.equals("f1") ? "6000" : "")
+            + "6004615000";
+    final String code = beforeCall + opcode + afterCall + "63cafebabe6000526004601cf3";
+    final JsonNode result = traceVm(code, 0xfffff);
+    assertThat(result.get("output").asText()).isEqualTo("0xcafebabe");
+    final JsonNode memory =
+        opAt(result.get("vmTrace").get("ops"), beforeCall.length() / 2).get("ex").get("mem");
+    if (outputSize == 0) {
+      assertThat(memory.isNull()).isTrue();
+    } else {
+      assertThat(memory.get("off").asInt()).isEqualTo(32);
+      assertThat(memory.get("data").asText()).isEqualTo("0xdeadbeef");
+    }
+  }
+
+  @ParameterizedTest
   @CsvSource({"53086, false", "53089, true"})
   void rootOpcodeReportsEffectsOnlyWithSufficientGas(final long gas, final boolean succeeds)
       throws Exception {
