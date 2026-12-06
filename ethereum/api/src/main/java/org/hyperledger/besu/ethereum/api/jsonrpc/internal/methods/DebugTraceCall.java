@@ -14,8 +14,6 @@
  */
 package org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods;
 
-import static org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType.INTERNAL_ERROR;
-
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.ethereum.api.ApiConfiguration;
 import org.hyperledger.besu.ethereum.api.jsonrpc.RpcMethod;
@@ -139,10 +137,9 @@ public class DebugTraceCall extends AbstractTraceCall {
             maybeSimulatorResult.map(
                 result -> {
                   if (result.isInvalid()) {
-                    final JsonRpcError error =
-                        new JsonRpcError(
-                            INTERNAL_ERROR, result.getValidationResult().getErrorMessage());
-                    return new JsonRpcErrorResponse(requestContext.getRequest().getId(), error);
+                    return new JsonRpcErrorResponse(
+                        requestContext.getRequest().getId(),
+                        JsonRpcError.from(result.getValidationResult()));
                   }
 
                   final TransactionTrace transactionTrace =
