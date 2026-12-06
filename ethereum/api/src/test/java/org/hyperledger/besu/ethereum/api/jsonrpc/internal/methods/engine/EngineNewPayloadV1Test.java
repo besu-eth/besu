@@ -428,6 +428,18 @@ public class EngineNewPayloadV1Test extends AbstractScheduledApiTest {
   }
 
   @Test
+  public void shouldRejectTimestampQuantityWithLeadingZeros() {
+    // QUANTITY values with leading zeros (e.g. "0x01") used to deserialize; they must be rejected.
+    final BlockHeader mockHeader = createBlockHeader(getMinSupportedTimestamp());
+    final Map<String, Object> payload = mockEnginePayloadParam(mockHeader, emptyList());
+    payload.put("timestamp", "0x0" + Long.toHexString(mockHeader.getTimestamp()));
+
+    final JsonRpcError jsonRpcError = fromErrorResp(resp(requestParams(payload)));
+    assertThat(jsonRpcError.getCode()).isEqualTo(INVALID_PARAMS.getCode());
+    verify(engineCallListener, times(1)).executionEngineCalled();
+  }
+
+  @Test
   public void shouldReturnInvalidWhenBadBlock() {
     BlockHeader mockHeader = createBlockHeader(getMinSupportedTimestamp());
     badBlockManager.addBadHeader(mockHeader, BadBlockCause.fromValidationFailure("error 42"));
