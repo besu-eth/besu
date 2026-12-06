@@ -106,6 +106,17 @@ public abstract class AbstractBlockParameterOrBlockHashMethod implements JsonRpc
     return posRelatedResult(request, BlockchainQueries::safeBlockHeader);
   }
 
+  /**
+   * Returns the result when the safe or finalized tag does not resolve to a block. Methods whose
+   * result for an unknown block is null override this to return null.
+   *
+   * @param request the JSON-RPC request
+   * @return the result for an unresolved safe or finalized tag
+   */
+  protected Object unresolvedTagResult(final JsonRpcRequestContext request) {
+    return new JsonRpcErrorResponse(request.getRequest().getId(), RpcErrorType.UNKNOWN_BLOCK);
+  }
+
   private Object posRelatedResult(
       final JsonRpcRequestContext request,
       final Function<BlockchainQueries, Optional<BlockHeader>> blockHeaderSupplier) {
@@ -113,9 +124,7 @@ public abstract class AbstractBlockParameterOrBlockHashMethod implements JsonRpc
     return blockHeaderSupplier
         .apply(blockchainQueries.get())
         .map(header -> resultByBlockHash(request, header.getBlockHash()))
-        .orElseGet(
-            () ->
-                new JsonRpcErrorResponse(request.getRequest().getId(), RpcErrorType.UNKNOWN_BLOCK));
+        .orElseGet(() -> unresolvedTagResult(request));
   }
 
   protected Object handleParamTypes(final JsonRpcRequestContext requestContext) {
