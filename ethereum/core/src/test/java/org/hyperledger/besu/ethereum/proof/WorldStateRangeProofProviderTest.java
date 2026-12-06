@@ -33,6 +33,7 @@ import java.util.TreeMap;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
+import org.apache.tuweni.units.bigints.UInt256;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -217,5 +218,51 @@ public class WorldStateRangeProofProviderTest {
             new ArrayList<>(),
             accounts);
     assertThat(isValidRangeProof).isFalse();
+  }
+
+  @Test
+  public void rangeProofValidationKeyBeforeStartKey() {
+    final MerkleTrie<Bytes, Bytes> accountStateTrie =
+        TrieGenerator.generateTrie(worldStateStorageCoordinator, 15);
+    final Bytes32 rootHash = accountStateTrie.getRootHash();
+    // collect all accounts
+    final RangeStorageEntriesCollector collector =
+        RangeStorageEntriesCollector.createCollector(
+            Bytes32.wrap(Hash.ZERO.getBytes()), MAX_RANGE, 15, Integer.MAX_VALUE);
+    final TrieIterator<Bytes> visitor = RangeStorageEntriesCollector.createVisitor(collector);
+    final TreeMap<Bytes32, Bytes> allAccounts =
+        (TreeMap<Bytes32, Bytes>)
+            accountStateTrie.entriesFrom(
+                root ->
+                    RangeStorageEntriesCollector.collectEntries(
+                        collector, visitor, root, Bytes32.wrap(Hash.ZERO.getBytes())));
+
+    // the start key is absent and directly follows an existing key, so its proof of absence
+    // ends at the leaf of that preceding key
+    final Bytes32 precedingKey = (Bytes32) allAccounts.keySet().toArray()[5];
+    final Bytes32 startKey = UInt256.fromBytes(precedingKey).add(1).toBytes();
+    final TreeMap<Bytes32, Bytes> accounts =
+        new TreeMap<>(allAccounts.subMap(precedingKey, true, allAccounts.lastKey(), true));
+
+    final List<Bytes> proofs =
+        worldStateProofProvider.getAccountProofRelatedNodes(Hash.wrap(rootHash), startKey);
+    proofs.addAll(
+        worldStateProofProvider.getAccountProofRelatedNodes(
+            Hash.wrap(rootHash), accounts.lastKey()));
+
+    // the range starting at the start key is valid
+    assertThat(
+            worldStateProofProvider.isValidRangeProof(
+                startKey,
+                accounts.lastKey(),
+                rootHash,
+                proofs,
+                new TreeMap<>(accounts.tailMap(startKey))))
+        .isTrue();
+    // the same range led by the preceding key is not
+    assertThat(
+            worldStateProofProvider.isValidRangeProof(
+                startKey, accounts.lastKey(), rootHash, proofs, accounts))
+        .isFalse();
   }
 }
