@@ -582,6 +582,14 @@ public class TransactionPool implements BlockAddedObserver {
       return new ValidationResultAndAccount(basicValidationResult);
     }
 
+    final TransactionInvalidReason blobCountInvalidReason =
+        validateBlobCountForBlockBuilding(transaction);
+    if (blobCountInvalidReason != null) {
+      return ValidationResultAndAccount.invalid(
+          blobCountInvalidReason,
+          String.format("Blob transaction has too many blobs: %d", transaction.getBlobCount()));
+    }
+
     if (isLocal
         && hasPriority
         && strictReplayProtectionShouldBeEnforcedLocally(chainHeadBlockHeader)
@@ -641,6 +649,22 @@ public class TransactionPool implements BlockAddedObserver {
     } catch (Exception ex) {
       return ValidationResultAndAccount.invalid(CHAIN_HEAD_WORLD_STATE_NOT_AVAILABLE);
     }
+  }
+
+  // --max-blobs-per-transaction limits the pool and block building only, the transaction validator
+  // applies the protocol limit
+  private TransactionInvalidReason validateBlobCountForBlockBuilding(
+      final Transaction transaction) {
+    if (!transaction.getType().supportsBlob()) {
+      return null;
+    }
+    final ProtocolSpec protocolSpec =
+        protocolSchedule.getByBlockHeader(protocolContext.getBlockchain().getChainHeadHeader());
+    final long blobGasCost =
+        protocolSpec.getGasCalculator().blobGasCost(transaction.getBlobCount());
+    return blobGasCost > protocolSpec.getGasLimitCalculator().blockBuilderTransactionBlobGasLimit()
+        ? TransactionInvalidReason.TOTAL_BLOB_GAS_TOO_HIGH
+        : null;
   }
 
   private TransactionInvalidReason validatePrice(

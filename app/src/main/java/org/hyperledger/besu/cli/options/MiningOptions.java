@@ -109,8 +109,9 @@ public class MiningOptions implements CLIOptions<MiningConfiguration> {
   @Option(
       names = {"--max-blobs-per-transaction"},
       description =
-          "Maximum number of blobs allowed per transaction. "
-              + "Only applies from Osaka hardfork onwards. (default: 6)")
+          "Maximum number of blobs allowed per transaction in the transaction pool and when building blocks. "
+              + "Block validation always uses the protocol limit. Values above the protocol limit are clamped. "
+              + "Only applies from Osaka hardfork onwards. (default: protocol limit)")
   private Integer maxBlobsPerTransaction = null;
 
   @Option(
