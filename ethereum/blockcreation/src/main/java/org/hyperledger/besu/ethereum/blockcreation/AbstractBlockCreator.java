@@ -346,21 +346,14 @@ public abstract class AbstractBlockCreator implements AsyncBlockCreator {
           && !newProtocolSpec
               .getBlockRewardProcessor()
               .rewardBeneficiaries(
-                  disposableWorldState, processableBlockHeader, ommers, miningBeneficiary)) {
+                  disposableWorldState,
+                  processableBlockHeader,
+                  ommers,
+                  miningBeneficiary,
+                  postExecutionAccessLocationTracker,
+                  blockAccessListBuilder)) {
         LOG.trace("Failed to apply mining reward, exiting.");
         throw new RuntimeException("Failed to apply mining reward.");
-      }
-
-      if (rewardCoinbase) {
-        final var blockRewardProcessor = newProtocolSpec.getBlockRewardProcessor();
-        postExecutionAccessLocationTracker.ifPresent(
-            tracker ->
-                blockRewardProcessor.trackRewardBeneficiaries(
-                    tracker,
-                    disposableWorldState,
-                    processableBlockHeader,
-                    ommers,
-                    miningBeneficiary));
       }
 
       postExecutionAccessLocationTracker.ifPresent(

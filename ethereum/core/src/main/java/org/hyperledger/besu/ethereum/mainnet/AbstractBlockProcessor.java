@@ -444,17 +444,17 @@ public abstract class AbstractBlockProcessor implements BlockProcessor {
 
       if (!protocolSpec
           .getBlockRewardProcessor()
-          .rewardBeneficiaries(worldState, blockHeader, ommers, miningBeneficiary)) {
+          .rewardBeneficiaries(
+              worldState,
+              blockHeader,
+              ommers,
+              miningBeneficiary,
+              postExecutionAccessLocationTracker,
+              blockAccessListBuilder)) {
         // no need to log, rewardBeneficiaries logs the error.
         resetWorldStateOnFailure(worldState);
         return new BlockProcessingResult(Optional.empty(), "ommer too old");
       }
-
-      final var blockRewardProcessor = protocolSpec.getBlockRewardProcessor();
-      postExecutionAccessLocationTracker.ifPresent(
-          tracker ->
-              blockRewardProcessor.trackRewardBeneficiaries(
-                  tracker, worldState, blockHeader, ommers, miningBeneficiary));
 
       applyAccessLocationTracker(
           postExecutionAccessLocationTracker,
