@@ -17,10 +17,13 @@ package org.hyperledger.besu.ethereum.transaction.exceptions;
 import static org.hyperledger.besu.ethereum.transaction.exceptions.BlockStateCallError.GAS_PRICE_BELOW_BASE_FEE;
 import static org.hyperledger.besu.ethereum.transaction.exceptions.BlockStateCallError.GAS_PRICE_TOO_LOW;
 import static org.hyperledger.besu.ethereum.transaction.exceptions.BlockStateCallError.INTRINSIC_GAS_EXCEEDS_GAS_LIMIT;
+import static org.hyperledger.besu.ethereum.transaction.exceptions.BlockStateCallError.MAX_INIT_CODE_SIZE_EXCEEDED;
+import static org.hyperledger.besu.ethereum.transaction.exceptions.BlockStateCallError.MAX_PRIORITY_FEE_PER_GAS_EXCEEDS_MAX_FEE_PER_GAS;
 import static org.hyperledger.besu.ethereum.transaction.exceptions.BlockStateCallError.NONCE_TOO_HIGH;
 import static org.hyperledger.besu.ethereum.transaction.exceptions.BlockStateCallError.NONCE_TOO_LOW;
 import static org.hyperledger.besu.ethereum.transaction.exceptions.BlockStateCallError.UNKNOWN;
 import static org.hyperledger.besu.ethereum.transaction.exceptions.BlockStateCallError.UPFRONT_COST_EXCEEDS_BALANCE;
+import static org.hyperledger.besu.ethereum.transaction.exceptions.BlockStateCallError.WRONG_CHAIN_ID;
 
 import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 
@@ -71,13 +74,19 @@ public class BlockStateCallException extends RuntimeException {
   private static BlockStateCallError fromTransactionInvalidReason(
       final TransactionInvalidReason transactionInvalidReason) {
     return switch (transactionInvalidReason) {
-      case UPFRONT_GAS_COST_EXCEEDS_BALANCE, INSUFFICIENT_FUNDS_FOR_TRANSFER ->
+      case UPFRONT_GAS_COST_EXCEEDS_BALANCE,
+          INSUFFICIENT_FUNDS_FOR_TRANSFER,
+          UPFRONT_COST_EXCEEDS_UINT256 ->
           UPFRONT_COST_EXCEEDS_BALANCE;
       case GAS_PRICE_TOO_LOW -> GAS_PRICE_TOO_LOW;
       case GAS_PRICE_BELOW_CURRENT_BASE_FEE -> GAS_PRICE_BELOW_BASE_FEE;
       case INTRINSIC_GAS_EXCEEDS_GAS_LIMIT -> INTRINSIC_GAS_EXCEEDS_GAS_LIMIT;
       case NONCE_TOO_LOW -> NONCE_TOO_LOW;
       case NONCE_TOO_HIGH -> NONCE_TOO_HIGH;
+      case INITCODE_TOO_LARGE -> MAX_INIT_CODE_SIZE_EXCEEDED;
+      case MAX_PRIORITY_FEE_PER_GAS_EXCEEDS_MAX_FEE_PER_GAS ->
+          MAX_PRIORITY_FEE_PER_GAS_EXCEEDS_MAX_FEE_PER_GAS;
+      case WRONG_CHAIN_ID -> WRONG_CHAIN_ID;
       default -> UNKNOWN;
     };
   }
