@@ -23,6 +23,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -51,8 +53,10 @@ import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
 import org.hyperledger.besu.ethereum.mainnet.TransactionValidationParams;
 import org.hyperledger.besu.ethereum.mainnet.ValidationResult;
+import org.hyperledger.besu.ethereum.mainnet.blockhash.FrontierPreExecutionProcessor;
 import org.hyperledger.besu.ethereum.mainnet.blockhash.PreExecutionProcessor;
 import org.hyperledger.besu.ethereum.mainnet.feemarket.FeeMarket;
+import org.hyperledger.besu.ethereum.mainnet.systemcall.BlockProcessingContext;
 import org.hyperledger.besu.ethereum.processing.TransactionProcessingResult;
 import org.hyperledger.besu.ethereum.transaction.exceptions.BlockStateCallError;
 import org.hyperledger.besu.ethereum.transaction.exceptions.BlockStateCallException;
@@ -786,6 +790,45 @@ public class BlockSimulatorTest {
     return new BlockSimulationParameter.BlockSimulationParameterBuilder()
         .blockStateCalls(List.of(blockStateCall))
         .build();
+  }
+
+  @Test
+  public void shouldReturnBaseBlockHashFromEverySimulatedBlock() {
+    // The base block is the chain head. A lookup from a simulated block's header cannot walk past
+    // the simulated blocks, and a lookup from the head only finds blocks below the head.
+    final BlockHeader baseHeader =
+        BlockHeaderBuilder.createDefault()
+            .number(10L)
+            .blockHeaderFunctions(new MainnetBlockHeaderFunctions())
+            .buildBlockHeader();
+    when(blockchain.getChainHeadHeader()).thenReturn(baseHeader);
+    when(blockchain.getBlockHeader(any(Hash.class))).thenReturn(Optional.empty());
+    when(blockchain.getBlockHeader(baseHeader.getHash())).thenReturn(Optional.of(baseHeader));
+    when(mutableWorldState.updater()).thenReturn(updater);
+    when(mutableWorldState.frontierRootHash()).thenReturn(Hash.EMPTY_TRIE_HASH);
+    final PreExecutionProcessor preExecutionProcessor = spy(new FrontierPreExecutionProcessor());
+    when(protocolSpec.getPreExecutionProcessor()).thenReturn(preExecutionProcessor);
+    AbstractBlockProcessor.TransactionReceiptFactory receiptFactory =
+        mock(AbstractBlockProcessor.TransactionReceiptFactory.class);
+    when(protocolSpec.getTransactionReceiptFactory()).thenReturn(receiptFactory);
+    when(protocolSpec.getBlockRewardProcessor()).thenReturn(mock(BlockRewardProcessor.class));
+
+    final BlockSimulationParameter parameter =
+        new BlockSimulationParameter.BlockSimulationParameterBuilder()
+            .blockStateCalls(
+                List.of(
+                    new BlockStateCall(List.of(), null, null),
+                    new BlockStateCall(List.of(), null, null)))
+            .build();
+
+    blockSimulator.process(baseHeader, parameter, mutableWorldState);
+
+    final ArgumentCaptor<BlockProcessingContext> contexts =
+        ArgumentCaptor.forClass(BlockProcessingContext.class);
+    verify(preExecutionProcessor, times(2)).process(contexts.capture(), any());
+    assertThat(contexts.getAllValues())
+        .extracting(context -> context.getBlockHashLookup().apply(null, baseHeader.getNumber()))
+        .containsExactly(baseHeader.getHash(), baseHeader.getHash());
   }
 
   @Test
