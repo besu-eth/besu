@@ -43,6 +43,7 @@ import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.TransactionReceipt;
 import org.hyperledger.besu.ethereum.mainnet.AbstractBlockProcessor;
 import org.hyperledger.besu.ethereum.mainnet.BlockGasAccountingStrategy;
+import org.hyperledger.besu.ethereum.mainnet.BlockRewardProcessor;
 import org.hyperledger.besu.ethereum.mainnet.MainnetBlockHeaderFunctions;
 import org.hyperledger.besu.ethereum.mainnet.MainnetTransactionProcessor;
 import org.hyperledger.besu.ethereum.mainnet.MiningBeneficiaryCalculator;
@@ -870,6 +871,47 @@ public class BlockSimulatorTest {
 
     assertThat(tracerCaptor.getValue()).isNotInstanceOf(EthTransferLogOperationTracer.class);
     assertThat(tracerCaptor.getValue()).isEqualTo(OperationTracer.NO_TRACING);
+  }
+
+  @Test
+  public void shouldRejectDifficultyOverrideAfterTheMerge() {
+    when(protocolSpec.isPoS()).thenReturn(true);
+    when(protocolSpec.getBlockRewardProcessor()).thenReturn(mock(BlockRewardProcessor.class));
+    when(mutableWorldState.updater()).thenReturn(updater);
+    when(mutableWorldState.frontierRootHash()).thenReturn(Hash.EMPTY_TRIE_HASH);
+    BlockStateCall blockStateCall =
+        new BlockStateCall(
+            List.of(), BlockOverrides.builder().difficulty(BigInteger.ONE).build(), null);
+
+    BlockStateCallException exception =
+        assertThrows(
+            BlockStateCallException.class,
+            () ->
+                blockSimulator.process(
+                    blockHeader, createSimulationParameter(blockStateCall), mutableWorldState));
+
+    assertThat(exception.getError()).isEqualTo(BlockStateCallError.DIFFICULTY_OVERRIDE_AFTER_MERGE);
+    assertThat(exception.getError().getCode()).isEqualTo(-32602);
+    assertEquals(
+        "block 1: difficulty override is not allowed after the merge", exception.getMessage());
+  }
+
+  @Test
+  public void shouldApplyDifficultyOverrideBeforeTheMerge() {
+    when(protocolSpec.isPoS()).thenReturn(false);
+    when(protocolSpec.getBlockRewardProcessor()).thenReturn(mock(BlockRewardProcessor.class));
+    when(mutableWorldState.updater()).thenReturn(updater);
+    when(mutableWorldState.frontierRootHash()).thenReturn(Hash.EMPTY_TRIE_HASH);
+    BlockStateCall blockStateCall =
+        new BlockStateCall(
+            List.of(), BlockOverrides.builder().difficulty(BigInteger.TWO).build(), null);
+
+    List<BlockSimulationResult> results =
+        blockSimulator.process(
+            blockHeader, createSimulationParameter(blockStateCall), mutableWorldState);
+
+    assertThat(results.getFirst().getBlock().getHeader().getDifficulty())
+        .isEqualTo(Difficulty.of(BigInteger.TWO));
   }
 
   private BlockSimulationParameter buildParameterWithOverrides(
