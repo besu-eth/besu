@@ -130,7 +130,22 @@ public interface TransactionsLayer {
       final int freeSlots,
       final int[] remainingPromotionsPerType);
 
-  PendingTransaction promoteFor(Address sender, long nonce, final int[] remainingPromotionsPerType);
+  /**
+   * Promote the next pending transaction of a sender, if any, to the calling layer, for example to
+   * fill a nonce gap just closed there. Like {@link #promote(Predicate, long, int, int[])}, only a
+   * transaction that passes the calling layer's promotion filter can be promoted.
+   *
+   * @param sender the sender whose next transaction is wanted
+   * @param nonce the nonce of the last transaction the calling layer holds for the sender
+   * @param remainingPromotionsPerType the remaining amount of promotions by transaction type
+   * @param promotionFilter the calling layer's promotion filter
+   * @return the promoted transaction, or null if there is none or it cannot be promoted
+   */
+  PendingTransaction promoteFor(
+      Address sender,
+      long nonce,
+      final int[] remainingPromotionsPerType,
+      final Predicate<PendingTransaction> promotionFilter);
 
   void notifyAdded(PendingTransaction pendingTransaction);
 
