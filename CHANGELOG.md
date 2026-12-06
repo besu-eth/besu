@@ -33,6 +33,7 @@
 - The `evmstacksize` genesis option is deprecated and will be removed in a future release; system calls already ignore it and use a stack size of 1024. [#11871](https://github.com/besu-eth/besu/pull/11871)
 
 ### Bug fixes
+- `debug_traceCall` answers a call that fails transaction validation with the error code for the validation reason, as `eth_call` and `trace_call` do, for example `-32004` when the sender cannot pay the up-front cost. It answered `-32603 Internal error` before. [#12186](https://github.com/besu-eth/besu/issues/12186)
 - `eth_simulateV1` accepts a request whose blocks end at the base block number plus 256 when a call without a block number comes before a numbered call. It counted that call twice and answered `-38026`. [#12135](https://github.com/besu-eth/besu/pull/12135)
 - A discv4 NEIGHBORS answer holds at most 12 peers, so that it stays within the 1280-byte packet limit; 13 IPv6 peers made a 1292-byte packet. [#12147](https://github.com/besu-eth/besu/pull/12147)
 - A blob transaction whose maximum cost, blob gas included, is 2^256 wei or more is now rejected as `UPFRONT_COST_EXCEEDS_UINT256`. The 256-bit check left the blob gas out, and the balance check caps the cost at 2^256 - 1 wei, so a sender holding 2^256 - 1 wei could include it. [#12077](https://github.com/besu-eth/besu/pull/12077)
