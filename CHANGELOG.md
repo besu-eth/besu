@@ -33,6 +33,7 @@
 - The `evmstacksize` genesis option is deprecated and will be removed in a future release; system calls already ignore it and use a stack size of 1024. [#11871](https://github.com/besu-eth/besu/pull/11871)
 
 ### Bug fixes
+- An eth/69 `Status` or `BlockRangeUpdate` compares its earliest and latest block numbers as unsigned 64-bit values. An earliest block of 2^63 or more was read as negative, so a range starting after its end was accepted and a range ending at 2^63 or more was refused. [#12171](https://github.com/besu-eth/besu/pull/12171)
 - `--max-blobs-per-transaction` no longer changes which blocks are valid. It now limits only the transaction pool and block building. Block import, engine_newPayload, eth_call, eth_estimateGas and eth_simulateV1 always use the protocol limit of 6 blobs per transaction. Previously, a node with a lower value rejected valid blocks that had a transaction with more blobs, and a node with a higher value accepted invalid ones. Values above 6 are now clamped to 6 instead of to the maximum blobs per block. [#12158](https://github.com/besu-eth/besu/pull/12158)
 - `eth_simulateV1` accepts a request whose blocks end at the base block number plus 256 when a call without a block number comes before a numbered call. It counted that call twice and answered `-38026`. [#12135](https://github.com/besu-eth/besu/pull/12135)
 - A discv4 NEIGHBORS answer holds at most 12 peers, so that it stays within the 1280-byte packet limit; 13 IPv6 peers made a 1292-byte packet. [#12147](https://github.com/besu-eth/besu/pull/12147)
