@@ -135,6 +135,9 @@ public class DebugAccountRangeTest {
 
     final Set<String> afterTx0 = accountHashes(method, hash, 0);
     final Set<String> afterTx1 = accountHashes(method, hash, 1);
+    final Set<String> outOfRange = accountHashes(method, hash, txs.size());
+
+    assertThat(outOfRange).containsExactly(SENDER.addressHash().toString());
 
     assertThat(afterTx0).contains(SENDER.addressHash().toString(), A.addressHash().toString());
     assertThat(afterTx0).doesNotContain(B.addressHash().toString());

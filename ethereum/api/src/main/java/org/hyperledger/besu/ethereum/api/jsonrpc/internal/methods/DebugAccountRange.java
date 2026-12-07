@@ -124,29 +124,24 @@ public class DebugAccountRange implements JsonRpcMethod {
     final Optional<TransactionWithMetadata> maybeTransaction =
         blockchainQueries.get().transactionByBlockHashAndIndex(blockHash, transactionIndex);
 
-    if (maybeTransaction.isEmpty()) {
-      return blockchainQueries
-          .get()
-          .getAndMapWorldState(
-              blockHeaderOptional.get().getNumber(),
-              state ->
-                  Optional.of(extractAccountsAt(requestContext, addressHash, maxResults, state)))
-          .orElse(emptyResponse(requestContext));
-    }
-
     return Tracer.processTracing(
             blockchainQueries.get(),
             blockHeaderOptional,
-            mutableWorldState ->
-                blockReplay
-                    .get()
-                    .afterTransactionInBlock(
-                        mutableWorldState,
-                        blockHash,
-                        maybeTransaction.get().getTransaction().getHash(),
-                        (tx, txIndex, blk, chain, processor, blobGasPrice) ->
-                            extractAccountsAt(
-                                requestContext, addressHash, maxResults, mutableWorldState)))
+            mutableWorldState -> {
+              if (maybeTransaction.isEmpty()) {
+                return Optional.of(
+                    extractAccountsAt(requestContext, addressHash, maxResults, mutableWorldState));
+              }
+              return blockReplay
+                  .get()
+                  .afterTransactionInBlock(
+                      mutableWorldState,
+                      blockHash,
+                      maybeTransaction.get().getTransaction().getHash(),
+                      (tx, txIndex, blk, chain, processor, blobGasPrice) ->
+                          extractAccountsAt(
+                              requestContext, addressHash, maxResults, mutableWorldState));
+            })
         .orElse(emptyResponse(requestContext));
   }
 
