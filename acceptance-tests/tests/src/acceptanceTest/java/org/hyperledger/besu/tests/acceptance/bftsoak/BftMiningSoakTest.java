@@ -707,7 +707,8 @@ public class BftMiningSoakTest extends ParameterizedBftTestBase {
 
   // Activates a timestamp-based fork (everything after London) by setting <forkName>Time in the
   // genesis config. Forks that need no change beyond their activation time (e.g. shanghai,
-  // amsterdam) use this directly; a fork with a fork-specific genesis change (osaka) uses its own updater.
+  // amsterdam) use this directly; a fork with a fork-specific genesis change (osaka) uses its own
+  // updater.
   private static void updateGenesisConfigForkTime(
       final BesuNode minerNode, final String forkName, final long forkActivationTime) {
 
