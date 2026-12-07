@@ -11,7 +11,10 @@
   "response": {
     "jsonrpc": "2.0",
     "id": 28,
-    "result": null
+    "error": {
+      "code": -32001,
+      "message": "Resource not found"
+    }
   },
   "statusCode": 200
 }

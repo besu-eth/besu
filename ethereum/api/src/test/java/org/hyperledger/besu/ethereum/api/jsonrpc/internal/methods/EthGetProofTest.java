@@ -171,7 +171,7 @@ class EthGetProofTest {
   }
 
   @Test
-  void shouldReturnNullWhenWorldStateUnavailable() {
+  void shouldReturnResourceNotFoundWhenBlockNumberIsAboveHead() {
 
     final JsonRpcRequestContext request =
         requestWithParams(
@@ -181,8 +181,9 @@ class EthGetProofTest {
 
     final JsonRpcResponse response = method.response(request);
 
-    Assertions.assertThat(response).isInstanceOf(JsonRpcSuccessResponse.class);
-    Assertions.assertThat(((JsonRpcSuccessResponse) response).getResult()).isNull();
+    Assertions.assertThat(response).isInstanceOf(JsonRpcErrorResponse.class);
+    Assertions.assertThat(((JsonRpcErrorResponse) response).getErrorType())
+        .isEqualTo(RpcErrorType.RESOURCE_NOT_FOUND);
   }
 
   @Test
