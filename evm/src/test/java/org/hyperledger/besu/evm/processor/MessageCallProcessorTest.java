@@ -57,12 +57,14 @@ class MessageCallProcessorTest extends AbstractMessageProcessorTest<MessageCallP
     toyWorld.createAccount(sender);
     toyWorld.createAccount(recipient);
 
+    when(operationTracer.isEnabled()).thenReturn(true);
     final MessageFrame messageFrame =
         new TestMessageFrameBuilder()
             .worldUpdater(toyWorld)
             .sender(sender)
             .address(recipient)
             .initialGas(20L)
+            .operationTracer(operationTracer)
             .build();
 
     when(precompileContractRegistry.get(any())).thenReturn(contract);
@@ -70,7 +72,7 @@ class MessageCallProcessorTest extends AbstractMessageProcessorTest<MessageCallP
     when(contract.computePrecompile(any(), eq(messageFrame)))
         .thenReturn(PrecompiledContract.PrecompileContractResult.success(any()));
 
-    getAbstractMessageProcessor().process(messageFrame, operationTracer);
+    getAbstractMessageProcessor().process(messageFrame);
 
     verify(operationTracer, times(1)).tracePrecompileCall(eq(messageFrame), anyLong(), any());
   }
@@ -84,18 +86,20 @@ class MessageCallProcessorTest extends AbstractMessageProcessorTest<MessageCallP
     toyWorld.createAccount(sender);
     toyWorld.createAccount(recipient);
 
+    when(operationTracer.isEnabled()).thenReturn(true);
     final MessageFrame messageFrame =
         new TestMessageFrameBuilder()
             .worldUpdater(toyWorld)
             .sender(sender)
             .address(recipient)
             .initialGas(5L)
+            .operationTracer(operationTracer)
             .build();
 
     when(precompileContractRegistry.get(any())).thenReturn(contract);
     when(contract.gasRequirement(any())).thenReturn(10L);
 
-    getAbstractMessageProcessor().process(messageFrame, operationTracer);
+    getAbstractMessageProcessor().process(messageFrame);
 
     verify(operationTracer, times(1)).tracePrecompileCall(eq(messageFrame), anyLong(), any());
   }
