@@ -335,9 +335,13 @@ class FrameTransactionProcessorTest {
     final TransactionProcessingResult result = process(transaction);
 
     assertThat(result.isSuccessful()).isTrue();
+    // The proof frame that signedFrameTransaction prepends comes first.
     assertThat(statuses(result))
         .containsExactly(
-            FrameReceipt.STATUS_SUCCESS, FrameReceipt.STATUS_SUCCESS, FrameReceipt.STATUS_SUCCESS);
+            FrameReceipt.STATUS_SUCCESS,
+            FrameReceipt.STATUS_SUCCESS,
+            FrameReceipt.STATUS_SUCCESS,
+            FrameReceipt.STATUS_SUCCESS);
     assertThat(worldState.get(contractAddress).getCode()).isEqualTo(STORE_ONE_CODE);
     assertThat(worldState.get(contractAddress).getStorageValue(UInt256.ZERO))
         .isEqualTo(UInt256.ONE);
@@ -359,9 +363,13 @@ class FrameTransactionProcessorTest {
     final TransactionProcessingResult result = process(transaction);
 
     assertThat(result.isSuccessful()).isTrue();
+    // The proof frame that signedFrameTransaction prepends comes first.
     assertThat(statuses(result))
         .containsExactly(
-            FrameReceipt.STATUS_SUCCESS, FrameReceipt.STATUS_SUCCESS, FrameReceipt.STATUS_FAILURE);
+            FrameReceipt.STATUS_SUCCESS,
+            FrameReceipt.STATUS_SUCCESS,
+            FrameReceipt.STATUS_SUCCESS,
+            FrameReceipt.STATUS_FAILURE);
     assertThat(worldState.get(contractAddress).getCode())
         .isEqualTo(adoptCode(secondContractAddress));
   }
