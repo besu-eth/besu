@@ -21,7 +21,6 @@ import org.hyperledger.besu.plugin.data.BlockOverrides;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
 
 /**
  * A class that manages a chain of BlockStateCalls. It fills gaps between blocks and sets the
@@ -43,7 +42,7 @@ public class BlockStateCalls {
    */
   public static List<BlockStateCall> fillBlockStateCalls(
       final List<? extends BlockStateCall> blockStateCalls, final BlockHeader header) {
-    long lastPresentBlockNumber = findLastBlockNumber(blockStateCalls);
+    long lastPresentBlockNumber = findLastBlockNumber(blockStateCalls, header.getNumber());
     if (lastPresentBlockNumber > header.getNumber() + MAX_BLOCK_CALL_SIZE) {
       String errorMessage =
           String.format(
@@ -122,21 +121,16 @@ public class BlockStateCalls {
     return intermediateBlocks;
   }
 
-  private static long findLastBlockNumber(final List<? extends BlockStateCall> blockStateCalls) {
-    var lastPresentBlockNumber =
-        blockStateCalls.stream()
-            .map(blockStateCall -> blockStateCall.getBlockOverrides().getBlockNumber())
-            .filter(Optional::isPresent)
-            .mapToLong(Optional::get)
-            .max()
-            .orElse(-1);
-    long callsAfterLastPresentBlockNumber =
-        blockStateCalls.stream()
-            .filter(
-                blockStateCall ->
-                    blockStateCall.getBlockOverrides().getBlockNumber().orElse(Long.MAX_VALUE)
-                        > lastPresentBlockNumber)
-            .count();
-    return lastPresentBlockNumber + callsAfterLastPresentBlockNumber;
+  private static long findLastBlockNumber(
+      final List<? extends BlockStateCall> blockStateCalls, final long baseBlockNumber) {
+    // A call without a block number takes the number after the previous call, as in
+    // fillBlockStateCalls, so a call before a numbered one does not count again after it.
+    long blockNumber = baseBlockNumber;
+    long lastBlockNumber = baseBlockNumber;
+    for (BlockStateCall blockStateCall : blockStateCalls) {
+      blockNumber = blockStateCall.getBlockOverrides().getBlockNumber().orElse(blockNumber + 1);
+      lastBlockNumber = Math.max(lastBlockNumber, blockNumber);
+    }
+    return lastBlockNumber;
   }
 }
