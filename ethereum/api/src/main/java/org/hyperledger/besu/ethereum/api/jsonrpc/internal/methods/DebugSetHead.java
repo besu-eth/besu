@@ -92,7 +92,6 @@ public class DebugSetHead extends AbstractBlockParameterOrBlockHashMethod {
       //          process attempts to move or modify the head worldstate.
       //          Ensure no block processing is occuring when using this feature.
       //          No engine-api, block import, sync, mining or other rpc calls should be running.
-      // the archive rolls deep moves in batches, persisting each one
       if (archive.isWorldStateAvailable(target.getStateRoot(), target.getBlockHash())
           && archive.getWorldState(withBlockHeaderAndUpdateNodeHead(target)).isPresent()) {
         LOG.info("finished rolling worldstate to {}", target.toLogString());

@@ -831,7 +831,6 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
       final InclusionListTransactions inclusionListTransactions,
       final Executor blockWriter) {
     LOG.atDebug().setMessage("Remember block {}").addArgument(block::toLogString).log();
-    // storing the block would wait for the chain head move, and the engine calls behind it too
     if (headMoveInBackground.get()) {
       return BlockProcessingResult.worldStateUnavailable(
           "Head is being moved in the background, block " + block.toLogString() + " not imported");
@@ -890,12 +889,10 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
           getLatestValidAncestor(newHead.getParentHash()));
     }
 
-    // a move in the background holds the head world state and then the chain, so fork choices
-    // answer SYNCING until it is done instead of waiting for it
     if (headMoveInBackground.get()) {
       return ForkchoiceResult.withSyncing();
     }
-    // checked without the head world state lock, so a deep move never blocks the fork choice
+
     if (protocolContext.getWorldStateArchive().requiresBatchedHeadRoll(newHead)
         || isDeepChainMove(blockchain, newHead)) {
       // a failed move is reported once, the next fork choice starts another one
@@ -970,12 +967,7 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
     }
   }
 
-  /**
-   * Whether moving the chain head to a new head takes more than {@link #maxChainMoveInForkChoice}
-   * blocks off and onto the canonical chain. This also catches a world state that is already at the
-   * new head while the chain head is not, as after a restart during a background move. Reads at
-   * most that many headers.
-   */
+  /** Whether the chain head moves by more than {@link #maxChainMoveInForkChoice} blocks. */
   private boolean isDeepChainMove(final Blockchain blockchain, final BlockHeader newHead) {
     BlockHeader ancestor = newHead;
     long blocksToAdd = 0;
@@ -1008,11 +1000,7 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
     this.maxChainMoveInForkChoice = maxChainMoveInForkChoice;
   }
 
-  /**
-   * Moves the world state and then the chain head to a new head that is too far away to reach
-   * within the fork choice call, which would exceed the engine API timeout. A later fork choice to
-   * that head finds both there and applies the finalized and safe blocks.
-   */
+  /** Moves the world state and then the chain head to the new head in the background. */
   private void moveHeadInBackground(final MutableBlockchain blockchain, final BlockHeader newHead) {
     headMoveInBackground.set(true);
     LOG.info(

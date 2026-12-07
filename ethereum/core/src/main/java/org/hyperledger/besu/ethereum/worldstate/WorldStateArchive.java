@@ -90,9 +90,8 @@ public interface WorldStateArchive extends Closeable {
   }
 
   /**
-   * Whether moving the head world state to a block takes more than one batch of state changes,
-   * which is too long to wait for within a single engine API call. Does not take the head world
-   * state lock, so a move already in progress does not block the caller.
+   * Whether moving the head world state to a block takes more than one batch of state changes. Does
+   * not wait for a move of the head world state in progress.
    *
    * @param blockHeader the block the head world state would be moved to
    * @return true if the move takes more than one batch

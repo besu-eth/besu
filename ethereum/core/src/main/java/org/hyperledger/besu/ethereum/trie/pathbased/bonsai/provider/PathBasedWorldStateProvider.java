@@ -193,7 +193,6 @@ public abstract class PathBasedWorldStateProvider implements WorldStateArchive {
   @Override
   public boolean requiresBatchedHeadRoll(final BlockHeader blockHeader) {
     try {
-      // a move in progress only makes this estimate stale, so it is safe without the lock
       return planRoll(headWorldState.blockHash(), blockHeader, trieLogsPerRollBatch).isEmpty();
     } catch (final RuntimeException e) {
       // a roll that cannot be planned fails, and is reported, when it is attempted
@@ -373,8 +372,7 @@ public abstract class PathBasedWorldStateProvider implements WorldStateArchive {
     final Optional<BlockHeader> maybeFromHeader =
         blockchain.getBlockHeader(fromBlockHash).map(BlockHeader.class::cast);
     if (maybeFromHeader.isEmpty()) {
-      // a block that is not on the chain, such as a locally built one, has no known parent, so
-      // only its own changes are undone and the result is checked against the target
+      // a block off the chain, such as a locally built one, only rolls back its own changes
       if (trieLogManager.getTrieLogLayer(fromBlockHash).isPresent()) {
         rollBacks.add(new RollStep(fromBlockHash, false, target.getBlockHash()));
       }
