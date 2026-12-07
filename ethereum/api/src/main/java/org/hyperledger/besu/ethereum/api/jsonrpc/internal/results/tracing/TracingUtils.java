@@ -15,6 +15,7 @@
 package org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.tracing;
 
 import org.hyperledger.besu.datatypes.Wei;
+import org.hyperledger.besu.ethereum.processing.TransactionProcessingResult;
 
 import java.util.Arrays;
 import java.util.Optional;
@@ -59,5 +60,18 @@ public class TracingUtils {
 
   public static String weiAsHex(final Wei balance) {
     return balance.isZero() ? "0x0" : balance.toShortHexString();
+  }
+
+  /**
+   * The revert reason a trace should report for a transaction.
+   *
+   * <p>A halt names its error. The alt_bn128 and BLS12-381 precompiles also record a revert reason
+   * when they halt; that is not data the caller received, so only a revert reports one.
+   *
+   * @param result the transaction processing result
+   * @return the revert reason, or empty if the transaction halted or has none
+   */
+  public static Optional<Bytes> revertReasonUnlessHalted(final TransactionProcessingResult result) {
+    return result.getRevertReason().filter(__ -> result.getExceptionalHaltReason().isEmpty());
   }
 }
