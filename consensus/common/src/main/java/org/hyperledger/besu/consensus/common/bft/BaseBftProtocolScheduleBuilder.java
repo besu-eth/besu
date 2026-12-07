@@ -41,6 +41,7 @@ import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.plugin.services.MetricsSystem;
 
 import java.math.BigInteger;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -165,12 +166,23 @@ public abstract class BaseBftProtocolScheduleBuilder {
         // configured with an execution fork that is PoS on mainnet (Paris and later). Otherwise
         // any behaviour conditioned on ProtocolSpec.isPoS() would wrongly follow the PoS path.
         .isPoS(false)
+        // Same for slot duration: Paris overwrites the genesis block period with the PoS slot
+        // (default 12s). Pending-block RPC (eth_estimateGas, eth_simulateV1, …) advances
+        // timestamps by getSlotDuration(), so keep the BFT block period here — including across
+        // blockperiodseconds transitions.
+        .slotDuration(blockPeriodDuration(configOptions))
         .blockHeaderFunctions(BftBlockHeaderFunctions.forOnchainBlock(bftExtraDataCodec))
         .blockRewardProcessor(BlockRewardProcessor.of(Wei.of(configOptions.getBlockRewardWei())))
         .withdrawalsValidator(new WithdrawalsValidator.NotApplicableWithdrawals())
         .miningBeneficiaryCalculator(
             header -> configOptions.getMiningBeneficiary().orElseGet(header::getCoinbase))
         .gasLimitCalculatorBuilder(createCustomGasCalculator(builder, configOptions));
+  }
+
+  private static Duration blockPeriodDuration(final BftConfigOptions configOptions) {
+    return configOptions.getBlockPeriodMilliseconds() > 0
+        ? Duration.ofMillis(configOptions.getBlockPeriodMilliseconds())
+        : Duration.ofSeconds(configOptions.getBlockPeriodSeconds());
   }
 
   private ProtocolSpecBuilder.GasLimitCalculatorBuilder createCustomGasCalculator(

@@ -367,6 +367,32 @@ public class QbftProtocolScheduleBuilderTest {
         .isFalse();
   }
 
+  @Test
+  public void postParisKeepsQbftBlockPeriodAsSlotDuration() {
+    // Regression for #12191: Paris overwrites slot duration with the PoS slot (default 12s).
+    // eth_estimateGas / eth_simulateV1 pending headers advance by getSlotDuration(), so QBFT
+    // must restore blockperiodseconds (including transitions).
+    final ObjectNode genesisConfigNode = JsonUtil.createEmptyObjectNode();
+    genesisConfigNode.put("shanghaitime", 0);
+
+    final MutableQbftConfigOptions periodTwo =
+        new MutableQbftConfigOptions(JsonQbftConfigOptions.DEFAULT);
+    periodTwo.setBlockPeriodSeconds(2);
+    final MutableQbftConfigOptions periodFive =
+        new MutableQbftConfigOptions(JsonQbftConfigOptions.DEFAULT);
+    periodFive.setBlockPeriodSeconds(5);
+
+    final BftProtocolSchedule schedule =
+        createProtocolSchedule(
+            JsonGenesisConfigOptions.fromJsonObject(genesisConfigNode),
+            List.of(new ForkSpec<>(0, periodTwo), new ForkSpec<>(10, periodFive)));
+
+    assertThat(schedule.getByBlockNumberOrTimestamp(1, 0).getSlotDuration()).hasSeconds(2);
+    // After shanghaiTime:0, BFT block-number transitions sit on the timestamp schedule; use a
+    // timestamp at/after the transition key the way a real block would.
+    assertThat(schedule.getByBlockNumberOrTimestamp(10, 10).getSlotDuration()).hasSeconds(5);
+  }
+
   private BftProtocolSchedule createProtocolSchedule(
       final JsonGenesisConfigOptions genesisConfig, final List<ForkSpec<QbftConfigOptions>> forks) {
     return QbftProtocolScheduleBuilder.create(
