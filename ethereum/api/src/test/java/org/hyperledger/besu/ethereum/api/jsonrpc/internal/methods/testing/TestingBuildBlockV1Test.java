@@ -15,6 +15,7 @@
 package org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods.testing;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -26,6 +27,7 @@ import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.ProtocolContext;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.JsonRpcRequest;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.JsonRpcRequestContext;
+import org.hyperledger.besu.ethereum.api.jsonrpc.internal.exception.InvalidJsonRpcParameters;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcErrorResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType;
@@ -160,6 +162,44 @@ class TestingBuildBlockV1Test {
     assertThat(response).isInstanceOf(JsonRpcErrorResponse.class);
     final JsonRpcErrorResponse errorResponse = (JsonRpcErrorResponse) response;
     assertThat(errorResponse.getError().getCode()).isEqualTo(RpcErrorType.INVALID_PARAMS.getCode());
+  }
+
+  @Test
+  void shouldReturnInvalidParamsForMalformedWithdrawal() {
+    final BlockHeader parentHeader =
+        new BlockHeaderTestFixture().timestamp(DEFAULT_TIMESTAMP).buildHeader();
+    when(blockchain.getBlockHeader(any(Hash.class))).thenReturn(Optional.of(parentHeader));
+    final Map<String, Object> payloadAttributes = new LinkedHashMap<>();
+    payloadAttributes.put(
+        "timestamp", Bytes.ofUnsignedLong(DEFAULT_TIMESTAMP + 1).toQuantityHexString());
+    payloadAttributes.put("prevRandao", Hash.ZERO.toHexString());
+    payloadAttributes.put("suggestedFeeRecipient", "0x0000000000000000000000000000000000000000");
+    payloadAttributes.put(
+        "withdrawals",
+        List.of(
+            Map.of(
+                "index",
+                "0x0",
+                "validatorIndex",
+                "0x0",
+                "address",
+                "0x0000000000000000000000000000000000000000",
+                "amount",
+                "0xzz")));
+    payloadAttributes.put("parentBeaconBlockRoot", Bytes32.ZERO.toHexString());
+
+    final JsonRpcRequestContext request =
+        new JsonRpcRequestContext(
+            new JsonRpcRequest(
+                "2.0",
+                "testing_buildBlockV1",
+                new Object[] {
+                  parentHeader.getHash().toHexString(), payloadAttributes, new String[0], null
+                }));
+
+    assertThatThrownBy(() -> method.response(request))
+        .isInstanceOf(InvalidJsonRpcParameters.class)
+        .hasFieldOrPropertyWithValue("rpcErrorType", RpcErrorType.INVALID_PARAMS);
   }
 
   @Test
