@@ -136,7 +136,7 @@ class Eip8037GasLimitTest {
               return null;
             })
         .when(messageCallProcessor)
-        .process(any(), any());
+        .process(any());
 
     final TransactionProcessingResult result =
         createProcessor()
@@ -173,7 +173,7 @@ class Eip8037GasLimitTest {
               return null;
             })
         .when(messageCallProcessor)
-        .process(any(), any());
+        .process(any());
 
     final TransactionProcessingResult result =
         createProcessor()
@@ -203,7 +203,7 @@ class Eip8037GasLimitTest {
               return null;
             })
         .when(messageCallProcessor)
-        .process(any(), any());
+        .process(any());
 
     final TransactionProcessingResult result =
         createProcessor()
@@ -245,7 +245,7 @@ class Eip8037GasLimitTest {
               return null;
             })
         .when(messageCallProcessor)
-        .process(any(), any());
+        .process(any());
 
     final TransactionProcessingResult result =
         createProcessor()
@@ -284,7 +284,7 @@ class Eip8037GasLimitTest {
               return null;
             })
         .when(messageCallProcessor)
-        .process(any(), any());
+        .process(any());
 
     final TransactionProcessingResult result =
         createProcessor()

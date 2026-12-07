@@ -18,14 +18,21 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import org.hyperledger.besu.datatypes.Address;
+import org.hyperledger.besu.datatypes.StorageSlotKey;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.BlockHeaderTestFixture;
 import org.hyperledger.besu.ethereum.core.InMemoryKeyValueStorageProvider;
+import org.hyperledger.besu.ethereum.mainnet.block.access.list.AccessLocationTracker;
+import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
+import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList.BlockAccessListBuilder;
+import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
 
 import java.util.List;
+import java.util.Optional;
 
+import org.apache.tuweni.units.bigints.UInt256;
 import org.junit.jupiter.api.Test;
 
 class BlockRewardProcessorTest {
@@ -70,6 +77,127 @@ class BlockRewardProcessorTest {
         .isEqualTo(Wei.of(2_062_500_000_000_000_000L));
     assertThat(worldState.get(OMMER_COINBASE).getBalance())
         .isEqualTo(Wei.of(1_750_000_000_000_000_000L));
+  }
+
+  @Test
+  void tracksFinalBalanceWhenBeneficiaryAndOmmerAreTheSame() {
+    final MutableWorldState worldState = InMemoryKeyValueStorageProvider.createInMemoryWorldState();
+    final BlockHeader header = new BlockHeaderTestFixture().number(100).buildHeader();
+    final BlockHeader ommer =
+        new BlockHeaderTestFixture().number(99).coinbase(BENEFICIARY).buildHeader();
+    final AccessLocationTracker tracker =
+        BlockAccessListBuilder.createPostExecutionAccessLocationTracker(0);
+    final BlockAccessListBuilder builder = BlockAccessList.builder();
+
+    assertThat(
+            processor.rewardBeneficiaries(
+                worldState,
+                header,
+                List.of(ommer),
+                BENEFICIARY,
+                Optional.of(tracker),
+                Optional.of(builder)))
+        .isTrue();
+
+    assertThat(builder.build().accountChanges())
+        .singleElement()
+        .satisfies(
+            changes -> {
+              assertThat(changes.address()).isEqualTo(BENEFICIARY);
+              assertThat(changes.balanceChanges())
+                  .containsExactly(
+                      new BlockAccessList.BalanceChange(
+                          1, worldState.get(BENEFICIARY).getBalance()));
+            });
+  }
+
+  @Test
+  void rewardPreservesEarlierChangesToAnotherAccountAtTheSharedIndex() {
+    final MutableWorldState worldState = InMemoryKeyValueStorageProvider.createInMemoryWorldState();
+    WorldUpdater updater = worldState.updater();
+    updater.getOrCreate(OMMER_COINBASE).setBalance(Wei.of(10));
+    updater.commit();
+    worldState.persist(null);
+
+    final AccessLocationTracker tracker =
+        BlockAccessListBuilder.createPostExecutionAccessLocationTracker(0);
+    final BlockAccessListBuilder builder = BlockAccessList.builder();
+    updater = worldState.updater();
+    final WorldUpdater previousUpdater = updater.updater();
+    previousUpdater.getAccount(OMMER_COINBASE).setBalance(Wei.of(5));
+    previousUpdater.getAccount(OMMER_COINBASE).setStorageValue(UInt256.ONE, UInt256.ONE);
+    tracker.addTouchedAccount(OMMER_COINBASE);
+    tracker.addSlotAccessForAccount(OMMER_COINBASE, UInt256.ONE);
+    builder.apply(tracker, previousUpdater);
+    previousUpdater.commit();
+    updater.commit();
+
+    final BlockHeader header = new BlockHeaderTestFixture().number(100).buildHeader();
+    assertThat(
+            processor.rewardBeneficiaries(
+                worldState,
+                header,
+                List.of(),
+                BENEFICIARY,
+                Optional.of(tracker),
+                Optional.of(builder)))
+        .isTrue();
+    builder.apply(tracker, worldState.updater().updater());
+
+    assertThat(builder.build().accountChanges())
+        .anySatisfy(
+            changes -> {
+              assertThat(changes.address()).isEqualTo(OMMER_COINBASE);
+              assertThat(changes.balanceChanges())
+                  .containsExactly(new BlockAccessList.BalanceChange(1, Wei.of(5)));
+              assertThat(changes.storageChanges())
+                  .containsExactly(
+                      new BlockAccessList.SlotChanges(
+                          new StorageSlotKey(UInt256.ONE),
+                          List.of(new BlockAccessList.StorageChange(1, UInt256.ONE))));
+            })
+        .anySatisfy(
+            changes -> {
+              assertThat(changes.address()).isEqualTo(BENEFICIARY);
+              assertThat(changes.balanceChanges())
+                  .containsExactly(new BlockAccessList.BalanceChange(1, BLOCK_REWARD));
+            });
+  }
+
+  @Test
+  void rewardCancellingEarlierPostExecutionDebitDoesNotCreateBalanceChange() {
+    final MutableWorldState worldState = InMemoryKeyValueStorageProvider.createInMemoryWorldState();
+    WorldUpdater updater = worldState.updater();
+    updater.getOrCreate(BENEFICIARY).setBalance(BLOCK_REWARD);
+    updater.commit();
+    worldState.persist(null);
+    final AccessLocationTracker tracker =
+        BlockAccessListBuilder.createPostExecutionAccessLocationTracker(0);
+    final BlockAccessListBuilder builder = BlockAccessList.builder();
+    updater = worldState.updater();
+    final WorldUpdater debitUpdater = updater.updater();
+    debitUpdater.getAccount(BENEFICIARY).setBalance(Wei.ZERO);
+    tracker.addTouchedAccount(BENEFICIARY);
+    builder.apply(tracker, debitUpdater);
+    debitUpdater.commit();
+    updater.commit();
+
+    final BlockHeader header = new BlockHeaderTestFixture().number(100).buildHeader();
+    assertThat(
+            processor.rewardBeneficiaries(
+                worldState,
+                header,
+                List.of(),
+                BENEFICIARY,
+                Optional.of(tracker),
+                Optional.of(builder)))
+        .isTrue();
+
+    assertThat(worldState.get(BENEFICIARY).getBalance()).isEqualTo(BLOCK_REWARD);
+    builder.apply(tracker, worldState.updater().updater());
+    assertThat(builder.build().accountChanges())
+        .singleElement()
+        .satisfies(changes -> assertThat(changes.balanceChanges()).isEmpty());
   }
 
   @Test
