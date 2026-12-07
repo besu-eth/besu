@@ -35,6 +35,11 @@ public class EthGetBlockTransactionCountByNumber extends AbstractBlockParameterM
   }
 
   @Override
+  protected Object unresolvedTagResult(final JsonRpcRequestContext request) {
+    return null;
+  }
+
+  @Override
   protected BlockParameter blockParameter(final JsonRpcRequestContext request) {
     try {
       return request.getRequiredParameter(0, BlockParameter.class);
