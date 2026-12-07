@@ -454,9 +454,9 @@ class StateTestSubCommandTest {
 
   @Test
   void blobGasIsPricedWithTheFixtureBlobSchedule(@TempDir final Path dir) throws IOException {
-    // The fixture's blob schedule gives Bogota BPO2's update fraction, 11684671. Without it Bogota
-    // keeps Prague's 5007716, and the dearer blob fee leaves the frame transaction's fee budget
-    // short, so the transaction is rejected and the variant fails.
+    // The fixture stores BLOBBASEFEE under an excess blob gas of 0x019c0000. Its blob schedule
+    // gives Bogota BPO2's update fraction, 11684671, and a blob base fee of 10. Without it Bogota
+    // keeps Prague's 5007716, stores 219, and the post state no longer matches.
     final String withSchedule = resourcePath("blob-schedule-state-test.json");
     assertThat(run("--summary-only", withSchedule).out()).contains("1 passed, 0 failed");
 
