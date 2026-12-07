@@ -40,6 +40,7 @@ import org.hyperledger.besu.ethereum.core.Block;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.TransactionReceipt;
+import org.hyperledger.besu.ethereum.core.feemarket.BaseFeeNextBlockPredictor;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
 import org.hyperledger.besu.ethereum.mainnet.feemarket.BaseFeeMarket;
@@ -322,11 +323,20 @@ public class EthFeeHistory implements JsonRpcMethod {
                   explicitlyRequestedBaseFees.get(explicitlyRequestedBaseFees.size() - 1);
 
               // Compute the next base fee
-              return feeMarket.computeBaseFee(
+              // EIP-8198: derive the max base fee change from the head's spacing per slot,
+              // applied to one more slot.
+              final BlockHeader parentHeader =
+                  blockchain
+                      .getBlockHeader(chainHeadHeader.getParentHash())
+                      .orElse(chainHeadHeader);
+              return BaseFeeNextBlockPredictor.computeNextBaseFee(
+                  feeMarket,
                   nextBlockNumber,
                   lastExplicitlyRequestedBaseFee,
                   lastBlockHeader.getGasUsed(),
-                  feeMarket.targetGasUsed(lastBlockHeader));
+                  feeMarket.targetGasUsed(lastBlockHeader),
+                  parentHeader,
+                  chainHeadHeader);
             })
         .orElse(Wei.ZERO); // If the fee market does not implement base fee, return zero
   }

@@ -36,6 +36,11 @@ public class LondonFeeMarket implements BaseFeeMarket {
 
   protected final Wei baseFeeInitialValue;
   private final long londonForkBlockNumber;
+
+  long getLondonForkBlockNumber() {
+    return londonForkBlockNumber;
+  }
+
   private final TransactionPriceCalculator txPriceCalculator;
   private final Wei baseFeeFloor;
 

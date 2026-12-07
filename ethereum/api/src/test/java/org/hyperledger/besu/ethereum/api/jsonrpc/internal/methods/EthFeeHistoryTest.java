@@ -26,6 +26,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import org.hyperledger.besu.consensus.merge.blockcreation.MergeCoordinator;
+import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.GasLimitCalculator;
@@ -49,12 +50,15 @@ import org.hyperledger.besu.ethereum.core.Block;
 import org.hyperledger.besu.ethereum.core.BlockBody;
 import org.hyperledger.besu.ethereum.core.BlockDataGenerator;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
+import org.hyperledger.besu.ethereum.core.BlockHeaderTestFixture;
+import org.hyperledger.besu.ethereum.core.Difficulty;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.TransactionReceipt;
 import org.hyperledger.besu.ethereum.mainnet.CancunTargetingGasLimitCalculator;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
 import org.hyperledger.besu.ethereum.mainnet.feemarket.FeeMarket;
+import org.hyperledger.besu.ethereum.mainnet.feemarket.QuickSlotsLondonFeeMarket;
 import org.hyperledger.besu.evm.gascalculator.CancunGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.LondonGasCalculator;
 
@@ -505,6 +509,76 @@ public class EthFeeHistoryTest {
             ((JsonRpcSuccessResponse) feeHistoryRequest("0x1", "latest")).getResult();
     assertThat(Wei.fromHexString(result.getBaseFeePerGas().get(1)))
         .isEqualTo(FeeMarket.london(11).getInitialBasefee());
+  }
+
+  @Test
+  public void nextBaseFeeReflectsTenSecondSlotSpacing() {
+    // head: slot 100, ts 1000s, base fee 1 gwei, gas used above target
+    // parent: slot 99, ts 990s -> 10s per slot spacing -> max change 5/48 (not 1/8)
+    final long headNumber = 10L;
+    final Hash parentHash = Hash.EMPTY;
+    final BlockHeader parentHeader =
+        new BlockHeaderTestFixture()
+            .number(headNumber - 1)
+            .parentHash(parentHash)
+            .gasLimit(20_000_000L)
+            .gasUsed(10_000_000L)
+            .baseFeePerGas(Wei.of(1_000_000_000L))
+            .timestamp(990L)
+            .slotNumber(99L)
+            .difficulty(Difficulty.ONE)
+            .coinbase(Address.ZERO)
+            .buildHeader();
+    final BlockHeader headHeader =
+        new BlockHeaderTestFixture()
+            .number(headNumber)
+            .parentHash(parentHeader.getHash())
+            .gasLimit(20_000_000L)
+            .gasUsed(11_000_000L)
+            .baseFeePerGas(Wei.of(1_000_000_000L))
+            .timestamp(1000L)
+            .slotNumber(100L)
+            .difficulty(Difficulty.ONE)
+            .coinbase(Address.ZERO)
+            .buildHeader();
+
+    final ProtocolSpec spec = mock(ProtocolSpec.class);
+    when(spec.getFeeMarket())
+        .thenReturn(new QuickSlotsLondonFeeMarket(5, Optional.of(Wei.of(1_000_000_000L))));
+    when(spec.getGasCalculator()).thenReturn(new LondonGasCalculator());
+    when(spec.getGasLimitCalculator()).thenReturn(mock(GasLimitCalculator.class));
+
+    final Blockchain mockBlockchain = mock(Blockchain.class);
+    when(mockBlockchain.getChainHeadHeader()).thenReturn(headHeader);
+    when(mockBlockchain.getBlockHeaders(headNumber, 1)).thenReturn(List.of(headHeader));
+    when(mockBlockchain.getBlockHeader(headHeader.getParentHash()))
+        .thenReturn(Optional.of(parentHeader));
+
+    final BlockchainQueries localBlockchainQueries = mock(BlockchainQueries.class);
+    when(localBlockchainQueries.getBlockchain()).thenReturn(mockBlockchain);
+    when(localBlockchainQueries.gasPriceLowerBound()).thenReturn(Wei.of(7));
+
+    final ProtocolSchedule localProtocolSchedule = mock(ProtocolSchedule.class);
+    when(localProtocolSchedule.getForNextBlockHeader(eq(headHeader), eq(1000L))).thenReturn(spec);
+    when(localProtocolSchedule.getByBlockHeader(any())).thenReturn(spec);
+
+    this.method =
+        new EthFeeHistory(
+            localProtocolSchedule,
+            localBlockchainQueries,
+            miningCoordinator,
+            ImmutableApiConfiguration.builder().build());
+
+    final FeeHistory.FeeHistoryResult result =
+        (FeeHistory.FeeHistoryResult)
+            ((JsonRpcSuccessResponse) feeHistoryRequest("0x1", "latest")).getResult();
+
+    final List<String> baseFeePerGas = result.getBaseFeePerGas();
+    assertThat(baseFeePerGas).hasSize(2);
+    assertThat(Wei.fromHexString(baseFeePerGas.get(0))).isEqualTo(Wei.of(1_000_000_000L));
+    // 10s spacing -> max change 5/48 -> next base fee 1_010_416_666 (not 1_012_500_000 for 1/8).
+    assertThat(Wei.fromHexString(baseFeePerGas.get(1))).isEqualTo(Wei.of(1_010_416_666L));
+    assertThat(Wei.fromHexString(baseFeePerGas.get(1))).isLessThan(Wei.of(1_012_500_000L));
   }
 
   @Test

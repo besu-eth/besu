@@ -31,6 +31,7 @@ import org.hyperledger.besu.ethereum.core.Block;
 import org.hyperledger.besu.ethereum.core.Difficulty;
 import org.hyperledger.besu.ethereum.core.LogWithMetadata;
 import org.hyperledger.besu.ethereum.core.PropagatedBlockSource;
+import org.hyperledger.besu.ethereum.core.feemarket.BaseFeeNextBlockPredictor;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
 import org.hyperledger.besu.ethereum.mainnet.feemarket.BaseFeeMarket;
@@ -149,12 +150,20 @@ public class BlockchainServiceImpl implements BlockchainService {
         .filter(FeeMarket::implementsBaseFee)
         .map(BaseFeeMarket.class::cast)
         .map(
-            feeMarket ->
-                feeMarket.computeBaseFee(
-                    chainHeadHeader.getNumber() + 1,
-                    chainHeadHeader.getBaseFee().orElse(Wei.ZERO),
-                    chainHeadHeader.getGasUsed(),
-                    feeMarket.targetGasUsed(chainHeadHeader)));
+            feeMarket -> {
+              final org.hyperledger.besu.ethereum.core.BlockHeader parentHeader =
+                  blockchain
+                      .getBlockHeader(chainHeadHeader.getParentHash())
+                      .orElse(chainHeadHeader);
+              return BaseFeeNextBlockPredictor.computeNextBaseFee(
+                  feeMarket,
+                  chainHeadHeader.getNumber() + 1,
+                  chainHeadHeader.getBaseFee().orElse(Wei.ZERO),
+                  chainHeadHeader.getGasUsed(),
+                  feeMarket.targetGasUsed(chainHeadHeader),
+                  parentHeader,
+                  chainHeadHeader);
+            });
   }
 
   @Override

@@ -245,12 +245,29 @@ public class BlockHeaderBuilder {
     final Wei baseFee;
     if (protocolSpec.getFeeMarket().implementsBaseFee()) {
       final var baseFeeMarket = (BaseFeeMarket) protocolSpec.getFeeMarket();
-      baseFee =
-          baseFeeMarket.computeBaseFee(
-              newBlockNumber,
-              parentHeader.getBaseFee().orElse(Wei.ZERO),
-              parentHeader.getGasUsed(),
-              baseFeeMarket.targetGasUsed(parentHeader));
+      final Long headerSlot = maybeSlotNumber.orElse(null);
+      final Long parentSlot = parentHeader.getOptionalSlotNumber().orElse(null);
+      if (headerSlot != null && parentSlot != null) {
+        // EIP-8198: derive the max base fee change from the block spacing (slot numbers and
+        // timestamps) rather than a fixed denominator.
+        baseFee =
+            baseFeeMarket.computeBaseFee(
+                newBlockNumber,
+                parentHeader.getBaseFee().orElse(Wei.ZERO),
+                parentHeader.getGasUsed(),
+                baseFeeMarket.targetGasUsed(parentHeader),
+                parentSlot,
+                parentHeader.getTimestamp(),
+                headerSlot,
+                timestamp);
+      } else {
+        baseFee =
+            baseFeeMarket.computeBaseFee(
+                newBlockNumber,
+                parentHeader.getBaseFee().orElse(Wei.ZERO),
+                parentHeader.getGasUsed(),
+                baseFeeMarket.targetGasUsed(parentHeader));
+      }
     } else {
       baseFee = null;
     }

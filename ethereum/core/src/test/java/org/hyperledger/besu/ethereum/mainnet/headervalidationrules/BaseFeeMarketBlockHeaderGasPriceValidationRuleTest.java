@@ -17,9 +17,15 @@ package org.hyperledger.besu.ethereum.mainnet.headervalidationrules;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hyperledger.besu.ethereum.mainnet.headervalidationrules.EIP1559Helper.blockHeader;
 
+import org.hyperledger.besu.config.BlobSchedule;
+import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Wei;
+import org.hyperledger.besu.ethereum.core.BlockHeader;
+import org.hyperledger.besu.ethereum.core.BlockHeaderTestFixture;
+import org.hyperledger.besu.ethereum.core.Difficulty;
 import org.hyperledger.besu.ethereum.mainnet.feemarket.BaseFeeMarket;
 import org.hyperledger.besu.ethereum.mainnet.feemarket.FeeMarket;
+import org.hyperledger.besu.ethereum.mainnet.feemarket.QuickSlotsLondonFeeMarket;
 
 import java.util.Optional;
 
@@ -151,5 +157,108 @@ public class BaseFeeMarketBlockHeaderGasPriceValidationRuleTest {
                 blockHeader(FORK_BLOCK, 0, Optional.of(londonFeeMarketBaseFee)),
                 blockHeader(FORK_BLOCK - 1, 0, Optional.of(londonFeeMarketBaseFee))))
         .isTrue();
+  }
+
+  @Test
+  public void quickSlotsLondonFeeMarketValidatesNewFormulaWithTenSecondSpacing() {
+    final BaseFeeMarket quickSlotsMarket =
+        new QuickSlotsLondonFeeMarket(
+            FORK_BLOCK,
+            Optional.of(feeMarket.getInitialBasefee()),
+            BlobSchedule.CANCUN_DEFAULT.getBaseFeeUpdateFraction());
+    final var validationRule = new BaseFeeMarketBlockHeaderGasPriceValidationRule(quickSlotsMarket);
+
+    // parent: slot 100, ts 1000, baseFee 1_000_000_000, gasUsed above target
+    // head:   slot 101, ts 1010 (10s spacing), baseFee should be 1_010_416_666 (5/48 change)
+    final BlockHeader parent =
+        new BlockHeaderTestFixture()
+            .number(FORK_BLOCK + 1)
+            .gasLimit(20_000_000L)
+            .gasUsed(11_000_000L)
+            .baseFeePerGas(Wei.of(1_000_000_000L))
+            .timestamp(1000L)
+            .slotNumber(100L)
+            .difficulty(Difficulty.ONE)
+            .coinbase(Address.ZERO)
+            .buildHeader();
+    final BlockHeader head =
+        new BlockHeaderTestFixture()
+            .number(FORK_BLOCK + 2)
+            .gasLimit(20_000_000L)
+            .gasUsed(11_000_000L)
+            .baseFeePerGas(Wei.of(1_010_416_666L))
+            .timestamp(1010L)
+            .slotNumber(101L)
+            .difficulty(Difficulty.ONE)
+            .coinbase(Address.ZERO)
+            .parentHash(parent.getHash())
+            .buildHeader();
+
+    assertThat(validationRule.validate(head, parent)).isTrue();
+
+    // new-formula value rejected
+    final BlockHeader headWrong =
+        new BlockHeaderTestFixture()
+            .number(FORK_BLOCK + 2)
+            .gasLimit(20_000_000L)
+            .gasUsed(11_000_000L)
+            .baseFeePerGas(Wei.of(1_012_500_000L))
+            .timestamp(1010L)
+            .slotNumber(101L)
+            .difficulty(Difficulty.ONE)
+            .coinbase(Address.ZERO)
+            .parentHash(parent.getHash())
+            .buildHeader();
+    assertThat(validationRule.validate(headWrong, parent)).isFalse();
+  }
+
+  @Test
+  public void plainLondonFeeMarketRejectsNewFormulaValue() {
+    final BaseFeeMarket plainMarket = FeeMarket.london(FORK_BLOCK);
+    final var validationRule = new BaseFeeMarketBlockHeaderGasPriceValidationRule(plainMarket);
+
+    // parent: slot 100, ts 1000, baseFee 1_000_000_000, gasUsed above target
+    // head:   slot 101, ts 1010 (10s spacing)
+    // plain market ignores slots -> old formula (1/8) -> 1_012_500_000
+    final BlockHeader parent =
+        new BlockHeaderTestFixture()
+            .number(FORK_BLOCK + 1)
+            .gasLimit(20_000_000L)
+            .gasUsed(11_000_000L)
+            .baseFeePerGas(Wei.of(1_000_000_000L))
+            .timestamp(1000L)
+            .slotNumber(100L)
+            .difficulty(Difficulty.ONE)
+            .coinbase(Address.ZERO)
+            .buildHeader();
+    final BlockHeader headOld =
+        new BlockHeaderTestFixture()
+            .number(FORK_BLOCK + 2)
+            .gasLimit(20_000_000L)
+            .gasUsed(11_000_000L)
+            .baseFeePerGas(Wei.of(1_012_500_000L))
+            .timestamp(1010L)
+            .slotNumber(101L)
+            .difficulty(Difficulty.ONE)
+            .coinbase(Address.ZERO)
+            .parentHash(parent.getHash())
+            .buildHeader();
+    final BlockHeader headNew =
+        new BlockHeaderTestFixture()
+            .number(FORK_BLOCK + 2)
+            .gasLimit(20_000_000L)
+            .gasUsed(11_000_000L)
+            .baseFeePerGas(Wei.of(1_010_416_666L))
+            .timestamp(1010L)
+            .slotNumber(101L)
+            .difficulty(Difficulty.ONE)
+            .coinbase(Address.ZERO)
+            .parentHash(parent.getHash())
+            .buildHeader();
+
+    // old formula accepted
+    assertThat(validationRule.validate(headOld, parent)).isTrue();
+    // new formula rejected
+    assertThat(validationRule.validate(headNew, parent)).isFalse();
   }
 }

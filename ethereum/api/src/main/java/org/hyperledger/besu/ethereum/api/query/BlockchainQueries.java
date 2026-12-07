@@ -37,6 +37,7 @@ import org.hyperledger.besu.ethereum.core.MiningConfiguration;
 import org.hyperledger.besu.ethereum.core.ProcessableBlockHeader;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.TransactionReceipt;
+import org.hyperledger.besu.ethereum.core.feemarket.BaseFeeNextBlockPredictor;
 import org.hyperledger.besu.ethereum.eth.manager.EthScheduler;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
@@ -1250,11 +1251,16 @@ public class BlockchainQueries {
 
   private Wei getNextBlockBaseFee(
       final BlockHeader chainHeadHeader, final BaseFeeMarket nextBlockFeeMarket) {
-    return nextBlockFeeMarket.computeBaseFee(
+    final BlockHeader parentHeader =
+        blockchain.getBlockHeader(chainHeadHeader.getParentHash()).orElse(chainHeadHeader);
+    return BaseFeeNextBlockPredictor.computeNextBaseFee(
+        nextBlockFeeMarket,
         chainHeadHeader.getNumber() + 1,
         chainHeadHeader.getBaseFee().orElse(Wei.ZERO),
         chainHeadHeader.getGasUsed(),
-        nextBlockFeeMarket.targetGasUsed(chainHeadHeader));
+        nextBlockFeeMarket.targetGasUsed(chainHeadHeader),
+        parentHeader,
+        chainHeadHeader);
   }
 
   private <T> Optional<T> fromAccount(

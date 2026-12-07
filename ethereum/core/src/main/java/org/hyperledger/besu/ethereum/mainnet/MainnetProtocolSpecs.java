@@ -71,6 +71,8 @@ import org.hyperledger.besu.ethereum.mainnet.blockhash.PraguePreExecutionProcess
 import org.hyperledger.besu.ethereum.mainnet.blockhash.PreExecutionProcessor;
 import org.hyperledger.besu.ethereum.mainnet.feemarket.BaseFeeMarket;
 import org.hyperledger.besu.ethereum.mainnet.feemarket.FeeMarket;
+import org.hyperledger.besu.ethereum.mainnet.feemarket.QuickSlotsLondonFeeMarket;
+import org.hyperledger.besu.ethereum.mainnet.headervalidationrules.SlotNumberIncreasingValidationRule;
 import org.hyperledger.besu.ethereum.mainnet.parallelization.MainnetParallelBlockProcessor;
 import org.hyperledger.besu.ethereum.mainnet.requests.MainnetRequestsValidator;
 import org.hyperledger.besu.ethereum.mainnet.requests.RequestContractAddresses;
@@ -1317,6 +1319,7 @@ public abstract class MainnetProtocolSpecs {
       final boolean isParallelTxProcessingEnabled,
       final BalConfiguration balConfiguration,
       final MetricsSystem metricsSystem) {
+    final long londonForkBlockNumber = genesisConfigOptions.getLondonBlockNumber().orElse(0L);
     return bpo5Definition(
             chainId,
             enableRevertReason,
@@ -1326,9 +1329,26 @@ public abstract class MainnetProtocolSpecs {
             isParallelTxProcessingEnabled,
             balConfiguration,
             metricsSystem)
+        .feeMarketBuilder(
+            createFeeMarket(
+                londonForkBlockNumber,
+                genesisConfigOptions.isZeroBaseFee(),
+                genesisConfigOptions.isFixedBaseFee(),
+                true,
+                miningConfiguration.getMinTransactionGasPrice(),
+                (blobSchedule) ->
+                    new QuickSlotsLondonFeeMarket(
+                        londonForkBlockNumber,
+                        genesisConfigOptions.getBaseFeePerGas(),
+                        blobSchedule.getBaseFeeUpdateFraction())))
         .evmBuilder(
             (gasCalculator, __) ->
                 MainnetEVMs.bogota(gasCalculator, evmChainId(chainId), evmConfiguration))
+        .blockHeaderValidatorBuilder(
+            (feeMarket, gasCalculator, gasLimitCalculator) ->
+                MainnetBlockHeaderValidator.slotNumberAwareBlockHeaderValidator(
+                        feeMarket, gasCalculator, gasLimitCalculator)
+                    .addRule(new SlotNumberIncreasingValidationRule()))
         .hardforkId(BOGOTA);
   }
 

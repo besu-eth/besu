@@ -38,6 +38,8 @@ import org.hyperledger.besu.ethereum.core.ChainId;
 import org.hyperledger.besu.ethereum.core.ImmutableMiningConfiguration;
 import org.hyperledger.besu.ethereum.core.MiningConfiguration;
 import org.hyperledger.besu.ethereum.core.Transaction;
+import org.hyperledger.besu.ethereum.mainnet.feemarket.BlobFeeMarket;
+import org.hyperledger.besu.ethereum.mainnet.feemarket.QuickSlotsLondonFeeMarket;
 import org.hyperledger.besu.ethereum.mainnet.requests.RequestContractAddresses;
 import org.hyperledger.besu.ethereum.processing.TransactionProcessingResult;
 import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
@@ -45,6 +47,7 @@ import org.hyperledger.besu.evm.fluent.SimpleAccount;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 
+import java.math.BigInteger;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
@@ -75,6 +78,9 @@ public class MainnetProtocolSpecsTest {
 
   @Mock(lenient = true)
   private BlobSchedule pragueBlobSchedule;
+
+  @Mock(lenient = true)
+  private BlobSchedule bpo5BlobSchedule;
 
   @Mock(lenient = true)
   private BlobScheduleOptions blobScheduleOptions;
@@ -247,6 +253,38 @@ public class MainnetProtocolSpecsTest {
 
     // When/Then
     assertThat(pragueRequestContractConfigs()).isEmpty();
+  }
+
+  @Test
+  public void bogotaDefinitionShouldKeepInheritedBpoBlobSchedule() {
+    when(bpo5BlobSchedule.getTarget()).thenReturn(20);
+    when(bpo5BlobSchedule.getMax()).thenReturn(30);
+    when(bpo5BlobSchedule.getBaseFeeUpdateFraction()).thenReturn(7777);
+    when(genesisConfigOptions.getDepositContractAddress()).thenReturn(Optional.of(Address.ZERO));
+    when(genesisConfigOptions.getConsolidationRequestContractAddress())
+        .thenReturn(Optional.of(Address.ZERO));
+    when(genesisConfigOptions.getWithdrawalRequestContractAddress())
+        .thenReturn(Optional.of(Address.ZERO));
+    when(genesisConfigOptions.getBpo5Time()).thenReturn(OptionalLong.of(1L));
+    when(blobScheduleOptions.getBpo5()).thenReturn(Optional.of(bpo5BlobSchedule));
+
+    final ProtocolSpec bogotaSpec =
+        MainnetProtocolSpecs.bogotaDefinition(
+                chainId,
+                enableRevertReason,
+                genesisConfigOptions,
+                evmConfiguration,
+                MiningConfiguration.newDefault(),
+                isParallelTxProcessingEnabled,
+                balConfiguration,
+                metricsSystem)
+            .badBlocksManager(badBlockManager)
+            .build(protocolSchedule);
+
+    assertThat(bogotaSpec.getFeeMarket()).isInstanceOf(QuickSlotsLondonFeeMarket.class);
+    assertThat(bogotaSpec.getFeeMarket().implementsBlobFee()).isTrue();
+    assertThat(((BlobFeeMarket) bogotaSpec.getFeeMarket()).getBaseFeeUpdateFraction())
+        .isEqualTo(BigInteger.valueOf(7777));
   }
 
   private Map<String, String> pragueRequestContractConfigs() {

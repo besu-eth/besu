@@ -57,9 +57,26 @@ public class BaseFeeMarketBlockHeaderGasPriceValidationRule
           header.getBaseFee().orElseThrow(() -> MissingBaseFeeFromBlockHeader());
 
       final long targetGasUsed = baseFeeMarket.targetGasUsed(parent);
-      final Wei expectedBaseFee =
-          baseFeeMarket.computeBaseFee(
-              header.getNumber(), parentBaseFee, parent.getGasUsed(), targetGasUsed);
+      final Wei expectedBaseFee;
+      if (header.getOptionalSlotNumber().isPresent()
+          && parent.getOptionalSlotNumber().isPresent()) {
+        // EIP-8198: derive the max base fee change from the block spacing (slot numbers and
+        // timestamps) rather than a fixed denominator.
+        expectedBaseFee =
+            baseFeeMarket.computeBaseFee(
+                header.getNumber(),
+                parentBaseFee,
+                parent.getGasUsed(),
+                targetGasUsed,
+                parent.getOptionalSlotNumber().get(),
+                parent.getTimestamp(),
+                header.getOptionalSlotNumber().get(),
+                header.getTimestamp());
+      } else {
+        expectedBaseFee =
+            baseFeeMarket.computeBaseFee(
+                header.getNumber(), parentBaseFee, parent.getGasUsed(), targetGasUsed);
+      }
       if (!expectedBaseFee.equals(currentBaseFee)) {
         LOG.info(
             "Invalid block header: basefee {} does not equal expected basefee {}",

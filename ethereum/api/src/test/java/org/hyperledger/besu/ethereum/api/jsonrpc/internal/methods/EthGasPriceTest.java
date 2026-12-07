@@ -192,8 +192,9 @@ public class EthGasPriceTest {
     verify(blockchain).getBlockBody(blocks.get(1001L).getHash());
     verify(blockchain).getBlockBody(blocks.get(1000L).getHash());
     verify(blockchain, times(101)).getBlockBody(any(Hash.class));
-    // Only the first head reads the headers of its window.
-    verify(blockchain, times(99)).getBlockHeader(any(Hash.class));
+    // Only the first head reads the headers of its window (plus 2 parent lookups for
+    // EIP-8198 spacing).
+    verify(blockchain, times(101)).getBlockHeader(any(Hash.class));
   }
 
   @Test
@@ -364,6 +365,7 @@ public class EthGasPriceTest {
 
     assertThat(actualResponse).usingRecursiveComparison().isEqualTo(expectedResponse);
     verify(blockchain).getChainHeadHeader();
+    verify(blockchain).getBlockHeader(chainHeadBlock.getHeader().getParentHash());
     verify(blockchain, never()).getChainHeadBlock();
     verify(blockchain, never()).getBlockByNumber(anyLong());
     verifyNoMoreInteractions(blockchain);
