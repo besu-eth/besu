@@ -285,8 +285,7 @@ public abstract class AbstractBlockCreator implements AsyncBlockCreator {
                   .getPreExecutionProcessor()
                   .createBlockHashLookup(protocolContext.getBlockchain(), processableBlockHeader),
               operationTracer,
-              blockAccessListBuilder,
-              Optional.of(parentHeader.getTimestamp()));
+              blockAccessListBuilder);
       newProtocolSpec
           .getPreExecutionProcessor()
           .process(blockProcessingContext, preExecutionAccessLocationTracker);
