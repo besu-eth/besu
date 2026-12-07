@@ -199,7 +199,11 @@ public class BlockSimulator {
         fillBlockStateCalls(simulationParameter.getBlockStateCalls(), blockHeader);
 
     BlockHeader currentBlockHeader = blockHeader;
-    HashMap<Long, Hash> blockHashCache = HashMap.newHashMap(countStateCalls);
+    HashMap<Long, Hash> blockHashCache = HashMap.newHashMap(countStateCalls + 1);
+    // A lookup from a simulated block's header cannot walk back past the simulated blocks, and a
+    // lookup from the chain head finds only the blocks below the head, so neither returns the hash
+    // of a base block that is the head.
+    blockHashCache.put(blockHeader.getNumber(), blockHeader.getHash());
     long simulationCumulativeGasUsed = 0;
     for (BlockStateCall stateCall : blockStateCalls) {
       BlockSimulationResult result =
