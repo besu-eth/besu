@@ -73,6 +73,13 @@ public class EthCall extends AbstractBlockParameterOrBlockHashMethod {
   }
 
   @Override
+  protected JsonRpcResponse blockNotFoundResponse(final JsonRpcRequestContext requestContext) {
+    // EIP-1898: a block that is not found is an error, recommended -32001
+    return new JsonRpcErrorResponse(
+        requestContext.getRequest().getId(), RpcErrorType.RESOURCE_NOT_FOUND);
+  }
+
+  @Override
   protected BlockParameterOrBlockHash blockParameterOrBlockHash(
       final JsonRpcRequestContext request) {
     try {

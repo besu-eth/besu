@@ -519,14 +519,15 @@ public class EthCallTest {
   }
 
   @Test
-  public void shouldReturnNullWhenInvalidBlockNumberSpecified() {
+  public void shouldReturnResourceNotFoundWhenBlockNumberIsAboveHead() {
     final JsonRpcRequestContext request = ethCallRequest(callParameter(), Quantity.create(33L));
     when(blockchainQueries.headBlockNumber()).thenReturn(14L);
 
     final JsonRpcResponse response = method.response(request);
 
-    Assertions.assertThat(response).isInstanceOf(JsonRpcSuccessResponse.class);
-    Assertions.assertThat(((JsonRpcSuccessResponse) response).getResult()).isNull();
+    Assertions.assertThat(response).isInstanceOf(JsonRpcErrorResponse.class);
+    Assertions.assertThat(((JsonRpcErrorResponse) response).getErrorType())
+        .isEqualTo(RpcErrorType.RESOURCE_NOT_FOUND);
 
     verify(blockchainQueries).headBlockNumber();
   }
