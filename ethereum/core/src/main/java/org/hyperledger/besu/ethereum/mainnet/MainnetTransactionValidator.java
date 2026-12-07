@@ -211,7 +211,8 @@ public class MainnetTransactionValidator implements TransactionValidator {
   private static ValidationResult<TransactionInvalidReason> validateFrameEncoding(
       final Transaction transaction) {
     for (final var frame : transaction.getFrames().orElseThrow()) {
-      if (frame.mode() < 0 || frame.mode() > org.hyperledger.besu.ethereum.core.Frame.MODE_PROOF) {
+      // EIP-7906's ASSERT is the highest mode.
+      if (frame.mode() < 0 || frame.mode() > org.hyperledger.besu.ethereum.core.Frame.MODE_ASSERT) {
         return frameInvalid("unknown frame mode " + frame.mode());
       }
       final int allowedFlags = frame.isProof() ? PROOF_FRAME_FLAGS : OTHER_FRAME_FLAGS;

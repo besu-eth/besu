@@ -436,13 +436,15 @@ class FrameTransactionProcessorTest {
         .isEqualTo(UInt256.valueOf(Frame.MODE_PROOF));
   }
 
-  /** TXPARAM 0x0B is the frame's state gas left, no longer the proof count; 0x0C is undefined. */
+  /**
+   * TXPARAM 0x0B is the frame's state gas left; 0x10, past the EIP-8250 parameters, is undefined.
+   */
   @Test
   void txParamReadsTheStateGasLeftAtItsNewIndex() {
     // SSTORE(0, TXPARAM(0x0B)); STOP
     deploy(contractAddress, Bytes.fromHexString("0x600bb05f5500"));
-    // PUSH1 0x0C; TXPARAM; STOP
-    deploy(secondContractAddress, Bytes.fromHexString("0x600cb000"));
+    // PUSH1 0x10; TXPARAM; STOP
+    deploy(secondContractAddress, Bytes.fromHexString("0x6010b000"));
     final Transaction transaction =
         signedFrameTransaction(
             0,

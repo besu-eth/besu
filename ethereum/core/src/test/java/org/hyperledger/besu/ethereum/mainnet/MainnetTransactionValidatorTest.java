@@ -1549,12 +1549,12 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
             faultyFrameTransaction(
                 0, List.of(), List.of(proofFrame(Frame.FLAG_APPROVE_PAYMENT, 0L, claim)), 0),
             TransactionInvalidReason.INVALID_FRAMES,
-            "frame flags 1 not valid in mode 4"),
+            "frame flags 1 not valid in mode 3"),
         Arguments.of(
             "the removed proof read flag",
             faultyFrameTransaction(0, List.of(), List.of(proofFrame(0x10, 0L, claim)), 0),
             TransactionInvalidReason.INVALID_FRAMES,
-            "frame flags 16 not valid in mode 4"),
+            "frame flags 16 not valid in mode 3"),
         Arguments.of(
             "nonce key set before the blobs",
             faultyFrameTransaction(0, seventeenKeys, List.of(verify), 7),

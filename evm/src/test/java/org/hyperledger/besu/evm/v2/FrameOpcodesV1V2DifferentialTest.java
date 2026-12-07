@@ -79,7 +79,7 @@ class FrameOpcodesV1V2DifferentialTest {
         "contract is the sender, keyed nonces",
         () -> context(CONTRACT, List.of(UInt256.valueOf(5), UInt256.valueOf(7)), 1));
     CONTEXTS.put("SENDER frame", () -> context(SENDER, List.of(), 2));
-    // EIP-7906: APPROVE halts in an ASSERT frame, which FRAMEPARAM reports as mode 3
+    // EIP-7906: APPROVE halts in an ASSERT frame, which FRAMEPARAM reports as mode 4
     CONTEXTS.put("ASSERT frame", () -> AssertContexts.withoutDiff(true));
     CONTEXTS.put("ASSERT frame, no payer", () -> AssertContexts.withoutDiff(false));
   }

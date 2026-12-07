@@ -51,14 +51,14 @@ public class FrameTransactionContext {
   /** SENDER frame mode: execute with the transaction sender as caller. */
   public static final int MODE_SENDER = 2;
 
+  /** PROOF frame mode: prove a claim with the verifier at the target, in the pure context. */
+  public static final int MODE_PROOF = 3;
+
   /**
    * EIP-7906 ASSERT frame mode: assert the transaction's outcome. ASSERT frames execute statically
    * as a trailing suffix of the frames, and a failing one reverts the execution body.
    */
-  public static final int MODE_ASSERT = 3;
-
-  /** PROOF frame mode: prove a claim with the verifier at the target, in the pure context. */
-  public static final int MODE_PROOF = 4;
+  public static final int MODE_ASSERT = 4;
 
   /** Approval scope bit for payment. */
   public static final int APPROVE_PAYMENT = 0x1;
@@ -88,7 +88,7 @@ public class FrameTransactionContext {
    * Immutable description of one frame, with the target already resolved against the sender.
    *
    * @param mode the frame mode ({@link #MODE_DEFAULT}, {@link #MODE_VERIFY}, {@link #MODE_SENDER},
-   *     {@link #MODE_ASSERT} or {@link #MODE_PROOF})
+   *     {@link #MODE_PROOF} or {@link #MODE_ASSERT})
    * @param flags the frame flags
    * @param resolvedTarget the target address, already defaulted to the sender when absent
    * @param executionGasLimit the frame execution gas budget
