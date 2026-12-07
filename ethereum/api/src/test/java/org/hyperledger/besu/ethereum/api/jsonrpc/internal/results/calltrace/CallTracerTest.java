@@ -154,6 +154,38 @@ class CallTracerTest {
     assertThat(callResult.getRevertReason()).isNull();
   }
 
+  @Test
+  @DisplayName("decodes revertReason when a reverting deployment's revert data is an Error(string)")
+  void rootCreateRevertDecodesErrorString() {
+    final CallTracer tracer = new CallTracer(callTracerOptions(false), null, 0);
+    final Bytes revertData =
+        Bytes.fromHexString(
+            "0x08c379a0"
+                + "0000000000000000000000000000000000000000000000000000000000000020"
+                + "0000000000000000000000000000000000000000000000000000000000000006"
+                + "726561736f6e0000000000000000000000000000000000000000000000000000");
+    final MessageFrame root = frame(Address.fromHexString("0x00"), Address.fromHexString("0x01"));
+    when(root.getType()).thenReturn(MessageFrame.Type.CONTRACT_CREATION);
+    when(root.getCode()).thenReturn(new Code(Bytes.fromHexString("0x5f5ffd")));
+    when(root.getState()).thenReturn(MessageFrame.State.COMPLETED_FAILED);
+    when(root.getRevertReason()).thenReturn(Optional.of(revertData));
+
+    final Transaction tx = mockTransaction();
+    when(tx.isContractCreation()).thenReturn(true);
+    tracer.traceStartTransaction(null, tx);
+    tracer.traceContextEnter(root);
+    tracer.traceContextExit(root);
+
+    final TransactionProcessingResult result = mockResult(0L, false);
+    when(result.getRevertReason()).thenReturn(Optional.of(revertData));
+    final CallTracerResult callResult = tracer.buildResult(tx, result);
+
+    assertThat(callResult.getType()).isEqualTo("CREATE");
+    assertThat(callResult.getError()).isEqualTo("execution reverted");
+    assertThat(callResult.getOutput()).isEqualTo(revertData.toHexString());
+    assertThat(callResult.getRevertReason()).isEqualTo("reason");
+  }
+
   private static MessageFrame frame(final Address sender, final Address ownAddress) {
     final MessageFrame frame = mock(MessageFrame.class);
     when(frame.getDepth()).thenReturn(0);
