@@ -172,15 +172,7 @@ class FrameTransactionGasTest {
         .isEqualTo(24_200L);
   }
 
-  /**
-   * Without the keyed nonce access cost, the intrinsic gas and max_gas come out 12,100 short.
-   *
-   * <p>The spec fixture of the signature-list encoding gave 35,290 intrinsic and 39,610 floor. The
-   * signature entry cost 2,800 + 320 (signer) + 1,040 (65 bytes at 16) = 4,160, and 8,240 under the
-   * floor. The proof frame costs 475 (frame) + 1,536 (124 claim tokens and 260 proof tokens at 4),
-   * and the VERIFY frame's index byte 4: 2,015, so 33,145. Under the floor it costs 475 + 520
-   * tokens at 16 = 8,795, so 40,165. max_gas adds the 103,100 execution and 281,520 state gas.
-   */
+  /** Without the keyed nonce access cost, the intrinsic gas and max_gas come out 12,100 short. */
   @Test
   void keyedTransactionPaysTheKeyedNonceAccessCost() {
     final Transaction transaction = keyedTransaction();
@@ -190,12 +182,6 @@ class FrameTransactionGasTest {
     assertThat(transaction.getGasLimit()).isEqualTo(417_765L);
   }
 
-  /**
-   * The spec fixture of the signature-list encoding gave 17,409 intrinsic and 21,153 floor. Its
-   * signature entry, without a signer, cost 3,840 and 6,960 under the floor; the proof frame and
-   * the index byte cost 2,015 and 8,795, as in {@link
-   * #keyedTransactionPaysTheKeyedNonceAccessCost}.
-   */
   @Test
   void legacyTransactionPaysNoKeyedNonceAccessCost() {
     final Transaction transaction = legacyTransaction();
@@ -270,10 +256,7 @@ class FrameTransactionGasTest {
     assertThat(FrameTransactionGas.calldataFloorGas(transaction)).isEqualTo(207_227L);
   }
 
-  /**
-   * A proof is elided from the signature hash, which commits only to its length, so its bytes cost
-   * 16 gas each, zero or not. The floor prices every byte at 64 gas either way.
-   */
+  /** A proof costs 16 gas per byte, zero or not, and the floor 64 gas per byte. */
   @ParameterizedTest(name = "{0}")
   @CsvSource({"zero_bytes, 0x00", "nonzero_bytes, 0xab"})
   void proofBytesArePricedByLength(final String name, final String fill) {

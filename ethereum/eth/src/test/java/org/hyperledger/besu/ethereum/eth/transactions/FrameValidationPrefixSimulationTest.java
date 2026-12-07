@@ -17,6 +17,10 @@ package org.hyperledger.besu.ethereum.eth.transactions;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import org.hyperledger.besu.config.StubGenesisConfigOptions;
+import org.hyperledger.besu.crypto.KeyPair;
+import org.hyperledger.besu.crypto.SECPSignature;
+import org.hyperledger.besu.crypto.SignatureAlgorithm;
+import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.datatypes.Wei;
@@ -46,6 +50,8 @@ import java.util.Optional;
 import java.util.stream.Stream;
 
 import org.apache.tuweni.bytes.Bytes;
+import org.apache.tuweni.bytes.Bytes32;
+import org.apache.tuweni.units.bigints.UInt256;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -55,8 +61,13 @@ import org.junit.jupiter.params.provider.MethodSource;
 /** The pool simulates the validation prefix of a sender with code on the Bogota processor. */
 class FrameValidationPrefixSimulationTest {
 
-  private static final Address SENDER =
-      Address.fromHexString("0x1000000000000000000000000000000000000001");
+  private static final SignatureAlgorithm SIGNATURE_ALGORITHM =
+      SignatureAlgorithmFactory.getInstance();
+  // Fixed keys: ECDSA signing is deterministic, so the signatures are the same every run.
+  private static final KeyPair SENDER_KEYS = keys("0x" + "11".repeat(32));
+  private static final KeyPair OTHER_KEYS = keys("0x" + "22".repeat(32));
+  private static final Address SENDER = Address.extract(SENDER_KEYS.getPublicKey());
+  private static final Bytes32 MESSAGE = Bytes32.fromHexString("0x" + "42".repeat(32));
   // STOP
   private static final Address HELPER =
       Address.fromHexString("0x2000000000000000000000000000000000000002");
@@ -74,6 +85,15 @@ class FrameValidationPrefixSimulationTest {
   // TIMESTAMP PUSH0 SSTORE
   private static final Address TIMESTAMP_WRITER =
       Address.fromHexString("0x7000000000000000000000000000000000000007");
+  // PUSH0 SETCODEFROM STOP: its code can change.
+  private static final Address CODE_ADOPTER =
+      Address.fromHexString("0x8000000000000000000000000000000000000008");
+  // STOP; PUSH1 0xa7; DUPN 0xa7: SETCODEFROM's byte only as immediates.
+  private static final Address IMMEDIATE_HOLDER =
+      Address.fromHexString("0x9000000000000000000000000000000000000009");
+  // ECRECOVER of the sender's signature, then APPROVE(0, 0, sender and payment).
+  private static final Address SENDER_RECOVERER =
+      Address.fromHexString("0xa00000000000000000000000000000000000000a");
 
   private static final long HEAD_TIMESTAMP = 1_000L;
   private static final String APPROVE = "60035f5faa";
@@ -114,6 +134,11 @@ class FrameValidationPrefixSimulationTest {
         .setCode(Bytes.concatenate(CodeDelegationHelper.CODE_DELEGATION_PREFIX, HELPER.getBytes()));
     setup.getOrCreate(APPROVER).setCode(Bytes.fromHexString(APPROVE));
     setup.getOrCreate(TIMESTAMP_WRITER).setCode(Bytes.fromHexString("0x425f55"));
+    setup.getOrCreate(CODE_ADOPTER).setCode(Bytes.fromHexString("0x5fa700"));
+    setup.getOrCreate(IMMEDIATE_HOLDER).setCode(Bytes.fromHexString("0x0060a7e6a7"));
+    setup
+        .getOrCreate(SENDER_RECOVERER)
+        .setCode(Bytes.fromHexString(ecrecover(SENDER_KEYS) + APPROVE));
     setup
         .getOrCreate(MainnetTransactionValidator.EXPIRY_VERIFIER)
         .setCode(CANONICAL_EXPIRY_VERIFIER_CODE);
@@ -129,7 +154,10 @@ class FrameValidationPrefixSimulationTest {
         Arguments.of("passing gas to a precompile", "5f5f5f5f60045afa50"),
         Arguments.of("passing gas to a contract", staticCall(HELPER)),
         // EXTCODESIZE(HELPER) POP
-        Arguments.of("reading the code size of a contract", "73" + hex(HELPER) + "3b50"));
+        Arguments.of("reading the code size of a contract", "73" + hex(HELPER) + "3b50"),
+        Arguments.of(
+            "calling a contract with SETCODEFROM's byte as an immediate",
+            staticCall(IMMEDIATE_HOLDER)));
   }
 
   @ParameterizedTest(name = "{index}: {0}")
@@ -158,13 +186,24 @@ class FrameValidationPrefixSimulationTest {
             "calling a delegated account",
             staticCall(DELEGATED),
             "runs STATICCALL on " + DELEGATED),
+        Arguments.of(
+            "calling a contract that can adopt other code",
+            staticCall(CODE_ADOPTER),
+            "runs STATICCALL on " + CODE_ADOPTER),
+        Arguments.of("recovering another account", ecrecover(OTHER_KEYS), "runs ECRECOVER without"),
+        // EIP-8151: the sender holds code, so ECRECOVER refuses it.
+        Arguments.of(
+            "recovering the sender while it holds code",
+            ecrecover(SENDER_KEYS),
+            "runs ECRECOVER without"),
+        // STATICCALL(GAS, 0x01, 0, 0, 0, 0) POP
+        Arguments.of("a failed recovery", "5f5f5f5f60015afa50", "runs ECRECOVER without"),
         // EXTCODEHASH(NO_CODE) POP
         Arguments.of(
             "reading the code hash of an account without code",
             "73" + hex(NO_CODE) + "3f50",
             "runs EXTCODEHASH on " + NO_CODE),
-        // MSTORE(0, 2^64 - 1 << 192), then STATICCALL(GAS, EXPIRY_VERIFIER, 0, 8, 0, 0) POP: the
-        // canonical code reads TIMESTAMP, but not in an expiry verifier frame.
+        // MSTORE(0, 2^64 - 1 << 192), then STATICCALL(GAS, EXPIRY_VERIFIER, 0, 8, 0, 0) POP
         Arguments.of(
             "calling the expiry verifier",
             "67ffffffffffffffff60c01b5f52"
@@ -238,6 +277,14 @@ class FrameValidationPrefixSimulationTest {
     assertThat(simulate(delegation, List.of(selfVerify()))).isEqualTo(ValidationResult.valid());
   }
 
+  /** EIP-8151: recovering the sender adds no dependency on another account. */
+  @Test
+  void aDelegatedSenderMayRecoverItsOwnKey() {
+    final Bytes delegation =
+        Bytes.concatenate(CodeDelegationHelper.CODE_DELEGATION_PREFIX, SENDER_RECOVERER.getBytes());
+    assertThat(simulate(delegation, List.of(selfVerify()))).isEqualTo(ValidationResult.valid());
+  }
+
   @Test
   void theSimulationLeavesTheChainHeadStateUnchanged() {
     final WorldUpdater updater = worldState.updater();
@@ -294,6 +341,29 @@ class FrameValidationPrefixSimulationTest {
         0L,
         Wei.ZERO,
         Bytes.EMPTY);
+  }
+
+  private static KeyPair keys(final String privateKey) {
+    return SIGNATURE_ALGORITHM.createKeyPair(
+        SIGNATURE_ALGORITHM.createPrivateKey(Bytes32.fromHexString(privateKey)));
+  }
+
+  // MSTORE the input MESSAGE, v, r, s at 0, then STATICCALL(GAS, 0x01, 0, 128, 0, 32) POP
+  private static String ecrecover(final KeyPair keys) {
+    final SECPSignature signature = SIGNATURE_ALGORITHM.sign(MESSAGE, keys);
+    return "7f"
+        + MESSAGE.toUnprefixedHexString()
+        + "5f52"
+        + "7f"
+        + UInt256.valueOf(27 + signature.getRecId()).toUnprefixedHexString()
+        + "602052"
+        + "7f"
+        + UInt256.valueOf(signature.getR()).toUnprefixedHexString()
+        + "604052"
+        + "7f"
+        + UInt256.valueOf(signature.getS()).toUnprefixedHexString()
+        + "606052"
+        + "60205f60805f60015afa50";
   }
 
   // STATICCALL(GAS, target, 0, 0, 0, 0) POP

@@ -48,30 +48,11 @@ import org.jspecify.annotations.Nullable;
 /**
  * The EIP-8141 public-mempool policy for frame transactions.
  *
- * <p>The admitted class is {@code [proof+, expiry_verify?, self_verify, (SENDER|DEFAULT|ASSERT)*]}:
- * proof frames whose verifiers are protocol verifiers, a legacy nonce equal to the sender's account
- * nonce, and no blobs. An optional expiry verifier frame after the proof frames calls the canonical
- * code at {@link MainnetTransactionValidator#EXPIRY_VERIFIER}, whose deadline must be at least
- * {@link #EXPIRY_ADMISSION_MARGIN_SECONDS} after the chain head. Frames after {@code self_verify}
- * run once payment is approved and are outside mempool validation. Every other shape is rejected
- * with {@link TransactionInvalidReason#FRAME_MEMPOOL_POLICY_VIOLATION}.
- *
- * <p>A sender with the empty code hash runs the protocol default code, which needs a proof frame
- * proving the sender's secp256k1 signature over the canonical signature hash. The policy evaluates
- * that prefix directly, without running the EVM (EIP-8141, "Direct Evaluation of Protocol-Defined
- * Frames"). The prefix of a sender with code or a delegation is simulated at the chain head under
- * the validation trace rules (EIP-8141, "Validation Trace Rules"), with {@link
- * FrameValidationTracer}. The pool does not simulate a pending transaction again when the sender's
- * storage changes; block creation drops it if its prefix no longer holds.
- *
- * <p>Direct evaluation applies the same limits as simulation (EIP-8141, structural rule 6): the
- * validation prefix's execution limits, its proof frames' and an expiry verifier frame's included,
- * must not exceed {@link #MAX_VERIFY_GAS}, and its state limits must not exceed {@link
- * #MAX_VERIFY_STATE_GAS}.
- *
- * <p>A pool that admits expiry verifier frames must drop a pending transaction once its deadline is
- * below the chain head's timestamp (EIP-8141, "Expiry Verifier Frame"); see {@link
- * #expiryDeadline}.
+ * <p>It admits {@code [proof*, expiry_verify?, self_verify, (SENDER|DEFAULT|ASSERT)*]} with
+ * protocol verifiers, a legacy nonce and no blobs, and rejects every other shape with {@link
+ * TransactionInvalidReason#FRAME_MEMPOOL_POLICY_VIOLATION}. The validation prefix of a sender
+ * without code is evaluated directly, and that of a sender with code is simulated at the chain
+ * head. A pending transaction is not checked again when the state its prefix read changes.
  */
 public final class FrameTransactionPoolPolicy {
 
@@ -100,7 +81,7 @@ public final class FrameTransactionPoolPolicy {
   /** EIP-8141 {@code MAX_VERIFY_STATE_GAS}: state gas the validation prefix may budget. */
   static final long MAX_VERIFY_STATE_GAS = 500_000L;
 
-  // The protocol verifiers, whose claims a node checks without reading state, and their gas.
+  // The gas of each protocol verifier.
   private static final Map<Address, Long> VERIFIER_GAS =
       Map.of(
           Address.SECP256K1_VERIFIER, Secp256k1ProtocolVerifier.GAS_COST,
@@ -110,7 +91,7 @@ public final class FrameTransactionPoolPolicy {
   private FrameTransactionPoolPolicy() {}
 
   /**
-   * Checks the parts of the policy that read no state and verify no proof, so it can run first.
+   * Checks the parts of the policy that read no state and verify no proof.
    *
    * @param transaction the frame transaction
    * @param implementation the configured transaction pool implementation
@@ -144,7 +125,6 @@ public final class FrameTransactionPoolPolicy {
       if (verifierGas == null) {
         return violation("the verifier of proof frame " + i + " is not a protocol verifier");
       }
-      // The frame entry charges the warm access, then the remaining gas must cover the verifier.
       final long minExecutionGas = gasCalculator.getWarmStorageReadCost() + verifierGas;
       if (Long.compareUnsigned(proof.executionGasLimit(), minExecutionGas) < 0) {
         return violation(
@@ -196,8 +176,7 @@ public final class FrameTransactionPoolPolicy {
   }
 
   /**
-   * Verifies the claim of each proof frame with its protocol verifier, in frame order. A protocol
-   * verifier depends on no state, so this runs before any state is read.
+   * Verifies the claim of each proof frame with its protocol verifier, in frame order.
    *
    * @param transaction the frame transaction, which passed {@link #checkStatic}
    * @param precompiles the precompiles of the chain head's protocol spec
@@ -331,8 +310,7 @@ public final class FrameTransactionPoolPolicy {
   }
 
   /**
-   * Evaluates the default code of a sender without code directly: with empty data, it approves only
-   * when a proof frame proves the sender's secp256k1 signature over the canonical signature hash.
+   * Evaluates the default code of a sender without code, without running the EVM.
    *
    * @param transaction the frame transaction, which passed {@link #checkStatic}
    * @return valid if the self_verify data is empty and such a proof frame exists
@@ -416,7 +394,7 @@ public final class FrameTransactionPoolPolicy {
     return proofCount(frames) + (hasExpiryFrame(frames) ? 1 : 0);
   }
 
-  // HASCLAIM(SECP256K1_VERIFIER, sender, signature hash), as the default code tests it.
+  // HASCLAIM(SECP256K1_VERIFIER, sender, signature hash)
   private static boolean provesSenderSignature(final Transaction transaction) {
     final Address sender = transaction.getSender();
     final Bytes32 senderKey = Bytes32.leftPad(sender.getBytes());

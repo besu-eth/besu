@@ -1328,7 +1328,7 @@ public abstract class MainnetProtocolSpecs {
             isParallelTxProcessingEnabled,
             balConfiguration,
             metricsSystem)
-        // EIP-8141: calls resolve no code at a protocol verifier
+        // EIP-8141: protocol verifiers
         .gasCalculator(BogotaGasCalculator::new)
         // EIP-8141: frame transaction opcodes (APPROVE and introspection)
         .evmBuilder(

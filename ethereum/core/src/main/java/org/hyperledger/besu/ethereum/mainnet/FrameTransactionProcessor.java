@@ -74,7 +74,6 @@ public class FrameTransactionProcessor {
   private final GasCalculator gasCalculator;
   private final TransactionValidatorFactory transactionValidatorFactory;
   private final MessageCallProcessor messageCallProcessor;
-  // Runs proof frames: their verifiers execute in the pure context.
   private final MessageCallProcessor proofMessageCallProcessor;
   private final ContractCreationProcessor contractCreationProcessor;
   private final TopLevelTransactionSupport topLevelSupport;
@@ -159,18 +158,15 @@ public class FrameTransactionProcessor {
   }
 
   /**
-   * Simulates the validation prefix of a frame transaction for the mempool (EIP-8141, "Validation
-   * Trace Rules"): runs the frames up to {@code lastPrefixFrame} and stops, without the transaction
-   * validator, which the pool runs first, and without settlement. The caller discards the world
-   * updater.
+   * Simulates the validation prefix of a frame transaction for the mempool, without validating the
+   * transaction or settling its gas.
    *
-   * @param worldState the world state at the chain head, which the caller discards
+   * @param worldState the world state at the chain head
    * @param blockHeader the chain head
    * @param transaction the frame transaction
    * @param operationTracer the tracer that checks the trace rules
    * @param lastPrefixFrame the index of the frame that ends the validation prefix
-   * @return valid if every frame of the prefix succeeds and the prefix approves the sender and a
-   *     payer
+   * @return valid if every frame of the prefix succeeds and a payer is approved
    */
   public ValidationResult<TransactionInvalidReason> simulateValidationPrefix(
       final WorldUpdater worldState,
@@ -398,7 +394,6 @@ public class FrameTransactionProcessor {
 
       final Address resolvedTarget = frame.resolvedTarget(senderAddress);
       final boolean isPrecompile = gasCalculator.isPrecompile(resolvedTarget);
-      // A claim-only address: a proof frame evaluates it natively, any other frame halts on it.
       final ProtocolVerifier protocolVerifier =
           messageCallProcessor.getPrecompiles().get(resolvedTarget) instanceof ProtocolVerifier v
               ? v
@@ -437,7 +432,7 @@ public class FrameTransactionProcessor {
                                   Optional.empty())
                               .code()))
               // EIP-7906: ASSERT frames assert the outcome read-only, as VERIFY frames validate.
-              // A proof frame runs in the pure context, which adds to the STATICCALL rules.
+              // The pure context of a proof frame is static too.
               .isStatic(
                   frame.mode() == Frame.MODE_VERIFY || frame.mode() == Frame.MODE_ASSERT || isProof)
               .maxStackSize(maxStackSize)
@@ -467,13 +462,11 @@ public class FrameTransactionProcessor {
       } else if (!nativeProof) {
         // EIP-7928: record the target only once its access has actually been paid for. A frame
         // that halts on the entry charge never accessed it, so it must not appear in the block
-        // access list -- including when the halt unrolls an atomic batch. Native evaluation of a
-        // protocol verifier reads no state and records nothing.
+        // access list -- including when the halt unrolls an atomic batch.
         accessLocationTracker.ifPresent(t -> t.addTouchedAccount(resolvedTarget));
       }
 
-      // A contract verifier is code that cannot change: an account without code, a delegation
-      // indicator or an active precompile fails the frame, which invalidates the transaction.
+      // A contract verifier needs code of its own that cannot change.
       if (prepared
           && isProof
           && !nativeProof
@@ -521,7 +514,6 @@ public class FrameTransactionProcessor {
           LOG.trace("Frame {} value transfer exceeds balance", i);
         }
       } else if (nativeProof) {
-        // The claim holds if the proof is valid and the remaining gas covers the verifier's cost.
         final boolean holds =
             evmFrame.getRemainingGas() >= protocolVerifier.gasCost()
                 && protocolVerifier.verify(frame.verifierInput(signatureHash));
@@ -560,7 +552,7 @@ public class FrameTransactionProcessor {
         }
         final boolean success = evmFrame.getState() == MessageFrame.State.COMPLETED_SUCCESS;
         execution.status = success ? FrameReceipt.STATUS_SUCCESS : FrameReceipt.STATUS_FAILURE;
-        // A proof frame is charged its full limit, so its usage does not depend on the proof.
+        // A proof frame is charged its full limit.
         execution.executionGasUsed =
             isProof
                 ? frame.executionGasLimit()
@@ -573,8 +565,7 @@ public class FrameTransactionProcessor {
             success ? frame.stateGasLimit() - evmFrame.getStateGasReservoir() : 0L);
       }
 
-      // A failed VERIFY frame, or a proof frame whose claim does not hold, invalidates the whole
-      // transaction.
+      // A failed VERIFY frame invalidates the whole transaction.
       if (frame.mode() == Frame.MODE_VERIFY && execution.status != FrameReceipt.STATUS_SUCCESS) {
         return TransactionProcessingResult.invalid(
             ValidationResult.invalid(
@@ -667,8 +658,7 @@ public class FrameTransactionProcessor {
               TransactionInvalidReason.FRAME_PAYMENT_NOT_APPROVED,
               "no frame approved payment for the transaction"));
     }
-    // A mempool simulation stops after the validation prefix. APPROVE takes payment only once the
-    // sender is approved, so the prefix approved both.
+    // A mempool simulation stops after the validation prefix.
     if (lastPrefixFrame.isPresent()) {
       return TransactionProcessingResult.successful(
           List.of(), 0L, 0L, Bytes.EMPTY, Optional.empty(), validationResult);
@@ -800,9 +790,7 @@ public class FrameTransactionProcessor {
   }
 
   /**
-   * The protocol-defined default code of a VERIFY frame targeting an account without code: with
-   * empty data, it applies {@code APPROVE(allowed_scope)} when the transaction proves the account's
-   * secp256k1 signature over the canonical signature hash.
+   * The protocol-defined default code of a VERIFY frame targeting an account without code.
    *
    * @return true when the approval succeeded
    */

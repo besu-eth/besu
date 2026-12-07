@@ -67,7 +67,7 @@ public class FrameDataCopyOperation extends AbstractOperation {
     if (frameIndex < 0 || frameIndex >= context.frames().size()) {
       return new OperationResult(cost, ExceptionalHaltReason.OUT_OF_BOUNDS);
     }
-    // Checked before the zero-length shortcut: a forbidden read halts whatever its length.
+    // Halts even for a zero-length copy.
     if (!context.canReadFrameData(frameIndex)) {
       return new OperationResult(cost, ExceptionalHaltReason.INVALID_OPERATION);
     }

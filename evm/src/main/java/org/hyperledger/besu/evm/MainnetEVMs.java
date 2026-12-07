@@ -1266,8 +1266,7 @@ public class MainnetEVMs {
     registry.put(new SetCodeFromOperation(gasCalculator));
   }
 
-  // EIP-8141 pure context: what reads the call's context, other accounts, the chain, the block or
-  // the transaction, and CALL, CALLCODE and DELEGATECALL.
+  // Opcodes that halt in the EIP-8141 pure context.
   private static final int[] PURE_CONTEXT_HALTING_OPCODES =
       Stream.of(
               IntStream.rangeClosed(0x30, 0x33), // ADDRESS to CALLER
@@ -1281,10 +1280,7 @@ public class MainnetEVMs {
 
   /**
    * The EVM of the EIP-8141 pure context, in which a proof frame's verifier computes a function of
-   * its input and gas limit. It starts from the Amsterdam operations, which predate frame
-   * transactions, so the operations of later EIPs halt, as none permits itself there. Among the
-   * Amsterdam ones, those reading context or state halt, and STATICCALL reaches only the active
-   * precompiles that read no state. It runs on EVM v1 only.
+   * its input and gas limit only. It runs on EVM v1 only.
    *
    * @param evm the EVM of the fork the proof frame runs in
    * @param precompiles the precompiles of that fork

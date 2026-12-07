@@ -51,7 +51,7 @@ public class FrameTransactionContext {
   /** SENDER frame mode: execute with the transaction sender as caller. */
   public static final int MODE_SENDER = 2;
 
-  /** PROOF frame mode: prove a claim with the verifier at the target, in the pure context. */
+  /** PROOF frame mode: prove a claim with the verifier at the target. */
   public static final int MODE_PROOF = 3;
 
   /**
@@ -115,18 +115,9 @@ public class FrameTransactionContext {
     }
   }
 
-  /**
-   * A claim a proof frame proves, as HASCLAIM compares it: whole 32-byte words, with a zero msg
-   * already resolved to the signature hash.
-   *
-   * @param verifier the verifier address, left-padded to 32 bytes
-   * @param key the key
-   * @param msg the message
-   */
   private record Claim(Bytes32 verifier, Bytes32 key, Bytes32 msg) {}
 
   private final List<FrameInfo> frames;
-  // The claims of the proof frames, built once: every claim of a valid transaction holds.
   private final Set<Claim> claims;
   private final Address sender;
   private final Bytes32 signatureHash;
@@ -236,7 +227,7 @@ public class FrameTransactionContext {
   }
 
   /**
-   * Whether a proof frame proves the claim, as HASCLAIM tests it.
+   * Whether a proof frame proves the claim.
    *
    * @param verifier the verifier address, left-padded to 32 bytes
    * @param key the key
@@ -248,25 +239,13 @@ public class FrameTransactionContext {
   }
 
   /**
-   * Whether frame data introspection may read a frame's data from the current frame: no frame reads
-   * a proof frame's data, and a proof frame reads none.
+   * Whether frame data introspection may read a frame's data, which a proof frame hides.
    *
    * @param frameIndex the frame to read, already checked to be in range
    * @return true if the read is allowed; false if it must halt
    */
   public boolean canReadFrameData(final int frameIndex) {
-    return !currentFrame().isProof() && !frames.get(frameIndex).isProof();
-  }
-
-  /**
-   * Whether the currently executing frame is a proof frame, which runs in the pure context.
-   *
-   * @return true while a proof frame executes
-   */
-  public boolean isCurrentFrameProof() {
-    return currentFrameIndex >= 0
-        && currentFrameIndex < frames.size()
-        && frames.get(currentFrameIndex).isProof();
+    return !frames.get(frameIndex).isProof();
   }
 
   /**

@@ -217,16 +217,15 @@ public class MainnetTransactionProcessor {
   }
 
   /**
-   * Simulates the validation prefix of a frame transaction for the mempool, as {@link
-   * FrameTransactionProcessor#simulateValidationPrefix} does.
+   * Simulates the validation prefix of a frame transaction for the mempool, without validating the
+   * transaction or settling its gas.
    *
-   * @param worldState the world state at the chain head, which the caller discards
+   * @param worldState the world state at the chain head
    * @param blockHeader the chain head
    * @param transaction the frame transaction
    * @param operationTracer the tracer that checks the trace rules
    * @param lastPrefixFrame the index of the frame that ends the validation prefix
-   * @return valid if every frame of the prefix succeeds and the prefix approves the sender and a
-   *     payer
+   * @return valid if every frame of the prefix succeeds and a payer is approved
    */
   public ValidationResult<TransactionInvalidReason> simulateFrameValidationPrefix(
       final WorldUpdater worldState,

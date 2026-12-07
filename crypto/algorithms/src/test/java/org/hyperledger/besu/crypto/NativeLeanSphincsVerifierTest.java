@@ -24,7 +24,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
-/** Checks the lean-pq wrapper with a signature that lean-pq makes; leanVM tests lean-pq itself. */
+/** Checks the lean-pq wrapper with a signature that lean-pq makes. */
 class NativeLeanSphincsVerifierTest {
 
   private static final Bytes32 SEED = Bytes32.fromHexString("0x" + "07".repeat(32));

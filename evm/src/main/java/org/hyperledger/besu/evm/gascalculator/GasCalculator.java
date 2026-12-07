@@ -561,9 +561,7 @@ public interface GasCalculator {
   }
 
   /**
-   * Is this address an EIP-8141 protocol verifier? A protocol verifier is a claim-only address, not
-   * an account: no call to it resolves code from the state at that address, not even an EIP-7702
-   * delegation stored there.
+   * Is this address an EIP-8141 protocol verifier, a claim-only address?
    *
    * @param address the address to test
    * @return true if it is a protocol verifier of this fork
@@ -573,8 +571,7 @@ public interface GasCalculator {
   }
 
   /**
-   * Does an EIP-7702 delegation to this address run no code? True for a precompile and, from
-   * EIP-8141, for a protocol verifier, whatever code the state holds at that address.
+   * Does an EIP-7702 delegation to this address run no code?
    *
    * @param address the delegation target
    * @return true if a delegation to it runs no code

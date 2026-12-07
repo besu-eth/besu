@@ -25,9 +25,8 @@ import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
 
 /**
- * An EIP-8141 protocol verifier: a claim-only address that only a proof frame evaluates, natively,
- * on {@code key (32 bytes) || msg (32 bytes) || proof}. It sits in the precompile registry so that
- * any other call to it halts in the called context.
+ * An EIP-8141 protocol verifier: a claim-only address that only a proof frame evaluates, on {@code
+ * key (32 bytes) || msg (32 bytes) || proof}. Any other call to it halts.
  */
 public abstract class ProtocolVerifier extends AbstractPrecompiledContract {
 

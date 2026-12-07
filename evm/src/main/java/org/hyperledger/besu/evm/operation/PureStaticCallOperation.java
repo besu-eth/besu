@@ -23,9 +23,8 @@ import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 import java.util.Set;
 
 /**
- * STATICCALL in the EIP-8141 pure context of a proof frame's verifier: a call to an account other
- * than an active precompile, or to a precompile that reads state, halts, so the verifier uses only
- * its own code and the precompiles.
+ * STATICCALL in the EIP-8141 pure context: it halts unless the target is a precompile that reads no
+ * state.
  */
 public class PureStaticCallOperation extends StaticCallOperation {
 

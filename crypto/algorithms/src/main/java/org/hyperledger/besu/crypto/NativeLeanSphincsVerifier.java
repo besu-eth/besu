@@ -17,10 +17,7 @@ package org.hyperledger.besu.crypto;
 import org.apache.tuweni.bytes.Bytes;
 import org.ethereum.leanpq.LeanPq;
 
-/**
- * {@link LeanSphincsVerifier} backed by the native library of lean-pq, the Java binding of leanVM.
- * The library loads on the first verification.
- */
+/** A {@link LeanSphincsVerifier} backed by the lean-pq native library. */
 public final class NativeLeanSphincsVerifier implements LeanSphincsVerifier {
 
   /** Creates the verifier. */
@@ -28,7 +25,6 @@ public final class NativeLeanSphincsVerifier implements LeanSphincsVerifier {
 
   @Override
   public boolean verify(final Bytes publicKey, final Bytes message, final Bytes signature) {
-    // lean-pq throws on a key or message of another size; the interface returns false instead.
     if (publicKey.size() != PUBLIC_KEY_SIZE
         || message.size() != MESSAGE_SIZE
         || signature.size() != SIGNATURE_SIZE) {

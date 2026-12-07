@@ -16,10 +16,7 @@ package org.hyperledger.besu.crypto;
 
 import org.apache.tuweni.bytes.Bytes;
 
-/**
- * Verifies leanSPHINCS signatures, the stateless hash-based scheme over Keccak-256 specified by the
- * Cryptography/Sphincs module of ethereum/EthLib.
- */
+/** Verifies leanSPHINCS signatures, as specified by ethereum/EthLib. */
 public interface LeanSphincsVerifier {
 
   /** Size of a public key: PK.seed then PK.root, 16 bytes each. */

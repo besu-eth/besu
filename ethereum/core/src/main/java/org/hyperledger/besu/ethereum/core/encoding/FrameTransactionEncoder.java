@@ -47,9 +47,8 @@ public class FrameTransactionEncoder {
   }
 
   /**
-   * Encodes the signing payload of a frame transaction (without the type byte): the data of each
-   * proof frame becomes the list {@code [claim, len(proof)]}, with {@code keccak(proof)} appended
-   * when the frame sets {@code PROOF_COMMIT_FLAG}.
+   * Encodes the signing payload of a frame transaction (without the type byte), with the proofs
+   * elided.
    *
    * @param transaction the frame transaction
    * @param out the RLP output
@@ -97,8 +96,6 @@ public class FrameTransactionEncoder {
     out.endList();
   }
 
-  // A proof over the signature hash cannot commit to itself, so the hash commits to its length,
-  // which fixes what the payer is charged for it, and to its digest only when the frame asks.
   private static void writeElidedProofData(final Frame frame, final RLPOutput out) {
     final Bytes proof = frame.proof();
     out.startList();

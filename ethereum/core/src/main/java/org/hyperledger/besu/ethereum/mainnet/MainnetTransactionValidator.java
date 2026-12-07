@@ -199,8 +199,6 @@ public class MainnetTransactionValidator implements TransactionValidator {
 
   private static final int MAX_FRAMES = 64;
 
-  // Flags each mode may set: the proof commitment for a proof frame, approval scope and atomic
-  // batch for the others.
   private static final int PROOF_FRAME_FLAGS =
       org.hyperledger.besu.ethereum.core.Frame.PROOF_COMMIT_FLAG;
   private static final int OTHER_FRAME_FLAGS =
@@ -211,7 +209,6 @@ public class MainnetTransactionValidator implements TransactionValidator {
   private static ValidationResult<TransactionInvalidReason> validateFrameEncoding(
       final Transaction transaction) {
     for (final var frame : transaction.getFrames().orElseThrow()) {
-      // EIP-7906's ASSERT is the highest mode.
       if (frame.mode() < 0 || frame.mode() > org.hyperledger.besu.ethereum.core.Frame.MODE_ASSERT) {
         return frameInvalid("unknown frame mode " + frame.mode());
       }
@@ -334,7 +331,7 @@ public class MainnetTransactionValidator implements TransactionValidator {
     return ValidationResult.valid();
   }
 
-  /** EIP-8141 rules of a proof frame, so that every claim is verified before any other frame. */
+  /** EIP-8141 static rules of a proof frame. */
   private static ValidationResult<TransactionInvalidReason> validateProofFrame(
       final List<org.hyperledger.besu.ethereum.core.Frame> frames, final int i) {
     final var frame = frames.get(i);

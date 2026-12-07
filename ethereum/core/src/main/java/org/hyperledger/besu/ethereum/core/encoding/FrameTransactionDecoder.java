@@ -49,7 +49,7 @@ public class FrameTransactionDecoder {
   public static Transaction decode(final Bytes input) {
     final Transaction.Builder builder = Transaction.builder();
     final RLPInput txRlp = RLP.input(input.slice(1)); // Skip the transaction type byte
-    // The transaction hash is not the hash of the bytes: it binds the signature hash and proofs.
+    // A frame transaction's hash is not the hash of its bytes.
     builder.sizeForBlockInclusion(input.size()).sizeForAnnouncement(input.size());
     readTransactionPayloadInner(builder, txRlp);
     builder.rawRlp(txRlp.raw());

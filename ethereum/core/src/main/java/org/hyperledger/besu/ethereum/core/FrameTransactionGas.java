@@ -88,8 +88,6 @@ public final class FrameTransactionGas {
     return data.size() * 4L;
   }
 
-  // A proof is elided from the signature hash, which commits only to its length, so it is priced
-  // as if all non-zero: the payer's charge then depends only on what the hash covers.
   private static long frameDataTokens(final Frame frame) {
     if (frame.isProof()) {
       return clampedAdd(tokensIn(frame.claim()), floorTokensIn(frame.proof()));
@@ -146,8 +144,7 @@ public final class FrameTransactionGas {
    * The intrinsic gas of a frame transaction in the sense of EIP-2780, charged entirely in the
    * execution dimension.
    *
-   * <p>The proof of a proof frame is priced as if all non-zero, because the canonical signature
-   * hash commits only to its length.
+   * <p>The proof of a proof frame is priced as if all its bytes were non-zero.
    *
    * @param frames the transaction frames
    * @param sender the declared transaction sender

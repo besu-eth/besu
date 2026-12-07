@@ -129,7 +129,7 @@ class FrameTransactionPoolPolicyTest {
   @MethodSource("admittedShapes")
   void staticAndDefaultCodeChecksAdmitDirectlyEvaluableShape(
       final String name, final List<Frame> frames) {
-    final Transaction tx = frameTx(frames);
+    final Transaction tx = frameTxWithSenderProof(frames);
     assertThat(checkStatic(tx)).isEqualTo(valid());
     assertThat(FrameTransactionPoolPolicy.checkDefaultCode(tx)).isEqualTo(valid());
   }
@@ -228,7 +228,7 @@ class FrameTransactionPoolPolicyTest {
   @ParameterizedTest(name = "{index}: {0}")
   @MethodSource("rejectedShapes")
   void staticCheckRejectsOtherShapes(final String name, final List<Frame> frames) {
-    assertViolation(checkStatic(frameTx(frames)));
+    assertViolation(checkStatic(frameTxWithSenderProof(frames)));
   }
 
   // The proof frame's 3,100 and the expiry and self_verify execution limits must not exceed
@@ -267,7 +267,7 @@ class FrameTransactionPoolPolicyTest {
         List.of(
             expiryVerify(expiryExecutionGas, MIN_DEADLINE),
             selfVerify(Optional.empty(), selfVerifyExecutionGas, 0L));
-    assertAdmitted(checkStatic(frameTx(frames)), admitted);
+    assertAdmitted(checkStatic(frameTxWithSenderProof(frames)), admitted);
   }
 
   /** Every proof frame's verifier is a protocol verifier, whose claim needs no state. */
@@ -294,7 +294,7 @@ class FrameTransactionPoolPolicyTest {
   @ParameterizedTest(name = "{index}: {0}")
   @MethodSource("admittedProofs")
   void staticCheckAdmitsProofsAtProtocolVerifiers(final String name, final List<Frame> frames) {
-    assertThat(checkStatic(frameTxWithoutSenderProof(frames))).isEqualTo(valid());
+    assertThat(checkStatic(frameTx(frames))).isEqualTo(valid());
   }
 
   /** A proof frame needs a protocol verifier and an execution limit that covers it. */
@@ -309,7 +309,7 @@ class FrameTransactionPoolPolicyTest {
   @ParameterizedTest(name = "{index}: {0}")
   @MethodSource("rejectedVerifiers")
   void staticCheckRejectsProofsAtOtherVerifiers(final String name, final List<Frame> frames) {
-    assertViolation(checkStatic(frameTxWithoutSenderProof(frames)));
+    assertViolation(checkStatic(frameTx(frames)));
   }
 
   /** The default code approves only with the sender's secp256k1 proof over the signature hash. */
@@ -355,7 +355,7 @@ class FrameTransactionPoolPolicyTest {
   @MethodSource("rejectedProofs")
   void defaultCodeCheckRejectsProofsTheDefaultCodeCannotUse(
       final String name, final List<Frame> frames) {
-    final Transaction tx = frameTxWithoutSenderProof(frames);
+    final Transaction tx = frameTx(frames);
     // The code of a sender could use these proofs, so the static check admits them.
     assertThat(checkStatic(tx)).isEqualTo(valid());
     assertViolation(FrameTransactionPoolPolicy.checkDefaultCode(tx));
@@ -408,10 +408,12 @@ class FrameTransactionPoolPolicyTest {
     return Stream.of(
         Arguments.of(
             "keyed nonce",
-            frameTxBuilder(List.of(SELF_VERIFY)).nonceKeys(List.of(UInt256.ONE)).build()),
+            frameTxBuilderWithSenderProof(List.of(SELF_VERIFY))
+                .nonceKeys(List.of(UInt256.ONE))
+                .build()),
         Arguments.of(
             "blobs",
-            frameTxBuilder(List.of(SELF_VERIFY))
+            frameTxBuilderWithSenderProof(List.of(SELF_VERIFY))
                 .versionedHashes(
                     List.of(new VersionedHash(VersionedHash.SHA256_VERSION_ID, Hash.ZERO)))
                 .build()));
@@ -425,7 +427,7 @@ class FrameTransactionPoolPolicyTest {
 
   @Test
   void staticCheckRejectsSequencedPool() {
-    final Transaction tx = frameTx(List.of(SELF_VERIFY));
+    final Transaction tx = frameTxWithSenderProof(List.of(SELF_VERIFY));
     assertViolation(
         FrameTransactionPoolPolicy.checkStatic(
             tx, Implementation.SEQUENCED, GAS_CALCULATOR, HEAD_TIMESTAMP));
@@ -452,7 +454,8 @@ class FrameTransactionPoolPolicyTest {
     final WorldView worldView =
         address -> address.equals(MainnetTransactionValidator.EXPIRY_VERIFIER) ? verifier : null;
     assertAdmitted(
-        FrameTransactionPoolPolicy.checkExpiryVerifier(frameTx(frames), worldView), admitted);
+        FrameTransactionPoolPolicy.checkExpiryVerifier(frameTxWithSenderProof(frames), worldView),
+        admitted);
   }
 
   static Stream<Arguments> expiryDeadlines() {
@@ -469,7 +472,7 @@ class FrameTransactionPoolPolicyTest {
   @MethodSource("expiryDeadlines")
   void expiryDeadlineReadsTheFirstFrameAfterTheProofs(
       final String name, final List<Frame> frames, final Long deadline) {
-    assertThat(FrameTransactionPoolPolicy.expiryDeadline(frameTx(frames)))
+    assertThat(FrameTransactionPoolPolicy.expiryDeadline(frameTxWithSenderProof(frames)))
         .isEqualTo(deadline == null ? OptionalLong.empty() : OptionalLong.of(deadline));
   }
 
@@ -495,7 +498,7 @@ class FrameTransactionPoolPolicyTest {
   @MethodSource("senderStates")
   void senderCheckNeedsFundedSenderAtTheTransactionNonce(
       final String name, final Account senderAccount, final boolean admitted) {
-    final Transaction tx = frameTx(List.of(SELF_VERIFY));
+    final Transaction tx = frameTxWithSenderProof(List.of(SELF_VERIFY));
     final ValidationResult<TransactionInvalidReason> result =
         FrameTransactionPoolPolicy.checkSender(tx, senderAccount, GAS_CALCULATOR);
     assertAdmitted(result, admitted);
@@ -564,7 +567,7 @@ class FrameTransactionPoolPolicyTest {
                 prefix.stream(), Stream.of(selfVerify(Optional.empty(), 5_000L, stateGasLimit)))
             .toList();
     final Transaction tx =
-        frameTxBuilder(frames)
+        frameTxBuilderWithSenderProof(frames)
             .nonce(txNonce)
             .maxFee(Wei.ZERO)
             .maxPriorityFeePerGas(Wei.ZERO)
@@ -652,20 +655,19 @@ class FrameTransactionPoolPolicyTest {
   }
 
   /** A transaction with the sender's secp256k1 proof frame before the given frames. */
+  private static Transaction frameTxWithSenderProof(final List<Frame> frames) {
+    return frameTxBuilderWithSenderProof(frames).build();
+  }
+
+  private static Transaction.Builder frameTxBuilderWithSenderProof(final List<Frame> frames) {
+    return frameTxBuilder(Stream.concat(Stream.of(SENDER_PROOF), frames.stream()).toList());
+  }
+
   private static Transaction frameTx(final List<Frame> frames) {
     return frameTxBuilder(frames).build();
   }
 
   private static Transaction.Builder frameTxBuilder(final List<Frame> frames) {
-    return frameTxBuilderWithoutSenderProof(
-        Stream.concat(Stream.of(SENDER_PROOF), frames.stream()).toList());
-  }
-
-  private static Transaction frameTxWithoutSenderProof(final List<Frame> frames) {
-    return frameTxBuilderWithoutSenderProof(frames).build();
-  }
-
-  private static Transaction.Builder frameTxBuilderWithoutSenderProof(final List<Frame> frames) {
     return Transaction.builder()
         .type(TransactionType.FRAME)
         .chainId(BigInteger.valueOf(1337))

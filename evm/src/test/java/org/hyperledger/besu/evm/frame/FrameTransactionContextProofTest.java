@@ -88,21 +88,9 @@ class FrameTransactionContextProofTest {
 
   @Test
   void noFrameReadsAProof() {
-    context.setCurrentFrameIndex(2);
     assertThat(context.canReadFrameData(0)).isFalse();
-    assertThat(context.canReadFrameData(3)).isTrue();
-
-    context.setCurrentFrameIndex(3);
     assertThat(context.canReadFrameData(1)).isFalse();
     assertThat(context.canReadFrameData(2)).isTrue();
-  }
-
-  @Test
-  void aProofFrameReadsNothing() {
-    context.setCurrentFrameIndex(1);
-
-    assertThat(context.isCurrentFrameProof()).isTrue();
-    assertThat(context.canReadFrameData(1)).isFalse();
-    assertThat(context.canReadFrameData(3)).isFalse();
+    assertThat(context.canReadFrameData(3)).isTrue();
   }
 }

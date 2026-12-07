@@ -216,7 +216,7 @@ public abstract class AbstractCallOperationV2 extends AbstractOperationV2 {
     }
 
     final Account callee = getAccount(to, frame);
-    // EIP-8141: a call resolves no code at a protocol verifier, not even a delegation stored there.
+    // EIP-8141: no code resolves at a protocol verifier.
     final Account contract = gasCalculator().isProtocolVerifier(to) ? null : callee;
     cost = clampedAdd(cost, gasCalculator().calculateCodeDelegationResolutionGas(frame, contract));
 

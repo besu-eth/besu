@@ -107,9 +107,8 @@ final class TopLevelTransactionSupport {
   }
 
   /**
-   * Charges an EIP-8141 proof frame's entry access to its verifier. A proof frame has its own
-   * access sets, holding only the precompiles and the protocol verifiers, so a contract verifier is
-   * charged as cold whatever else is warm, and nothing is warmed for later frames.
+   * Charges an EIP-8141 proof frame's entry access to its verifier, against the frame's own access
+   * sets.
    *
    * @return true if the charge was afforded, false on out-of-gas
    */
@@ -128,9 +127,9 @@ final class TopLevelTransactionSupport {
 
   /**
    * Charges the EIP-2780 dispatch-entry costs on a top-level call frame: NEW_ACCOUNT when value
-   * materialises an empty recipient leaf, then the access to a delegated recipient's target, which
-   * an EIP-8141 protocol verifier never has. {@code worldState} should already have the recipient
-   * cached from code resolution, so reading it pre-value-transfer costs no extra lookup.
+   * materialises an empty recipient leaf, then the access to a delegated recipient's target. {@code
+   * worldState} should already have the recipient cached from code resolution, so reading it
+   * pre-value-transfer costs no extra lookup.
    *
    * @return true if both charges were afforded, false on out-of-gas
    */

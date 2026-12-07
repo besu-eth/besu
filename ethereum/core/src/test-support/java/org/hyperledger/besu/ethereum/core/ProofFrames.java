@@ -22,6 +22,7 @@ import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.evm.precompile.LeanSphincsProtocolVerifier;
+import org.hyperledger.besu.evm.precompile.Secp256k1ProtocolVerifier;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -39,7 +40,7 @@ public final class ProofFrames {
   public static final int SECP256K1_PROOF_SIZE = 65;
 
   /** Execution limit of a secp256k1 proof frame: the warm verifier access and the verifier gas. */
-  public static final long SECP256K1_PROOF_GAS = 100L + 3_000L;
+  public static final long SECP256K1_PROOF_GAS = 100L + Secp256k1ProtocolVerifier.GAS_COST;
 
   /**
    * Execution limit of a leanSPHINCS proof frame: the warm verifier access and the verifier gas.

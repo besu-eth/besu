@@ -61,7 +61,7 @@ public class P256ProtocolVerifier extends ProtocolVerifier {
     final Bytes proof = input.slice(KEY_SIZE + MSG_SIZE);
     final BigInteger r = proof.slice(0, 32).toUnsignedBigInteger();
     final BigInteger s = proof.slice(32, 32).toUnsignedBigInteger();
-    // Canonical, low-s encodings only; P256VERIFY itself accepts high-s, so signers normalize.
+    // Canonical, low-s encodings only.
     if (r.signum() <= 0
         || r.compareTo(SECP256R1N) >= 0
         || s.signum() <= 0
@@ -72,7 +72,7 @@ public class P256ProtocolVerifier extends ProtocolVerifier {
     if (!key.equals(Bytes32.leftPad(Hash.keccak256(publicKey).slice(12)))) {
       return false;
     }
-    // On-curve and infinity checks matching the EIP-7951 precompile.
+    // The public key must be a point of the curve.
     final BigInteger qx = publicKey.slice(0, 32).toUnsignedBigInteger();
     final BigInteger qy = publicKey.slice(32, 32).toUnsignedBigInteger();
     if (qx.signum() == 0 && qy.signum() == 0) {

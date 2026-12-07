@@ -544,7 +544,6 @@ public class TransactionPool implements BlockAddedObserver {
     final ProtocolSpec chainHeadSpec = protocolSchedule.getByBlockHeader(chainHeadBlockHeader);
     final boolean isFrameTransaction = transaction.getType().supportsFrames();
     if (isFrameTransaction) {
-      // Runs first: it reads no state and verifies no proof.
       final ValidationResult<TransactionInvalidReason> policyResult =
           FrameTransactionPoolPolicy.checkStatic(
               transaction,
@@ -621,8 +620,7 @@ public class TransactionPool implements BlockAddedObserver {
           TransactionInvalidReason.INVALID_BLOBS, "Blob transaction must have at least one blob");
     }
 
-    // EIP-8141: a protocol verifier's claim holds or not whatever the state, so the claims are
-    // verified before any state is read.
+    // EIP-8141: claims are verified before any state is read.
     if (isFrameTransaction) {
       final ValidationResult<TransactionInvalidReason> claimsResult =
           FrameTransactionPoolPolicy.checkClaims(
@@ -675,7 +673,7 @@ public class TransactionPool implements BlockAddedObserver {
     }
   }
 
-  // EIP-8141 mempool checks that read the chain head state, the validation prefix last.
+  // EIP-8141 mempool checks that read the chain head state.
   private static ValidationResult<TransactionInvalidReason> checkFramePolicyAtHead(
       final Transaction transaction,
       final Account senderAccount,

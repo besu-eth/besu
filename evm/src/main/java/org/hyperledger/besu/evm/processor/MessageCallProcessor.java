@@ -111,8 +111,7 @@ public class MessageCallProcessor extends AbstractMessageProcessor {
   }
 
   /**
-   * Returns a message call processor that differs from this one only in its EVM, as a frame that
-   * runs in a restricted context needs.
+   * Returns a message call processor that differs from this one only in its EVM.
    *
    * @param evmAdapter maps this processor's EVM to the one the returned processor uses
    * @return the message call processor

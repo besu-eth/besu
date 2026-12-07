@@ -18,10 +18,7 @@ import org.hyperledger.besu.datatypes.Address;
 
 import java.util.Set;
 
-/**
- * Gas calculator for Bogota: Amsterdam's, with the EIP-8141 protocol verifiers. They are not
- * precompiles, so they keep ordinary warm and cold access pricing.
- */
+/** Gas calculator for Bogota, with the EIP-8141 protocol verifiers. */
 public class BogotaGasCalculator extends AmsterdamGasCalculator {
 
   private static final Set<Address> PROTOCOL_VERIFIERS =

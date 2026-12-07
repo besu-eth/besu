@@ -774,15 +774,10 @@ public class Transaction
     }
   }
 
-  // The hash of the canonical encoding, except for an EIP-8141 frame transaction.
   private Hash hashOf(final Bytes canonicalBytes) {
     return transactionType.supportsFrames() ? frameTransactionHash() : Hash.hash(canonicalBytes);
   }
 
-  /**
-   * The EIP-8141 transaction hash: {@code keccak(type || rlp([sig_hash, witness_hash]))}, where
-   * {@code witness_hash} is the keccak of the proof digests of the proof frames, in frame order.
-   */
   private Hash frameTransactionHash() {
     final Bytes proofDigests =
         Bytes.concatenate(
@@ -956,8 +951,7 @@ public class Transaction
   }
 
   /**
-   * Computes the EIP-8141 canonical signature hash: the keccak of the type byte and the payload
-   * with the proof of each proof frame replaced by its length, and its digest when committed.
+   * Computes the EIP-8141 canonical signature hash, which elides the proofs.
    *
    * @return the canonical frame transaction signature hash
    */

@@ -27,7 +27,7 @@ import org.apache.tuweni.bytes.Bytes32;
  *
  * @param mode the execution mode ({@link #MODE_DEFAULT}, {@link #MODE_VERIFY}, {@link
  *     #MODE_SENDER}, {@link #MODE_PROOF} or {@link #MODE_ASSERT})
- * @param flags the frame flags (bits 0-1 approval scope, bit 2 atomic batch, bits 3-4 proof flags)
+ * @param flags the frame flags (bits 0-1 approval scope, bit 2 atomic batch, bit 3 committed proof)
  * @param target the destination address, or empty to target the transaction sender
  * @param executionGasLimit the maximum execution gas for the frame
  * @param stateGasLimit the maximum EIP-8037 state gas for the frame
@@ -52,10 +52,7 @@ public record Frame(
   /** Execute the frame with the transaction sender as the caller. */
   public static final int MODE_SENDER = 2;
 
-  /**
-   * Proves a claim {@code (verifier, key, msg)} with the verifier at the target. Proof frames lead
-   * the frames, and a claim that does not hold invalidates the transaction.
-   */
+  /** Proves a claim {@code (verifier, key, msg)} with the verifier at the target. */
   public static final int MODE_PROOF = 3;
 
   /**
@@ -113,7 +110,7 @@ public record Frame(
   /**
    * The claim of a proof frame, the first {@link #CLAIM_SIZE} bytes of its data.
    *
-   * @return the claim, shorter only for data that fails the static rules
+   * @return the claim, or all the data when it is shorter
    */
   public Bytes claim() {
     return data.slice(0, Math.min(CLAIM_SIZE, data.size()));

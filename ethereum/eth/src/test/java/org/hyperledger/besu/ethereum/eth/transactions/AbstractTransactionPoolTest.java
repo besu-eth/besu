@@ -1037,7 +1037,7 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
 
   @Test
   public void shouldRejectFrameTransactionShapeBeforeVerifyingItsProofs() {
-    // The policy runs first: it admits only protocol verifiers as proof verifiers.
+    // The pool admits only protocol verifiers.
     final Frame contractVerifier =
         new Frame(
             Frame.MODE_PROOF,
