@@ -27,6 +27,7 @@
 | Stefan Pingel    | pinges           | pinges           |
 | Simon Dudley     | siladu           | siladu           |
 | Usman Saleem     | usmansaleem      | usmansaleem      |
+| Vivek Singh Solanki | vivek-0509          | |
 
 
 ## Emeritus Maintainers
