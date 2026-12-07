@@ -49,7 +49,6 @@ import org.hyperledger.besu.ethereum.rlp.BytesValueRLPOutput;
 import org.hyperledger.besu.ethereum.rlp.RLP;
 import org.hyperledger.besu.ethereum.rlp.RLPInput;
 import org.hyperledger.besu.ethereum.rlp.RLPOutput;
-import org.hyperledger.besu.evm.frame.KeyedNonces;
 import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
 import org.hyperledger.besu.evm.precompile.ProtocolVerifier;
 
@@ -155,7 +154,6 @@ public class Transaction
   private final Optional<List<CodeDelegation>> maybeCodeDelegationList;
 
   private final Optional<List<Frame>> maybeFrames;
-  private final Optional<List<UInt256>> maybeNonceKeys;
 
   private final Optional<Bytes> rawRlp;
 
@@ -238,7 +236,6 @@ public class Transaction
       final Optional<BlobsWithCommitments> blobsWithCommitments,
       final Optional<List<CodeDelegation>> maybeCodeDelegationList,
       final Optional<List<Frame>> maybeFrames,
-      final Optional<List<UInt256>> maybeNonceKeys,
       final Optional<Bytes> rawRlp,
       final Optional<Hash> hash,
       final int sizeForAnnouncement,
@@ -301,8 +298,7 @@ public class Transaction
             "Must not specify a per-gas fee cap for a frame transaction");
       } else {
         checkArgument(
-            maybeFrames.isEmpty() && maybeNonceKeys.isEmpty(),
-            "Must not specify frames for transaction not supporting them");
+            maybeFrames.isEmpty(), "Must not specify frames for transaction not supporting them");
         checkArgument(
             maxFee.isEmpty(), "Must not specify a max fee for transaction not supporting frames");
       }
@@ -327,7 +323,6 @@ public class Transaction
     this.blobsWithCommitments = blobsWithCommitments;
     this.maybeCodeDelegationList = maybeCodeDelegationList;
     this.maybeFrames = maybeFrames;
-    this.maybeNonceKeys = maybeNonceKeys;
     this.rawRlp = rawRlp;
     hash.ifPresent(h -> this.hash = h);
     this.sizeForAnnouncement = sizeForAnnouncement;
@@ -963,16 +958,6 @@ public class Transaction
   }
 
   /**
-   * Returns the EIP-8250 nonce keys of a frame transaction. {@link #getNonce()} is the sequence
-   * every selected key must hold.
-   *
-   * @return the nonce keys, or empty for other transaction types
-   */
-  public Optional<List<UInt256>> getNonceKeys() {
-    return maybeNonceKeys;
-  }
-
-  /**
    * Computes the EIP-8141 canonical signature hash, which elides the proofs.
    *
    * @return the canonical frame transaction signature hash
@@ -1576,7 +1561,6 @@ public class Transaction
             detachedBlobsWithCommitments,
             detachedCodeDelegationList,
             detachedFrames,
-            maybeNonceKeys,
             Optional.empty(),
             Optional.ofNullable(hash),
             sizeForAnnouncement,
@@ -1654,7 +1638,6 @@ public class Transaction
     private BlobsWithCommitments blobsWithCommitments;
     protected Optional<List<CodeDelegation>> codeDelegationAuthorizations = Optional.empty();
     protected Optional<List<Frame>> frames = Optional.empty();
-    protected Optional<List<UInt256>> nonceKeys = Optional.empty();
     protected Bytes rawRlp = null;
     private Optional<Hash> hash = Optional.empty();
     private int sizeForAnnouncement = -1;
@@ -1681,7 +1664,6 @@ public class Transaction
       this.blobsWithCommitments = toCopy.blobsWithCommitments.orElse(null);
       this.codeDelegationAuthorizations = toCopy.maybeCodeDelegationList;
       this.frames = toCopy.maybeFrames;
-      this.nonceKeys = toCopy.maybeNonceKeys;
       return this;
     }
 
@@ -1783,11 +1765,6 @@ public class Transaction
       return this;
     }
 
-    public Builder nonceKeys(final List<UInt256> nonceKeys) {
-      this.nonceKeys = Optional.ofNullable(nonceKeys);
-      return this;
-    }
-
     public Builder rawRlp(final Bytes rawRlp) {
       this.rawRlp = rawRlp;
       return this;
@@ -1835,13 +1812,10 @@ public class Transaction
     public Transaction build() {
       if (transactionType == null) guessType();
       if (transactionType.supportsFrames()) {
-        if (nonceKeys.isEmpty()) {
-          nonceKeys = Optional.of(KeyedNonces.LEGACY_NONCE_KEYS);
-        }
         // Frame transactions carry no explicit fields for gas limit, value or payload; the gas
         // limit is derived as the EIP-8141 max_gas the payer can be charged for.
         if (gasLimit == -1L && frames.isPresent() && sender != null) {
-          gasLimit = FrameTransactionGas.maxGas(frames.get(), sender, nonceKeys.get(), nonce);
+          gasLimit = FrameTransactionGas.maxGas(frames.get(), sender);
         }
         if (value == null) {
           value = Wei.ZERO;
@@ -1871,7 +1845,6 @@ public class Transaction
           Optional.ofNullable(blobsWithCommitments),
           codeDelegationAuthorizations,
           frames,
-          nonceKeys,
           Optional.ofNullable(rawRlp),
           hash,
           sizeForAnnouncement,

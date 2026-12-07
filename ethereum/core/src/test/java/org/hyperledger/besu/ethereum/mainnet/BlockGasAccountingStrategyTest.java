@@ -18,7 +18,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-import org.hyperledger.besu.ethereum.core.KeyedNonceGasCapVectors;
+import org.hyperledger.besu.ethereum.core.FrameGasCapVectors;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.processing.TransactionProcessingResult;
 
@@ -220,12 +220,12 @@ public class BlockGasAccountingStrategyTest {
   }
 
   @Test
-  public void frameTransactionCapacityReservesTheKeyedNonceAccessCost() {
-    // max(intrinsic + execution gas, calldata floor) of this frame transaction is 2^24, 193,600 of
-    // it the keyed nonce access cost of its 16 nonce keys; its state gas fits either way.
-    final Transaction transaction = KeyedNonceGasCapVectors.atCapStandard();
+  public void frameTransactionCapacityReservesTheExecutionBound() {
+    // max(intrinsic + execution gas, calldata floor) of this frame transaction is 2^24; its state
+    // gas fits either way.
+    final Transaction transaction = FrameGasCapVectors.atCapStandard();
     final long blockGasLimit = 60_000_000L;
-    final long executionReservation = KeyedNonceGasCapVectors.CAP;
+    final long executionReservation = FrameGasCapVectors.CAP;
 
     assertThat(
             BlockGasAccountingStrategy.AMSTERDAM.hasBlockCapacity(

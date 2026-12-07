@@ -45,7 +45,6 @@ import org.hyperledger.besu.ethereum.eth.transactions.TransactionEventNotifier;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPoolMetrics;
 import org.hyperledger.besu.ethereum.util.TrustedSetupClassLoaderExtension;
 import org.hyperledger.besu.evm.account.Account;
-import org.hyperledger.besu.evm.frame.KeyedNonces;
 import org.hyperledger.besu.metrics.StubMetricsSystem;
 import org.hyperledger.besu.testutil.DeterministicEthScheduler;
 
@@ -336,8 +335,7 @@ public class BaseTransactionPoolTest extends TrustedSetupClassLoaderExtension {
         Stream.of(Stream.of(ProofFrames.secp256k1(sender)), leadingFrames.stream(), prefixAndBody)
             .flatMap(f -> f)
             .toList();
-    final long gasLimit =
-        FrameTransactionGas.maxGas(frames, sender, KeyedNonces.LEGACY_NONCE_KEYS, nonce);
+    final long gasLimit = FrameTransactionGas.maxGas(frames, sender);
     return Transaction.builder()
         .type(TransactionType.FRAME)
         .chainId(BigInteger.ONE)

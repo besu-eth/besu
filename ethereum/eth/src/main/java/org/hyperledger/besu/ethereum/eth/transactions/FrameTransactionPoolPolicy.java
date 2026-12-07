@@ -27,7 +27,6 @@ import org.hyperledger.besu.ethereum.mainnet.MainnetTransactionValidator;
 import org.hyperledger.besu.ethereum.mainnet.ValidationResult;
 import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 import org.hyperledger.besu.evm.account.Account;
-import org.hyperledger.besu.evm.frame.KeyedNonces;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 import org.hyperledger.besu.evm.precompile.LeanSphincsProtocolVerifier;
 import org.hyperledger.besu.evm.precompile.P256ProtocolVerifier;
@@ -49,7 +48,7 @@ import org.jspecify.annotations.Nullable;
  * The EIP-8141 public-mempool policy for frame transactions.
  *
  * <p>It admits {@code [proof*, expiry_verify?, self_verify, (SENDER|DEFAULT)*]} with protocol
- * verifiers, a legacy nonce and no blobs, and rejects every other shape with {@link
+ * verifiers and no blobs, and rejects every other shape with {@link
  * TransactionInvalidReason#FRAME_MEMPOOL_POLICY_VIOLATION}. The validation prefix of a sender
  * without code is evaluated directly, and that of a sender with code is simulated at the chain
  * head. A pending transaction is not checked again when the state its prefix read changes.
@@ -111,9 +110,6 @@ public final class FrameTransactionPoolPolicy {
     }
     if (transaction.getBlobCount() > 0) {
       return violation("blob-carrying frame transactions are not admitted");
-    }
-    if (!KeyedNonces.isLegacy(transaction.getNonceKeys().orElse(KeyedNonces.LEGACY_NONCE_KEYS))) {
-      return violation("keyed-nonce frame transactions are not admitted");
     }
 
     final Address sender = transaction.getSender();
