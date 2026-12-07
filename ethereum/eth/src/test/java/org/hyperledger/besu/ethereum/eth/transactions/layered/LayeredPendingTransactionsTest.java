@@ -794,7 +794,6 @@ public class LayeredPendingTransactionsTest extends BaseTransactionPoolTest {
                     0L,
                     Wei.ZERO,
                     Bytes.EMPTY)))
-        .frameSignatures(List.of())
         .build();
   }
 

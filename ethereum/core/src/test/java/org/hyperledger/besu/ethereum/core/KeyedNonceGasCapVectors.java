@@ -26,6 +26,9 @@ import org.apache.tuweni.bytes.Bytes;
  * calldata floor) to the EIP-7825 cap of 2^24 or just past it. Without the keyed nonce access cost
  * all four would sit 193,600 lower.
  *
+ * <p>The vectors are re-encoded without the empty signature list, which the PROOF frame mode of
+ * EIP-8141 removes; their gas does not change.
+ *
  * <p>The floor variants carry a second frame of zero bytes, spliced in here rather than spelled
  * out.
  */
@@ -35,26 +38,26 @@ public final class KeyedNonceGasCapVectors {
   public static final long CAP = 16_777_216L;
 
   private static final String AT_CAP_STANDARD =
-      "0x06f84501d00102030405060708090a0b0c0d0e0f1080942129976602d58c0b4bd97278eb25aeeec63a7e17cf"
-          + "ce010380c883fcd9e58317e8008080c0ca880de0b6b3a764000080c0";
+      "0x06f84401d00102030405060708090a0b0c0d0e0f1080942129976602d58c0b4bd97278eb25aeeec63a7e17cf"
+          + "ce010380c883fcd9e58317e8008080ca880de0b6b3a764000080c0";
 
   private static final String ABOVE_CAP_STANDARD =
-      "0x06f84501d00102030405060708090a0b0c0d0e0f1080942129976602d58c0b4bd97278eb25aeeec63a7e17cf"
-          + "ce010380c883fcd9e68317e8008080c0ca880de0b6b3a764000080c0";
+      "0x06f84401d00102030405060708090a0b0c0d0e0f1080942129976602d58c0b4bd97278eb25aeeec63a7e17cf"
+          + "ce010380c883fcd9e68317e8008080ca880de0b6b3a764000080c0";
 
   private static final String AT_CAP_FLOOR_HEAD =
-      "0x06fa03f3ac01d00102030405060708090a0b0c0d0e0f1080942129976602d58c0b4bd97278eb25aeeec63a7e17"
+      "0x06fa03f3ab01d00102030405060708090a0b0c0d0e0f1080942129976602d58c0b4bd97278eb25aeeec63a7e17"
           + "fa03f373ce010380c8830186a08317e8008080fa03f360808080c58083061a8080ba03f352";
 
   private static final String ABOVE_CAP_FLOOR_HEAD =
-      "0x06fa03f3ad01d00102030405060708090a0b0c0d0e0f1080942129976602d58c0b4bd97278eb25aeeec63a7e17"
+      "0x06fa03f3ac01d00102030405060708090a0b0c0d0e0f1080942129976602d58c0b4bd97278eb25aeeec63a7e17"
           + "fa03f374ce010380c8830186a08317e8008080fa03f361808080c58083061a8080ba03f353";
 
   /**
-   * The empty signature list, the fees {@code [max_fee = 1 ether, max_priority_fee_per_gas = 0]}
-   * and the empty blob hash list that close a vector.
+   * The fees {@code [max_fee = 1 ether, max_priority_fee_per_gas = 0]} and the empty blob hash list
+   * that close a vector.
    */
-  private static final String FLOOR_TAIL = "0xc0ca880de0b6b3a764000080c0";
+  private static final String FLOOR_TAIL = "0xca880de0b6b3a764000080c0";
 
   private KeyedNonceGasCapVectors() {}
 
@@ -86,7 +89,7 @@ public final class KeyedNonceGasCapVectors {
   }
 
   /**
-   * The encoding of {@link #atCapFloor()}, as the spec fixture carries it.
+   * The encoding of {@link #atCapFloor()}.
    *
    * @return the opaque transaction bytes
    */

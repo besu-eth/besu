@@ -38,12 +38,15 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 /**
- * The EIP-8250 TXPARAM nonce key parameters on the v1 interpreter and on EVM v2: 0x0E is the key
- * count, 0x0F the key set commitment, and 0x10 the first key, or zero for the empty set.
+ * The EIP-8250 TXPARAM nonce parameters on the v1 interpreter and on EVM v2: 0x0C is the legacy
+ * nonce, 0x0D the key count, 0x0E the key set commitment, and 0x0F the first key, or zero for the
+ * empty set.
  */
 class TxParamNonceParametersTest {
 
   private static final long GAS = 100_000L;
+  // Differs from the transaction nonce, 3, so 0x0C cannot read the wrong one.
+  private static final long LEGACY_NONCE = 9L;
 
   static Stream<Arguments> evmsAndKeySets() {
     final List<List<UInt256>> keySets =
@@ -61,11 +64,13 @@ class TxParamNonceParametersTest {
   void readsTheNonceKeyParameters(
       final String evmName, final EvmConfiguration configuration, final List<UInt256> nonceKeys) {
     final Bytes32 firstKey = nonceKeys.isEmpty() ? Bytes32.ZERO : nonceKeys.get(0);
-    assertThat(txparam(configuration, nonceKeys, 0x0E).stack())
+    assertThat(txparam(configuration, nonceKeys, 0x0C).stack())
+        .containsExactly(word(UInt256.valueOf(LEGACY_NONCE)));
+    assertThat(txparam(configuration, nonceKeys, 0x0D).stack())
         .containsExactly(word(UInt256.valueOf(nonceKeys.size())));
-    assertThat(txparam(configuration, nonceKeys, 0x0F).stack())
+    assertThat(txparam(configuration, nonceKeys, 0x0E).stack())
         .containsExactly(word(KeyedNonces.nonceKeysHash(nonceKeys)));
-    assertThat(txparam(configuration, nonceKeys, 0x10).stack()).containsExactly(word(firstKey));
+    assertThat(txparam(configuration, nonceKeys, 0x0F).stack()).containsExactly(word(firstKey));
   }
 
   /** PUSH1 param, TXPARAM, STOP. */
@@ -97,12 +102,11 @@ class TxParamNonceParametersTest {
                 0L,
                 Wei.ZERO,
                 Bytes.EMPTY)),
-        List.of(),
         SENDER,
         Bytes32.ZERO,
         3L,
         nonceKeys,
-        3L,
+        LEGACY_NONCE,
         Wei.ONE,
         Wei.of(1_000),
         Wei.of(1_000));

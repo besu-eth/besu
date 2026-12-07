@@ -67,6 +67,9 @@ public class FrameDataLoadOperationV2 extends AbstractOperationV2 {
     if (frameIndex >= context.frames().size()) {
       return haltPopping(frame, 2, OUT_OF_BOUNDS);
     }
+    if (!context.canReadFrameData(frameIndex)) {
+      return haltPopping(frame, 2, INVALID);
+    }
     final Bytes data = context.frames().get(frameIndex).data();
     frame.setTopV2(top - 1);
     if (offset >= data.size()) {

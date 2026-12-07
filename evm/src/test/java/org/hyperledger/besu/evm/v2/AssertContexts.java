@@ -26,7 +26,6 @@ import org.hyperledger.besu.datatypes.LogTopic;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.evm.frame.FrameTransactionContext;
 import org.hyperledger.besu.evm.frame.FrameTransactionContext.FrameInfo;
-import org.hyperledger.besu.evm.frame.FrameTransactionContext.SignatureInfo;
 import org.hyperledger.besu.evm.frame.TransactionDiff;
 import org.hyperledger.besu.evm.frame.TransactionDiff.AccountFields;
 
@@ -175,8 +174,6 @@ final class AssertContexts {
                     0L,
                     Wei.ZERO,
                     Bytes.of(0x44))),
-            List.of(
-                new SignatureInfo(FrameTransactionContext.SCHEME_SECP256K1, SENDER, null, null)),
             SENDER,
             Bytes32.leftPad(Bytes.of(0x5e)),
             9L,

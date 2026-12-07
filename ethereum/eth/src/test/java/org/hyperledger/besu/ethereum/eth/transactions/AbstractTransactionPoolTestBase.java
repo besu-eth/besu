@@ -35,6 +35,7 @@ import static org.mockito.quality.Strictness.LENIENT;
 import org.hyperledger.besu.config.GenesisConfig;
 import org.hyperledger.besu.crypto.KeyPair;
 import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
+import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.GasLimitCalculator;
@@ -79,6 +80,8 @@ import org.hyperledger.besu.ethereum.util.TrustedSetupClassLoaderExtension;
 import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.gascalculator.AmsterdamGasCalculator;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
+import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
+import org.hyperledger.besu.evm.precompile.Secp256k1ProtocolVerifier;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 import org.hyperledger.besu.plugin.services.MetricsSystem;
 import org.hyperledger.besu.plugin.services.TransactionPoolValidatorService;
@@ -246,6 +249,11 @@ public abstract class AbstractTransactionPoolTestBase extends TrustedSetupClassL
     when(protocolSpec.getFeeMarket()).thenReturn(getFeeMarket());
     when(protocolSpec.getGasCalculator()).thenReturn(new AmsterdamGasCalculator());
     when(protocolSpec.getGasLimitCalculator()).thenReturn(GasLimitCalculator.constant());
+    // EIP-8141: the pool verifies secp256k1 proof frames with the protocol verifier.
+    final PrecompileContractRegistry precompiles = new PrecompileContractRegistry();
+    precompiles.put(
+        Address.SECP256K1_VERIFIER, new Secp256k1ProtocolVerifier(new AmsterdamGasCalculator()));
+    when(protocolSpec.getPrecompileContractRegistry()).thenReturn(precompiles);
     when(protocolSpec.getBlockGasAccountingStrategy())
         .thenReturn(BlockGasAccountingStrategy.AMSTERDAM);
     protocolSchedule = spy(executionContext.getProtocolSchedule());
