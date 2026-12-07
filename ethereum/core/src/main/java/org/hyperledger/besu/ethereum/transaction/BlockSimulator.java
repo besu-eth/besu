@@ -22,6 +22,7 @@ import org.hyperledger.besu.crypto.SECPSignature;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.BlobGas;
 import org.hyperledger.besu.datatypes.GWei;
+import org.hyperledger.besu.datatypes.HardforkId.MainnetHardforkId;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.StateOverride;
 import org.hyperledger.besu.datatypes.StateOverrideMap;
@@ -76,6 +77,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.function.BiFunction;
 import java.util.function.Supplier;
 
@@ -236,6 +238,21 @@ public class BlockSimulator {
     return simulationParameter.isEnforceConsensusGasLimit()
         ? CONSENSUS_STRICT_VALIDATION_PARAMS
         : STRICT_VALIDATION_PARAMS;
+  }
+
+  /**
+   * Returns the EIP-7825 cap on the gas limit of an eth_simulateV1 call with validation. The cap
+   * applies from Osaka until Amsterdam, where EIP-8037 caps the intrinsic gas instead and the
+   * simulation does not apply the cap on the gas limit.
+   */
+  private static OptionalLong eip7825GasLimitCap(
+      final TransactionValidationParams validationParams, final ProtocolSpec protocolSpec) {
+    return validationParams == STRICT_VALIDATION_PARAMS
+            && protocolSpec.getHardforkId() instanceof MainnetHardforkId fork
+            && fork.compareTo(MainnetHardforkId.OSAKA) >= 0
+            && fork.compareTo(MainnetHardforkId.AMSTERDAM) < 0
+        ? OptionalLong.of(protocolSpec.getGasLimitCalculator().transactionGasLimitCap())
+        : OptionalLong.empty();
   }
 
   /**
@@ -481,6 +498,17 @@ public class BlockSimulator {
         }
       }
 
+      final OptionalLong eip7825GasLimitCap = eip7825GasLimitCap(validationParams, protocolSpec);
+      if (eip7825GasLimitCap.isPresent()
+          && callParameter.getGas().isPresent()
+          && callParameter.getGas().getAsLong() > eip7825GasLimitCap.getAsLong()) {
+        throw new BlockStateCallException(
+            String.format(
+                "transaction gas limit too high (cap: %d, tx: %d)",
+                eip7825GasLimitCap.getAsLong(), callParameter.getGas().getAsLong()),
+            BlockStateCallError.TRANSACTION_GAS_LIMIT_TOO_HIGH);
+      }
+
       if (callParameter.getGas().isPresent()
           && callParameter.getGas().getAsLong()
               > blockStateCallSimulationResult.getRemainingGas()) {
@@ -513,6 +541,9 @@ public class BlockSimulator {
       if (!validationParams.isAllowExceedingGasLimit() && callParameter.getGas().isEmpty()) {
         gasLimit =
             Math.min(gasLimit, protocolSpec.getGasLimitCalculator().transactionGasLimitCap());
+      }
+      if (eip7825GasLimitCap.isPresent() && callParameter.getGas().isEmpty()) {
+        gasLimit = Math.min(gasLimit, eip7825GasLimitCap.getAsLong());
       }
 
       BiFunction<ProtocolSpec, Optional<BlockHeader>, Wei> blobGasPricePerGasSupplier =
