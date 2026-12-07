@@ -23,6 +23,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -38,20 +40,28 @@ import org.hyperledger.besu.ethereum.chain.Blockchain;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.BlockHeaderBuilder;
 import org.hyperledger.besu.ethereum.core.Difficulty;
+import org.hyperledger.besu.ethereum.core.InMemoryKeyValueStorageProvider;
 import org.hyperledger.besu.ethereum.core.MiningConfiguration;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.TransactionReceipt;
 import org.hyperledger.besu.ethereum.mainnet.AbstractBlockProcessor;
 import org.hyperledger.besu.ethereum.mainnet.BlockGasAccountingStrategy;
+import org.hyperledger.besu.ethereum.mainnet.BlockRewardProcessor;
+import org.hyperledger.besu.ethereum.mainnet.BodyValidation;
 import org.hyperledger.besu.ethereum.mainnet.MainnetBlockHeaderFunctions;
+import org.hyperledger.besu.ethereum.mainnet.MainnetBlockRewardProcessor;
 import org.hyperledger.besu.ethereum.mainnet.MainnetTransactionProcessor;
 import org.hyperledger.besu.ethereum.mainnet.MiningBeneficiaryCalculator;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
 import org.hyperledger.besu.ethereum.mainnet.TransactionValidationParams;
 import org.hyperledger.besu.ethereum.mainnet.ValidationResult;
+import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
+import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessListFactory;
+import org.hyperledger.besu.ethereum.mainnet.blockhash.FrontierPreExecutionProcessor;
 import org.hyperledger.besu.ethereum.mainnet.blockhash.PreExecutionProcessor;
 import org.hyperledger.besu.ethereum.mainnet.feemarket.FeeMarket;
+import org.hyperledger.besu.ethereum.mainnet.systemcall.BlockProcessingContext;
 import org.hyperledger.besu.ethereum.processing.TransactionProcessingResult;
 import org.hyperledger.besu.ethereum.transaction.exceptions.BlockStateCallError;
 import org.hyperledger.besu.ethereum.transaction.exceptions.BlockStateCallException;
@@ -138,6 +148,34 @@ public class BlockSimulatorTest {
     when(gasCalculator.stateGasCostCalculator()).thenReturn(StateGasCostCalculator.NONE);
     when(protocolSpec.getGasCalculator()).thenReturn(gasCalculator);
     when(gasLimitCalculator.computeExcessBlobGas(anyLong(), anyLong(), anyLong())).thenReturn(0L);
+  }
+
+  @Test
+  public void simulationIncludesRewardInBlockAccessListHash() {
+    final MutableWorldState worldState = InMemoryKeyValueStorageProvider.createInMemoryWorldState();
+    final Wei reward = Wei.fromEth(2);
+    when(protocolSpec.getBlockAccessListFactory())
+        .thenReturn(Optional.of(new BlockAccessListFactory()));
+    when(protocolSpec.getBlockRewardProcessor())
+        .thenReturn(new MainnetBlockRewardProcessor(reward));
+
+    final BlockStateCall call = new BlockStateCall(List.of(), null, null);
+    final BlockSimulationResult result =
+        blockSimulator.process(blockHeader, createSimulationParameter(call), worldState).getFirst();
+    final Address beneficiary = result.getBlock().getHeader().getCoinbase();
+    final BlockAccessList bal = result.getBlockAccessList().orElseThrow();
+
+    assertThat(worldState.get(beneficiary).getBalance()).isEqualTo(reward);
+    assertThat(bal.accountChanges())
+        .anySatisfy(
+            changes -> {
+              assertThat(changes.address()).isEqualTo(beneficiary);
+              assertThat(changes.balanceChanges())
+                  .containsExactly(new BlockAccessList.BalanceChange(1, reward));
+            });
+    assertThat(result.getBlock().getHeader().getBalHash()).contains(BodyValidation.balHash(bal));
+    assertThat(result.getBlock().getHeader().getStateRoot())
+        .isEqualTo(worldState.frontierRootHash());
   }
 
   @Test
@@ -788,6 +826,45 @@ public class BlockSimulatorTest {
   }
 
   @Test
+  public void shouldReturnBaseBlockHashFromEverySimulatedBlock() {
+    // The base block is the chain head. A lookup from a simulated block's header cannot walk past
+    // the simulated blocks, and a lookup from the head only finds blocks below the head.
+    final BlockHeader baseHeader =
+        BlockHeaderBuilder.createDefault()
+            .number(10L)
+            .blockHeaderFunctions(new MainnetBlockHeaderFunctions())
+            .buildBlockHeader();
+    when(blockchain.getChainHeadHeader()).thenReturn(baseHeader);
+    when(blockchain.getBlockHeader(any(Hash.class))).thenReturn(Optional.empty());
+    when(blockchain.getBlockHeader(baseHeader.getHash())).thenReturn(Optional.of(baseHeader));
+    when(mutableWorldState.updater()).thenReturn(updater);
+    when(mutableWorldState.frontierRootHash()).thenReturn(Hash.EMPTY_TRIE_HASH);
+    final PreExecutionProcessor preExecutionProcessor = spy(new FrontierPreExecutionProcessor());
+    when(protocolSpec.getPreExecutionProcessor()).thenReturn(preExecutionProcessor);
+    AbstractBlockProcessor.TransactionReceiptFactory receiptFactory =
+        mock(AbstractBlockProcessor.TransactionReceiptFactory.class);
+    when(protocolSpec.getTransactionReceiptFactory()).thenReturn(receiptFactory);
+    when(protocolSpec.getBlockRewardProcessor()).thenReturn(mock(BlockRewardProcessor.class));
+
+    final BlockSimulationParameter parameter =
+        new BlockSimulationParameter.BlockSimulationParameterBuilder()
+            .blockStateCalls(
+                List.of(
+                    new BlockStateCall(List.of(), null, null),
+                    new BlockStateCall(List.of(), null, null)))
+            .build();
+
+    blockSimulator.process(baseHeader, parameter, mutableWorldState);
+
+    final ArgumentCaptor<BlockProcessingContext> contexts =
+        ArgumentCaptor.forClass(BlockProcessingContext.class);
+    verify(preExecutionProcessor, times(2)).process(contexts.capture(), any());
+    assertThat(contexts.getAllValues())
+        .extracting(context -> context.getBlockHashLookup().apply(null, baseHeader.getNumber()))
+        .containsExactly(baseHeader.getHash(), baseHeader.getHash());
+  }
+
+  @Test
   public void shouldUseEthTransferLogTracerForPreAmsterdamWhenTraceTransfersTrue() {
     // Pre-Amsterdam: TransferLogEmitter is NOOP, so traceTransfers=true should activate the
     // legacy EthTransferLogOperationTracer (which emits at 0xeeee...).
@@ -870,6 +947,47 @@ public class BlockSimulatorTest {
 
     assertThat(tracerCaptor.getValue()).isNotInstanceOf(EthTransferLogOperationTracer.class);
     assertThat(tracerCaptor.getValue()).isEqualTo(OperationTracer.NO_TRACING);
+  }
+
+  @Test
+  public void shouldRejectDifficultyOverrideAfterTheMerge() {
+    when(protocolSpec.isPoS()).thenReturn(true);
+    when(protocolSpec.getBlockRewardProcessor()).thenReturn(mock(BlockRewardProcessor.class));
+    when(mutableWorldState.updater()).thenReturn(updater);
+    when(mutableWorldState.frontierRootHash()).thenReturn(Hash.EMPTY_TRIE_HASH);
+    BlockStateCall blockStateCall =
+        new BlockStateCall(
+            List.of(), BlockOverrides.builder().difficulty(BigInteger.ONE).build(), null);
+
+    BlockStateCallException exception =
+        assertThrows(
+            BlockStateCallException.class,
+            () ->
+                blockSimulator.process(
+                    blockHeader, createSimulationParameter(blockStateCall), mutableWorldState));
+
+    assertThat(exception.getError()).isEqualTo(BlockStateCallError.DIFFICULTY_OVERRIDE_AFTER_MERGE);
+    assertThat(exception.getError().getCode()).isEqualTo(-32602);
+    assertEquals(
+        "block 1: difficulty override is not allowed after the merge", exception.getMessage());
+  }
+
+  @Test
+  public void shouldApplyDifficultyOverrideBeforeTheMerge() {
+    when(protocolSpec.isPoS()).thenReturn(false);
+    when(protocolSpec.getBlockRewardProcessor()).thenReturn(mock(BlockRewardProcessor.class));
+    when(mutableWorldState.updater()).thenReturn(updater);
+    when(mutableWorldState.frontierRootHash()).thenReturn(Hash.EMPTY_TRIE_HASH);
+    BlockStateCall blockStateCall =
+        new BlockStateCall(
+            List.of(), BlockOverrides.builder().difficulty(BigInteger.TWO).build(), null);
+
+    List<BlockSimulationResult> results =
+        blockSimulator.process(
+            blockHeader, createSimulationParameter(blockStateCall), mutableWorldState);
+
+    assertThat(results.getFirst().getBlock().getHeader().getDifficulty())
+        .isEqualTo(Difficulty.of(BigInteger.TWO));
   }
 
   private BlockSimulationParameter buildParameterWithOverrides(
