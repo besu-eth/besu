@@ -14,7 +14,6 @@
  */
 package org.hyperledger.besu.util.era1;
 
-import java.util.HexFormat;
 import java.util.Optional;
 
 /** An enumeration of known sections of era1 files */
@@ -49,21 +48,6 @@ public enum Era1Type {
    */
   public byte[] getTypeCode() {
     return typeCode;
-  }
-
-  /**
-   * Gets the Era1Type corresponding to the supplied typeCode
-   *
-   * @param typeCode the typeCode to find the corresponding Era1Type for
-   * @return the Era1Type corresponding to the supplied typeCode
-   * @throws IllegalArgumentException if there is no Era1Type corresponding to the supplied typeCode
-   */
-  public static Era1Type getForTypeCode(final byte[] typeCode) {
-    return findForTypeCode(typeCode)
-        .orElseThrow(
-            () ->
-                new IllegalArgumentException(
-                    "typeCode " + HexFormat.of().formatHex(typeCode) + " is not recognised"));
   }
 
   /**
