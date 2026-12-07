@@ -69,6 +69,11 @@ public final class TransactionGasLimitOverrideGasLimitCalculator implements GasL
   }
 
   @Override
+  public long blockBuilderTransactionBlobGasLimit() {
+    return delegate.blockBuilderTransactionBlobGasLimit();
+  }
+
+  @Override
   public long blockBuilderBlobGasLimit() {
     return delegate.blockBuilderBlobGasLimit();
   }

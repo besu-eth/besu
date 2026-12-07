@@ -83,6 +83,8 @@ class BlobSizeTransactionSelectorTest {
   void setup() {
     when(blockSelectionContext.gasLimitCalculator().blockBuilderBlobGasLimit())
         .thenReturn(MAX_BLOB_GAS);
+    when(blockSelectionContext.gasLimitCalculator().blockBuilderTransactionBlobGasLimit())
+        .thenReturn(MAX_BLOB_GAS);
     when(blockSelectionContext.gasCalculator().blobGasCost(anyLong()))
         .thenAnswer(iom -> BLOB_GAS_PER_BLOB * iom.getArgument(0, Long.class));
 
@@ -172,6 +174,18 @@ class BlobSizeTransactionSelectorTest {
             blockSelectionContext.pendingBlockHeader(), blobTx2, null, null, null, NEVER_CANCELLED);
     selectorsStateManager.blockSelectionStarted();
     evaluateAndAssertNotSelected(txEvaluationContext2, TX_TOO_LARGE_FOR_REMAINING_BLOB_GAS);
+  }
+
+  @Test
+  void returnsTooLargeWhenTransactionExceedsBlockBuilderBlobLimitPerTransaction() {
+    when(blockSelectionContext.gasLimitCalculator().blockBuilderTransactionBlobGasLimit())
+        .thenReturn(BLOB_GAS_PER_BLOB);
+    final var blobTx = createBlobPendingTransaction(2);
+    final var txEvaluationContext =
+        new TransactionEvaluationContext(
+            blockSelectionContext.pendingBlockHeader(), blobTx, null, null, null, NEVER_CANCELLED);
+    selectorsStateManager.blockSelectionStarted();
+    evaluateAndAssertNotSelected(txEvaluationContext, TX_TOO_LARGE_FOR_REMAINING_BLOB_GAS);
   }
 
   private void evaluateAndAssertSelected(final TransactionEvaluationContext txEvaluationContext) {
