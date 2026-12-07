@@ -16,6 +16,7 @@ package org.hyperledger.besu.evm;
 
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.evm.gascalculator.BerlinGasCalculator;
+import org.hyperledger.besu.evm.gascalculator.BogotaGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.ByzantiumGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.CancunGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.ConstantinopleGasCalculator;
@@ -1192,7 +1193,7 @@ public class MainnetEVMs {
    * @return the evm
    */
   public static EVM bogota(final BigInteger chainId, final EvmConfiguration evmConfiguration) {
-    return bogota(new PragueGasCalculator(), chainId, evmConfiguration);
+    return bogota(new BogotaGasCalculator(), chainId, evmConfiguration);
   }
 
   /**

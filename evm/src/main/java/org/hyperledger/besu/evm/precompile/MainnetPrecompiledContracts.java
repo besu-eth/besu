@@ -208,6 +208,18 @@ public interface MainnetPrecompiledContracts {
   }
 
   /**
+   * Bogota precompile contract registry.
+   *
+   * @param gasCalculator the gas calculator
+   * @return the precompile contract registry
+   */
+  static PrecompileContractRegistry bogota(final GasCalculator gasCalculator) {
+    PrecompileContractRegistry precompileContractRegistry = new PrecompileContractRegistry();
+    populateForBogota(precompileContractRegistry, gasCalculator);
+    return precompileContractRegistry;
+  }
+
+  /**
    * Populate registry for Bogota.
    *
    * @param registry the registry
