@@ -62,6 +62,9 @@ public class FrameDataLoadOperation extends AbstractOperation {
     if (frameIndex < 0 || frameIndex >= context.frames().size()) {
       return new OperationResult(GAS_COST, ExceptionalHaltReason.OUT_OF_BOUNDS);
     }
+    if (!context.canReadFrameData(frameIndex)) {
+      return new OperationResult(GAS_COST, ExceptionalHaltReason.INVALID_OPERATION);
+    }
     final Bytes data = context.frames().get(frameIndex).data();
 
     if (offsetWord.size() > 4) {

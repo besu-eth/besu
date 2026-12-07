@@ -25,7 +25,6 @@ import org.hyperledger.besu.evm.EVM;
 import org.hyperledger.besu.evm.MainnetEVMs;
 import org.hyperledger.besu.evm.frame.FrameTransactionContext;
 import org.hyperledger.besu.evm.frame.FrameTransactionContext.FrameInfo;
-import org.hyperledger.besu.evm.frame.FrameTransactionContext.SignatureInfo;
 import org.hyperledger.besu.evm.gascalculator.AmsterdamGasCalculator;
 import org.hyperledger.besu.evm.v2.ProgramRun.Execution;
 
@@ -48,6 +47,9 @@ import org.junit.jupiter.api.Test;
  */
 class FrameOpcodesV1V2DifferentialTest {
 
+  // A protocol verifier address, as a proof frame resolves it.
+  private static final Address VERIFIER = Address.fromHexString("0x81a1");
+
   private static final List<Integer> OPCODES =
       List.of(0xaa, 0xb0, 0xb1, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7);
 
@@ -69,13 +71,15 @@ class FrameOpcodesV1V2DifferentialTest {
       new LinkedHashMap<>();
 
   static {
-    CONTEXTS.put("first frame, legacy nonce", () -> context(SENDER, List.of(), 0));
-    CONTEXTS.put("contract is the sender", () -> context(CONTRACT, List.of(UInt256.ZERO), 0));
+    // EIP-8141: frame data introspection halts in a proof frame
+    CONTEXTS.put("proof frame", () -> context(SENDER, List.of(), 0));
+    CONTEXTS.put("VERIFY frame, legacy nonce", () -> context(SENDER, List.of(), 1));
+    CONTEXTS.put("contract is the sender", () -> context(CONTRACT, List.of(UInt256.ZERO), 1));
     CONTEXTS.put(
         "contract is the sender, keyed nonces",
-        () -> context(CONTRACT, List.of(UInt256.valueOf(5), UInt256.valueOf(7)), 0));
-    CONTEXTS.put("second frame", () -> context(SENDER, List.of(), 1));
-    // EIP-7906: APPROVE halts in an ASSERT frame, which FRAMEPARAM reports as mode 3
+        () -> context(CONTRACT, List.of(UInt256.valueOf(5), UInt256.valueOf(7)), 1));
+    CONTEXTS.put("SENDER frame", () -> context(SENDER, List.of(), 2));
+    // EIP-7906: APPROVE halts in an ASSERT frame, which FRAMEPARAM reports as mode 4
     CONTEXTS.put("ASSERT frame", () -> AssertContexts.withoutDiff(true));
     CONTEXTS.put("ASSERT frame, no payer", () -> AssertContexts.withoutDiff(false));
   }
@@ -88,13 +92,21 @@ class FrameOpcodesV1V2DifferentialTest {
     STACKS.put("one item", List.of(Bytes.of(1)));
     for (int param = 0; param <= 0x11; param++) {
       for (int index = 0; index <= 2; index++) {
-        // TXPARAM reads the top; FRAMEPARAM and SIGPARAM an index above the parameter
+        // TXPARAM reads the top; FRAMEPARAM an index above the parameter
         STACKS.put(
             String.format("index %d, parameter 0x%02x", index, param),
             List.of(Bytes.of(index), Bytes.of(param)));
       }
       STACKS.put(String.format("parameter 0x%02x", param), List.of(Bytes.of(param)));
     }
+    // HASCLAIM takes verifier, key and msg: the claim of the proof frame, and the same with a
+    // dirty upper byte in the verifier word
+    final Bytes32 verifierWord = Bytes32.leftPad(VERIFIER.getBytes());
+    final Bytes32 msg = Bytes32.leftPad(Bytes.of(0x5e));
+    STACKS.put("the proven claim", List.of(verifierWord, PATTERN, msg));
+    STACKS.put(
+        "the proven claim, dirty verifier",
+        List.of(Bytes.concatenate(Bytes.of(1), verifierWord.slice(1)), PATTERN, msg));
     for (int scope = 0; scope <= 4; scope++) {
       // APPROVE takes offset, length, scope; the copies take memory offset, source offset,
       // length and index
@@ -408,14 +420,25 @@ class FrameOpcodesV1V2DifferentialTest {
   }
 
   /**
-   * A context with a VERIFY frame targeting the contract, which may approve both scopes, followed
-   * by a SENDER frame to the callee, and one entry of each signature kind.
+   * A context with a proof frame, a VERIFY frame targeting the contract, which may approve both
+   * scopes, and a SENDER frame to the callee.
    */
   private static FrameTransactionContext context(
       final Address sender, final List<UInt256> nonceKeys, final int currentFrame) {
     final FrameTransactionContext context =
         new FrameTransactionContext(
             List.of(
+                new FrameInfo(
+                    FrameTransactionContext.MODE_PROOF,
+                    0,
+                    VERIFIER,
+                    20_000L,
+                    0L,
+                    Wei.ZERO,
+                    Bytes.concatenate(
+                        PATTERN,
+                        Bytes32.leftPad(Bytes.of(0x5e)),
+                        Bytes.fromHexString("0xa1a2a3a4a5"))),
                 new FrameInfo(
                     FrameTransactionContext.MODE_VERIFY,
                     FrameTransactionContext.APPROVE_SCOPE_MASK,
@@ -432,17 +455,6 @@ class FrameOpcodesV1V2DifferentialTest {
                     0L,
                     Wei.of(3),
                     Bytes.of(0x11, 0x22, 0x33))),
-            List.of(
-                new SignatureInfo(
-                    FrameTransactionContext.SCHEME_SECP256K1,
-                    sender,
-                    Bytes32.leftPad(Bytes.of(0x5e)),
-                    null),
-                new SignatureInfo(
-                    FrameTransactionContext.SCHEME_ARBITRARY,
-                    null,
-                    null,
-                    Bytes.fromHexString("0xa1a2a3a4a5"))),
             sender,
             PATTERN,
             9L,
@@ -451,8 +463,9 @@ class FrameOpcodesV1V2DifferentialTest {
             Wei.of(2),
             Wei.of(11),
             Wei.of(1_000));
-    if (currentFrame > 0) {
-      context.recordFrameCompletion(0, FrameTransactionContext.STATUS_SUCCESS, 21_000L, 300L);
+    for (int completed = 0; completed < currentFrame; completed++) {
+      context.recordFrameCompletion(
+          completed, FrameTransactionContext.STATUS_SUCCESS, 21_000L, 300L);
     }
     context.setCurrentFrameIndex(currentFrame);
     return context;

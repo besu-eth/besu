@@ -205,7 +205,6 @@ class FramePooledTransactionCodecTest extends TrustedSetupClassLoaderExtension {
                     0L,
                     Wei.ZERO,
                     Bytes.EMPTY)))
-        .frameSignatures(List.of())
         .maxPriorityFeePerGas(Wei.of(2))
         .maxFee(Wei.of(1_000_000))
         .versionedHashes(versionedHashes);
