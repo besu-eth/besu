@@ -1287,89 +1287,30 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
         Bytes.EMPTY);
   }
 
-  /**
-   * EIP-7906 static validity of ASSERT frames. The messages are asserted verbatim, because the
-   * reference-test exception mapping matches them to {@code TYPE_6_INVALID_FRAME_FORMAT}.
-   */
-  @ParameterizedTest(name = "{0}")
-  @MethodSource("assertFrameSets")
-  void shouldValidateAssertFrames(
-      final String name, final List<Frame> frames, final String expectedError) {
-    final TransactionValidator validator =
-        createTransactionValidator(
-            gasCalculator,
-            GasLimitCalculator.constant(),
-            FeeMarket.london(0L),
-            false,
-            Optional.of(BigInteger.ONE),
-            Set.of(TransactionType.FRAME),
-            Integer.MAX_VALUE);
+  /** EIP-8141 defines frame modes 0 to 3; every other mode makes the frames invalid. */
+  @ParameterizedTest(name = "mode {0}")
+  @ValueSource(ints = {4, 255})
+  void shouldRejectUndefinedFrameModes(final int mode) {
     final Transaction transaction =
         Transaction.builder()
             .type(TransactionType.FRAME)
             .chainId(BigInteger.ONE)
             .nonce(0)
             .sender(Address.fromHexString("0x1111111111111111111111111111111111111111"))
-            .frames(frames)
+            .frames(
+                List.of(
+                    modeFrame(Frame.MODE_VERIFY, Frame.APPROVE_SCOPE_MASK, Wei.ZERO),
+                    modeFrame(mode, 0, Wei.ZERO)))
             .maxPriorityFeePerGas(Wei.ZERO)
             .maxFee(Wei.ZERO)
             .build();
 
     final ValidationResult<TransactionInvalidReason> result =
-        validator.validate(transaction, Optional.empty(), Optional.empty(), processingBlockParams);
+        frameValidator()
+            .validate(transaction, Optional.empty(), Optional.empty(), processingBlockParams);
 
-    if (expectedError == null) {
-      // the frames are statically valid; any later rule is another test's business
-      assertThat(result.isValid() ? null : result.getInvalidReason())
-          .isNotEqualTo(TransactionInvalidReason.INVALID_FRAMES);
-    } else {
-      assertThat(result.getInvalidReason()).isEqualTo(TransactionInvalidReason.INVALID_FRAMES);
-      assertThat(result.getErrorMessage()).isEqualTo(expectedError);
-    }
-  }
-
-  private static Stream<Arguments> assertFrameSets() {
-    final Frame verify = modeFrame(Frame.MODE_VERIFY, Frame.APPROVE_SCOPE_MASK, Wei.ZERO);
-    final Frame sender = modeFrame(Frame.MODE_SENDER, 0, Wei.ZERO);
-    final Frame batchedSender = modeFrame(Frame.MODE_SENDER, Frame.ATOMIC_BATCH_FLAG, Wei.ZERO);
-    final Frame assertFrame = modeFrame(Frame.MODE_ASSERT, 0, Wei.ZERO);
-    return Stream.of(
-        Arguments.of("ASSERT accepted", List.of(verify, sender, assertFrame), null),
-        Arguments.of(
-            "ASSERT suffix accepted", List.of(verify, sender, assertFrame, assertFrame), null),
-        Arguments.of(
-            "approval scope on ASSERT accepted",
-            List.of(verify, modeFrame(Frame.MODE_ASSERT, Frame.APPROVE_SCOPE_MASK, Wei.ZERO)),
-            null),
-        Arguments.of(
-            "mode 5 undefined", List.of(verify, modeFrame(5, 0, Wei.ZERO)), "unknown frame mode 5"),
-        Arguments.of(
-            "SENDER after ASSERT",
-            List.of(verify, assertFrame, sender),
-            "frame 2 follows an ASSERT frame"),
-        Arguments.of(
-            "DEFAULT after ASSERT",
-            List.of(verify, assertFrame, modeFrame(Frame.MODE_DEFAULT, 0, Wei.ZERO)),
-            "frame 2 follows an ASSERT frame"),
-        Arguments.of(
-            "VERIFY after ASSERT",
-            List.of(verify, sender, assertFrame, verify),
-            "frame 3 follows an ASSERT frame"),
-        Arguments.of(
-            "batched ASSERT",
-            List.of(
-                verify,
-                modeFrame(Frame.MODE_ASSERT, Frame.ATOMIC_BATCH_FLAG, Wei.ZERO),
-                assertFrame),
-            "ASSERT frame 1 carries the atomic batch flag"),
-        Arguments.of(
-            "batch ending on ASSERT",
-            List.of(verify, batchedSender, assertFrame),
-            "atomic batch cannot end on ASSERT frame 2"),
-        Arguments.of(
-            "ASSERT with value",
-            List.of(verify, sender, modeFrame(Frame.MODE_ASSERT, 0, Wei.ONE)),
-            "frame 2 carries value outside SENDER mode"));
+    assertThat(result.getInvalidReason()).isEqualTo(TransactionInvalidReason.INVALID_FRAMES);
+    assertThat(result.getErrorMessage()).isEqualTo("unknown frame mode " + mode);
   }
 
   private static Frame modeFrame(final int mode, final int flags, final Wei value) {
