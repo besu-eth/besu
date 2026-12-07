@@ -121,7 +121,7 @@ class FixtureBpoScenarioTest {
             + "}}";
     final ProtocolSchedule schedule =
         ReferenceTestProtocolSchedules.cached(
-                EvmConfiguration.DEFAULT, blobScheduleOf.apply(config), List.of())
+                EvmConfiguration.DEFAULT, blobScheduleOf.apply(config))
             .getByName(network.name());
     assertThat(schedule).isNotNull();
 

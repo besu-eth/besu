@@ -309,8 +309,7 @@ public class BlockSimulator {
             protocolSpec,
             blockHashLookup,
             operationTracer,
-            blockAccessListBuilder,
-            Optional.of(baseBlockHeader.getTimestamp()));
+            blockAccessListBuilder);
 
     // if operationTracer is block-aware, traceStart and hold onto the option ref for traceEnd
     var maybeBlockAwareOperationTracer =
