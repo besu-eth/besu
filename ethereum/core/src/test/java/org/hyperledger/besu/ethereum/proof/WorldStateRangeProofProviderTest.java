@@ -306,5 +306,24 @@ public class WorldStateRangeProofProviderTest {
             worldStateProofProvider.isValidRangeProof(
                 startKey, MAX_RANGE, rootHash, startProof.subList(0, 1), new TreeMap<>()))
         .isFalse();
+
+    // a range that continues after key2 starts at key2 + 1, whose path ends at the leaf of key2
+    final Bytes32 continuationKey = Bytes32.fromHexString("0x5a" + "00".repeat(30) + "03");
+    final TreeMap<Bytes32, Bytes> continuation = new TreeMap<>(accounts.tailMap(key3));
+    final List<Bytes> continuationProofs =
+        new ArrayList<>(trie.getValueWithProof(continuationKey).getProofRelatedNodes());
+    continuationProofs.addAll(lastProof);
+    assertThat(
+            worldStateProofProvider.isValidRangeProof(
+                continuationKey, MAX_RANGE, rootHash, continuationProofs, continuation))
+        .isTrue();
+    // the proof of key3, the first key, does not hold the leaf of key2
+    final List<Bytes> firstKeyProofs =
+        new ArrayList<>(trie.getValueWithProof(key3).getProofRelatedNodes());
+    firstKeyProofs.addAll(lastProof);
+    assertThat(
+            worldStateProofProvider.isValidRangeProof(
+                continuationKey, MAX_RANGE, rootHash, firstKeyProofs, continuation))
+        .isFalse();
   }
 }
