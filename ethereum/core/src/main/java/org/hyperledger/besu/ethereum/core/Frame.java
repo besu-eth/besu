@@ -25,8 +25,8 @@ import org.apache.tuweni.bytes.Bytes32;
 /**
  * A single execution frame of an EIP-8141 frame transaction.
  *
- * @param mode the execution mode ({@link #MODE_DEFAULT}, {@link #MODE_VERIFY}, {@link
- *     #MODE_SENDER}, {@link #MODE_PROOF} or {@link #MODE_ASSERT})
+ * @param mode the execution mode ({@link #MODE_DEFAULT}, {@link #MODE_VERIFY}, {@link #MODE_SENDER}
+ *     or {@link #MODE_PROOF})
  * @param flags the frame flags (bits 0-1 approval scope, bit 2 atomic batch, bit 3 committed proof)
  * @param target the destination address, or empty to target the transaction sender
  * @param executionGasLimit the maximum execution gas for the frame
@@ -54,13 +54,6 @@ public record Frame(
 
   /** Proves a claim {@code (verifier, key, msg)} with the verifier at the target. */
   public static final int MODE_PROOF = 3;
-
-  /**
-   * EIP-7906: execute the frame statically after the execution body to assert the transaction's
-   * outcome. ASSERT frames form a trailing suffix of the frames, and a failing one reverts the
-   * execution body without invalidating the transaction.
-   */
-  public static final int MODE_ASSERT = 4;
 
   /** Flag bit approving payment ({@code APPROVE_PAYMENT}). */
   public static final int FLAG_APPROVE_PAYMENT = 0x1;

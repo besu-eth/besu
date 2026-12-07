@@ -53,7 +53,6 @@ import org.hyperledger.besu.evm.operation.DivOperationOptimized;
 import org.hyperledger.besu.evm.operation.DupNOperation;
 import org.hyperledger.besu.evm.operation.DupOperation;
 import org.hyperledger.besu.evm.operation.EqOperation;
-import org.hyperledger.besu.evm.operation.EventDataCopyOperation;
 import org.hyperledger.besu.evm.operation.ExchangeOperation;
 import org.hyperledger.besu.evm.operation.ExpOperation;
 import org.hyperledger.besu.evm.operation.ExtCodeCopyOperation;
@@ -132,7 +131,6 @@ import org.hyperledger.besu.evm.operation.TLoadOperation;
 import org.hyperledger.besu.evm.operation.TStoreOperation;
 import org.hyperledger.besu.evm.operation.TimestampOperation;
 import org.hyperledger.besu.evm.operation.TxParamOperation;
-import org.hyperledger.besu.evm.operation.TxTraceOperation;
 import org.hyperledger.besu.evm.operation.XorOperation;
 import org.hyperledger.besu.evm.operation.XorOperationOptimized;
 
@@ -303,8 +301,6 @@ public final class OperationsV2 {
       case FrameDataCopyOperation ignored -> new FrameDataCopyOperationV2(gasCalculator);
       case FrameParamOperation ignored -> new FrameParamOperationV2(gasCalculator);
       case HasClaimOperation ignored -> new HasClaimOperationV2(gasCalculator);
-      case TxTraceOperation ignored -> new TxTraceOperationV2(gasCalculator);
-      case EventDataCopyOperation ignored -> new EventDataCopyOperationV2(gasCalculator);
       case SetCodeFromOperation setCodeFrom ->
           new SetCodeFromOperationV2(gasCalculator, setCodeFrom.getSystemContracts());
       // the v1 operation does not expose its settings, so they follow the forks that introduced

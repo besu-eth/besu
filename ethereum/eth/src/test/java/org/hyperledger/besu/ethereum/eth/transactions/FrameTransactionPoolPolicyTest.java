@@ -19,7 +19,6 @@ import static org.hyperledger.besu.ethereum.core.Frame.APPROVE_SCOPE_MASK;
 import static org.hyperledger.besu.ethereum.core.Frame.ATOMIC_BATCH_FLAG;
 import static org.hyperledger.besu.ethereum.core.Frame.FLAG_APPROVE_EXECUTION;
 import static org.hyperledger.besu.ethereum.core.Frame.FLAG_APPROVE_PAYMENT;
-import static org.hyperledger.besu.ethereum.core.Frame.MODE_ASSERT;
 import static org.hyperledger.besu.ethereum.core.Frame.MODE_DEFAULT;
 import static org.hyperledger.besu.ethereum.core.Frame.MODE_SENDER;
 import static org.hyperledger.besu.ethereum.core.Frame.MODE_VERIFY;
@@ -89,7 +88,6 @@ class FrameTransactionPoolPolicyTest {
   private static final Frame SELF_VERIFY = selfVerify(Optional.empty(), 5_000L, 0L);
   private static final Frame USER_OP = frame(MODE_SENDER, 0, Optional.of(OTHER), 50_000L);
   private static final Frame POST_OP = frame(MODE_DEFAULT, 0, Optional.of(OTHER), 50_000L);
-  private static final Frame CHECK = frame(MODE_ASSERT, 0, Optional.of(OTHER), 50_000L);
   private static final Frame SENDER_PROOF = ProofFrames.secp256k1(SENDER);
   private static final Frame EXPIRY_VERIFY = expiryVerify(5_000L, MIN_DEADLINE);
 
@@ -98,7 +96,7 @@ class FrameTransactionPoolPolicyTest {
         Arguments.of("self_verify", List.of(SELF_VERIFY)),
         Arguments.of("self_verify, user_op", List.of(SELF_VERIFY, USER_OP)),
         Arguments.of("self_verify, user_op x3", List.of(SELF_VERIFY, USER_OP, USER_OP, USER_OP)),
-        Arguments.of("self_verify, post_op, assert", List.of(SELF_VERIFY, POST_OP, CHECK)),
+        Arguments.of("self_verify, post_op", List.of(SELF_VERIFY, POST_OP)),
         Arguments.of(
             "batched user_ops after the prefix",
             List.of(
