@@ -22,7 +22,6 @@ import org.hyperledger.besu.evm.MainnetEVMs;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.testutils.TestEvmConfigurations;
 import org.hyperledger.besu.evm.testutils.TestMessageFrameBuilder;
-import org.hyperledger.besu.evm.tracing.OperationTracer;
 import org.hyperledger.besu.evm.v2.testutils.TestMessageFrameBuilderV2;
 
 import java.util.ArrayList;
@@ -118,7 +117,7 @@ class EvmKillSwitchWorstCaseLatencyTest {
               () -> {
                 started.countDown();
                 try {
-                  evm.runToHalt(frame, OperationTracer.NO_TRACING);
+                  evm.runToHalt(frame);
                 } catch (final EvmInterruptedException e) {
                   caughtAt.set(System.nanoTime());
                 }
@@ -158,7 +157,7 @@ class EvmKillSwitchWorstCaseLatencyTest {
       final EVM evm, final boolean evmV2, final Code code, final int iterations) {
     final MessageFrame frame = frame(evmV2, code, gasPerIteration() * iterations + 2);
     final long started = System.nanoTime();
-    evm.runToHalt(frame, OperationTracer.NO_TRACING);
+    evm.runToHalt(frame);
     return (System.nanoTime() - started) / iterations;
   }
 }

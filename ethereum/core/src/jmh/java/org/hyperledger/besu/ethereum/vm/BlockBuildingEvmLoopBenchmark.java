@@ -230,6 +230,7 @@ public class BlockBuildingEvmLoopBenchmark {
             .apparentValue(Wei.ZERO)
             .code(new Code(workload.code))
             .completer(__ -> {})
+            .operationTracer(tracer == null ? OperationTracer.NO_TRACING : tracer)
             .build();
   }
 
@@ -238,7 +239,7 @@ public class BlockBuildingEvmLoopBenchmark {
     frame.setPC(0);
     frame.setGasRemaining(Long.MAX_VALUE);
     frame.setState(MessageFrame.State.CODE_EXECUTING);
-    evm.runToHalt(frame, tracer == null ? OperationTracer.NO_TRACING : tracer);
+    evm.runToHalt(frame);
     return frame;
   }
 }

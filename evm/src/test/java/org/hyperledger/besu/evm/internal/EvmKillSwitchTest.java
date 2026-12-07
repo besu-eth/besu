@@ -24,7 +24,6 @@ import org.hyperledger.besu.evm.MainnetEVMs;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.testutils.TestEvmConfigurations;
 import org.hyperledger.besu.evm.testutils.TestMessageFrameBuilder;
-import org.hyperledger.besu.evm.tracing.OperationTracer;
 import org.hyperledger.besu.evm.v2.testutils.TestMessageFrameBuilderV2;
 
 import java.util.concurrent.atomic.AtomicReference;
@@ -115,7 +114,7 @@ class EvmKillSwitchTest {
         new Thread(
             () -> {
               try {
-                evm.runToHalt(frame, OperationTracer.NO_TRACING);
+                evm.runToHalt(frame);
               } catch (final Throwable t) {
                 thrown.set(t);
               }
