@@ -826,6 +826,8 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
     if (lateChained != null && aloneOrChained != null) {
       // nothing else holds the run it replaces, which abort() would otherwise miss
       aloneOrChained.cancel(true);
+      // and its result is useless, so stop the execution still running it, if any
+      interruptSlot(transactionLocation);
     }
 
     return lateChained != null ? lateChained : aloneOrChained;
@@ -833,14 +835,17 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
 
   /**
    * The result of a run that finished, or null after stopping a run that hasn't. Block processing
-   * never waits for a run.
+   * never waits for a run. A run alone that is still executing is interrupted, so the EVM kill
+   * switch frees its thread; a chained run is left to stop at its chain's next member boundary.
    *
    * @param transaction the run's transaction
+   * @param transactionLocation the transaction's index in the block
    * @param run the run, or null if the transaction has none
    * @return the run's result, or null if it has none
    */
-  protected static @Nullable ParallelizedTransactionContext finishedRun(
+  protected @Nullable ParallelizedTransactionContext finishedRun(
       final Transaction transaction,
+      final int transactionLocation,
       final @Nullable CompletableFuture<ParallelizedTransactionContext> run) {
     if (run == null) {
       return null;
@@ -858,6 +863,9 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
     }
 
     run.cancel(true);
+    // the importer executes the transaction itself, so the speculative execution is useless:
+    // stop its thread, freeing its CPU for the executions the importer still needs
+    interruptSlot(transactionLocation);
     return null;
   }
 
@@ -893,7 +901,7 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
       final Optional<Counter> confirmedParallelizedTransactionCounter,
       final Optional<Counter> conflictingButCachedTransactionCounter) {
     final ParallelizedTransactionContext parallelizedTransactionContext =
-        finishedRun(transaction, takeOverRuns(transactionLocation));
+        finishedRun(transaction, transactionLocation, takeOverRuns(transactionLocation));
     if (parallelizedTransactionContext == null) {
       return Optional.empty();
     }

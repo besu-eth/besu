@@ -204,7 +204,7 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
     sets.blockProcessingReached(transactionLocation);
     final ReadWriteSet latest = sets.latest(transactionLocation);
     final ParallelizedTransactionContext runResult =
-        finishedRun(transaction, takeOverRuns(transactionLocation));
+        finishedRun(transaction, transactionLocation, takeOverRuns(transactionLocation));
     // Taken out so that the block doesn't hold every run's accumulators until it ends. A run
     // stores its set before its future completes, so the set of a finished run is there.
     final AtomicReferenceArray<ReadWriteSet> runs = runReadWriteSets;
