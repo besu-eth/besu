@@ -265,9 +265,7 @@ public class AccessLocationTracker implements Eip7928AccessList {
     if (!newBalance.equals(indexStart.balance)) {
       accountBuilder.withPostBalance(newBalance);
     }
-    // Any change counts, not only an increase: the EIP-8253 fork-block bump sets a listed account's
-    // nonce to one even when it was higher.
-    if (newNonce != indexStart.nonce) {
+    if (Long.compareUnsigned(newNonce, indexStart.nonce) > 0) {
       accountBuilder.withNonceChange(newNonce);
     }
     final Hash codeHash = account.getCodeHash();
