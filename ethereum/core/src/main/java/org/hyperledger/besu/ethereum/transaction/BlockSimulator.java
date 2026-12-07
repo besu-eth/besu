@@ -199,7 +199,11 @@ public class BlockSimulator {
         fillBlockStateCalls(simulationParameter.getBlockStateCalls(), blockHeader);
 
     BlockHeader currentBlockHeader = blockHeader;
-    HashMap<Long, Hash> blockHashCache = HashMap.newHashMap(countStateCalls);
+    HashMap<Long, Hash> blockHashCache = HashMap.newHashMap(countStateCalls + 1);
+    // A lookup from a simulated block's header cannot walk back past the simulated blocks, and a
+    // lookup from the chain head finds only the blocks below the head, so neither returns the hash
+    // of a base block that is the head.
+    blockHashCache.put(blockHeader.getNumber(), blockHeader.getHash());
     long simulationCumulativeGasUsed = 0;
     for (BlockStateCall stateCall : blockStateCalls) {
       BlockSimulationResult result =
@@ -270,6 +274,14 @@ public class BlockSimulator {
             .blockHeaderFunctions(new MainnetBlockHeaderFunctions())
             .buildBlockHeader();
     ProtocolSpec protocolSpec = protocolSchedule.getByBlockHeader(syntheticNextBlockHeader);
+    // After the merge the difficulty of a block is 0, so a difficulty override is rejected.
+    if (protocolSpec.isPoS() && blockOverrides.getDifficulty().isPresent()) {
+      throw new BlockStateCallException(
+          String.format(
+              "block %d: difficulty override is not allowed after the merge",
+              blockOverrides.getBlockNumber().orElseThrow()),
+          BlockStateCallError.DIFFICULTY_OVERRIDE_AFTER_MERGE);
+    }
 
     BlockHeader overridenBaseBlockHeader =
         overrideBlockHeader(
