@@ -64,6 +64,7 @@
 - `debug_accountAt` returns the account from the state before the selected transaction, so the sender's nonce and balance no longer include that transaction. [#11950](https://github.com/besu-eth/besu/pull/11950)
 - Backward sync keeps the block access lists received with `newPayload` on disk until their blocks are imported, so a node far behind the head of an Amsterdam chain no longer runs out of heap. [#12086](https://github.com/besu-eth/besu/pull/12086)
 - `eth_simulateV1` returns the hash of the base block from `BLOCKHASH` in every simulated block. When the base block was the chain head, `BLOCKHASH` of it returned 0 from the second simulated block on. [#12175](https://github.com/besu-eth/besu/issues/12175)
+- Some tracer calls are not controlled by `OperationTracer.isEnabled()`. [#12127](https://github.com/besu-eth/besu/pull/12127)
 
 ### Additions and Improvements
 - `engine_forkchoiceUpdated` follows a reorg up to 262,144 blocks deep, the reorg retention window of EIP-8252, instead of answering `Too deep reorg` beyond 90,000. The state for such a reorg is already there: on proof of stake, Bonsai keeps the trie logs back to the finalized block. [#12196](https://github.com/besu-eth/besu/pull/12196)
