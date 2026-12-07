@@ -42,6 +42,7 @@ import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
 
@@ -51,6 +52,8 @@ import org.apache.tuweni.units.bigints.UInt256;
 import org.assertj.core.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -125,6 +128,70 @@ class DebugOperationTracerTest {
     final TraceFrame traceFrame = traceFrame(frame);
 
     assertThat(traceFrame.getPc()).isEqualTo(10);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void shouldPreserveRootPrecompileHaltReason(final boolean failed) {
+    final MessageFrame frame = validMessageFrame();
+    final Optional<ExceptionalHaltReason> haltReason =
+        failed ? Optional.of(ExceptionalHaltReason.PRECOMPILE_ERROR) : Optional.empty();
+    frame.setExceptionalHaltReason(haltReason);
+    final DebugOperationTracer tracer = new DebugOperationTracer(OpCodeTracerConfig.DEFAULT, false);
+
+    tracer.tracePrecompileCall(frame, 150L, Bytes.EMPTY);
+
+    final TraceFrame traceFrame = getOnlyTraceFrame(tracer);
+    assertThat(traceFrame.isPrecompile()).isTrue();
+    assertThat(traceFrame.getExceptionalHaltReason()).isEqualTo(haltReason);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void shouldReportAFailedPrecompileOnTheCallingStepOnlyForParityStyle(final boolean gethStyle) {
+    final DebugOperationTracer tracer =
+        new DebugOperationTracer(OpCodeTracerConfig.DEFAULT, gethStyle);
+    traceFrame(validMessageFrame(), tracer, anOperation);
+
+    final MessageFrame precompile = validMessageFrame();
+    precompile.setExceptionalHaltReason(Optional.of(ExceptionalHaltReason.PRECOMPILE_ERROR));
+    precompile.setRevertReason(Bytes.fromHexString("0x6572726f72"));
+    tracer.tracePrecompileCall(precompile, 150L, Bytes.EMPTY);
+
+    final TraceFrame callingStep = getOnlyTraceFrame(tracer);
+    assertThat(callingStep.getExceptionalHaltReason())
+        .isEqualTo(
+            gethStyle ? Optional.empty() : Optional.of(ExceptionalHaltReason.PRECOMPILE_ERROR));
+    assertThat(callingStep.getRevertReason().isPresent()).isEqualTo(!gethStyle);
+    assertThat(callingStep.isPrecompile()).isTrue();
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void shouldReportAFailedCreationOnTheLastStepOnlyForParityStyle(final boolean gethStyle) {
+    final DebugOperationTracer tracer =
+        new DebugOperationTracer(OpCodeTracerConfig.DEFAULT, gethStyle);
+    final MessageFrame creation = validMessageFrame();
+    traceFrame(creation, tracer, anOperation);
+
+    tracer.traceAccountCreationResult(creation, Optional.of(ExceptionalHaltReason.CODE_TOO_LARGE));
+
+    assertThat(getOnlyTraceFrame(tracer).getExceptionalHaltReason())
+        .isEqualTo(
+            gethStyle ? Optional.empty() : Optional.of(ExceptionalHaltReason.CODE_TOO_LARGE));
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void shouldAddAnEntryForACreationThatFailsBeforeItsFirstOpcodeOnlyForParityStyle(
+      final boolean gethStyle) {
+    final DebugOperationTracer tracer =
+        new DebugOperationTracer(OpCodeTracerConfig.DEFAULT, gethStyle);
+
+    tracer.traceAccountCreationResult(
+        validMessageFrame(), Optional.of(ExceptionalHaltReason.ILLEGAL_STATE_CHANGE));
+
+    assertThat(tracer.getTraceFrames()).hasSize(gethStyle ? 0 : 1);
   }
 
   @Test

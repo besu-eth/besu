@@ -17,12 +17,12 @@ package org.hyperledger.besu.evm.frame;
 import org.hyperledger.besu.collections.undo.UndoMap;
 import org.hyperledger.besu.collections.undo.UndoScalar;
 import org.hyperledger.besu.collections.undo.UndoSet;
-import org.hyperledger.besu.collections.undo.UndoTable;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.VersionedHash;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
 import org.hyperledger.besu.evm.internal.AddressStorageSlotKey;
+import org.hyperledger.besu.evm.tracing.OperationTracer;
 
 import java.util.ArrayDeque;
 import java.util.Deque;
@@ -31,22 +31,21 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 
-import com.google.common.collect.TreeBasedTable;
 import org.apache.tuweni.bytes.Bytes32;
 
 /**
  * Transaction-lifetime values shared across all message frames of a transaction.
  *
  * <p>Holds the immutable per-transaction inputs (originator, gas price, block values, …) and the
- * mutable counters whose state must persist across frame boundaries: the {@link UndoScalar} /
- * {@link UndoSet} / {@link UndoTable} fields are rolled back on revert via {@link #undoChanges}.
+ * mutable counters whose state must persist across frame boundaries: the Undo collections stored as
+ * fields are rolled back on revert via {@link #undoChanges}.
  */
-public class TxValues {
+public class TxContext {
 
   private final BlockHashLookup blockHashLookup;
   private final int maxStackSize;
   private final UndoSet<Address> warmedUpAddresses;
-  private final UndoTable<Address, Bytes32, Boolean> warmedUpStorage;
+  private final UndoSet<AddressStorageSlotKey> warmedUpStorage;
   private final Address originator;
   private final Wei gasPrice;
   private final Wei blobGasPrice;
@@ -60,12 +59,16 @@ public class TxValues {
   private final UndoScalar<Long> gasRefunds;
   private final UndoScalar<Long> stateGasUsed;
   private final UndoScalar<Long> stateGasReservoir;
+  private final OperationTracer operationTracer;
+  private final boolean isTracingEnabled;
+  private final boolean isExtendedTracingEnabled;
+  private final boolean traceOperations;
 
-  TxValues(
+  TxContext(
       final BlockHashLookup blockHashLookup,
       final int maxStackSize,
       final UndoSet<Address> warmedUpAddresses,
-      final UndoTable<Address, Bytes32, Boolean> warmedUpStorage,
+      final UndoSet<AddressStorageSlotKey> warmedUpStorage,
       final Address originator,
       final Wei gasPrice,
       final Wei blobGasPrice,
@@ -78,7 +81,8 @@ public class TxValues {
       final UndoSet<Address> selfDestructs,
       final UndoScalar<Long> gasRefunds,
       final UndoScalar<Long> stateGasUsed,
-      final UndoScalar<Long> stateGasReservoir) {
+      final UndoScalar<Long> stateGasReservoir,
+      final OperationTracer operationTracer) {
     this.blockHashLookup = blockHashLookup;
     this.maxStackSize = maxStackSize;
     this.warmedUpAddresses = warmedUpAddresses;
@@ -96,12 +100,16 @@ public class TxValues {
     this.gasRefunds = gasRefunds;
     this.stateGasUsed = stateGasUsed;
     this.stateGasReservoir = stateGasReservoir;
+    this.operationTracer = operationTracer;
+    this.isTracingEnabled = operationTracer.isEnabled();
+    this.isExtendedTracingEnabled = operationTracer.isExtendedTracing();
+    this.traceOperations = operationTracer.tracesOperations();
   }
 
   /**
-   * Creates a new TxValues for the initial (depth-0) frame of a transaction. The EIP-8037 state-gas
-   * reservoir it starts with is passed in via {@code initialStateGasReservoir} so the frame is
-   * constructed with its final value and no post-hoc setter is required.
+   * Creates a new TxContext for the initial (depth-0) frame of a transaction. The EIP-8037
+   * state-gas reservoir it starts with is passed in via {@code initialStateGasReservoir} so the
+   * frame is constructed with its final value and no post-hoc setter is required.
    *
    * @param blockHashLookup block hash lookup function
    * @param maxStackSize maximum stack size
@@ -113,9 +121,11 @@ public class TxValues {
    * @param miningBeneficiary the mining beneficiary
    * @param versionedHashes optional versioned hashes
    * @param initialStateGasReservoir state-gas reservoir balance at frame entry
-   * @return a new TxValues instance
+   * @param operationTracer the tracer observing this transaction, {@link
+   *     OperationTracer#NO_TRACING} when it is not traced
+   * @return a new TxContext instance
    */
-  public static TxValues forTransaction(
+  public static TxContext forTransaction(
       final BlockHashLookup blockHashLookup,
       final int maxStackSize,
       final UndoSet<Address> warmedUpAddresses,
@@ -125,12 +135,13 @@ public class TxValues {
       final BlockValues blockValues,
       final Address miningBeneficiary,
       final Optional<List<VersionedHash>> versionedHashes,
-      final long initialStateGasReservoir) {
-    return new TxValues(
+      final long initialStateGasReservoir,
+      final OperationTracer operationTracer) {
+    return new TxContext(
         blockHashLookup,
         maxStackSize,
         warmedUpAddresses,
-        UndoTable.of(TreeBasedTable.create()),
+        UndoSet.of(new HashSet<>()),
         originator,
         gasPrice,
         blobGasPrice,
@@ -143,7 +154,8 @@ public class TxValues {
         UndoSet.of(new HashSet<>()),
         new UndoScalar<>(0L),
         new UndoScalar<>(0L),
-        new UndoScalar<>(initialStateGasReservoir));
+        new UndoScalar<>(initialStateGasReservoir),
+        operationTracer);
   }
 
   /**
@@ -194,7 +206,7 @@ public class TxValues {
    *
    * @return the warmed-up storage slots
    */
-  public UndoTable<Address, Bytes32, Boolean> warmedUpStorage() {
+  public UndoSet<AddressStorageSlotKey> warmedUpStorage() {
     return warmedUpStorage;
   }
 
@@ -313,5 +325,45 @@ public class TxValues {
    */
   public UndoScalar<Long> stateGasReservoir() {
     return stateGasReservoir;
+  }
+
+  /**
+   * Returns the tracer observing this transaction.
+   *
+   * @return the tracer, {@link OperationTracer#NO_TRACING} when the transaction is not traced
+   */
+  public OperationTracer operationTracer() {
+    return operationTracer;
+  }
+
+  /**
+   * Returns whether the tracer is enabled, read once when the transaction started.
+   *
+   * @return true if the tracer is enabled
+   * @see OperationTracer#isEnabled()
+   */
+  public boolean isTracingEnabled() {
+    return isTracingEnabled;
+  }
+
+  /**
+   * Returns whether the tracer asks for extended tracing, read once when the transaction started.
+   *
+   * @return true if extended tracing is enabled
+   * @see OperationTracer#isExtendedTracing()
+   */
+  public boolean isExtendedTracingEnabled() {
+    return isExtendedTracingEnabled;
+  }
+
+  /**
+   * Returns whether the tracer wants the per-operation calls, read once when the transaction
+   * started.
+   *
+   * @return true if the tracer needs the per-operation calls
+   * @see OperationTracer#tracesOperations()
+   */
+  public boolean traceOperations() {
+    return traceOperations;
   }
 }

@@ -35,6 +35,7 @@ import org.hyperledger.besu.ethereum.p2p.discovery.discv4.internal.DiscoveryPeer
 import org.hyperledger.besu.ethereum.p2p.discovery.discv4.internal.MockPeerDiscoveryAgent;
 import org.hyperledger.besu.ethereum.p2p.discovery.discv4.internal.MockPeerDiscoveryAgent.IncomingPacket;
 import org.hyperledger.besu.ethereum.p2p.discovery.discv4.internal.PacketType;
+import org.hyperledger.besu.ethereum.p2p.discovery.discv4.internal.PeerDiscoveryController;
 import org.hyperledger.besu.ethereum.p2p.discovery.discv4.internal.packet.DaggerPacketPackage;
 import org.hyperledger.besu.ethereum.p2p.discovery.discv4.internal.packet.Packet;
 import org.hyperledger.besu.ethereum.p2p.discovery.discv4.internal.packet.PacketPackage;
@@ -58,7 +59,10 @@ import java.util.stream.Collectors;
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
 import org.apache.tuweni.units.bigints.UInt64;
+import org.ethereum.beacon.discovery.schema.EnrField;
+import org.ethereum.beacon.discovery.schema.IdentitySchema;
 import org.ethereum.beacon.discovery.schema.NodeRecord;
+import org.ethereum.beacon.discovery.schema.NodeRecordFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -134,6 +138,24 @@ public class PeerDiscoveryAgentV4Test {
     assertThat(nodeRecord.getTcp6Address()).isPresent();
     assertThat(nodeRecord.getTcp6Address().get().getPort()).isGreaterThan(0);
     assertThat(nodeRecord.getUdp6Address()).isPresent();
+  }
+
+  @Test
+  public void checkForkIdRejectsPeerWhoseEthEntryCannotBeDecoded() {
+    final MockPeerDiscoveryAgent agent = helper.startDiscoveryAgent();
+    final DiscoveryPeerV4 peer = helper.createDiscoveryPeer();
+    peer.setNodeRecord(
+        NodeRecordFactory.DEFAULT.createFromValues(
+            UInt64.ONE,
+            new EnrField(EnrField.ID, IdentitySchema.V4),
+            new EnrField(
+                "eth",
+                List.of(
+                    List.of(
+                        Bytes.fromHexString("0xfc64ec04"),
+                        Bytes.fromHexString("0x010203040506070809"))))));
+
+    assertThat(agent.checkForkId(peer)).isFalse();
   }
 
   @Test
@@ -258,21 +280,21 @@ public class PeerDiscoveryAgentV4Test {
     final IncomingPacket neighborsPacket = incomingPackets.get(0);
     assertThat(neighborsPacket.fromAgent).isEqualTo(agent);
 
-    // Assert that we only received 13 items.
+    // Assert that we only received MAX_NEIGHBORS_PER_PACKET (12) items.
     assertThat(neighborsPacket.packet.getPacketData(NeighborsPacketData.class).isPresent())
         .isTrue();
     final NeighborsPacketData neighbors =
         neighborsPacket.packet.getPacketData(NeighborsPacketData.class).get();
     assertThat(neighbors).isNotNull();
-    assertThat(neighbors.getNodes()).hasSize(13);
+    assertThat(neighbors.getNodes()).hasSize(PeerDiscoveryController.MAX_NEIGHBORS_PER_PACKET);
     assertThat(packetPackage.packetSerializer().encode(neighborsPacket.packet).size())
         .isLessThanOrEqualTo(1280); // under max MTU
 
-    // Assert that after removing those 13 items we're left with either 7 or 8.
-    // If we are left with 8, the test peer was returned as an item, assert that this is the case.
+    // Assert that after removing those 12 items we're left with either 8 or 9.
+    // If we are left with 9, the test peer was returned as an item, assert that this is the case.
     otherPeers.removeAll(neighbors.getNodes());
-    assertThat(otherPeers.size()).isBetween(7, 8);
-    if (otherPeers.size() == 8) {
+    assertThat(otherPeers.size()).isBetween(8, 9);
+    if (otherPeers.size() == 9) {
       assertThat(testAgent.getAdvertisedPeer().isPresent()).isTrue();
       assertThat(neighbors.getNodes()).contains(testAgent.getAdvertisedPeer().get());
     }

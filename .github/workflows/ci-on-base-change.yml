@@ -37,8 +37,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
-          # as ci.yml selects for a pull request into this base
-          CHECKS: ${{ startsWith(github.base_ref, 'rebase/') && 'fast' || 'full' }}
         run: |
-          gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref "$HEAD_REF" -f checks="$CHECKS"
-          echo "Started CI ($CHECKS) on $HEAD_REF: see the runs of the CI workflow" >> "$GITHUB_STEP_SUMMARY"
+          gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref "$HEAD_REF"
+          echo "Started CI on $HEAD_REF: see the runs of the CI workflow" >> "$GITHUB_STEP_SUMMARY"

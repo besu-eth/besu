@@ -21,6 +21,9 @@ import org.hyperledger.besu.ethereum.mainnet.MiningBeneficiaryCalculator;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 
+import java.util.Optional;
+import java.util.concurrent.Executor;
+
 /**
  * Parallel execution on the calling thread without the sequential fallback: a parallel processing
  * failure is returned as-is rather than masked by a successful rerun.
@@ -41,6 +44,28 @@ public class NoFallbackParallelBlockProcessor extends MainnetParallelBlockProces
         balConfiguration,
         new NoOpMetricsSystem(),
         Runnable::run);
+  }
+
+  /**
+   * Like the default, with the refresh workers on the given executor, or without one, with block
+   * processing running the refreshes the worker would before each transaction.
+   */
+  public NoFallbackParallelBlockProcessor(
+      final MainnetTransactionProcessor transactionProcessor,
+      final TransactionReceiptFactory transactionReceiptFactory,
+      final MiningBeneficiaryCalculator miningBeneficiaryCalculator,
+      final ProtocolSchedule protocolSchedule,
+      final BalConfiguration balConfiguration,
+      final Optional<Executor> refreshExecutor) {
+    super(
+        transactionProcessor,
+        transactionReceiptFactory,
+        miningBeneficiaryCalculator,
+        protocolSchedule,
+        balConfiguration,
+        new NoOpMetricsSystem(),
+        Runnable::run,
+        refreshExecutor);
   }
 
   @Override
