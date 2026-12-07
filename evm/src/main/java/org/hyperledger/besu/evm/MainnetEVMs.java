@@ -129,7 +129,6 @@ import org.hyperledger.besu.evm.operation.SarOperation;
 import org.hyperledger.besu.evm.operation.SarOperationOptimized;
 import org.hyperledger.besu.evm.operation.SelfBalanceOperation;
 import org.hyperledger.besu.evm.operation.SelfDestructOperation;
-import org.hyperledger.besu.evm.operation.SendAllOperation;
 import org.hyperledger.besu.evm.operation.SetCodeFromOperation;
 import org.hyperledger.besu.evm.operation.ShlOperation;
 import org.hyperledger.besu.evm.operation.ShlOperationOptimized;
@@ -1258,9 +1257,6 @@ public class MainnetEVMs {
     // EIP-7906: transaction assertions, valid only in an ASSERT frame
     registry.put(new TxTraceOperation(gasCalculator));
     registry.put(new EventDataCopyOperation(gasCalculator));
-
-    // EIP-4758: SENDALL replaces SELFDESTRUCT
-    registry.put(new SendAllOperation(gasCalculator));
 
     // EIP-8298: SETCODEFROM
     registry.put(new SetCodeFromOperation(gasCalculator));
