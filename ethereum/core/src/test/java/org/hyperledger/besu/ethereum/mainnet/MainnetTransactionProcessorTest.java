@@ -138,7 +138,7 @@ class MainnetTransactionProcessorTest {
               return null;
             })
         .when(messageCallProcessor)
-        .process(any(), any());
+        .process(any());
 
     var transactionProcessor = createTransactionProcessor(true);
     transactionProcessor.processTransaction(
@@ -196,7 +196,7 @@ class MainnetTransactionProcessorTest {
               throw exception;
             })
         .when(messageCallProcessor)
-        .process(any(), any());
+        .process(any());
 
     final TraceEndTxTracer tracer = new TraceEndTxTracer();
     var transactionProcessor = createTransactionProcessor(true);
@@ -268,7 +268,7 @@ class MainnetTransactionProcessorTest {
               return null;
             })
         .when(messageCallProcessor)
-        .process(any(), any());
+        .process(any());
 
     final CodeDelegationResult delegationResult = new CodeDelegationResult();
     delegationResult.addAuthorityAccess(
@@ -361,7 +361,7 @@ class MainnetTransactionProcessorTest {
                       Wei.of(90), Wei.of(80)));
             })
         .when(messageCallProcessor)
-        .process(any(), any());
+        .process(any());
 
     var transactionProcessor = createTransactionProcessor(true);
     final var result =
@@ -438,7 +438,7 @@ class MainnetTransactionProcessorTest {
               return null;
             })
         .when(messageCallProcessor)
-        .process(any(), any());
+        .process(any());
 
     MainnetTransactionProcessor.builder()
         .gasCalculator(gasCalculator)
