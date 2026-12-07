@@ -72,8 +72,9 @@ public class EthTransferLogOperationTracer implements OperationTracer {
 
   @Override
   public void tracePreExecution(final MessageFrame frame) {
-    // Emit log if self-destruct
-    if (frame.getCurrentOperation().getOpcode() == 0xFF) {
+    // Emit log if self-destruct. Without a beneficiary on the stack the operation halts with
+    // INSUFFICIENT_STACK_ITEMS, so there is no transfer to log.
+    if (frame.getCurrentOperation().getOpcode() == 0xFF && TracedStack.size(frame) >= 1) {
       emitSelfDestructLog(frame);
     }
   }
