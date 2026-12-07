@@ -66,6 +66,7 @@
 - Backward sync keeps the block access lists received with `newPayload` on disk until their blocks are imported, so a node far behind the head of an Amsterdam chain no longer runs out of heap. [#12086](https://github.com/besu-eth/besu/pull/12086)
 - `eth_simulateV1` returns the hash of the base block from `BLOCKHASH` in every simulated block. When the base block was the chain head, `BLOCKHASH` of it returned 0 from the second simulated block on. [#12175](https://github.com/besu-eth/besu/issues/12175)
 - Some tracer calls are not controlled by `OperationTracer.isEnabled()`. [#12127](https://github.com/besu-eth/besu/pull/12127)
+- `eth_estimateGas`, `eth_createAccessList` and `debug_traceCall` accept an EIP-1898 `{"blockNumber": ...}` object as the block parameter, as `eth_call` does. They returned `Invalid block param` (`-32602`) for it. [#12185](https://github.com/besu-eth/besu/issues/12185)
 
 ### Additions and Improvements
 - The sequenced transaction pool penalises a transaction whose selection result asks for it, for example one that took longer than the block selection time to execute, as the layered pool does. A penalised transaction is selected after the others, so it cannot monopolise the selection time of every block. [#11681](https://github.com/besu-eth/besu/pull/11681)

@@ -38,6 +38,7 @@ import org.hyperledger.besu.ethereum.transaction.PreCloseStateHandler;
 import org.hyperledger.besu.ethereum.transaction.TransactionSimulator;
 
 import java.util.Optional;
+import java.util.OptionalLong;
 
 public class DebugTraceCall extends AbstractTraceCall {
 
@@ -89,18 +90,28 @@ public class DebugTraceCall extends AbstractTraceCall {
 
   @Override
   protected Object findResultByParamType(final JsonRpcRequestContext request) {
-    return blockHashParameter(request)
-        .map(blockHash -> resultByBlockHash(request, blockHash))
-        .orElseGet(() -> super.findResultByParamType(request));
+    final Optional<BlockParameterOrBlockHash> maybeBlockParameter =
+        blockParameterOrBlockHash(request);
+    final Optional<Hash> maybeBlockHash =
+        maybeBlockParameter.flatMap(BlockParameterOrBlockHash::getHash);
+    if (maybeBlockHash.isPresent()) {
+      return resultByBlockHash(request, maybeBlockHash.get());
+    }
+    // BlockParameter cannot read the EIP-1898 {"blockNumber": ...} object, so take the number here.
+    final OptionalLong maybeBlockNumber =
+        maybeBlockParameter.map(BlockParameterOrBlockHash::getNumber).orElse(OptionalLong.empty());
+    if (maybeBlockNumber.isPresent()) {
+      return resultByBlockNumber(request, maybeBlockNumber.getAsLong());
+    }
+    return super.findResultByParamType(request);
   }
 
-  private Optional<Hash> blockHashParameter(final JsonRpcRequestContext request) {
+  private Optional<BlockParameterOrBlockHash> blockParameterOrBlockHash(
+      final JsonRpcRequestContext request) {
     try {
-      return request
-          .getOptionalParameter(1, BlockParameterOrBlockHash.class)
-          .flatMap(BlockParameterOrBlockHash::getHash);
+      return request.getOptionalParameter(1, BlockParameterOrBlockHash.class);
     } catch (JsonRpcParameterException e) {
-      // Not a hash. blockParameter() parses the value again and reports any error.
+      // blockParameter() parses the value again and reports any error.
       return Optional.empty();
     }
   }

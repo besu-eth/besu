@@ -81,6 +81,18 @@ class DebugTraceCallTest {
     verify(transactionSimulator).process(any(), any(), any(), any(), any(), eq(blockHeader));
   }
 
+  @Test
+  void tracesAtBlockNumberObject() {
+    method.response(
+        new JsonRpcRequestContext(
+            new JsonRpcRequest(
+                "2.0",
+                "debug_traceCall",
+                new Object[] {CALL, Map.of("blockNumber", "0x1"), Map.of()})));
+
+    verify(transactionSimulator).process(any(), any(), any(), any(), any(), eq(blockHeader));
+  }
+
   private static JsonRpcRequestContext request(final Map<String, Object> traceConfig) {
     return new JsonRpcRequestContext(
         new JsonRpcRequest("2.0", "debug_traceCall", new Object[] {CALL, "latest", traceConfig}));
