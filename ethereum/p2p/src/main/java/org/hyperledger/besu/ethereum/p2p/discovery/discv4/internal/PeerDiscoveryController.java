@@ -126,6 +126,14 @@ public class PeerDiscoveryController {
   private static final Logger LOG = LoggerFactory.getLogger(PeerDiscoveryController.class);
   private static final long REFRESH_CHECK_INTERVAL_MILLIS = MILLISECONDS.convert(30, SECONDS);
   private static final int PEER_REFRESH_ROUND_TIMEOUT_IN_SECONDS = 5;
+
+  /**
+   * The most peers in one NEIGHBORS packet. With RLP overhead, an IPv6 peer with both ports takes
+   * 91 bytes, so 12 such peers make a packet of 1201 bytes and 13 make 1292 bytes, more than the
+   * 1280-byte limit of discv4.
+   */
+  public static final int MAX_NEIGHBORS_PER_PACKET = 12;
+
   protected final TimerUtil timerUtil;
   private final PeerTable peerTable;
   private final Cache<Bytes, DiscoveryPeerV4> bondingPeers =
@@ -811,12 +819,8 @@ public class PeerDiscoveryController {
     if (packetData.getExpiration() < Instant.now().getEpochSecond()) {
       return;
     }
-    // Each peer is encoded as 16 bytes for address, 4 bytes for port, 4 bytes for tcp port
-    // and 64 bytes for id. This is prepended by 97 bytes of hash, signature and type.
-    // 16 + 4 + 4 + 64 = 88 bytes
-    // 88 * 13 = 1144 bytes
-    // To fit under 1280 bytes, we must return just 13 peers maximum.
-    final List<DiscoveryPeerV4> peers = peerTable.nearestBondedPeers(packetData.getTarget(), 13);
+    final List<DiscoveryPeerV4> peers =
+        peerTable.nearestBondedPeers(packetData.getTarget(), MAX_NEIGHBORS_PER_PACKET);
     final PacketData data = neighborsPacketDataFactory.create(peers);
     sendPacket(sender, PacketType.NEIGHBORS, data);
   }
