@@ -18,11 +18,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
+import org.hyperledger.besu.datatypes.TransactionType;
+import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.chain.BlockAddedEvent;
 import org.hyperledger.besu.ethereum.core.Block;
 import org.hyperledger.besu.ethereum.core.BlockDataGenerator;
 import org.hyperledger.besu.ethereum.core.Difficulty;
+import org.hyperledger.besu.ethereum.core.Frame;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.eth.core.transactions.TransactionAnnouncements;
 import org.hyperledger.besu.ethereum.eth.manager.ChainState;
@@ -33,10 +37,13 @@ import org.hyperledger.besu.ethereum.eth.manager.PeerReputation;
 import org.hyperledger.besu.ethereum.p2p.rlpx.connections.PeerConnection;
 import org.hyperledger.besu.testutil.DeterministicEthScheduler;
 
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.stream.Stream;
 
+import org.apache.tuweni.bytes.Bytes;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -380,6 +387,23 @@ public class PeerTransactionTrackerTest {
   }
 
   @Test
+  public void shouldSendFrameTransactionsFromSendersWithTheSameNonceAndFees() {
+    // EIP-8141 frame transactions have no outer signature: these two differ only in their sender
+    final Transaction fromA = frameTransaction(Address.fromHexString("0xa11ce"));
+    final Transaction fromB = frameTransaction(Address.fromHexString("0xb0b"));
+    tracker.addToPeerSendQueue(ethPeer1, List.of(fromA, fromB));
+    tracker.addToPeerSendQueue(ethPeer2, List.of(fromA, fromB));
+
+    assertThat(claimAllTransactionsToSend(tracker, ethPeer1)).containsOnly(fromA, fromB);
+
+    final Block block =
+        generator.block(BlockDataGenerator.BlockOptions.create().addTransaction(fromA));
+    tracker.onBlockAdded(BlockAddedEvent.createForHeadAdvancement(block, List.of(), List.of()));
+
+    assertThat(claimAllTransactionsToSend(tracker, ethPeer2)).containsOnly(fromB);
+  }
+
+  @Test
   public void shouldIgnoreForkBlockEvents() {
     tracker.addToPeerSendQueue(ethPeer1, List.of(transaction1));
     tracker.receivedAnnouncements(ethPeer1, TransactionAnnouncements.create(List.of(transaction2)));
@@ -462,6 +486,21 @@ public class PeerTransactionTrackerTest {
       result.add(tx);
     }
     return result;
+  }
+
+  private static Transaction frameTransaction(final Address sender) {
+    return Transaction.builder()
+        .type(TransactionType.FRAME)
+        .chainId(BigInteger.ONE)
+        .nonce(0)
+        .sender(sender)
+        .frames(
+            List.of(
+                new Frame(
+                    Frame.MODE_VERIFY, 3, Optional.empty(), 30_000L, 0L, Wei.ZERO, Bytes.EMPTY)))
+        .maxPriorityFeePerGas(Wei.ONE)
+        .maxFee(Wei.of(1_000_000))
+        .build();
   }
 
   private EthPeer mockPeer() {

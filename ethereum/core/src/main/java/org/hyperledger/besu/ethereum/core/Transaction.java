@@ -1334,6 +1334,12 @@ public class Transaction
     if (!(other instanceof Transaction that)) {
       return false;
     }
+    if (transactionType.supportsFrames() || that.transactionType.supportsFrames()) {
+      // A frame transaction has no outer signature to commit to its sender and frames, so the
+      // fields below would make two senders' transactions with the same nonce and fees equal.
+      // Its hash commits to the signature hash (sender, frames, blobs) and to every proof.
+      return transactionType == that.transactionType && getHash().equals(that.getHash());
+    }
     return Objects.equals(this.chainId, that.chainId)
         && this.gasLimit == that.gasLimit
         && Objects.equals(this.gasPrice, that.gasPrice)
@@ -1351,6 +1357,9 @@ public class Transaction
 
   @Override
   public int hashCode() {
+    if (transactionType.supportsFrames()) {
+      return getHash().hashCode();
+    }
     return Objects.hash(
         nonce,
         gasPrice,
