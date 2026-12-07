@@ -516,7 +516,8 @@ public class FrameTransactionProcessor {
       } else if (nativeProof) {
         final boolean holds =
             evmFrame.getRemainingGas() >= protocolVerifier.gasCost()
-                && protocolVerifier.verify(frame.verifierInput(signatureHash));
+                && (transaction.proofsHoldUnder(messageCallProcessor.getPrecompiles())
+                    || protocolVerifier.verify(frame.verifierInput(signatureHash)));
         txValues.messageFrameStack().clear();
         execution.status = holds ? FrameReceipt.STATUS_SUCCESS : FrameReceipt.STATUS_FAILURE;
         execution.executionGasUsed = frame.executionGasLimit();

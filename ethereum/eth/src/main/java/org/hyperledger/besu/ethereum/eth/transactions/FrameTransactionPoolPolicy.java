@@ -32,13 +32,13 @@ import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 import org.hyperledger.besu.evm.precompile.LeanSphincsProtocolVerifier;
 import org.hyperledger.besu.evm.precompile.P256ProtocolVerifier;
 import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
-import org.hyperledger.besu.evm.precompile.ProtocolVerifier;
 import org.hyperledger.besu.evm.precompile.Secp256k1ProtocolVerifier;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 import org.hyperledger.besu.evm.worldstate.WorldView;
 
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalInt;
 import java.util.OptionalLong;
 
 import org.apache.tuweni.bytes.Bytes;
@@ -184,18 +184,11 @@ public final class FrameTransactionPoolPolicy {
    */
   static ValidationResult<TransactionInvalidReason> checkClaims(
       final Transaction transaction, final PrecompileContractRegistry precompiles) {
-    final List<Frame> frames = transaction.getFrames().orElseThrow();
-    final Bytes32 signatureHash = Bytes32.wrap(transaction.getFrameSignatureHash().getBytes());
-    final int proofCount = proofCount(frames);
-    for (int i = 0; i < proofCount; i++) {
-      final Frame proof = frames.get(i);
-      if (!(precompiles.get(proof.resolvedTarget(transaction.getSender()))
-              instanceof ProtocolVerifier verifier)
-          || !verifier.verify(proof.verifierInput(signatureHash))) {
-        return ValidationResult.invalid(
-            TransactionInvalidReason.FRAME_VERIFICATION_FAILED,
-            "the claim of proof frame " + i + " does not hold");
-      }
+    final OptionalInt failedProof = transaction.verifyProofs(precompiles);
+    if (failedProof.isPresent()) {
+      return ValidationResult.invalid(
+          TransactionInvalidReason.FRAME_VERIFICATION_FAILED,
+          "the claim of proof frame " + failedProof.getAsInt() + " does not hold");
     }
     return ValidationResult.valid();
   }

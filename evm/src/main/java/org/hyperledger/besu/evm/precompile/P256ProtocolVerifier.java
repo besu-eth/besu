@@ -15,16 +15,12 @@
 package org.hyperledger.besu.evm.precompile;
 
 import org.hyperledger.besu.crypto.Hash;
-import org.hyperledger.besu.crypto.SECP256R1;
-import org.hyperledger.besu.crypto.SECPPublicKey;
-import org.hyperledger.besu.crypto.SECPSignature;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 
 import java.math.BigInteger;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
-import org.bouncycastle.math.ec.ECPoint;
 
 /**
  * The EIP-8141 {@code P256_VERIFIER} protocol verifier: the key is the address of the public key,
@@ -40,7 +36,8 @@ public class P256ProtocolVerifier extends ProtocolVerifier {
   private static final BigInteger SECP256R1N =
       new BigInteger("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551", 16);
   private static final BigInteger SECP256R1N_HALF = SECP256R1N.shiftRight(1);
-  private static final SECP256R1 SECP256R1_ALGORITHM = new SECP256R1();
+
+  private final P256VerifyPrecompiledContract p256Verify;
 
   /**
    * Creates the verifier.
@@ -49,6 +46,7 @@ public class P256ProtocolVerifier extends ProtocolVerifier {
    */
   public P256ProtocolVerifier(final GasCalculator gasCalculator) {
     super("P256_VERIFIER", gasCalculator, GAS_COST);
+    this.p256Verify = new P256VerifyPrecompiledContract(gasCalculator);
   }
 
   @Override
@@ -57,7 +55,6 @@ public class P256ProtocolVerifier extends ProtocolVerifier {
       return false;
     }
     final Bytes32 key = Bytes32.wrap(input.slice(0, KEY_SIZE));
-    final Bytes32 msg = Bytes32.wrap(input.slice(KEY_SIZE, MSG_SIZE));
     final Bytes proof = input.slice(KEY_SIZE + MSG_SIZE);
     final BigInteger r = proof.slice(0, 32).toUnsignedBigInteger();
     final BigInteger s = proof.slice(32, 32).toUnsignedBigInteger();
@@ -72,20 +69,7 @@ public class P256ProtocolVerifier extends ProtocolVerifier {
     if (!key.equals(Bytes32.leftPad(Hash.keccak256(publicKey).slice(12)))) {
       return false;
     }
-    // The public key must be a point of the curve.
-    final BigInteger qx = publicKey.slice(0, 32).toUnsignedBigInteger();
-    final BigInteger qy = publicKey.slice(32, 32).toUnsignedBigInteger();
-    if (qx.signum() == 0 && qy.signum() == 0) {
-      return false;
-    }
-    try {
-      final ECPoint point = SECP256R1_ALGORITHM.getCurve().getCurve().createPoint(qx, qy);
-      SECP256R1_ALGORITHM.getCurve().validatePublicPoint(point);
-      final SECPSignature signature = SECP256R1_ALGORITHM.createSignature(r, s, (byte) 0);
-      final SECPPublicKey secpPublicKey = SECP256R1_ALGORITHM.createPublicKey(publicKey);
-      return SECP256R1_ALGORITHM.verify(msg, signature, secpPublicKey);
-    } catch (final IllegalArgumentException iae) {
-      return false;
-    }
+    final Bytes msgSignatureAndPublicKey = input.slice(KEY_SIZE);
+    return p256Verify.isValidSignature(msgSignatureAndPublicKey);
   }
 }

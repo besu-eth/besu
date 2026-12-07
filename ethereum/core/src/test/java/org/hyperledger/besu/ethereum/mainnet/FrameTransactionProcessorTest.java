@@ -39,7 +39,10 @@ import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 import org.hyperledger.besu.evm.account.MutableAccount;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
 import org.hyperledger.besu.evm.frame.KeyedNonces;
+import org.hyperledger.besu.evm.gascalculator.BogotaGasCalculator;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
+import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
+import org.hyperledger.besu.evm.precompile.ProtocolVerifier;
 import org.hyperledger.besu.evm.tracing.OperationTracer;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
@@ -1162,6 +1165,53 @@ class FrameTransactionProcessorTest {
     final var storage = worldState.get(secondContractAddress);
     assertThat(storage.getStorageValue(UInt256.ZERO)).isEqualTo(UInt256.ONE);
     assertThat(storage.getStorageValue(UInt256.ONE)).isEqualTo(UInt256.ZERO);
+  }
+
+  private static final class CountingVerifier extends ProtocolVerifier {
+    private final ProtocolVerifier delegate;
+    private int calls;
+
+    CountingVerifier(final ProtocolVerifier delegate) {
+      super("COUNTING_VERIFIER", new BogotaGasCalculator(), delegate.gasCost());
+      this.delegate = delegate;
+    }
+
+    @Override
+    public boolean verify(final Bytes input) {
+      calls++;
+      return delegate.verify(input);
+    }
+  }
+
+  private CountingVerifier countSecp256k1Verifications(
+      final PrecompileContractRegistry precompiles) {
+    final CountingVerifier verifier =
+        new CountingVerifier((ProtocolVerifier) precompiles.get(Address.SECP256K1_VERIFIER));
+    precompiles.put(Address.SECP256K1_VERIFIER, verifier);
+    return verifier;
+  }
+
+  @Test
+  void theProcessorVerifiesAProofNotYetVerified() {
+    final CountingVerifier verifier =
+        countSecp256k1Verifications(
+            protocolSchedule.getByBlockHeader(blockHeader).getPrecompileContractRegistry());
+
+    assertThat(process(signedFrameTransaction(0, List.of(selfVerifyFrame()))).isSuccessful())
+        .isTrue();
+    assertThat(verifier.calls).isEqualTo(1);
+  }
+
+  @Test
+  void aProofVerifiedUnderTheSamePrecompilesIsNotVerifiedAgain() {
+    final PrecompileContractRegistry precompiles =
+        protocolSchedule.getByBlockHeader(blockHeader).getPrecompileContractRegistry();
+    final CountingVerifier verifier = countSecp256k1Verifications(precompiles);
+    final Transaction transaction = signedFrameTransaction(0, List.of(selfVerifyFrame()));
+
+    assertThat(transaction.verifyProofs(precompiles)).isEmpty();
+    assertThat(process(transaction).isSuccessful()).isTrue();
+    assertThat(verifier.calls).isEqualTo(1);
   }
 
   // A leanSPHINCS account approves a proof by its key over the signature hash.

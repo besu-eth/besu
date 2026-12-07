@@ -50,12 +50,15 @@ import org.hyperledger.besu.ethereum.rlp.RLP;
 import org.hyperledger.besu.ethereum.rlp.RLPInput;
 import org.hyperledger.besu.ethereum.rlp.RLPOutput;
 import org.hyperledger.besu.evm.frame.KeyedNonces;
+import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
+import org.hyperledger.besu.evm.precompile.ProtocolVerifier;
 
 import java.math.BigInteger;
 import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalInt;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.google.common.cache.Cache;
@@ -137,6 +140,8 @@ public class Transaction
   private volatile Hash hash;
   // Caches the EIP-8141 canonical signature hash of a frame transaction.
   private volatile Hash frameSignatureHash;
+  // The precompiles under which every EIP-8141 proof frame's claim was verified to hold.
+  private volatile PrecompileContractRegistry proofsVerifiedUnder;
   // Caches the size in bytes of the encoded transaction.
   private volatile int sizeForAnnouncement = -1;
   private volatile int sizeForEth72Announcement = -1;
@@ -962,6 +967,47 @@ public class Transaction
       frameSignatureHash = Hash.hash(encodedPreimage());
     }
     return frameSignatureHash;
+  }
+
+  /**
+   * Verifies the claim of each EIP-8141 proof frame with its protocol verifier, once per set of
+   * precompiles.
+   *
+   * @param precompiles the precompiles that hold the protocol verifiers
+   * @return the index of the first proof frame whose claim does not hold, or empty if all hold
+   */
+  public OptionalInt verifyProofs(final PrecompileContractRegistry precompiles) {
+    if (proofsVerifiedUnder == precompiles) {
+      return OptionalInt.empty();
+    }
+    final Bytes32 signatureHash = Bytes32.wrap(getFrameSignatureHash().getBytes());
+    final List<Frame> frames = getFrames().orElseThrow();
+    for (int i = 0; i < frames.size(); i++) {
+      final Frame frame = frames.get(i);
+      if (frame.isProof() && !claimHolds(frame, precompiles, signatureHash)) {
+        return OptionalInt.of(i);
+      }
+    }
+    proofsVerifiedUnder = precompiles;
+    return OptionalInt.empty();
+  }
+
+  private boolean claimHolds(
+      final Frame proof,
+      final PrecompileContractRegistry precompiles,
+      final Bytes32 signatureHash) {
+    return precompiles.get(proof.resolvedTarget(getSender())) instanceof ProtocolVerifier verifier
+        && verifier.verify(proof.verifierInput(signatureHash));
+  }
+
+  /**
+   * Whether {@link #verifyProofs} found every proof frame's claim to hold under these precompiles.
+   *
+   * @param precompiles the precompiles that hold the protocol verifiers
+   * @return true if every claim was verified to hold under these precompiles
+   */
+  public boolean proofsHoldUnder(final PrecompileContractRegistry precompiles) {
+    return proofsVerifiedUnder == precompiles;
   }
 
   /**

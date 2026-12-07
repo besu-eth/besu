@@ -149,6 +149,21 @@ class ProtocolVerifiersTest {
     assertThat(p256Verifier.verify(input(p256Key, OTHER_MSG, p256Proof(true)))).isFalse();
   }
 
+  private Bytes p256InputFor(final Bytes publicKey) {
+    final Bytes signature = p256Proof(true).slice(0, 64);
+    return input(Hash.keccak256(publicKey).slice(12), MSG, Bytes.concatenate(signature, publicKey));
+  }
+
+  @Test
+  void p256ClaimFailsForAPublicKeyOffTheCurveOrAtInfinity() {
+    final Bytes offCurve =
+        Bytes.concatenate(p256PublicKey.slice(0, 63), Bytes.of((byte) (p256PublicKey.get(63) ^ 1)));
+
+    assertThat(p256Verifier.verify(p256InputFor(p256PublicKey))).isTrue();
+    assertThat(p256Verifier.verify(p256InputFor(offCurve))).isFalse();
+    assertThat(p256Verifier.verify(p256InputFor(Bytes.wrap(new byte[64])))).isFalse();
+  }
+
   // leanSPHINCS, through a verifier that accepts one public key, message and signature
 
   private static final Bytes PUBLIC_KEY = Bytes.repeat((byte) 0x0c, 32);
