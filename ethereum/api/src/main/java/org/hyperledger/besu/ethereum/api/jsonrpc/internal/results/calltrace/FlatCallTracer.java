@@ -216,7 +216,7 @@ public class FlatCallTracer implements OperationTracer {
             new FlatCallTracerResult.Result(
                 node.getTo(), orEmptyHex(node.getOutput()), node.getGasUsed(), null);
       }
-      case CallTracer.SELFDESTRUCT, CallTracer.SENDALL -> {
+      case CallTracer.SELFDESTRUCT -> {
         type = "suicide";
         action =
             new FlatCallTracerResult.Action(
