@@ -380,8 +380,7 @@ public class T8nExecutor {
                 .getPreExecutionProcessor()
                 .createBlockHashLookup(blockchain, referenceTestEnv),
             OperationTracer.NO_TRACING,
-            Optional.empty(),
-            referenceTestEnv.getParentTimestamp());
+            Optional.empty());
 
     if (!referenceTestEnv.isStateTest()) {
       protocolSpec.getPreExecutionProcessor().process(blockProcessingContext, Optional.empty());

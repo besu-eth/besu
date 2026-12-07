@@ -259,10 +259,7 @@ public class TraceServiceImpl implements TraceService {
             protocolSpec,
             blockHashLookup,
             tracer,
-            Optional.empty(),
-            blockchain
-                .getBlockHeader(block.getHeader().getParentHash())
-                .map(BlockHeader::getTimestamp));
+            Optional.empty());
     protocolSpec.getPreExecutionProcessor().process(blockProcessingContext, Optional.empty());
   }
 }
