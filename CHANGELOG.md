@@ -33,6 +33,7 @@
 - The `evmstacksize` genesis option is deprecated and will be removed in a future release; system calls already ignore it and use a stack size of 1024. [#11871](https://github.com/besu-eth/besu/pull/11871)
 
 ### Bug fixes
+- Fix for QBFT and IBFT networks with block rewards to prevent chain stalls when the Amsterdam fork is enabled, and simulated blocks include rewards in their block access lists. [#12041](https://github.com/besu-eth/besu/issues/12041).
 - An eth/69 `Status` or `BlockRangeUpdate` compares its earliest and latest block numbers as unsigned 64-bit values. An earliest block of 2^63 or more was read as negative, so a range starting after its end was accepted and a range ending at 2^63 or more was refused. [#12171](https://github.com/besu-eth/besu/pull/12171)
 - `--max-blobs-per-transaction` no longer changes which blocks are valid. It now limits only the transaction pool and block building. Block import, engine_newPayload, eth_call, eth_estimateGas and eth_simulateV1 always use the protocol limit of 6 blobs per transaction. Previously, a node with a lower value rejected valid blocks that had a transaction with more blobs, and a node with a higher value accepted invalid ones. Values above 6 are now clamped to 6 instead of to the maximum blobs per block. [#12158](https://github.com/besu-eth/besu/pull/12158)
 - `eth_simulateV1` accepts a request whose blocks end at the base block number plus 256 when a call without a block number comes before a numbered call. It counted that call twice and answered `-38026`. [#12135](https://github.com/besu-eth/besu/pull/12135)
@@ -64,6 +65,7 @@
 - `debug_accountAt` returns the account from the state before the selected transaction, so the sender's nonce and balance no longer include that transaction. [#11950](https://github.com/besu-eth/besu/pull/11950)
 - Backward sync keeps the block access lists received with `newPayload` on disk until their blocks are imported, so a node far behind the head of an Amsterdam chain no longer runs out of heap. [#12086](https://github.com/besu-eth/besu/pull/12086)
 - `eth_simulateV1` returns the hash of the base block from `BLOCKHASH` in every simulated block. When the base block was the chain head, `BLOCKHASH` of it returned 0 from the second simulated block on. [#12175](https://github.com/besu-eth/besu/issues/12175)
+- Some tracer calls are not controlled by `OperationTracer.isEnabled()`. [#12127](https://github.com/besu-eth/besu/pull/12127)
 
 ### Additions and Improvements
 - The sequenced transaction pool penalises a transaction whose selection result asks for it, for example one that took longer than the block selection time to execute, as the layered pool does. A penalised transaction is selected after the others, so it cannot monopolise the selection time of every block. [#11681](https://github.com/besu-eth/besu/pull/11681)
