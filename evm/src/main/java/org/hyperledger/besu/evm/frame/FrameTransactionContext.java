@@ -21,11 +21,8 @@ import org.hyperledger.besu.datatypes.Wei;
 
 import java.util.HashSet;
 import java.util.List;
-import java.util.Optional;
 import java.util.Set;
-import java.util.function.Supplier;
 
-import com.google.common.base.Suppliers;
 import com.google.common.collect.TreeBasedTable;
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
@@ -54,12 +51,6 @@ public class FrameTransactionContext {
   /** PROOF frame mode: prove a claim with the verifier at the target. */
   public static final int MODE_PROOF = 3;
 
-  /**
-   * EIP-7906 ASSERT frame mode: assert the transaction's outcome. ASSERT frames execute statically
-   * as a trailing suffix of the frames, and a failing one reverts the execution body.
-   */
-  public static final int MODE_ASSERT = 4;
-
   /** Approval scope bit for payment. */
   public static final int APPROVE_PAYMENT = 0x1;
 
@@ -78,7 +69,7 @@ public class FrameTransactionContext {
   /** Frame receipt status: success. */
   public static final int STATUS_SUCCESS = 1;
 
-  /** Frame receipt status: skipped because an atomic batch or an ASSERT frame failed. */
+  /** Frame receipt status: skipped because an atomic batch failed. */
   public static final int STATUS_SKIPPED = 2;
 
   /** The EIP-8141 ENTRY_POINT caller address of DEFAULT and VERIFY frames. */
@@ -87,8 +78,8 @@ public class FrameTransactionContext {
   /**
    * Immutable description of one frame, with the target already resolved against the sender.
    *
-   * @param mode the frame mode ({@link #MODE_DEFAULT}, {@link #MODE_VERIFY}, {@link #MODE_SENDER},
-   *     {@link #MODE_PROOF} or {@link #MODE_ASSERT})
+   * @param mode the frame mode ({@link #MODE_DEFAULT}, {@link #MODE_VERIFY}, {@link #MODE_SENDER}
+   *     or {@link #MODE_PROOF})
    * @param flags the frame flags
    * @param resolvedTarget the target address, already defaulted to the sender when absent
    * @param executionGasLimit the frame execution gas budget
@@ -144,10 +135,6 @@ public class FrameTransactionContext {
   // The frame that owns the outstanding SSTORE state charge per (address, slot). EIP-8037 refill
   // reattribution needs the owner so a cross-frame refill reduces the right receipt.
   private final UndoTable<Address, Bytes32, Integer> slotChargeOwners;
-
-  // EIP-7906: what the assertion operations of the ASSERT frames read. Installed once, before the
-  // first ASSERT frame, and not journaled: nothing an ASSERT frame does can change the diff.
-  private Supplier<TransactionDiff> transactionDiff;
 
   /**
    * Creates the context.
@@ -349,38 +336,6 @@ public class FrameTransactionContext {
   }
 
   /**
-   * Whether the currently executing frame is an EIP-7906 ASSERT frame. This holds at every call
-   * depth of the frame, and is false once the frame loop has moved past the last frame.
-   *
-   * @return true while an ASSERT frame executes
-   */
-  public boolean isCurrentFrameAssert() {
-    return currentFrameIndex >= 0
-        && currentFrameIndex < frames.size()
-        && frames.get(currentFrameIndex).mode() == MODE_ASSERT;
-  }
-
-  /**
-   * Installs what the EIP-7906 assertion operations read. The processor calls this once, before the
-   * first ASSERT frame runs; the diff cannot change across the ASSERT suffix, so it is computed on
-   * the first read and then reused.
-   *
-   * @param diff computes the transaction diff
-   */
-  public void installTransactionDiff(final Supplier<TransactionDiff> diff) {
-    this.transactionDiff = Suppliers.memoize(diff::get);
-  }
-
-  /**
-   * The transaction diff, computed on the first call.
-   *
-   * @return the diff, or empty when no ASSERT frame has started
-   */
-  public Optional<TransactionDiff> transactionDiff() {
-    return transactionDiff == null ? Optional.empty() : Optional.of(transactionDiff.get());
-  }
-
-  /**
    * The recorded status of a completed frame.
    *
    * @param frameIndex the frame index
@@ -429,7 +384,7 @@ public class FrameTransactionContext {
   }
 
   /**
-   * Marks a frame as skipped by a failed atomic batch or a failed ASSERT frame.
+   * Marks a frame as skipped by a failed atomic batch.
    *
    * @param frameIndex the frame index
    */

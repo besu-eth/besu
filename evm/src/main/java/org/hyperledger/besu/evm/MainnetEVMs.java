@@ -67,7 +67,6 @@ import org.hyperledger.besu.evm.operation.DivOperationOptimized;
 import org.hyperledger.besu.evm.operation.DupNOperation;
 import org.hyperledger.besu.evm.operation.DupOperation;
 import org.hyperledger.besu.evm.operation.EqOperation;
-import org.hyperledger.besu.evm.operation.EventDataCopyOperation;
 import org.hyperledger.besu.evm.operation.ExchangeOperation;
 import org.hyperledger.besu.evm.operation.ExpOperation;
 import org.hyperledger.besu.evm.operation.ExtCodeCopyOperation;
@@ -145,7 +144,6 @@ import org.hyperledger.besu.evm.operation.TLoadOperation;
 import org.hyperledger.besu.evm.operation.TStoreOperation;
 import org.hyperledger.besu.evm.operation.TimestampOperation;
 import org.hyperledger.besu.evm.operation.TxParamOperation;
-import org.hyperledger.besu.evm.operation.TxTraceOperation;
 import org.hyperledger.besu.evm.operation.XorOperation;
 import org.hyperledger.besu.evm.operation.XorOperationOptimized;
 import org.hyperledger.besu.evm.precompile.AccountCodeRestrictedECRECPrecompiledContract;
@@ -1253,10 +1251,6 @@ public class MainnetEVMs {
     registry.put(new FrameDataCopyOperation(gasCalculator));
     registry.put(new FrameParamOperation(gasCalculator));
     registry.put(new HasClaimOperation(gasCalculator));
-
-    // EIP-7906: transaction assertions, valid only in an ASSERT frame
-    registry.put(new TxTraceOperation(gasCalculator));
-    registry.put(new EventDataCopyOperation(gasCalculator));
 
     // EIP-8298: SETCODEFROM
     registry.put(new SetCodeFromOperation(gasCalculator));

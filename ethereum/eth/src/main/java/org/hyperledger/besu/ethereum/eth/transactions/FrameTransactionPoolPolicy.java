@@ -48,8 +48,8 @@ import org.jspecify.annotations.Nullable;
 /**
  * The EIP-8141 public-mempool policy for frame transactions.
  *
- * <p>It admits {@code [proof*, expiry_verify?, self_verify, (SENDER|DEFAULT|ASSERT)*]} with
- * protocol verifiers, a legacy nonce and no blobs, and rejects every other shape with {@link
+ * <p>It admits {@code [proof*, expiry_verify?, self_verify, (SENDER|DEFAULT)*]} with protocol
+ * verifiers, a legacy nonce and no blobs, and rejects every other shape with {@link
  * TransactionInvalidReason#FRAME_MEMPOOL_POLICY_VIOLATION}. The validation prefix of a sender
  * without code is evaluated directly, and that of a sender with code is simulated at the chain
  * head. A pending transaction is not checked again when the state its prefix read changes.

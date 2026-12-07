@@ -16,7 +16,10 @@ package org.hyperledger.besu.evm.v2;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.evm.MainnetEVMs;
+import org.hyperledger.besu.evm.frame.FrameTransactionContext;
+import org.hyperledger.besu.evm.frame.FrameTransactionContext.FrameInfo;
 import org.hyperledger.besu.evm.gascalculator.AmsterdamGasCalculator;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
 
@@ -26,6 +29,7 @@ import java.util.stream.Stream;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
+import org.apache.tuweni.units.bigints.UInt256;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -38,6 +42,8 @@ import org.junit.jupiter.params.provider.MethodSource;
 class TxParamFeeParametersTest {
 
   private static final long GAS = 100_000L;
+  private static final Wei MAX_PRIORITY_FEE_PER_GAS = Wei.of(2);
+  private static final Wei MAX_FEE = Wei.of(0x2345_6789L);
 
   static Stream<Arguments> evms() {
     return Stream.of(Arguments.of("v1", ProgramRun.V1), Arguments.of("v2", ProgramRun.V2));
@@ -52,8 +58,30 @@ class TxParamFeeParametersTest {
             GAS,
             false,
             List.of(Bytes32.ZERO),
-            AssertContexts.withoutDiff(true))
+            context())
         .outcome();
+  }
+
+  /** A context with one VERIFY frame targeting the contract, the one executing. */
+  private static FrameTransactionContext context() {
+    return new FrameTransactionContext(
+        List.of(
+            new FrameInfo(
+                FrameTransactionContext.MODE_VERIFY,
+                FrameTransactionContext.APPROVE_SCOPE_MASK,
+                ProgramRun.CONTRACT,
+                GAS,
+                0L,
+                Wei.ZERO,
+                Bytes.EMPTY)),
+        ProgramRun.SENDER,
+        Bytes32.ZERO,
+        0L,
+        List.of(UInt256.ZERO),
+        0L,
+        MAX_PRIORITY_FEE_PER_GAS,
+        MAX_FEE,
+        Wei.of(0x1234_5678L));
   }
 
   private static String word(final Bytes value) {
@@ -65,9 +93,8 @@ class TxParamFeeParametersTest {
   void readsThePriorityFeeAndTheFeeBudget(
       final String evmName, final EvmConfiguration configuration) {
     assertThat(txparam(configuration, 0x03).stack())
-        .containsExactly(word(AssertContexts.MAX_PRIORITY_FEE_PER_GAS.toBytes()));
-    assertThat(txparam(configuration, 0x04).stack())
-        .containsExactly(word(AssertContexts.MAX_FEE.toBytes()));
+        .containsExactly(word(MAX_PRIORITY_FEE_PER_GAS.toBytes()));
+    assertThat(txparam(configuration, 0x04).stack()).containsExactly(word(MAX_FEE.toBytes()));
   }
 
   static Stream<Arguments> evmsAndRemovedParameters() {
