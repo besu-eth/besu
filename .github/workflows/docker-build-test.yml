@@ -12,7 +12,7 @@ on:
 
 jobs:
   buildTestDocker:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     permissions:
       actions: read
       contents: read
