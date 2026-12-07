@@ -50,7 +50,6 @@ import java.util.stream.Stream;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.units.bigints.UInt256;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -175,17 +174,29 @@ class ProtocolVerifierCodeResolutionTest {
     assertThat(accessedAccounts(result)).contains(VERIFIER, DELEGATE);
   }
 
-  /** The gas calculator and the precompile registry name the same protocol verifiers. */
-  @Test
-  void theGasCalculatorNamesTheVerifiersOfTheRegistry() {
-    start(new StubGenesisConfigOptions().bogotaTime(0), EvmConfiguration.DEFAULT);
-    final ProtocolSpec bogota = protocolSchedule.getByBlockHeader(blockHeader);
-    final PrecompileContractRegistry registry = bogota.getPrecompileContractRegistry();
+  static Stream<Arguments> forksWithVerifiers() {
+    return Stream.of(
+        Arguments.of("bogota", new StubGenesisConfigOptions().bogotaTime(0)),
+        Arguments.of("future_eips", new StubGenesisConfigOptions().futureEipsTime(0)),
+        Arguments.of("experimental_eips", new StubGenesisConfigOptions().experimentalEipsTime(0)));
+  }
+
+  /**
+   * The gas calculator and the precompile registry name the same protocol verifiers, in Bogota and
+   * in the forks built on it.
+   */
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("forksWithVerifiers")
+  void theGasCalculatorNamesTheVerifiersOfTheRegistry(
+      final String fork, final StubGenesisConfigOptions genesis) {
+    start(genesis, EvmConfiguration.DEFAULT);
+    final ProtocolSpec spec = protocolSchedule.getByBlockHeader(blockHeader);
+    final PrecompileContractRegistry registry = spec.getPrecompileContractRegistry();
 
     assertThat(registry.getPrecompileAddresses())
         .filteredOn(address -> registry.get(address) instanceof ProtocolVerifier)
         .containsExactlyInAnyOrder(VERIFIER, PLAIN_VERIFIER, Address.LEANSPHINCS_VERIFIER)
-        .allMatch(bogota.getGasCalculator()::isProtocolVerifier);
+        .allMatch(spec.getGasCalculator()::isProtocolVerifier);
   }
 
   private void start(final StubGenesisConfigOptions genesis, final EvmConfiguration evm) {
