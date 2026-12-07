@@ -272,10 +272,7 @@ public class PrestateTracer implements OperationTracer {
       if (currentPending.createdAddress() != null) {
         created.add(currentPending.createdAddress());
       }
-      // The opcode alone does not decide deletion: EIP-4758 SENDALL, which takes 0xFF from
-      // Bogota, never tags the account, so only an account the operation tagged is deleted.
-      if (currentPending.deletedAddress() != null
-          && frame.getSelfDestructs().contains(currentPending.deletedAddress())) {
+      if (currentPending.deletedAddress() != null) {
         deleted.add(currentPending.deletedAddress());
       }
     }
@@ -460,8 +457,7 @@ public class PrestateTracer implements OperationTracer {
    * @param storageKey the storage slot key
    * @param storageValue the storage slot value read before execution
    * @param createdAddress address created by a CREATE/CREATE2 opcode (null when not creating)
-   * @param deletedAddress address 0xFF deletes under Geth's rules, kept only if the operation
-   *     tagged it for self-destruct (null when not deleting)
+   * @param deletedAddress address marked deleted by SELFDESTRUCT (null when not deleting)
    */
   private record Pending(
       List<Map.Entry<Address, AccountState>> accounts,

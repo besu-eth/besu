@@ -114,7 +114,6 @@ import org.hyperledger.besu.evm.operation.SarOperation;
 import org.hyperledger.besu.evm.operation.SarOperationOptimized;
 import org.hyperledger.besu.evm.operation.SelfBalanceOperation;
 import org.hyperledger.besu.evm.operation.SelfDestructOperation;
-import org.hyperledger.besu.evm.operation.SendAllOperation;
 import org.hyperledger.besu.evm.operation.SetCodeFromOperation;
 import org.hyperledger.besu.evm.operation.ShlOperation;
 import org.hyperledger.besu.evm.operation.ShlOperationOptimized;
@@ -308,7 +307,6 @@ public final class OperationsV2 {
       case SigDataCopyOperation ignored -> new SigDataCopyOperationV2(gasCalculator);
       case TxTraceOperation ignored -> new TxTraceOperationV2(gasCalculator);
       case EventDataCopyOperation ignored -> new EventDataCopyOperationV2(gasCalculator);
-      case SendAllOperation ignored -> new SendAllOperationV2(gasCalculator);
       case SetCodeFromOperation setCodeFrom ->
           new SetCodeFromOperationV2(gasCalculator, setCodeFrom.getSystemContracts());
       // the v1 operation does not expose its settings, so they follow the forks that introduced
