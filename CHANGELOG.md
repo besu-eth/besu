@@ -33,6 +33,7 @@
 - The `evmstacksize` genesis option is deprecated and will be removed in a future release; system calls already ignore it and use a stack size of 1024. [#11871](https://github.com/besu-eth/besu/pull/11871)
 
 ### Bug fixes
+- Fix for QBFT and IBFT networks with block rewards to prevent chain stalls when the Amsterdam fork is enabled, and simulated blocks include rewards in their block access lists. [#12041](https://github.com/besu-eth/besu/issues/12041).
 - An eth/69 `Status` or `BlockRangeUpdate` compares its earliest and latest block numbers as unsigned 64-bit values. An earliest block of 2^63 or more was read as negative, so a range starting after its end was accepted and a range ending at 2^63 or more was refused. [#12171](https://github.com/besu-eth/besu/pull/12171)
 - `--max-blobs-per-transaction` no longer changes which blocks are valid. It now limits only the transaction pool and block building. Block import, engine_newPayload, eth_call, eth_estimateGas and eth_simulateV1 always use the protocol limit of 6 blobs per transaction. Previously, a node with a lower value rejected valid blocks that had a transaction with more blobs, and a node with a higher value accepted invalid ones. Values above 6 are now clamped to 6 instead of to the maximum blobs per block. [#12158](https://github.com/besu-eth/besu/pull/12158)
 - `eth_simulateV1` accepts a request whose blocks end at the base block number plus 256 when a call without a block number comes before a numbered call. It counted that call twice and answered `-38026`. [#12135](https://github.com/besu-eth/besu/pull/12135)
@@ -64,6 +65,7 @@
 - `debug_accountAt` returns the account from the state before the selected transaction, so the sender's nonce and balance no longer include that transaction. [#11950](https://github.com/besu-eth/besu/pull/11950)
 - Backward sync keeps the block access lists received with `newPayload` on disk until their blocks are imported, so a node far behind the head of an Amsterdam chain no longer runs out of heap. [#12086](https://github.com/besu-eth/besu/pull/12086)
 - `eth_simulateV1` returns the hash of the base block from `BLOCKHASH` in every simulated block. When the base block was the chain head, `BLOCKHASH` of it returned 0 from the second simulated block on. [#12175](https://github.com/besu-eth/besu/issues/12175)
+- Some tracer calls are not controlled by `OperationTracer.isEnabled()`. [#12127](https://github.com/besu-eth/besu/pull/12127)
 
 ### Additions and Improvements
 - `debug_accountRange` on a Forest node honours its `txIndex` parameter. It lists the accounts after that transaction, or at the start of the block when the block has no transaction at that index. On a Bonsai node the method still returns "method not enabled". [#12117](https://github.com/besu-eth/besu/pull/12117)
@@ -77,6 +79,7 @@
 - A `--sync-mode=SNAP2` sync on Bonsai writes the state it downloads as sorted files that RocksDB adds as they are, instead of through its regular write path; `--Xsnap2-sorted-ingest-enabled=false` turns this off. [#11856](https://github.com/besu-eth/besu/pull/11856)
 - A warning is logged at startup when `--Xplugin-rocksdb-high-spec-enabled`, which `--profile=PERFORMANCE` and `PERFORMANCE_RPC` turn on, is used with less than 24 GiB of memory, where its block caches may not fit next to a consensus client. [#11762](https://github.com/besu-eth/besu/pull/11762)
 - Parallel transaction execution runs a transaction again on the values earlier transactions of the block leave, before block processing reaches it, when the values its speculative run read have changed. [#12054](https://github.com/besu-eth/besu/pull/12054)
+- Peers syncing from a node with `--snapsync-server-enabled` slow its block import less. Snap requests run on 2 threads of their own (`--Xsnapsync-server-threads`), and a request that waited more than 1 second is answered empty (`snap_service_requests_expired_total`). Only the world states the node already caches are served, without the lock the block import takes; another state root is answered empty. Scans no longer fill the RocksDB block cache, and a range read from a layered world state starts at its first key instead of scanning the whole segment. [#12085](https://github.com/besu-eth/besu/pull/12085)
 
 ## 26.11.3
 

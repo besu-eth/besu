@@ -410,7 +410,8 @@ public class MainnetTransactionProcessor {
               .miningBeneficiary(miningBeneficiary)
               .blockHashLookup(blockHashLookup)
               .eip2930AccessListWarmStorage(frameWarmStorage)
-              .enableEvmV2(messageCallProcessor.runsOnEvmV2());
+              .enableEvmV2(messageCallProcessor.runsOnEvmV2())
+              .operationTracer(operationTracer);
 
       accessLocationTracker.ifPresent(commonMessageFrameBuilder::eip7928AccessList);
 
@@ -486,11 +487,11 @@ public class MainnetTransactionProcessor {
       initialFrame.resetStateGasSpilled();
 
       if (prepCharges.halted()) {
-        getMessageProcessor(initialFrame.getType()).haltBeforeStart(initialFrame, operationTracer);
+        getMessageProcessor(initialFrame.getType()).haltBeforeStart(initialFrame);
       } else {
         Deque<MessageFrame> messageFrameStack = initialFrame.getMessageFrameStack();
         while (!messageFrameStack.isEmpty()) {
-          process(messageFrameStack.peekFirst(), operationTracer);
+          process(messageFrameStack.peekFirst());
         }
       }
 
@@ -757,10 +758,10 @@ public class MainnetTransactionProcessor {
     }
   }
 
-  public void process(final MessageFrame frame, final OperationTracer operationTracer) {
+  public void process(final MessageFrame frame) {
     final AbstractMessageProcessor executor = getMessageProcessor(frame.getType());
 
-    executor.process(frame, operationTracer);
+    executor.process(frame);
   }
 
   public AbstractMessageProcessor getMessageProcessor(final MessageFrame.Type type) {

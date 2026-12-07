@@ -80,34 +80,8 @@ class FullStackV1V2DifferentialTest {
     // the frame's own account, which SLOAD, SELFBALANCE and others read
     final WorldUpdater world = new ToyWorld().updater();
     world.getOrCreate(TestMessageFrameBuilder.DEFAULT_ADDRESS).setBalance(Wei.of(1_000));
-    final MessageFrame frame;
-    if (isV2) {
-      final TestMessageFrameBuilderV2 builder =
-          new TestMessageFrameBuilderV2()
-              .worldUpdater(world)
-              .blockValues(BLOCK_VALUES)
-              .code(code)
-              .initialGas(1_000_000L);
-      for (int i = 0; i < FULL; i++) {
-        builder.pushStackItem(Bytes32.leftPad(Bytes.ofUnsignedInt(i)));
-      }
-      frame = builder.build();
-    } else {
-      final TestMessageFrameBuilder builder =
-          new TestMessageFrameBuilder()
-              .worldUpdater(world)
-              .blockValues(BLOCK_VALUES)
-              .code(code)
-              .initialGas(1_000_000L);
-      for (int i = 0; i < FULL; i++) {
-        builder.pushStackItem(Bytes32.leftPad(Bytes.ofUnsignedInt(i)));
-      }
-      frame = builder.build();
-    }
-    frame.setState(MessageFrame.State.CODE_EXECUTING);
     final List<String> steps = new ArrayList<>();
-    evm.runToHalt(
-        frame,
+    final OperationTracer tracer =
         new OperationTracer() {
           @Override
           public void tracePostExecution(final MessageFrame frame, final OperationResult result) {
@@ -124,7 +98,35 @@ class FullStackV1V2DifferentialTest {
                         : Bytes.wrap(Bytes32.leftPad(TracedStack.item(frame, 0)).toArray())
                             .toShortHexString()));
           }
-        });
+        };
+    final MessageFrame frame;
+    if (isV2) {
+      final TestMessageFrameBuilderV2 builder =
+          new TestMessageFrameBuilderV2()
+              .worldUpdater(world)
+              .blockValues(BLOCK_VALUES)
+              .code(code)
+              .initialGas(1_000_000L)
+              .operationTracer(tracer);
+      for (int i = 0; i < FULL; i++) {
+        builder.pushStackItem(Bytes32.leftPad(Bytes.ofUnsignedInt(i)));
+      }
+      frame = builder.build();
+    } else {
+      final TestMessageFrameBuilder builder =
+          new TestMessageFrameBuilder()
+              .worldUpdater(world)
+              .blockValues(BLOCK_VALUES)
+              .code(code)
+              .initialGas(1_000_000L)
+              .operationTracer(tracer);
+      for (int i = 0; i < FULL; i++) {
+        builder.pushStackItem(Bytes32.leftPad(Bytes.ofUnsignedInt(i)));
+      }
+      frame = builder.build();
+    }
+    frame.setState(MessageFrame.State.CODE_EXECUTING);
+    evm.runToHalt(frame);
     return steps.isEmpty() ? "no step" : steps.getFirst();
   }
 }
