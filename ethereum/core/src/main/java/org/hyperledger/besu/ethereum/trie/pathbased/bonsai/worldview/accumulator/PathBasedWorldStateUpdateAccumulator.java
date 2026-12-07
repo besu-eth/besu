@@ -91,9 +91,6 @@ public abstract class PathBasedWorldStateUpdateAccumulator<ACCOUNT extends Bonsa
   // the balances a speculatively executed transaction depends on, null when not recorded
   private @Nullable BalanceObservations balanceObservations;
 
-  // what a refreshed run's slots loaded from the parent state start from, null for the parent's
-  private @Nullable StorageLoadSeeder storageLoadSeeder;
-
   public PathBasedWorldStateUpdateAccumulator(
       final BonsaiWorldView world,
       final Consumer<BonsaiValue<ACCOUNT>> accountPreloader,
@@ -745,15 +742,7 @@ public abstract class PathBasedWorldStateUpdateAccumulator<ACCOUNT extends Bonsa
                       : wrappedWorldView()
                           .getStorageValueByStorageSlotKey(address, storageSlotKey)
                           .orElse(null));
-      final StorageLoadSeeder seeder = storageLoadSeeder;
-      final UInt256 seed = seeder == null ? null : seeder.seed(address, storageSlotKey);
-      // a seeded slot starts from the seed, over the parent's value it keeps as its prior. The
-      // prior is loaded now: nothing reads it during the run, and the run's world state is closed
-      // by the time block processing does.
-      final BonsaiValue<UInt256> storageValue =
-          seed == null
-              ? BonsaiValue.withLazy(loader, loader)
-              : new BonsaiValue<>(loader.get(), seed);
+      final BonsaiValue<UInt256> storageValue = BonsaiValue.withLazy(loader, loader);
       onStorageValueLoaded(address, storageSlotKey, storageValue);
 
       storageToUpdate
@@ -766,29 +755,6 @@ public abstract class PathBasedWorldStateUpdateAccumulator<ACCOUNT extends Bonsa
       throw new MerkleTrieException(
           e.getMessage(), Optional.of(address), e.getHash(), e.getLocation());
     }
-  }
-
-  /** Gives the value a slot loaded from the parent state starts from instead, or null. */
-  @FunctionalInterface
-  public interface StorageLoadSeeder {
-    /**
-     * The value the slot starts from in place of the parent's.
-     *
-     * @param address the account
-     * @param slotKey the slot
-     * @return the value, or null for the parent's
-     */
-    @Nullable UInt256 seed(Address address, StorageSlotKey slotKey);
-  }
-
-  /**
-   * Sets what the slots this accumulator loads from the parent state start from, for a speculative
-   * run on the values earlier transactions of the block are expected to leave.
-   *
-   * @param seeder the seeder, or null for the parent's values
-   */
-  public void setStorageLoadSeeder(final @Nullable StorageLoadSeeder seeder) {
-    this.storageLoadSeeder = seeder;
   }
 
   @Override

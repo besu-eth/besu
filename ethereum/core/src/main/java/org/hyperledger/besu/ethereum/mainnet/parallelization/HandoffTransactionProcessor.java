@@ -25,7 +25,6 @@ import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList.B
 import org.hyperledger.besu.ethereum.mainnet.parallelization.BlockReadWriteSets.RawWrite;
 import org.hyperledger.besu.ethereum.mainnet.parallelization.BlockReadWriteSets.ReadWriteSet;
 import org.hyperledger.besu.ethereum.processing.TransactionProcessingResult;
-import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.accumulator.PathBasedWorldStateUpdateAccumulator.StorageLoadSeeder;
 import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.account.MutableAccount;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
@@ -183,7 +182,8 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
   }
 
   @Override
-  protected @Nullable StorageLoadSeeder predictedValues(final int transactionLocation) {
+  protected RefreshAccumulator.@Nullable PredictedValues predictedValues(
+      final int transactionLocation) {
     final BlockReadWriteSets sets = readWriteSets;
     return sets == null
         ? null
@@ -352,16 +352,14 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
   }
 
   private void runRefresh(final BlockReadWriteSets sets, final BlockRun run, final int position) {
+    // block processing's report of it can be applied since the take
     final ReadWriteSet invalidated = sets.latest(position);
-    // a chain member runs on its predecessor's result, which a refresh on the parent state lacks
-    if (invalidated == null
-        || !invalidated.refreshable
-        || invalidated.context.chainPredecessorAccumulator() != null) {
+    if (invalidated == null) {
       return;
     }
 
     final Map<Address, Map<StorageSlotKey, UInt256>> seeds = sets.seedsFor(position, invalidated);
-    if (seeds == null || sets.blockProcessingAt() >= position || !sets.refreshStarts()) {
+    if (seeds == null || !sets.refreshStarts(position)) {
       return;
     }
 

@@ -55,7 +55,6 @@ import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiWorldSt
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.trielog.NoOpTrieLogManager;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.BonsaiWorldState;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.accumulator.BonsaiWorldStateUpdateAccumulator;
-import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.accumulator.PathBasedWorldStateUpdateAccumulator.StorageLoadSeeder;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.accumulator.preload.NoOpBonsaiCachedMerkleTrieLoader;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.cache.NoOpBonsaiWorldStateCacheManager;
 import org.hyperledger.besu.ethereum.worldstate.DataStorageConfiguration;
@@ -1753,7 +1752,8 @@ class OptimisticTransactionProcessorUnitTest {
       final OptimisticConcurrentTransactionProcessor predicting =
           new OptimisticConcurrentTransactionProcessor(transactionProcessor, collisionDetector) {
             @Override
-            protected StorageLoadSeeder predictedValues(final int transactionLocation) {
+            protected RefreshAccumulator.PredictedValues predictedValues(
+                final int transactionLocation) {
               return (address, slotKey) ->
                   address.equals(contract) && slotKey.equals(predictedSlot)
                       ? UInt256.valueOf(21)

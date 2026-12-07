@@ -73,7 +73,18 @@ class BlockReadWriteSetsTest {
       final Write[] writes,
       final Set<Address> cleared,
       final boolean refreshed) {
-    return new ReadWriteSet(null, reads, writes, cleared, refreshed);
+    return new ReadWriteSet(null, reads, writes, cleared, refreshed, false);
+  }
+
+  /** A chain member that read the slot at {@code read} (parent 10) and left it at {@code write}. */
+  private static ReadWriteSet chainMember(final long read, final long write) {
+    return new ReadWriteSet(
+        null,
+        new Read[] {new Read(SLOT, v(read), v(10))},
+        new Write[] {new Write(SLOT, v(write))},
+        Set.of(),
+        false,
+        true);
   }
 
   @Test
@@ -338,8 +349,8 @@ class BlockReadWriteSetsTest {
     readWriteSets.reportExecuted(1, List.of(), Set.of(CONTRACT));
     readWriteSets.applyReported();
 
-    // the write at 0 replaced the one the reader read before the clear untracked the account
-    assertThat(readWriteSets.takeInvalidated(-1)).isEqualTo(2);
+    // the write at 0 replaced the one the reader read, but the clear untracked the account
+    assertThat(readWriteSets.takeInvalidated(-1)).as("its slot gets no seed").isEqualTo(-1);
     assertThat(readWriteSets.seedsFor(2, reader)).isNull();
   }
 
@@ -368,11 +379,11 @@ class BlockReadWriteSetsTest {
     for (int i = 0; i < BlockReadWriteSets.MAX_REFRESHES_PER_BLOCK; i++) {
       final int position = readWriteSets.takeInvalidated(-1);
       assertThat(readWriteSets.seedsFor(position, readWriteSets.latest(position))).isNotNull();
-      assertThat(readWriteSets.refreshStarts()).isTrue();
+      assertThat(readWriteSets.refreshStarts(position)).isTrue();
     }
 
     assertThat(readWriteSets.takeInvalidated(-1)).isEqualTo(-1);
-    assertThat(readWriteSets.refreshStarts()).as("a worker that took one before").isFalse();
+    assertThat(readWriteSets.refreshStarts(readers)).as("a worker that took one before").isFalse();
   }
 
   @Test
@@ -497,7 +508,17 @@ class BlockReadWriteSetsTest {
     final ReadWriteSet readWriteSet = ReadWriteSet.of(context(run, predecessor), null);
 
     assertThat(readWriteSet.cleared).isEmpty();
-    assertThat(readWriteSet.refreshable).isTrue();
+  }
+
+  @Test
+  void aChainMembersReadWriteSetIsNotRefreshable() {
+    final BonsaiWorldStateUpdateAccumulator predecessor = accumulator();
+    putSlot(predecessor, CONTRACT, 1, 0, 11);
+    final BonsaiWorldStateUpdateAccumulator run = chainedOn(predecessor);
+    putSlot(run, CONTRACT, 2, 0, 12);
+
+    assertThat(ReadWriteSet.of(context(run, predecessor), null).refreshable).isFalse();
+    assertThat(ReadWriteSet.of(context(predecessor, null), null).refreshable).isTrue();
   }
 
   @Test
@@ -638,6 +659,60 @@ class BlockReadWriteSetsTest {
 
     readWriteSets.refreshEnds(1);
     assertThat(readWriteSets.takeInvalidated(-1)).isEqualTo(1);
+  }
+
+  @Test
+  void aChainMemberStaysInvalidatedAndItsReadersWaitForItsReport() {
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(3);
+    readWriteSets.store(0, readWrite(10, 10, 11), true);
+    // read 10 where 0 leaves 11, and write 12
+    readWriteSets.store(1, chainMember(10, 12), true);
+    // read 10 where 1 leaves 12
+    readWriteSets.store(2, readWrite(10, 10, 10), true);
+
+    assertThat(readWriteSets.takeInvalidated(-1)).as("1 is not refreshed, 2 waits").isEqualTo(-1);
+
+    readWriteSets.reportExecuted(1, List.of(new RawWrite(CONTRACT, KEY, v(13))), Set.of());
+    readWriteSets.applyReported();
+
+    assertThat(readWriteSets.takeInvalidated(-1)).isEqualTo(2);
+  }
+
+  @Test
+  void aPositionThatReadASlotNoLongerTrackedIsNotTaken() {
+    final Address other = Address.fromHexString("0x0000000000000000000000000000000000000ca7");
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(3);
+    readWriteSets.store(0, readWrite(10, 10, 11), true);
+    // clears the other account's storage, whose slots are no longer tracked
+    readWriteSets.store(1, readWriteSet(new Read[0], new Write[0], Set.of(other), false), true);
+    // read 10 where 0 leaves 11, and a slot of the other account
+    readWriteSets.store(
+        2,
+        readWriteSet(
+            new Read[] {
+              new Read(SLOT, v(10), v(10)), new Read(new Cell(other, slotKey(1)), v(5), v(5))
+            },
+            new Write[0],
+            Set.of(),
+            false),
+        true);
+
+    assertThat(readWriteSets.takeInvalidated(-1)).isEqualTo(-1);
+  }
+
+  @Test
+  void aRefreshBlockProcessingReachedFirstLeavesThePositionInvalidated() {
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(4);
+    readWriteSets.store(0, readWrite(10, 10, 11), true);
+    readWriteSets.store(1, readWrite(10, 10, 12), true);
+    readWriteSets.store(2, readWrite(10, 11, 13), true);
+    assertThat(readWriteSets.takeInvalidated(-1)).isEqualTo(1);
+
+    readWriteSets.blockProcessingReached(1);
+    assertThat(readWriteSets.refreshStarts(1)).isFalse();
+    readWriteSets.refreshEnds(1);
+
+    assertThat(readWriteSets.takeInvalidated(1)).as("2 waits for 1's report").isEqualTo(-1);
   }
 
   @Test

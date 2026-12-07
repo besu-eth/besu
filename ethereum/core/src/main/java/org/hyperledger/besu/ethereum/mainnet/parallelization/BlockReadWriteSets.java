@@ -82,7 +82,8 @@ final class BlockReadWriteSets {
     final Write[] writes;
     final Set<Address> cleared;
     final boolean refreshed;
-    // a cleared storage is not visible slot by slot
+    // A cleared storage is not visible slot by slot, and a chain member ran on its predecessor's
+    // result, which a refresh on the parent state lacks.
     final boolean refreshable;
 
     @VisibleForTesting
@@ -91,13 +92,14 @@ final class BlockReadWriteSets {
         final Read[] reads,
         final Write[] writes,
         final Set<Address> cleared,
-        final boolean refreshed) {
+        final boolean refreshed,
+        final boolean chained) {
       this.context = context;
       this.reads = reads;
       this.writes = writes;
       this.cleared = cleared;
       this.refreshed = refreshed;
-      this.refreshable = cleared.isEmpty();
+      this.refreshable = cleared.isEmpty() && !chained;
     }
 
     /**
@@ -151,7 +153,8 @@ final class BlockReadWriteSets {
           reads.toArray(Read[]::new),
           writes.toArray(Write[]::new),
           clearedStorage(accumulator, predecessor),
-          seeds != null);
+          seeds != null,
+          predecessor != null);
     }
 
     // Creating a contract clears its storage as well, which removes nothing where the account had
@@ -380,9 +383,9 @@ final class BlockReadWriteSets {
   }
 
   /**
-   * Takes the first settled invalidated position after {@code after} that is not being refreshed,
-   * while the block has refreshes left. The position counts as refreshing until {@link
-   * #refreshEnds}. One invalidated again during its refresh is taken again after it.
+   * Takes the first invalidated position after {@code after} that a refresh can help now, while the
+   * block has refreshes left. The position counts as refreshing until {@link #refreshEnds}. One
+   * invalidated again during its refresh is taken again after it.
    *
    * @return the position, or -1 if none
    */
@@ -394,7 +397,7 @@ final class BlockReadWriteSets {
 
       // the ones up to it stay invalidated, which keeps their readers waiting for their reports
       int position = invalidated.nextSetBit(after + 1);
-      while (position >= 0 && (refreshing.get(position) || !isSettled(position))) {
+      while (position >= 0 && !canRefresh(position)) {
         position = invalidated.nextSetBit(position + 1);
       }
 
@@ -409,13 +412,20 @@ final class BlockReadWriteSets {
   }
 
   /**
-   * Counts a refresh against the block's refreshes, once it starts running.
+   * Counts a refresh of the position against the block's refreshes, once it is about to run. It
+   * does not run when block processing reached the position first or the block has no refreshes
+   * left. The position is then invalidated again, so that its readers keep waiting for block
+   * processing's report, and the take does not return it again.
    *
-   * @return whether the block had a refresh left for it
+   * @return whether the refresh runs
    */
-  boolean refreshStarts() {
+  boolean refreshStarts(final int position) {
     synchronized (lock) {
-      if (refreshesStarted >= MAX_REFRESHES_PER_BLOCK) {
+      if (blockProcessingAt >= position || refreshesStarted >= MAX_REFRESHES_PER_BLOCK) {
+        if (!executed[position]) {
+          invalidated.set(position);
+        }
+
         return false;
       }
 
@@ -424,21 +434,18 @@ final class BlockReadWriteSets {
     }
   }
 
-  // Called under the lock. Whether the latest writer before the position of each slot it read
-  // holds its value: block processing's report of it is indexed, or it neither waits for a refresh
-  // nor runs one. A refresh started from a value about to change would be invalidated again. A
-  // writer block processing reached counts only once its report is indexed: when block processing
-  // executes it itself, its writes change.
-  private boolean isSettled(final int position) {
+  // Called under the lock. Whether a refresh can run now and start from values that won't change.
+  private boolean canRefresh(final int position) {
     final ReadWriteSet readWriteSet = latest.get(position);
-    if (readWriteSet == null) {
-      return true;
+    if (refreshing.get(position) || readWriteSet == null || !readWriteSet.refreshable) {
+      return false;
     }
 
     for (final Read read : readWriteSet.reads) {
       final SlotHistory slot = knownSlot(read.cell());
+      // a slot no longer tracked gets no seed
       if (slot == null) {
-        continue;
+        return false;
       }
 
       final Integer writer = slot.writers.lowerKey(position);
