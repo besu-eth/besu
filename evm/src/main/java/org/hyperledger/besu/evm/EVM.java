@@ -132,7 +132,6 @@ import java.util.Optional;
 import java.util.function.Function;
 
 import org.apache.tuweni.bytes.Bytes;
-import org.jspecify.annotations.NonNull;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -306,29 +305,22 @@ public class EVM {
    * Run to halt.
    *
    * @param frame the frame
-   * @param operationTracer the tracing
    */
   // Note to maintainers: lots of Java idioms and OO principals are being set aside in the
   // name of performance. This is one of the hottest sections of code.
   //
   // Please benchmark before refactoring.
-  public void runToHalt(final MessageFrame frame, @NonNull final OperationTracer operationTracer) {
-    // do not remove assert! A single, monomorphic tracer, is allowed in the EVM execution if
-    // tracing is disabled for
-    // optimization purposes
-    assert operationTracer.isEnabled() || operationTracer == OperationTracer.NO_TRACING;
-
+  public void runToHalt(final MessageFrame frame) {
     if (evmConfiguration.enableEvmV2()) {
-      runToHaltV2(frame, operationTracer);
+      runToHaltV2(frame);
       return;
     }
     evmSpecVersion.maybeWarnVersion();
 
     byte[] code = frame.getCode().getBytes().toArrayUnsafe();
     Operation[] operationArray = operations.getOperations();
-    // A node that builds blocks also runs this loop with the interruptible selection tracer, so the
-    // tracer call sites are not monomorphic; skip them entirely when tracing is disabled.
-    final boolean tracingEnabled = operationTracer.isEnabled();
+    final boolean tracingEnabled = frame.traceOperations();
+    final OperationTracer operationTracer = frame.getOperationTracer();
     while (frame.getState() == MessageFrame.State.CODE_EXECUTING) {
       Operation currentOperation;
       int opcode;
@@ -561,12 +553,12 @@ public class EVM {
   }
 
   /** EVM v2 execution loop using long[] stack representation. */
-  private void runToHaltV2(final MessageFrame frame, final OperationTracer operationTracer) {
+  private void runToHaltV2(final MessageFrame frame) {
     evmSpecVersion.maybeWarnVersion();
-    final boolean tracing = operationTracer.tracesOperations();
+    final boolean tracing = frame.traceOperations();
     frame.setRecordsUpdatesForTracerV2(tracing);
     if (tracing) {
-      runToHaltV2Traced(frame, operationTracer);
+      runToHaltV2Traced(frame, frame.getOperationTracer());
     } else {
       runToHaltV2Untraced(frame);
     }

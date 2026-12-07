@@ -25,6 +25,7 @@ import org.hyperledger.besu.evm.frame.BlockValues;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.internal.Words;
 import org.hyperledger.besu.evm.toy.ToyWorld;
+import org.hyperledger.besu.evm.tracing.OperationTracer;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 
 import java.util.ArrayList;
@@ -55,6 +56,7 @@ public class TestMessageFrameBuilder {
   private Optional<BlockHashLookup> blockHashLookup = Optional.empty();
   private Bytes memory = Bytes.EMPTY;
   private boolean isStatic = false;
+  private OperationTracer operationTracer = OperationTracer.NO_TRACING;
 
   public TestMessageFrameBuilder worldUpdater(final WorldUpdater worldUpdater) {
     this.worldUpdater = Optional.of(worldUpdater);
@@ -141,6 +143,11 @@ public class TestMessageFrameBuilder {
     return this;
   }
 
+  public TestMessageFrameBuilder operationTracer(final OperationTracer operationTracer) {
+    this.operationTracer = operationTracer;
+    return this;
+  }
+
   public MessageFrame build() {
     final MessageFrame frame =
         MessageFrame.builder()
@@ -166,6 +173,7 @@ public class TestMessageFrameBuilder {
                 blockHashLookup.orElse((__, number) -> Hash.hash(Words.longBytes(number))))
             .maxStackSize(maxStackSize)
             .isStatic(isStatic)
+            .operationTracer(operationTracer)
             .build();
     frame.setPC(pc);
     stackItems.forEach(frame::pushStackItem);
