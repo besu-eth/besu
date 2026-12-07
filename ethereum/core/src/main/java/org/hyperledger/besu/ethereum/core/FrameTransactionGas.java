@@ -40,15 +40,6 @@ public final class FrameTransactionGas {
   /** Additional intrinsic cost per frame. */
   public static final long FRAME_TX_PER_FRAME_COST = 475L;
 
-  /** Intrinsic verification cost of a SECP256K1 signature entry. */
-  public static final long SECP256K1_SIGNATURE_GAS = 2_800L;
-
-  /** Intrinsic verification cost of a P256 signature entry. */
-  public static final long P256_SIGNATURE_GAS = 6_700L;
-
-  /** Intrinsic cost of an ARBITRARY signature entry. */
-  public static final long ARBITRARY_SIGNATURE_GAS = 100L;
-
   /**
    * EIP-8250 intrinsic cost of each selected nonce key: the cold read and the write of its nonce
    * manager slot, which the protocol performs outside the access lists and {@code SSTORE} pricing.
@@ -66,21 +57,6 @@ public final class FrameTransactionGas {
   private static final long TX_VALUE_COST = 6_000L;
 
   private FrameTransactionGas() {}
-
-  /**
-   * The intrinsic verification cost of a signature entry.
-   *
-   * @param scheme the signature scheme
-   * @return the verification gas, or -1 for an unknown scheme
-   */
-  public static long signatureGas(final int scheme) {
-    return switch (scheme) {
-      case FrameSignature.SCHEME_ARBITRARY -> ARBITRARY_SIGNATURE_GAS;
-      case FrameSignature.SCHEME_SECP256K1 -> SECP256K1_SIGNATURE_GAS;
-      case FrameSignature.SCHEME_P256 -> P256_SIGNATURE_GAS;
-      default -> -1L;
-    };
-  }
 
   /**
    * The EIP-8250 keyed nonce access cost of a key set: {@link #KEYED_NONCE_ACCESS_COST} per key.
@@ -110,6 +86,13 @@ public final class FrameTransactionGas {
 
   private static long floorTokensIn(final Bytes data) {
     return data.size() * 4L;
+  }
+
+  private static long frameDataTokens(final Frame frame) {
+    if (frame.isProof()) {
+      return clampedAdd(tokensIn(frame.claim()), floorTokensIn(frame.proof()));
+    }
+    return tokensIn(frame.data());
   }
 
   private static long valueCost(final Frame frame, final Address sender) {
@@ -144,22 +127,15 @@ public final class FrameTransactionGas {
   /**
    * The costs a frame transaction pays regardless of execution, anchoring both the intrinsic gas
    * and the calldata floor: the base cost, the per-frame cost, the value transfer cost of each
-   * value-bearing frame with an explicit target other than the sender, the signature verification
-   * cost and the EIP-8250 keyed nonce access cost.
+   * value-bearing frame with an explicit target other than the sender and the EIP-8250 keyed nonce
+   * access cost.
    */
   private static long mandatoryGas(
-      final List<Frame> frames,
-      final List<FrameSignature> signatures,
-      final Address sender,
-      final List<UInt256> nonceKeys) {
+      final List<Frame> frames, final Address sender, final List<UInt256> nonceKeys) {
     long gas = FRAME_TX_INTRINSIC_COST;
     gas = clampedAdd(gas, clampedMultiply(frames.size(), FRAME_TX_PER_FRAME_COST));
     for (final Frame frame : frames) {
       gas = clampedAdd(gas, valueCost(frame, sender));
-    }
-    for (final FrameSignature sig : signatures) {
-      final long sigGas = signatureGas(sig.scheme());
-      gas = clampedAdd(gas, sigGas < 0 ? Long.MAX_VALUE : sigGas);
     }
     return clampedAdd(gas, keyedNonceAccessGas(nonceKeys));
   }
@@ -168,11 +144,9 @@ public final class FrameTransactionGas {
    * The intrinsic gas of a frame transaction in the sense of EIP-2780, charged entirely in the
    * execution dimension.
    *
-   * <p>The raw signature bytes of an entry with an empty msg are priced as if all non-zero, because
-   * the canonical signature hash commits only to their length.
+   * <p>The proof of a proof frame is priced as if all its bytes were non-zero.
    *
    * @param frames the transaction frames
-   * @param signatures the transaction signature entries
    * @param sender the declared transaction sender
    * @param nonceKeys the transaction's nonce keys
    * @param nonceSeq the transaction's nonce sequence
@@ -180,31 +154,19 @@ public final class FrameTransactionGas {
    */
   public static long intrinsicGas(
       final List<Frame> frames,
-      final List<FrameSignature> signatures,
       final Address sender,
       final List<UInt256> nonceKeys,
       final long nonceSeq) {
-    long gas = mandatoryGas(frames, signatures, sender, nonceKeys);
+    long gas = mandatoryGas(frames, sender, nonceKeys);
     gas = clampedAdd(gas, calldataCost(nonceCalldata(nonceKeys, nonceSeq)));
     for (final Frame frame : frames) {
-      gas = clampedAdd(gas, calldataCost(frame.data()));
-    }
-    for (final FrameSignature sig : signatures) {
-      gas = clampedAdd(gas, calldataCost(sig.signer()));
-      gas = clampedAdd(gas, calldataCost(sig.msg()));
-      gas =
-          clampedAdd(
-              gas,
-              sig.signsCanonicalHash()
-                  ? clampedMultiply(STANDARD_TOKEN_COST, floorTokensIn(sig.signature()))
-                  : calldataCost(sig.signature()));
+      gas = clampedAdd(gas, clampedMultiply(STANDARD_TOKEN_COST, frameDataTokens(frame)));
     }
     return gas;
   }
 
   /**
-   * The intrinsic gas of a frame transaction, see {@link #intrinsicGas(List, List, Address, List,
-   * long)}.
+   * The intrinsic gas of a frame transaction, see {@link #intrinsicGas(List, Address, List, long)}.
    *
    * @param transaction the frame transaction
    * @return the intrinsic gas (saturating)
@@ -212,7 +174,6 @@ public final class FrameTransactionGas {
   public static long intrinsicGas(final Transaction transaction) {
     return intrinsicGas(
         transaction.getFrames().orElseThrow(),
-        transaction.getFrameSignatures().orElse(List.of()),
         transaction.getSender(),
         transaction.getNonceKeys().orElse(KeyedNonces.LEGACY_NONCE_KEYS),
         transaction.getNonce());
@@ -222,7 +183,6 @@ public final class FrameTransactionGas {
    * The EIP-7623/EIP-7976 calldata floor of a frame transaction.
    *
    * @param frames the transaction frames
-   * @param signatures the transaction signature entries
    * @param sender the declared transaction sender
    * @param nonceKeys the transaction's nonce keys
    * @param nonceSeq the transaction's nonce sequence
@@ -230,7 +190,6 @@ public final class FrameTransactionGas {
    */
   public static long calldataFloorGas(
       final List<Frame> frames,
-      final List<FrameSignature> signatures,
       final Address sender,
       final List<UInt256> nonceKeys,
       final long nonceSeq) {
@@ -238,19 +197,14 @@ public final class FrameTransactionGas {
     for (final Frame frame : frames) {
       floorTokens = clampedAdd(floorTokens, floorTokensIn(frame.data()));
     }
-    for (final FrameSignature sig : signatures) {
-      floorTokens = clampedAdd(floorTokens, floorTokensIn(sig.signer()));
-      floorTokens = clampedAdd(floorTokens, floorTokensIn(sig.msg()));
-      floorTokens = clampedAdd(floorTokens, floorTokensIn(sig.signature()));
-    }
     return clampedAdd(
-        mandatoryGas(frames, signatures, sender, nonceKeys),
+        mandatoryGas(frames, sender, nonceKeys),
         clampedMultiply(TOTAL_COST_FLOOR_PER_TOKEN, floorTokens));
   }
 
   /**
-   * The calldata floor of a frame transaction, see {@link #calldataFloorGas(List, List, Address,
-   * List, long)}.
+   * The calldata floor of a frame transaction, see {@link #calldataFloorGas(List, Address, List,
+   * long)}.
    *
    * @param transaction the frame transaction
    * @return the calldata floor gas (saturating)
@@ -258,7 +212,6 @@ public final class FrameTransactionGas {
   public static long calldataFloorGas(final Transaction transaction) {
     return calldataFloorGas(
         transaction.getFrames().orElseThrow(),
-        transaction.getFrameSignatures().orElse(List.of()),
         transaction.getSender(),
         transaction.getNonceKeys().orElse(KeyedNonces.LEGACY_NONCE_KEYS),
         transaction.getNonce());
@@ -297,7 +250,6 @@ public final class FrameTransactionGas {
    * + total_state_gas)}.
    *
    * @param frames the transaction frames
-   * @param signatures the transaction signature entries
    * @param sender the declared transaction sender
    * @param nonceKeys the transaction's nonce keys
    * @param nonceSeq the transaction's nonce sequence
@@ -305,7 +257,6 @@ public final class FrameTransactionGas {
    */
   public static long maxGas(
       final List<Frame> frames,
-      final List<FrameSignature> signatures,
       final Address sender,
       final List<UInt256> nonceKeys,
       final long nonceSeq) {
@@ -313,12 +264,10 @@ public final class FrameTransactionGas {
     final long standardGasLimit =
         clampedAdd(
             clampedAdd(
-                intrinsicGas(frames, signatures, sender, nonceKeys, nonceSeq),
-                totalExecutionGasLimit(frames)),
+                intrinsicGas(frames, sender, nonceKeys, nonceSeq), totalExecutionGasLimit(frames)),
             totalStateGas);
     final long floorWithStateGas =
-        clampedAdd(
-            calldataFloorGas(frames, signatures, sender, nonceKeys, nonceSeq), totalStateGas);
+        clampedAdd(calldataFloorGas(frames, sender, nonceKeys, nonceSeq), totalStateGas);
     return Math.max(standardGasLimit, floorWithStateGas);
   }
 }

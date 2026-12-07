@@ -84,6 +84,7 @@ dependencies {
   testImplementation 'io.consensys.tuweni:tuweni-bytes'
   testImplementation 'io.consensys.tuweni:tuweni-io'
   testImplementation 'io.consensys.tuweni:tuweni-units'
+  testImplementation 'io.github.crate-crypto:lean-pq'
   testImplementation 'org.assertj:assertj-core'
   testImplementation 'org.junit.jupiter:junit-jupiter'
   testImplementation 'org.junit.jupiter:junit-jupiter-params'
@@ -107,6 +108,7 @@ dependencies {
   testSupportImplementation project(':ethereum:eth')
   testSupportImplementation project(':testutil')
 
+  testSupportImplementation 'io.github.crate-crypto:lean-pq'
   testSupportImplementation 'org.junit.jupiter:junit-jupiter'
   testSupportImplementation 'org.assertj:assertj-core'
   testSupportImplementation 'org.mockito:mockito-core'

@@ -73,7 +73,6 @@ public class TransactionTestFixture {
   private Optional<List<org.hyperledger.besu.datatypes.CodeDelegation>> codeDelegations =
       Optional.empty();
   private Optional<List<Frame>> frames = Optional.empty();
-  private Optional<List<FrameSignature>> frameSignatures = Optional.empty();
 
   public Transaction createTransaction(final KeyPair keys) {
     final Transaction.Builder builder = Transaction.builder();
@@ -139,7 +138,6 @@ public class TransactionTestFixture {
                         0L,
                         Wei.ZERO,
                         Bytes.EMPTY))));
-        builder.frameSignatures(frameSignatures.orElse(List.of()));
         versionedHashes.ifPresent(builder::versionedHashes);
         break;
     }
@@ -246,11 +244,6 @@ public class TransactionTestFixture {
 
   public TransactionTestFixture frames(final List<Frame> frames) {
     this.frames = Optional.ofNullable(frames);
-    return this;
-  }
-
-  public TransactionTestFixture frameSignatures(final List<FrameSignature> frameSignatures) {
-    this.frameSignatures = Optional.ofNullable(frameSignatures);
     return this;
   }
 

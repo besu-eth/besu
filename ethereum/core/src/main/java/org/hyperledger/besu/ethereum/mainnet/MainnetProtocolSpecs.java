@@ -85,6 +85,7 @@ import org.hyperledger.besu.evm.contractvalidation.MaxCodeSizeRule;
 import org.hyperledger.besu.evm.contractvalidation.PrefixCodeRule;
 import org.hyperledger.besu.evm.gascalculator.AmsterdamGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.BerlinGasCalculator;
+import org.hyperledger.besu.evm.gascalculator.BogotaGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.ByzantiumGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.CancunGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.ConstantinopleGasCalculator;
@@ -1327,6 +1328,8 @@ public abstract class MainnetProtocolSpecs {
             isParallelTxProcessingEnabled,
             balConfiguration,
             metricsSystem)
+        // EIP-8141: protocol verifiers
+        .gasCalculator(BogotaGasCalculator::new)
         // EIP-8141: frame transaction opcodes (APPROVE and introspection)
         .evmBuilder(
             (gasCalculator, __) ->
@@ -1376,7 +1379,7 @@ public abstract class MainnetProtocolSpecs {
                     .build())
         // EIP-8141: frame transaction receipts
         .transactionReceiptFactory(new BogotaTransactionReceiptFactory(enableRevertReason))
-        // EIP-8151: account code restricted ecrecover
+        // EIP-8151: account code restricted ecrecover; EIP-8141: protocol verifiers
         .precompileContractRegistryBuilder(MainnetPrecompiledContractRegistries::bogota)
         // EIP-8253: bump the zero-nonce storage accounts at the fork block
         .preExecutionProcessor(getBogotaPreExecutionProcessor(genesisConfigOptions))

@@ -43,7 +43,6 @@ import org.hyperledger.besu.ethereum.GasLimitCalculator;
 import org.hyperledger.besu.ethereum.core.BlobTestFixture;
 import org.hyperledger.besu.ethereum.core.ChainId;
 import org.hyperledger.besu.ethereum.core.Frame;
-import org.hyperledger.besu.ethereum.core.FrameSignature;
 import org.hyperledger.besu.ethereum.core.KeyedNonceGasCapVectors;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.TransactionTestFixture;
@@ -59,6 +58,7 @@ import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 
 import java.math.BigInteger;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
@@ -1141,7 +1141,6 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
             .nonce(0)
             .sender(Address.fromHexString("0x1111111111111111111111111111111111111111"))
             .frames(frames)
-            .frameSignatures(List.of())
             .maxPriorityFeePerGas(Wei.ZERO)
             .maxFee(Wei.ZERO)
             .build();
@@ -1206,7 +1205,6 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
             .nonce(0)
             .sender(Address.fromHexString("0x1111111111111111111111111111111111111111"))
             .frames(frames)
-            .frameSignatures(List.of())
             .maxPriorityFeePerGas(Wei.ZERO)
             .maxFee(Wei.ZERO)
             .build();
@@ -1238,7 +1236,7 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
             List.of(verify, modeFrame(Frame.MODE_ASSERT, Frame.APPROVE_SCOPE_MASK, Wei.ZERO)),
             null),
         Arguments.of(
-            "mode 4 undefined", List.of(verify, modeFrame(4, 0, Wei.ZERO)), "unknown frame mode 4"),
+            "mode 5 undefined", List.of(verify, modeFrame(5, 0, Wei.ZERO)), "unknown frame mode 5"),
         Arguments.of(
             "SENDER after ASSERT",
             List.of(verify, assertFrame, sender),
@@ -1289,7 +1287,6 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
             .nonce(0)
             .sender(Address.fromHexString("0x1111111111111111111111111111111111111111"))
             .frames(List.of(frame(50_000L, 0L)))
-            .frameSignatures(List.of())
             .maxPriorityFeePerGas(Wei.ZERO)
             .maxFee(Wei.ZERO)
             .build();
@@ -1343,7 +1340,6 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
             .nonce(Account.MAX_NONCE)
             .sender(Address.fromHexString("0x1111111111111111111111111111111111111111"))
             .frames(List.of(frame(50_000L, 0L)))
-            .frameSignatures(List.of())
             .maxPriorityFeePerGas(Wei.ZERO)
             .maxFee(Wei.ZERO)
             .build();
@@ -1520,30 +1516,20 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
             0L,
             Wei.ONE,
             Bytes.EMPTY);
-    final FrameSignature outOfRange =
-        new FrameSignature(
-            FrameSignature.SCHEME_SECP256K1,
-            Bytes.EMPTY,
-            Bytes.EMPTY,
-            Bytes.concatenate(Bytes.of(0), UInt256.ZERO, UInt256.ONE));
-    final FrameSignature arbitraryWithSigner =
-        new FrameSignature(
-            FrameSignature.SCHEME_ARBITRARY,
-            Address.fromHexString("0x2222222222222222222222222222222222222222").getBytes(),
-            Bytes.EMPTY,
-            Bytes.EMPTY);
-    final FrameSignature undefinedScheme =
-        new FrameSignature(3, Bytes.EMPTY, Bytes.EMPTY, Bytes.EMPTY);
-    final List<Frame> tooManyFrames = Collections.nCopies(65, verify);
+    final Frame zeroKeyProof = proofFrame(0, 0L, Bytes.wrap(new byte[129]));
+    final List<Frame> tooManyFrames = new ArrayList<>(List.of(zeroKeyProof));
+    tooManyFrames.addAll(Collections.nCopies(64, verify));
     final List<UInt256> seventeenKeys = IntStream.range(0, 17).mapToObj(UInt256::valueOf).toList();
-    final String invalidSignature = "secp256k1 frame signature values out of range";
+    final String zeroKey = "proof frame 0 has no claim or a zero key";
+    final Bytes claim =
+        Bytes.concatenate(Bytes32.leftPad(Bytes.of(1)), Bytes32.ZERO, Bytes.repeat((byte) 2, 65));
     return Stream.of(
         Arguments.of(
             "undefined frame mode before the nonce overflow",
             faultyFrameTransaction(
-                Account.MAX_NONCE, List.of(), List.of(modeFrame(4, 0, Wei.ZERO)), List.of(), 0),
+                Account.MAX_NONCE, List.of(), List.of(modeFrame(5, 0, Wei.ZERO)), 0),
             TransactionInvalidReason.INVALID_FRAMES,
-            "unknown frame mode 4"),
+            "unknown frame mode 5"),
         Arguments.of(
             "undefined frame flags before the chain id",
             Transaction.builder()
@@ -1552,49 +1538,80 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
                 .nonce(0)
                 .sender(Address.fromHexString("0x1111111111111111111111111111111111111111"))
                 .frames(List.of(modeFrame(Frame.MODE_VERIFY, 8, Wei.ZERO)))
-                .frameSignatures(List.of())
                 .maxPriorityFeePerGas(Wei.ZERO)
                 .maxFee(Wei.ZERO)
                 .versionedHashes(List.of())
                 .build(),
             TransactionInvalidReason.INVALID_FRAMES,
-            "reserved frame flag bits set: 8"),
+            "frame flags 8 not valid in mode 1"),
         Arguments.of(
-            "undefined signature scheme before an earlier entry's signer",
+            "approval scope on a proof frame",
             faultyFrameTransaction(
-                0, List.of(), List.of(verify), List.of(arbitraryWithSigner, undefinedScheme), 0),
+                0, List.of(), List.of(proofFrame(Frame.FLAG_APPROVE_PAYMENT, 0L, claim)), 0),
             TransactionInvalidReason.INVALID_FRAMES,
-            "unknown signature scheme 3"),
+            "frame flags 1 not valid in mode 3"),
+        Arguments.of(
+            "the removed proof read flag",
+            faultyFrameTransaction(0, List.of(), List.of(proofFrame(0x10, 0L, claim)), 0),
+            TransactionInvalidReason.INVALID_FRAMES,
+            "frame flags 16 not valid in mode 3"),
         Arguments.of(
             "nonce key set before the blobs",
-            faultyFrameTransaction(0, seventeenKeys, List.of(verify), List.of(), 7),
+            faultyFrameTransaction(0, seventeenKeys, List.of(verify), 7),
             TransactionInvalidReason.INVALID_FRAMES,
             "invalid nonce key count"),
         Arguments.of(
             "blobs before the frame count",
-            faultyFrameTransaction(0, List.of(), tooManyFrames, List.of(), 7),
+            faultyFrameTransaction(0, List.of(), tooManyFrames, 7),
             TransactionInvalidReason.TOTAL_BLOB_GAS_TOO_HIGH,
             "Blob transaction has too many blobs: 7"),
         Arguments.of(
-            "frame count before the signature entries",
-            faultyFrameTransaction(0, List.of(), tooManyFrames, List.of(outOfRange), 0),
+            "frame count before the proof frames",
+            faultyFrameTransaction(0, List.of(), tooManyFrames, 0),
             TransactionInvalidReason.INVALID_FRAMES,
             "frame count must be between 1 and 64"),
         Arguments.of(
-            "signature entries before the frames",
-            faultyFrameTransaction(0, List.of(), List.of(verifyWithValue), List.of(outOfRange), 0),
-            TransactionInvalidReason.INVALID_SIGNATURE,
-            invalidSignature),
+            "the frames in order",
+            faultyFrameTransaction(0, List.of(), List.of(zeroKeyProof, verifyWithValue), 0),
+            TransactionInvalidReason.INVALID_FRAMES,
+            zeroKey),
         Arguments.of(
-            "signature entries before the fee budget",
-            faultyFrameTransaction(0, List.of(), List.of(verify), List.of(outOfRange), 0),
-            TransactionInvalidReason.INVALID_SIGNATURE,
-            invalidSignature),
+            "proof frames before the fee budget",
+            faultyFrameTransaction(0, List.of(), List.of(zeroKeyProof, verify), 0),
+            TransactionInvalidReason.INVALID_FRAMES,
+            zeroKey),
+        Arguments.of(
+            "a proof frame after another frame",
+            faultyFrameTransaction(0, List.of(), List.of(verify, proofFrame(0, 0L, claim)), 0),
+            TransactionInvalidReason.INVALID_FRAMES,
+            "proof frame 1 does not lead the frames"),
+        Arguments.of(
+            "a proof frame with a state gas limit",
+            faultyFrameTransaction(0, List.of(), List.of(proofFrame(0, 1L, claim), verify), 0),
+            TransactionInvalidReason.INVALID_FRAMES,
+            "proof frame 0 has a state gas limit"),
+        Arguments.of(
+            "a committed proof over the signature hash",
+            faultyFrameTransaction(
+                0, List.of(), List.of(proofFrame(Frame.PROOF_COMMIT_FLAG, 0L, claim), verify), 0),
+            TransactionInvalidReason.INVALID_FRAMES,
+            "proof frame 0 commits to a proof over the signature hash"),
         Arguments.of(
             "frames before the fee budget",
-            faultyFrameTransaction(0, List.of(), List.of(verifyWithValue), List.of(), 0),
+            faultyFrameTransaction(0, List.of(), List.of(verifyWithValue), 0),
             TransactionInvalidReason.INVALID_FRAMES,
             "frame 0 carries value outside SENDER mode"));
+  }
+
+  private static Frame proofFrame(final int flags, final long stateGasLimit, final Bytes data) {
+    return new Frame(
+        Frame.MODE_PROOF,
+        flags,
+        Optional.of(Address.SECP256K1_VERIFIER),
+        3_100L,
+        stateGasLimit,
+        Wei.ZERO,
+        data);
   }
 
   /** A frame transaction with a zero fee budget, which any base fee leaves short. */
@@ -1602,7 +1619,6 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
       final long nonce,
       final List<UInt256> nonceKeys,
       final List<Frame> frames,
-      final List<FrameSignature> signatures,
       final int blobCount) {
     return Transaction.builder()
         .type(TransactionType.FRAME)
@@ -1611,7 +1627,6 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
         .nonce(nonce)
         .sender(Address.fromHexString("0x1111111111111111111111111111111111111111"))
         .frames(frames)
-        .frameSignatures(signatures)
         .maxPriorityFeePerGas(Wei.ZERO)
         .maxFee(Wei.ZERO)
         .versionedHashes(versionedHashes(blobCount))
@@ -1646,7 +1661,6 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
         .nonce(0)
         .sender(Address.fromHexString("0x1111111111111111111111111111111111111111"))
         .frames(List.of(frame(50_000L, 0L)))
-        .frameSignatures(List.of())
         .maxPriorityFeePerGas(maxPriorityFeePerGas)
         .maxFee(maxFee)
         .versionedHashes(

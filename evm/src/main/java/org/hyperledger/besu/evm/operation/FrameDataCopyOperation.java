@@ -67,6 +67,10 @@ public class FrameDataCopyOperation extends AbstractOperation {
     if (frameIndex < 0 || frameIndex >= context.frames().size()) {
       return new OperationResult(cost, ExceptionalHaltReason.OUT_OF_BOUNDS);
     }
+    // Halts even for a zero-length copy.
+    if (!context.canReadFrameData(frameIndex)) {
+      return new OperationResult(cost, ExceptionalHaltReason.INVALID_OPERATION);
+    }
     final Bytes data = context.frames().get(frameIndex).data();
 
     if (numBytes == 0) {

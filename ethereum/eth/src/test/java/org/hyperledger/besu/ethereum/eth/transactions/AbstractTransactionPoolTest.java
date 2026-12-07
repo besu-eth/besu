@@ -22,6 +22,7 @@ import static org.hyperledger.besu.ethereum.mainnet.ValidationResult.valid;
 import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason.EXCEEDS_BLOCK_GAS_LIMIT;
 import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason.EXCEEDS_MAX_TX_BYTES;
 import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason.FRAME_MEMPOOL_POLICY_VIOLATION;
+import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason.FRAME_VERIFICATION_FAILED;
 import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason.GAS_PRICE_TOO_LOW;
 import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason.INTERNAL_ERROR;
 import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason.INVALID_SIGNATURE;
@@ -55,8 +56,8 @@ import org.hyperledger.besu.ethereum.core.Block;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.Difficulty;
 import org.hyperledger.besu.ethereum.core.Frame;
-import org.hyperledger.besu.ethereum.core.FrameSignature;
 import org.hyperledger.besu.ethereum.core.FrameTransactionGas;
+import org.hyperledger.besu.ethereum.core.ProofFrames;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.TransactionTestFixture;
 import org.hyperledger.besu.ethereum.eth.manager.EthPeer;
@@ -1035,17 +1036,24 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
   }
 
   @Test
-  public void shouldRejectFrameTransactionShapeBeforeVerifyingItsSignatures() {
-    // The policy runs before the transaction validator, which verifies every signature entry.
+  public void shouldRejectFrameTransactionShapeBeforeVerifyingItsProofs() {
+    // The pool admits only protocol verifiers.
+    final Frame contractVerifier =
+        new Frame(
+            Frame.MODE_PROOF,
+            0,
+            Optional.of(FRAME_SENDER_WITH_CODE),
+            ProofFrames.SECP256K1_PROOF_GAS,
+            0L,
+            Wei.ZERO,
+            ProofFrames.secp256k1(FRAME_SENDER).data());
     final Transaction frameTransaction =
         createFrameTransaction(
             FRAME_SENDER,
             0,
-            List.of(selfVerifyFrame()),
-            Collections.nCopies(1_000, frameSenderSignature()),
+            List.of(contractVerifier, selfVerifyFrame()),
+            FRAME_FEE_PER_GAS.multiply(1_000_000L),
             FRAME_PRIORITY_FEE);
-    assertThat(frameTransaction.getSizeForBlockInclusion())
-        .isLessThanOrEqualTo(TransactionPoolConfiguration.DEFAULT_TX_POOL_MAX_TX_BYTES);
 
     addAndAssertTransactionViaApiInvalid(frameTransaction, FRAME_MEMPOOL_POLICY_VIOLATION);
     assertThat(addRemoteTransaction(frameTransaction).getInvalidReason())
@@ -1115,20 +1123,11 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
     return Stream.of(
         Arguments.of("nonce gap", createFrameTransaction(1)),
         Arguments.of(
-            "sender with code",
-            createFrameTransaction(
-                FRAME_SENDER_WITH_CODE,
-                0,
-                List.of(selfVerifyFrame(), userOpFrame(50_000L, 0L)),
-                List.of(frameSenderSignature()),
-                FRAME_PRIORITY_FEE)),
-        Arguments.of(
             "balance below max_fee",
             createFrameTransaction(
                 FRAME_SENDER,
                 0,
-                List.of(selfVerifyFrame(), userOpFrame(50_000L, 0L)),
-                List.of(frameSenderSignature()),
+                withSenderProof(List.of(selfVerifyFrame(), userOpFrame(50_000L, 0L))),
                 FRAME_SENDER_BALANCE.add(1),
                 FRAME_PRIORITY_FEE)));
   }
@@ -1144,6 +1143,23 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
         .isEqualTo(FRAME_MEMPOOL_POLICY_VIOLATION);
     assertTransactionNotPending(frameTransaction);
     verify(transactionBroadcaster, never()).onTransactionsAdded(any());
+  }
+
+  @Test
+  @EnabledIf("isLayeredBaseFeeMarket")
+  public void shouldRejectFrameTransactionWhoseClaimDoesNotHold() {
+    // A proof of the right length keeps the signature hash; r = s = 1 recovers no signer.
+    final Transaction frameTransaction =
+        ProofFrames.withProof(
+            createFrameTransaction(0),
+            0,
+            Bytes.concatenate(
+                Bytes.of(0), Bytes32.leftPad(Bytes.of(1)), Bytes32.leftPad(Bytes.of(1))));
+    givenTransactionIsValid(frameTransaction);
+
+    assertThat(addRemoteTransaction(frameTransaction).getInvalidReason())
+        .isEqualTo(FRAME_VERIFICATION_FAILED);
+    assertTransactionNotPending(frameTransaction);
   }
 
   @ParameterizedTest
@@ -1164,7 +1180,6 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
             List.of(
                 selfVerifyFrame(),
                 userOpFrame(blockGasLimit - executionMargin, blockGasLimit - stateMargin)),
-            List.of(frameSenderSignature()),
             FRAME_PRIORITY_FEE);
     assertThat(frameTransaction.getGasLimit()).isGreaterThan(blockGasLimit);
     givenTransactionIsValid(frameTransaction);
@@ -1192,7 +1207,6 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
             FRAME_SENDER,
             0,
             List.of(expiryVerifierFrame(deadline), selfVerifyFrame(), userOpFrame(50_000L, 0L)),
-            List.of(frameSenderSignature()),
             FRAME_PRIORITY_FEE);
     givenTransactionIsValid(frameTransaction);
 
@@ -1219,7 +1233,6 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
             FRAME_SENDER,
             0,
             frameTransaction.getFrames().orElseThrow(),
-            frameTransaction.getFrameSignatures().orElseThrow(),
             frameTransaction.getMaxFee().orElseThrow().multiply(maxFeePercent).divide(100),
             FRAME_PRIORITY_FEE.multiply(priorityFeePercent).divide(100));
     givenTransactionIsValid(frameTransaction);
@@ -1268,54 +1281,56 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
     return transactionPool.addRemoteTransactions(List.of(transaction)).get(transaction.getHash());
   }
 
-  /** {@code [self_verify, user_op]} from the funded, codeless frame sender. */
+  /** {@code [proof, self_verify, user_op]} from the funded, codeless frame sender. */
   private static Transaction createFrameTransaction(final long nonce) {
     return createFrameTransaction(
         FRAME_SENDER,
         nonce,
         List.of(selfVerifyFrame(), userOpFrame(50_000L, 0L)),
-        List.of(frameSenderSignature()),
         FRAME_PRIORITY_FEE);
   }
 
-  /** A frame transaction whose max fee pays {@link #FRAME_FEE_PER_GAS} on all of its gas. */
+  /**
+   * A frame transaction whose max fee pays {@link #FRAME_FEE_PER_GAS} on all of its gas, its frames
+   * after a proof frame with the frame sender's secp256k1 signature.
+   */
   private static Transaction createFrameTransaction(
       final Address sender,
       final long nonce,
       final List<Frame> frames,
-      final List<FrameSignature> signatures,
       final Wei maxPriorityFeePerGas) {
+    final List<Frame> withProof = withSenderProof(frames);
     final long gasLimit =
-        FrameTransactionGas.maxGas(
-            frames, signatures, sender, KeyedNonces.LEGACY_NONCE_KEYS, nonce);
+        FrameTransactionGas.maxGas(withProof, sender, KeyedNonces.LEGACY_NONCE_KEYS, nonce);
     return createFrameTransaction(
-        sender,
-        nonce,
-        frames,
-        signatures,
-        FRAME_FEE_PER_GAS.multiply(gasLimit),
-        maxPriorityFeePerGas);
+        sender, nonce, withProof, FRAME_FEE_PER_GAS.multiply(gasLimit), maxPriorityFeePerGas);
   }
 
+  /** The frames as given, with the proof frame at index 0 signed by the frame sender. */
   private static Transaction createFrameTransaction(
       final Address sender,
       final long nonce,
       final List<Frame> frames,
-      final List<FrameSignature> signatures,
       final Wei maxFee,
       final Wei maxPriorityFeePerGas) {
-    return Transaction.builder()
-        .type(TransactionType.FRAME)
-        .chainId(BigInteger.ONE)
-        .nonce(nonce)
-        .sender(sender)
-        .frames(frames)
-        .frameSignatures(signatures)
-        .maxPriorityFeePerGas(maxPriorityFeePerGas)
-        .maxFee(maxFee)
-        .build();
+    final Transaction unsigned =
+        Transaction.builder()
+            .type(TransactionType.FRAME)
+            .chainId(BigInteger.ONE)
+            .nonce(nonce)
+            .sender(sender)
+            .frames(frames)
+            .maxPriorityFeePerGas(maxPriorityFeePerGas)
+            .maxFee(maxFee)
+            .build();
+    return ProofFrames.sign(unsigned, 0, FRAME_SENDER_KEY_PAIR);
   }
 
+  private static List<Frame> withSenderProof(final List<Frame> frames) {
+    return Stream.concat(Stream.of(ProofFrames.secp256k1(FRAME_SENDER)), frames.stream()).toList();
+  }
+
+  /** A self_verify frame whose default code tests the sender's secp256k1 claim. */
   private static Frame selfVerifyFrame() {
     return new Frame(
         Frame.MODE_VERIFY,
@@ -1347,12 +1362,6 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
         stateGasLimit,
         Wei.ZERO,
         Bytes.EMPTY);
-  }
-
-  /** A secp256k1 entry by the sender over the canonical hash; the validator is mocked. */
-  private static FrameSignature frameSenderSignature() {
-    return new FrameSignature(
-        FrameSignature.SCHEME_SECP256K1, Bytes.EMPTY, Bytes.EMPTY, Bytes.repeat((byte) 1, 65));
   }
 
   @Test
