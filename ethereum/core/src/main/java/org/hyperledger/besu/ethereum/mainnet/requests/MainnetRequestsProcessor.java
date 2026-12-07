@@ -30,6 +30,35 @@ public class MainnetRequestsProcessor {
    */
   public static RequestProcessorCoordinator amsterdamRequestsProcessors(
       final RequestContractAddresses requestContractAddresses) {
+    return amsterdamRequestsProcessorsBuilder(requestContractAddresses).build();
+  }
+
+  /**
+   * Bogota request processors: the Amsterdam set plus the EIP-8483 validator (0x05) and builder
+   * (0x06) PQ registration requests, each collected via an empty-data system call to its predeploy
+   * after the builder exit call.
+   */
+  public static RequestProcessorCoordinator bogotaRequestsProcessors(
+      final RequestContractAddresses requestContractAddresses) {
+    return amsterdamRequestsProcessorsBuilder(requestContractAddresses)
+        .addProcessor(
+            RequestType.PQ_VALIDATOR_REGISTRATION,
+            new SystemCallRequestProcessor(
+                // eth_config key names per the EELS bogota fork.py (EIP-8483)
+                "PQ_VALIDATOR_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS",
+                requestContractAddresses.getPqValidatorRegistrationRequestContractAddress(),
+                RequestType.PQ_VALIDATOR_REGISTRATION))
+        .addProcessor(
+            RequestType.PQ_BUILDER_REGISTRATION,
+            new SystemCallRequestProcessor(
+                "PQ_BUILDER_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS",
+                requestContractAddresses.getPqBuilderRegistrationRequestContractAddress(),
+                RequestType.PQ_BUILDER_REGISTRATION))
+        .build();
+  }
+
+  private static RequestProcessorCoordinator.Builder amsterdamRequestsProcessorsBuilder(
+      final RequestContractAddresses requestContractAddresses) {
     return pragueRequestsProcessorsBuilder(requestContractAddresses)
         .addProcessor(
             RequestType.BUILDER_DEPOSIT,
@@ -45,8 +74,7 @@ public class MainnetRequestsProcessor {
             new SystemCallRequestProcessor(
                 "BUILDER_EXIT_CONTRACT_ADDRESS",
                 requestContractAddresses.getBuilderExitRequestContractAddress(),
-                RequestType.BUILDER_EXIT))
-        .build();
+                RequestType.BUILDER_EXIT));
   }
 
   private static RequestProcessorCoordinator.Builder pragueRequestsProcessorsBuilder(

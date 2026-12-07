@@ -249,6 +249,72 @@ public class MainnetProtocolSpecsTest {
     assertThat(pragueRequestContractConfigs()).isEmpty();
   }
 
+  @Test
+  public void bogotaDefinitionAddsThePqRegistrationRequestPredeploys() {
+    when(genesisConfigOptions.getDepositContractAddress()).thenReturn(Optional.of(Address.ZERO));
+
+    assertThat(bogotaRequestContractConfigs())
+        .containsKeys(
+            "WITHDRAWAL_REQUEST_PREDEPLOY_ADDRESS",
+            "CONSOLIDATION_REQUEST_PREDEPLOY_ADDRESS",
+            "BUILDER_DEPOSIT_CONTRACT_ADDRESS",
+            "BUILDER_EXIT_CONTRACT_ADDRESS")
+        .containsEntry(
+            "PQ_VALIDATOR_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS",
+            RequestContractAddresses.DEFAULT_PQ_VALIDATOR_REGISTRATION_REQUEST_CONTRACT_ADDRESS
+                .toHexString())
+        .containsEntry(
+            "PQ_BUILDER_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS",
+            RequestContractAddresses.DEFAULT_PQ_BUILDER_REGISTRATION_REQUEST_CONTRACT_ADDRESS
+                .toHexString());
+  }
+
+  @Test
+  public void bogotaDefinitionUsesTheConfiguredPqRegistrationRequestPredeploys() {
+    final Address validatorContract =
+        Address.fromHexString("0x8483000000000000000000000000000000000001");
+    final Address builderContract =
+        Address.fromHexString("0x8483000000000000000000000000000000000002");
+    when(genesisConfigOptions.getDepositContractAddress()).thenReturn(Optional.of(Address.ZERO));
+    when(genesisConfigOptions.getPqValidatorRegistrationRequestContractAddress())
+        .thenReturn(Optional.of(validatorContract));
+    when(genesisConfigOptions.getPqBuilderRegistrationRequestContractAddress())
+        .thenReturn(Optional.of(builderContract));
+
+    assertThat(bogotaRequestContractConfigs())
+        .containsEntry(
+            "PQ_VALIDATOR_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS", validatorContract.toHexString())
+        .containsEntry(
+            "PQ_BUILDER_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS", builderContract.toHexString());
+  }
+
+  @Test
+  public void bogotaDefinitionShouldSkipRequestProcessorsForPoAWithOnlyDepositContractAddress() {
+    when(genesisConfigOptions.isQbft()).thenReturn(true);
+    when(genesisConfigOptions.getQbftConfigOptions())
+        .thenReturn(new JsonQbftConfigOptions(JsonNodeFactory.instance.objectNode()));
+    when(genesisConfigOptions.getDepositContractAddress()).thenReturn(Optional.of(Address.ZERO));
+
+    assertThat(bogotaRequestContractConfigs()).isEmpty();
+  }
+
+  private Map<String, String> bogotaRequestContractConfigs() {
+    return MainnetProtocolSpecs.bogotaDefinition(
+            chainId,
+            enableRevertReason,
+            genesisConfigOptions,
+            evmConfiguration,
+            MiningConfiguration.newDefault(),
+            isParallelTxProcessingEnabled,
+            balConfiguration,
+            metricsSystem)
+        .badBlocksManager(badBlockManager)
+        .build(protocolSchedule)
+        .getRequestProcessorCoordinator()
+        .orElseThrow()
+        .getContractConfigs();
+  }
+
   private Map<String, String> pragueRequestContractConfigs() {
     return MainnetProtocolSpecs.pragueDefinition(
             chainId,

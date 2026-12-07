@@ -100,7 +100,10 @@ import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList.AccountChanges;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessListFactory;
 import org.hyperledger.besu.ethereum.mainnet.requests.DepositRequestProcessor;
+import org.hyperledger.besu.ethereum.mainnet.requests.RequestContractAddresses;
 import org.hyperledger.besu.ethereum.mainnet.requests.RequestProcessingContext;
+import org.hyperledger.besu.ethereum.mainnet.requests.RequestProcessorCoordinator;
+import org.hyperledger.besu.ethereum.mainnet.requests.SystemCallRequestProcessor;
 import org.hyperledger.besu.ethereum.mainnet.systemcall.BlockProcessingContext;
 import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.provider.PathBasedWorldStateProvider;
@@ -437,6 +440,62 @@ class AbstractBlockCreatorTest extends TrustedSetupClassLoaderExtension {
       assertThat(blockCreationResult.getBlock().getBody().getTransactions())
           .containsExactly(frameTransaction);
     }
+  }
+
+  /**
+   * EIP-8483: the system calls to the sys-asm registration contracts dequeue the registration
+   * queued in each one's genesis storage as a validator (0x05) and a builder (0x06) request.
+   */
+  @Test
+  public void collectsTheQueuedPqRegistrationsAsRequests() {
+    // Only the two EIP-8483 predeploys are deployed, so the other request contracts are left out.
+    final RequestProcessorCoordinator pqRegistrations =
+        new RequestProcessorCoordinator.Builder()
+            .addProcessor(
+                RequestType.PQ_VALIDATOR_REGISTRATION,
+                new SystemCallRequestProcessor(
+                    "PQ_VALIDATOR_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS",
+                    RequestContractAddresses
+                        .DEFAULT_PQ_VALIDATOR_REGISTRATION_REQUEST_CONTRACT_ADDRESS,
+                    RequestType.PQ_VALIDATOR_REGISTRATION))
+            .addProcessor(
+                RequestType.PQ_BUILDER_REGISTRATION,
+                new SystemCallRequestProcessor(
+                    "PQ_BUILDER_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS",
+                    RequestContractAddresses
+                        .DEFAULT_PQ_BUILDER_REGISTRATION_REQUEST_CONTRACT_ADDRESS,
+                    RequestType.PQ_BUILDER_REGISTRATION))
+            .build();
+    final CreateOn miningOn =
+        createBlockCreator(
+            GenesisConfig.fromResource("/block-creation-bogota-pq-registrations-genesis.json"),
+            ProtocolSpecAdapters.create(
+                0, specBuilder -> specBuilder.requestProcessorCoordinator(pqRegistrations)));
+
+    final BlockCreationResult blockCreationResult =
+        miningOn.blockCreator.createBlock(
+            Optional.of(List.of()), Optional.empty(), 1L, miningOn.parentHeader);
+
+    // source_address ++ validator_pubkey ++ pq_data, and source_address ++ builder_pubkey ++
+    // pq_data, as queued in the genesis storage
+    assertThat(blockCreationResult.getRequests())
+        .contains(
+            List.of(
+                new Request(
+                    RequestType.PQ_VALIDATOR_REGISTRATION,
+                    Bytes.fromHexString(
+                        "0x8483000000000000000000000000000000000a11"
+                            + "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
+                            + "2122232425262728292a2b2c2d2e2f30"
+                            + "3132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f50"
+                            + "5152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f70")),
+                new Request(
+                    RequestType.PQ_BUILDER_REGISTRATION,
+                    Bytes.fromHexString(
+                        "0x8483000000000000000000000000000000000b11"
+                            + "8182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0"
+                            + "a1a2a3a4a5a6a7a8a9aaabacadaeafb0"
+                            + "b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0"))));
   }
 
   private static final Address LEANSPHINCS_ACCOUNT =

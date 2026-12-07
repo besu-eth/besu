@@ -44,6 +44,7 @@ import static org.hyperledger.besu.datatypes.HardforkId.MainnetHardforkId.SHANGH
 import static org.hyperledger.besu.datatypes.HardforkId.MainnetHardforkId.SPURIOUS_DRAGON;
 import static org.hyperledger.besu.datatypes.HardforkId.MainnetHardforkId.TANGERINE_WHISTLE;
 import static org.hyperledger.besu.ethereum.mainnet.requests.MainnetRequestsProcessor.amsterdamRequestsProcessors;
+import static org.hyperledger.besu.ethereum.mainnet.requests.MainnetRequestsProcessor.bogotaRequestsProcessors;
 import static org.hyperledger.besu.ethereum.mainnet.requests.MainnetRequestsProcessor.pragueRequestsProcessors;
 
 import org.hyperledger.besu.config.BlobSchedule;
@@ -1380,7 +1381,21 @@ public abstract class MainnetProtocolSpecs {
         .transactionReceiptFactory(new BogotaTransactionReceiptFactory(enableRevertReason))
         // EIP-8141: protocol verifiers
         .precompileContractRegistryBuilder(MainnetPrecompiledContractRegistries::bogota)
+        // EIP-8483: PQ registration requests
+        .requestProcessorCoordinator(bogotaRequestProcessorCoordinator(genesisConfigOptions))
         .hardforkId(BOGOTA);
+  }
+
+  /**
+   * The Bogota request processors, or the no-op coordinator that Prague and Amsterdam leave on PoA
+   * chains without system contract addresses.
+   */
+  private static RequestProcessorCoordinator bogotaRequestProcessorCoordinator(
+      final GenesisConfigOptions genesisConfigOptions) {
+    if (isPoAConsensus(genesisConfigOptions) && !hasSystemContractAddresses(genesisConfigOptions)) {
+      return RequestProcessorCoordinator.noOp();
+    }
+    return bogotaRequestsProcessors(RequestContractAddresses.fromGenesis(genesisConfigOptions));
   }
 
   private static ProtocolSpecBuilder applyBlobSchedule(
