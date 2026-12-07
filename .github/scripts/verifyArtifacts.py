@@ -36,7 +36,7 @@ def create_artifact_paths(version):
 
 def check_url(url):
     print(f"Checking artifact at: {url}")
-    r = requests.head(url)
+    r = requests.head(url, timeout=(10, 30))
     if (r.status_code != 200):
         raise Exception(f"Sorry, No artifact found at '{url}' !!!")
 
