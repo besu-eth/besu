@@ -19,6 +19,7 @@ import static org.hyperledger.besu.ethereum.eth.sync.snapsync.SnapSyncConfigurat
 import org.hyperledger.besu.ethereum.eth.sync.SynchronizerConfiguration;
 import org.hyperledger.besu.ethereum.eth.sync.snapsync.ImmutableSnapSyncConfiguration;
 import org.hyperledger.besu.ethereum.eth.sync.snapsync.SnapSyncConfiguration;
+import org.hyperledger.besu.util.number.PositiveNumber;
 
 import java.net.URI;
 import java.util.Arrays;
@@ -104,6 +105,8 @@ public class SynchronizerOptions implements CLIOptions<SynchronizerConfiguration
 
   private static final String SNAP_SERVER_MAX_CONCURRENT_REQUESTS_FLAG =
       "--Xsnapsync-server-max-concurrent-requests";
+
+  private static final String SNAP_SERVER_THREADS_FLAG = "--Xsnapsync-server-threads";
 
   private static final String CHECKPOINT_POST_MERGE_FLAG = "--Xcheckpoint-post-merge-enabled";
 
@@ -388,6 +391,15 @@ public class SynchronizerOptions implements CLIOptions<SynchronizerConfiguration
   private int snapsyncServerMaxConcurrentRequests =
       SnapSyncConfiguration.DEFAULT_MAX_CONCURRENT_SNAP_REQUESTS_GLOBAL;
 
+  @CommandLine.Option(
+      names = SNAP_SERVER_THREADS_FLAG,
+      hidden = true,
+      paramLabel = "<INTEGER>",
+      description =
+          "Number of threads answering snap sync GET_* requests, apart from the threads of the node (default: ${DEFAULT-VALUE})")
+  private PositiveNumber snapsyncServerThreads =
+      PositiveNumber.fromInt(SnapSyncConfiguration.DEFAULT_SNAP_SERVER_THREADS);
+
   @SuppressWarnings("unused")
   @CommandLine.Option(
       names = {CHECKPOINT_POST_MERGE_FLAG},
@@ -562,6 +574,8 @@ public class SynchronizerOptions implements CLIOptions<SynchronizerConfiguration
         config.getSnapSyncConfiguration().getMaxConcurrentSnapRequestsPerPeer();
     options.snapsyncServerMaxConcurrentRequests =
         config.getSnapSyncConfiguration().getMaxConcurrentSnapRequestsGlobal();
+    options.snapsyncServerThreads =
+        PositiveNumber.fromInt(config.getSnapSyncConfiguration().getSnapServerThreads());
     options.snapTransactionIndexingEnabled =
         config.getSnapSyncConfiguration().isSnapSyncTransactionIndexingEnabled();
     options.snap2BackfillEnabled = config.getSnapSyncConfiguration().isSnap2BackfillEnabled();
@@ -611,6 +625,7 @@ public class SynchronizerOptions implements CLIOptions<SynchronizerConfiguration
             .isSnapServerEnabled(snapsyncServerEnabled)
             .maxConcurrentSnapRequestsPerPeer(snapsyncServerMaxConcurrentRequestsPerPeer)
             .maxConcurrentSnapRequestsGlobal(snapsyncServerMaxConcurrentRequests)
+            .snapServerThreads(snapsyncServerThreads.getValue())
             .isSnapSyncTransactionIndexingEnabled(snapTransactionIndexingEnabled)
             .isSnap2BackfillEnabled(snap2BackfillEnabled)
             .isSnap2SortedIngestEnabled(snap2SortedIngestEnabled)
@@ -689,6 +704,8 @@ public class SynchronizerOptions implements CLIOptions<SynchronizerConfiguration
             OptionParser.format(snapsyncServerMaxConcurrentRequestsPerPeer),
             SNAP_SERVER_MAX_CONCURRENT_REQUESTS_FLAG,
             OptionParser.format(snapsyncServerMaxConcurrentRequests),
+            SNAP_SERVER_THREADS_FLAG,
+            OptionParser.format(snapsyncServerThreads.getValue()),
             SNAP_TRANSACTION_INDEXING_ENABLED_FLAG,
             OptionParser.format(snapTransactionIndexingEnabled),
             SNAP2_BACKFILL_ENABLED_FLAG,

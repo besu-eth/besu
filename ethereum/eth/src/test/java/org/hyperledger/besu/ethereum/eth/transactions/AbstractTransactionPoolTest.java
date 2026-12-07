@@ -29,6 +29,7 @@ import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason
 import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason.NONCE_TOO_FAR_IN_FUTURE_FOR_SENDER;
 import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason.NONCE_TOO_LOW;
 import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason.REPLAY_PROTECTED_SIGNATURE_REQUIRED;
+import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason.TOTAL_BLOB_GAS_TOO_HIGH;
 import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason.TRANSACTION_ALREADY_KNOWN;
 import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason.TRANSACTION_REPLACEMENT_UNDERPRICED;
 import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason.TX_FEECAP_EXCEEDED;
@@ -67,6 +68,7 @@ import org.hyperledger.besu.ethereum.mainnet.ValidationResult;
 import org.hyperledger.besu.ethereum.mainnet.feemarket.FeeMarket;
 import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 import org.hyperledger.besu.evm.gascalculator.AmsterdamGasCalculator;
+import org.hyperledger.besu.evm.gascalculator.CancunGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.OsakaGasCalculator;
 import org.hyperledger.besu.plugin.services.TransactionPoolValidatorService;
 import org.hyperledger.besu.testutil.DeterministicEthScheduler;
@@ -329,6 +331,28 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
 
     assertTransactionNotPending(transaction0);
     assertTransactionPending(transaction1);
+  }
+
+  @Test
+  @EnabledIf("isBaseFeeMarket")
+  public void shouldRejectBlobTxAboveMaxBlobsPerTransactionOption() {
+    final GasLimitCalculator oneBlobPerTxWhenBuilding =
+        new GasLimitCalculator() {
+          @Override
+          public long nextGasLimit(
+              final long currentGasLimit, final long targetGasLimit, final long newBlockNumber) {
+            return currentGasLimit;
+          }
+
+          @Override
+          public long blockBuilderTransactionBlobGasLimit() {
+            return new CancunGasCalculator().blobGasCost(1);
+          }
+        };
+    when(protocolSpec.getGasLimitCalculator()).thenReturn(oneBlobPerTxWhenBuilding);
+    givenTransactionIsValid(transactionWithBlobs);
+
+    addAndAssertTransactionViaApiInvalid(transactionWithBlobs, TOTAL_BLOB_GAS_TOO_HIGH);
   }
 
   @Test
