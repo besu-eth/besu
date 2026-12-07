@@ -20,14 +20,12 @@ import static org.mockito.Mockito.mock;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.chain.Blockchain;
-import org.hyperledger.besu.ethereum.vm.operations.GasCostBenchmark;
 import org.hyperledger.besu.ethereum.worldstate.WorldStateArchive;
 import org.hyperledger.besu.evm.EvmSpecVersion;
 import org.hyperledger.besu.evm.fluent.EVMExecutor;
 import org.hyperledger.besu.evm.fluent.EvmSpec;
 import org.hyperledger.besu.evm.frame.ExceptionalHaltReason;
 import org.hyperledger.besu.evm.frame.MessageFrame;
-import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.evm.tracing.OperationTracer;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
@@ -50,14 +48,13 @@ import org.openjdk.jmh.annotations.Setup;
 import org.openjdk.jmh.annotations.State;
 import org.openjdk.jmh.annotations.TearDown;
 import org.openjdk.jmh.annotations.Warmup;
-import org.openjdk.jmh.infra.BenchmarkParams;
 import org.openjdk.jmh.infra.Blackhole;
 
 /**
  * Nested calls without value on EVM v2. A driver calls a contract in a loop until its gas runs out,
  * and the contract calls itself with the call operation under test, passing on all its gas. One
- * operation is a transaction of {@value #GAS} gas, so {@code -PgasProfiler=true} also reports the
- * score in MGas/s.
+ * operation is a transaction of {@value #GAS} gas, so the throughput in MGas/s is 16,777 divided by
+ * the score in milliseconds.
  *
  * <p>With {@code depth=16} the driver gives each call just the gas to go 16 frames deep. With
  * {@code depth=max} it passes on all its gas, and the calls go several hundred frames deep.
@@ -67,7 +64,7 @@ import org.openjdk.jmh.infra.Blackhole;
 @Measurement(iterations = 5, time = 2, timeUnit = TimeUnit.SECONDS)
 @BenchmarkMode(Mode.AverageTime)
 @OutputTimeUnit(TimeUnit.MILLISECONDS)
-public class NestedCallBenchmarkV2 implements GasCostBenchmark {
+public class NestedCallBenchmarkV2 {
 
   // the most gas a transaction may use since Osaka
   private static final long GAS = 16_777_216L;
@@ -149,14 +146,8 @@ public class NestedCallBenchmarkV2 implements GasCostBenchmark {
   }
 
   @Benchmark
-  @Override
-  public void executeOperation(final Blackhole blackhole) {
+  public void nestedCalls(final Blackhole blackhole) {
     blackhole.consume(executor.execute());
-  }
-
-  @Override
-  public long getGasCost(final BenchmarkParams params, final GasCalculator gasCalculator) {
-    return GAS;
   }
 
   // searched, since the depth a call's gas reaches follows from the gas rules of every operation
