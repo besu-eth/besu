@@ -265,7 +265,7 @@ public abstract class AbstractTransactionsLayer implements TransactionsLayer {
               pendingTransaction.getSender(),
               pendingTransaction.getNonce(),
               remainingPromotionsPerType,
-              this::promotionFilter);
+              promotionFilterWithBudget(remainingPromotionsPerType));
       if (promotedTx != null) {
         processAdded(promotedTx, AddReason.PROMOTED);
         if (!maybeFull()) {
@@ -316,13 +316,14 @@ public abstract class AbstractTransactionsLayer implements TransactionsLayer {
         final var candidateTx = senderTxs.firstEntry().getValue();
         final var txType = candidateTx.getTransaction().getType();
 
-        if (promotionFilter.test(candidateTx) && remainingPromotionsPerType[txType.ordinal()] > 0) {
+        // a rejected candidate simply stays in this layer: the block-added promotion moves it
+        // up as soon as it qualifies
+        if (promotionFilter.test(candidateTx)) {
           senderTxs.pollFirstEntry();
           processRemove(
               senderTxs,
               candidateTx.getTransaction(),
               LayeredRemovalReason.LayerMoveReason.PROMOTED);
-          metrics.incrementRemoved(candidateTx, "promoted", name());
 
           if (senderTxs.isEmpty()) {
             txsBySender.remove(sender);
@@ -505,11 +506,31 @@ public abstract class AbstractTransactionsLayer implements TransactionsLayer {
     final long freeSpace = cacheFreeSpace();
 
     if (freeSlots > 0 && freeSpace > 0) {
+      final int[] remainingPromotionsPerType = getRemainingPromotionsPerType();
       nextLayer
           .promote(
-              this::promotionFilter, cacheFreeSpace(), freeSlots, getRemainingPromotionsPerType())
+              promotionFilterWithBudget(remainingPromotionsPerType),
+              freeSpace,
+              freeSlots,
+              remainingPromotionsPerType)
           .forEach(addedTx -> processAdded(addedTx, AddReason.PROMOTED));
     }
+  }
+
+  /**
+   * The promotion filter every promotion must test a candidate against: the per-type promotion
+   * budget first, then this layer's own filter. The budget must be checked before the filter, since
+   * with the balance check enabled a passing filter deducts the candidate's upfront cost from the
+   * sender's cached balance, which must not happen for a candidate that is then not promoted.
+   *
+   * @param remainingPromotionsPerType the remaining amount of promotions by transaction type
+   * @return the promotion filter combined with the per-type budget check
+   */
+  private Predicate<PendingTransaction> promotionFilterWithBudget(
+      final int[] remainingPromotionsPerType) {
+    return candidateTx ->
+        remainingPromotionsPerType[candidateTx.getTransaction().getType().ordinal()] > 0
+            && promotionFilter(candidateTx);
   }
 
   @Override

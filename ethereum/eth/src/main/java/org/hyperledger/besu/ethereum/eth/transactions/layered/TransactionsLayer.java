@@ -138,7 +138,8 @@ public interface TransactionsLayer {
    * @param sender the sender whose next transaction is wanted
    * @param nonce the nonce of the last transaction the calling layer holds for the sender
    * @param remainingPromotionsPerType the remaining amount of promotions by transaction type
-   * @param promotionFilter the calling layer's promotion filter
+   * @param promotionFilter the calling layer's promotion filter, combined with the per-type
+   *     promotion budget check
    * @return the promoted transaction, or null if there is none or it cannot be promoted
    */
   PendingTransaction promoteFor(
