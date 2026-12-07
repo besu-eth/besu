@@ -342,19 +342,24 @@ public abstract class AbstractBlockCreator implements AsyncBlockCreator {
               processor ->
                   processor.process(requestProcessingContext, postExecutionAccessLocationTracker));
 
-      postExecutionAccessLocationTracker.ifPresent(
-          tracker ->
-              blockAccessListBuilder.ifPresent(
-                  builder -> builder.apply(tracker, disposableWorldState.updater().updater())));
-
       if (rewardCoinbase
           && !newProtocolSpec
               .getBlockRewardProcessor()
               .rewardBeneficiaries(
-                  disposableWorldState, processableBlockHeader, ommers, miningBeneficiary)) {
+                  disposableWorldState,
+                  processableBlockHeader,
+                  ommers,
+                  miningBeneficiary,
+                  postExecutionAccessLocationTracker,
+                  blockAccessListBuilder)) {
         LOG.trace("Failed to apply mining reward, exiting.");
         throw new RuntimeException("Failed to apply mining reward.");
       }
+
+      postExecutionAccessLocationTracker.ifPresent(
+          tracker ->
+              blockAccessListBuilder.ifPresent(
+                  builder -> builder.apply(tracker, disposableWorldState.updater().updater())));
 
       final GasUsage usage =
           computeExcessBlobGas(transactionResults, newProtocolSpec, parentHeader);
