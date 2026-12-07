@@ -248,6 +248,6 @@ public interface MainnetPrecompiledContracts {
    */
   static void populateForFutureEIPs(
       final PrecompileContractRegistry registry, final GasCalculator gasCalculator) {
-    populateForCancun(registry, gasCalculator);
+    populateForBogota(registry, gasCalculator);
   }
 }
