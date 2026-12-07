@@ -62,8 +62,6 @@ class FrameTransactionContextProofTest {
           ADDRESS,
           SIGNATURE_HASH,
           0L,
-          List.of(),
-          0L,
           Wei.ZERO,
           Wei.ZERO,
           Wei.ZERO);

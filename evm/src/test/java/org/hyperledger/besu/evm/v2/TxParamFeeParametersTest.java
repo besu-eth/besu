@@ -29,7 +29,6 @@ import java.util.stream.Stream;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
-import org.apache.tuweni.units.bigints.UInt256;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -76,8 +75,6 @@ class TxParamFeeParametersTest {
                 Bytes.EMPTY)),
         ProgramRun.SENDER,
         Bytes32.ZERO,
-        0L,
-        List.of(UInt256.ZERO),
         0L,
         MAX_PRIORITY_FEE_PER_GAS,
         MAX_FEE,

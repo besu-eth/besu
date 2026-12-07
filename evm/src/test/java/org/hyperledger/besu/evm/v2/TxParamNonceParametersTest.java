@@ -22,7 +22,6 @@ import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.evm.MainnetEVMs;
 import org.hyperledger.besu.evm.frame.FrameTransactionContext;
 import org.hyperledger.besu.evm.frame.FrameTransactionContext.FrameInfo;
-import org.hyperledger.besu.evm.frame.KeyedNonces;
 import org.hyperledger.besu.evm.gascalculator.AmsterdamGasCalculator;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
 
@@ -32,66 +31,73 @@ import java.util.stream.Stream;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
-import org.apache.tuweni.units.bigints.UInt256;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 /**
- * The EIP-8250 TXPARAM nonce parameters on the v1 interpreter and on EVM v2: 0x0C is the legacy
- * nonce, 0x0D the key count, 0x0E the key set commitment, and 0x0F the first key, or zero for the
- * empty set.
+ * The EIP-8141 TXPARAM nonce parameter on the v1 interpreter and on EVM v2: 0x01 is the transaction
+ * nonce, and 0x0C to 0x0F are undefined.
  */
 class TxParamNonceParametersTest {
 
   private static final long GAS = 100_000L;
-  // Differs from the transaction nonce, 3, so 0x0C cannot read the wrong one.
-  private static final long LEGACY_NONCE = 9L;
+  private static final BigInteger MAX_U64 = BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE);
 
-  static Stream<Arguments> evmsAndKeySets() {
-    final List<List<UInt256>> keySets =
-        List.of(
-            KeyedNonces.LEGACY_NONCE_KEYS,
-            List.of(UInt256.ZERO),
-            List.of(UInt256.valueOf(5), UInt256.valueOf(7)));
+  static Stream<Arguments> evmsAndNonces() {
+    // 2^64-2, the largest nonce EIP-8141 admits, checks that the nonce reads as unsigned.
     return Stream.of(Arguments.of("v1", ProgramRun.V1), Arguments.of("v2", ProgramRun.V2))
         .flatMap(
-            evm -> keySets.stream().map(keys -> Arguments.of(evm.get()[0], evm.get()[1], keys)));
+            evm ->
+                Stream.of(0L, 3L, -2L)
+                    .map(nonce -> Arguments.of(evm.get()[0], evm.get()[1], nonce)));
   }
 
-  @ParameterizedTest(name = "{0}, nonce keys {2}")
-  @MethodSource("evmsAndKeySets")
-  void readsTheNonceKeyParameters(
-      final String evmName, final EvmConfiguration configuration, final List<UInt256> nonceKeys) {
-    final Bytes32 firstKey = nonceKeys.isEmpty() ? Bytes32.ZERO : nonceKeys.get(0);
-    assertThat(txparam(configuration, nonceKeys, 0x0C).stack())
-        .containsExactly(word(UInt256.valueOf(LEGACY_NONCE)));
-    assertThat(txparam(configuration, nonceKeys, 0x0D).stack())
-        .containsExactly(word(UInt256.valueOf(nonceKeys.size())));
-    assertThat(txparam(configuration, nonceKeys, 0x0E).stack())
-        .containsExactly(word(KeyedNonces.nonceKeysHash(nonceKeys)));
-    assertThat(txparam(configuration, nonceKeys, 0x0F).stack()).containsExactly(word(firstKey));
+  @ParameterizedTest(name = "{0}, nonce {2}")
+  @MethodSource("evmsAndNonces")
+  void readsTheTransactionNonce(
+      final String evmName, final EvmConfiguration configuration, final long nonce) {
+    final ProgramRun.Outcome outcome = txparam(configuration, nonce, 0x01);
+    assertThat(outcome.haltReason()).isEmpty();
+    assertThat(outcome.stack())
+        .containsExactly(
+            Bytes32.leftPad(Bytes.wrap(BigInteger.valueOf(nonce).and(MAX_U64).toByteArray()))
+                .toUnprefixedHexString());
+  }
+
+  static Stream<Arguments> evmsAndUndefinedParameters() {
+    return Stream.of(Arguments.of("v1", ProgramRun.V1), Arguments.of("v2", ProgramRun.V2))
+        .flatMap(
+            evm ->
+                Stream.of(0x0C, 0x0D, 0x0E, 0x0F)
+                    .map(param -> Arguments.of(evm.get()[0], evm.get()[1], param)));
+  }
+
+  @ParameterizedTest(name = "{0}, TXPARAM({2})")
+  @MethodSource("evmsAndUndefinedParameters")
+  void haltsOnParametersBeyondTheStateGasLeft(
+      final String evmName, final EvmConfiguration configuration, final int param) {
+    final ProgramRun.Outcome outcome = txparam(configuration, 3L, param);
+    assertThat(outcome.haltReason()).isEqualTo("INVALID_OPERATION");
+    assertThat(outcome.remainingGas()).isZero();
   }
 
   /** PUSH1 param, TXPARAM, STOP. */
   private static ProgramRun.Outcome txparam(
-      final EvmConfiguration configuration, final List<UInt256> nonceKeys, final int param) {
-    final ProgramRun.Outcome outcome =
-        ProgramRun.executeTracedInFrameTransaction(
-                MainnetEVMs.bogota(new AmsterdamGasCalculator(), BigInteger.ONE, configuration),
-                Bytes.of(0x60, param, 0xb0, 0x00),
-                Bytes.EMPTY,
-                GAS,
-                false,
-                List.of(Bytes32.ZERO),
-                context(nonceKeys))
-            .outcome();
-    assertThat(outcome.haltReason()).isEmpty();
-    return outcome;
+      final EvmConfiguration configuration, final long nonce, final int param) {
+    return ProgramRun.executeTracedInFrameTransaction(
+            MainnetEVMs.bogota(new AmsterdamGasCalculator(), BigInteger.ONE, configuration),
+            Bytes.of(0x60, param, 0xb0, 0x00),
+            Bytes.EMPTY,
+            GAS,
+            false,
+            List.of(Bytes32.ZERO),
+            context(nonce))
+        .outcome();
   }
 
   /** A single SENDER frame targeting the contract, which is executing. */
-  private static FrameTransactionContext context(final List<UInt256> nonceKeys) {
+  private static FrameTransactionContext context(final long nonce) {
     return new FrameTransactionContext(
         List.of(
             new FrameInfo(
@@ -104,15 +110,9 @@ class TxParamNonceParametersTest {
                 Bytes.EMPTY)),
         SENDER,
         Bytes32.ZERO,
-        3L,
-        nonceKeys,
-        LEGACY_NONCE,
+        nonce,
         Wei.ONE,
         Wei.of(1_000),
         Wei.of(1_000));
-  }
-
-  private static String word(final Bytes value) {
-    return Bytes32.leftPad(value).toUnprefixedHexString();
   }
 }

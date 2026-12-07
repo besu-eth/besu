@@ -36,7 +36,6 @@ import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.account.MutableAccount;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
 import org.hyperledger.besu.evm.frame.FrameTransactionContext;
-import org.hyperledger.besu.evm.frame.KeyedNonces;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.frame.TxValues;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
@@ -57,7 +56,6 @@ import java.util.TreeSet;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
-import org.apache.tuweni.units.bigints.UInt256;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -204,64 +202,30 @@ public class FrameTransactionProcessor {
     accessLocationTracker.ifPresent(t -> t.addTouchedAccount(senderAddress));
     final Account senderAtStart = worldState.get(senderAddress);
 
-    // EIP-8250: the empty key set requires the account nonce to hold the transaction's sequence.
-    // A keyed set at MAX_NONCE_SEQ requires every selected key to be unused; any other keyed set
-    // requires every selected key to hold the sequence. The nonce set is consumed by APPROVE.
-    // EIP-3607 is deliberately not applied. The reference implementation checks the nonce set
-    // last, after the static rules and the fee budget the validator checks.
-    final long legacyNonce = senderAtStart == null ? 0L : senderAtStart.getNonce();
-    final List<UInt256> nonceKeys =
-        transaction.getNonceKeys().orElse(KeyedNonces.LEGACY_NONCE_KEYS);
-    if (KeyedNonces.isLegacy(nonceKeys)) {
-      final int order = Long.compareUnsigned(legacyNonce, transaction.getNonce());
-      if (order != 0) {
-        return TransactionProcessingResult.invalid(
-            ValidationResult.invalid(
-                order > 0
-                    ? TransactionInvalidReason.NONCE_TOO_LOW
-                    : TransactionInvalidReason.NONCE_TOO_HIGH,
-                String.format(
-                    "transaction nonce %s %s sender account nonce %s",
-                    Long.toUnsignedString(transaction.getNonce()),
-                    order > 0 ? "below" : "does not match",
-                    Long.toUnsignedString(legacyNonce))));
-      }
-    }
-    final boolean singleUse = KeyedNonces.isSingleUse(nonceKeys, transaction.getNonce());
-    for (final UInt256 nonceKey : nonceKeys) {
-      final UInt256 current =
-          KeyedNonces.currentNonceSeq(worldState, senderAddress, nonceKey, accessLocationTracker);
-      final int order;
-      if (singleUse) {
-        // A used key is "too low" for a single-use transaction, whatever sequence it holds.
-        order = current.isZero() ? 0 : 1;
-      } else {
-        order = current.compareTo(KeyedNonces.unsigned(transaction.getNonce()));
-      }
-      if (order != 0) {
-        return TransactionProcessingResult.invalid(
-            ValidationResult.invalid(
-                order > 0
-                    ? TransactionInvalidReason.NONCE_TOO_LOW
-                    : TransactionInvalidReason.NONCE_TOO_HIGH,
-                String.format(
-                    "transaction nonce %s %s nonce key %s sequence %s",
-                    Long.toUnsignedString(transaction.getNonce()),
-                    order > 0 ? "below" : "above",
-                    nonceKey.toShortHexString(),
-                    current.toDecimalString())));
-      }
+    // EIP-8141: tx.nonce must equal the sender's account nonce; APPROVE increments it, not the
+    // transaction start. EIP-3607 is deliberately not applied. The reference implementation checks
+    // the nonce last, after the static rules and the fee budget the validator checks.
+    final long senderNonce = senderAtStart == null ? 0L : senderAtStart.getNonce();
+    final int order = Long.compareUnsigned(senderNonce, transaction.getNonce());
+    if (order != 0) {
+      return TransactionProcessingResult.invalid(
+          ValidationResult.invalid(
+              order > 0
+                  ? TransactionInvalidReason.NONCE_TOO_LOW
+                  : TransactionInvalidReason.NONCE_TOO_HIGH,
+              String.format(
+                  "transaction nonce %s %s sender account nonce %s",
+                  Long.toUnsignedString(transaction.getNonce()),
+                  order > 0 ? "below" : "does not match",
+                  Long.toUnsignedString(senderNonce))));
     }
 
     final List<Frame> frames = transaction.getFrames().orElseThrow();
     final Bytes32 signatureHash = Bytes32.wrap(transaction.getFrameSignatureHash().getBytes());
 
     // Gas anchors.
-    final long intrinsicGas =
-        FrameTransactionGas.intrinsicGas(frames, senderAddress, nonceKeys, transaction.getNonce());
-    final long calldataFloorGas =
-        FrameTransactionGas.calldataFloorGas(
-            frames, senderAddress, nonceKeys, transaction.getNonce());
+    final long intrinsicGas = FrameTransactionGas.intrinsicGas(frames, senderAddress);
+    final long calldataFloorGas = FrameTransactionGas.calldataFloorGas(frames, senderAddress);
     final long totalExecutionGas = FrameTransactionGas.totalExecutionGasLimit(frames);
     final long totalStateGas = FrameTransactionGas.totalStateGasLimit(frames);
     final long standardGasLimit = intrinsicGas + totalExecutionGas + totalStateGas;
@@ -298,8 +262,6 @@ public class FrameTransactionProcessor {
             senderAddress,
             signatureHash,
             transaction.getNonce(),
-            nonceKeys,
-            legacyNonce,
             maxPriorityFeePerGas,
             maxFee,
             maxCost);

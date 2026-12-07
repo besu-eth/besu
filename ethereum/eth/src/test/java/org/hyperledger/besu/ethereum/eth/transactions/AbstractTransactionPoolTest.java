@@ -80,7 +80,6 @@ import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 import org.hyperledger.besu.evm.gascalculator.AmsterdamGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.CancunGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.OsakaGasCalculator;
-import org.hyperledger.besu.evm.frame.KeyedNonces;
 import org.hyperledger.besu.plugin.services.TransactionPoolValidatorService;
 import org.hyperledger.besu.plugin.services.txvalidator.PluginTransactionPoolValidator;
 import org.hyperledger.besu.plugin.services.txvalidator.PluginTransactionPoolValidatorFactory;
@@ -1348,8 +1347,7 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
       final List<Frame> frames,
       final Wei maxPriorityFeePerGas) {
     final List<Frame> withProof = withSenderProof(frames);
-    final long gasLimit =
-        FrameTransactionGas.maxGas(withProof, sender, KeyedNonces.LEGACY_NONCE_KEYS, nonce);
+    final long gasLimit = FrameTransactionGas.maxGas(withProof, sender);
     return createFrameTransaction(
         sender, nonce, withProof, FRAME_FEE_PER_GAS.multiply(gasLimit), maxPriorityFeePerGas);
   }

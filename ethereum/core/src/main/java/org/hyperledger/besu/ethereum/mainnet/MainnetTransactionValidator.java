@@ -32,7 +32,6 @@ import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.mainnet.feemarket.FeeMarket;
 import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 import org.hyperledger.besu.evm.account.Account;
-import org.hyperledger.besu.evm.frame.KeyedNonces;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 
 import java.math.BigInteger;
@@ -121,13 +120,7 @@ public class MainnetTransactionValidator implements TransactionValidator {
               transactionType, acceptedTransactionTypes));
     }
 
-    // EIP-8250: a keyed frame transaction at MAX_NONCE_SEQ is single-use, not an overflow.
-    if (!transactionValidationParams.isAllowFutureNonce()
-        && transaction.getNonce() == MAX_NONCE
-        && transaction
-            .getNonceKeys()
-            .map(keys -> !KeyedNonces.isSingleUse(keys, transaction.getNonce()))
-            .orElse(true)) {
+    if (!transactionValidationParams.isAllowFutureNonce() && transaction.getNonce() == MAX_NONCE) {
       return ValidationResult.invalid(
           TransactionInvalidReason.NONCE_OVERFLOW, "Nonce must be less than 2^64-1");
     }
@@ -222,16 +215,11 @@ public class MainnetTransactionValidator implements TransactionValidator {
 
   /**
    * EIP-8141 static validity constraints, in the order the reference implementation checks them:
-   * the nonce key set, the blobs, the frame count, then the frames.
+   * the blobs, the frame count, then the frames.
    */
   private ValidationResult<TransactionInvalidReason> validateFrameFields(
       final Transaction transaction,
       final TransactionValidationParams transactionValidationParams) {
-    final Optional<String> malformedNonceKeys =
-        KeyedNonces.validate(transaction.getNonceKeys().orElse(KeyedNonces.LEGACY_NONCE_KEYS));
-    if (malformedNonceKeys.isPresent()) {
-      return frameInvalid(malformedNonceKeys.get());
-    }
     // Frame transactions are not required to carry blobs; blob rules apply only when they do.
     if (transaction.getBlobCount() > 0) {
       final ValidationResult<TransactionInvalidReason> blobsResult =
@@ -601,12 +589,7 @@ public class MainnetTransactionValidator implements TransactionValidator {
       }
     }
 
-    // EIP-8250: a keyed frame transaction's sequence lives in the nonce manager, not the account
-    // nonce; the frame transaction processor checks every selected key.
-    final boolean keyedNonces =
-        transaction.getNonceKeys().map(keys -> !KeyedNonces.isLegacy(keys)).orElse(false);
     if (!validationParams.isAllowPastNonce()
-        && !keyedNonces
         && Long.compareUnsigned(transaction.getNonce(), senderNonce) < 0) {
       return ValidationResult.invalid(
           TransactionInvalidReason.NONCE_TOO_LOW,
@@ -615,9 +598,7 @@ public class MainnetTransactionValidator implements TransactionValidator {
               transaction.getNonce(), senderNonce, transaction.getSender()));
     }
 
-    if (!keyedNonces
-        && !validationParams.isAllowFutureNonce()
-        && senderNonce != transaction.getNonce()) {
+    if (!validationParams.isAllowFutureNonce() && senderNonce != transaction.getNonce()) {
       return ValidationResult.invalid(
           TransactionInvalidReason.NONCE_TOO_HIGH,
           String.format(

@@ -118,7 +118,7 @@ class FrameTransactionFeesTest {
 
   @Test
   void effectivePriorityFeeOfAFrameTransactionIsTheTipItsBudgetAllows() {
-    final Transaction transaction = KeyedNonceGasCapVectors.atCapStandard();
+    final Transaction transaction = FrameGasCapVectors.atCapStandard();
     final long maxGas = transaction.getGasLimit();
     final Transaction tipping =
         Transaction.builder()
