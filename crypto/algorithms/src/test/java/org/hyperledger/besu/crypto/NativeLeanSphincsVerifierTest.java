@@ -16,6 +16,13 @@ package org.hyperledger.besu.crypto;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.io.IOException;
+import java.net.URISyntaxException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.Map;
+
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
 import org.ethereum.leanpq.SphincsSecretKey;
@@ -24,7 +31,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
-/** Checks the lean-pq wrapper with a signature that lean-pq makes. */
+/**
+ * Checks the lean-pq wrapper with a signature that lean-pq makes, and lean-pq against EthLib's
+ * known answer, described in the README next to it.
+ */
 class NativeLeanSphincsVerifierTest {
 
   private static final Bytes32 SEED = Bytes32.fromHexString("0x" + "07".repeat(32));
@@ -47,6 +57,19 @@ class NativeLeanSphincsVerifierTest {
   @Test
   void signatureVerifies() {
     assertThat(verifier.verify(publicKey, MESSAGE, signature)).isTrue();
+  }
+
+  @Test
+  void ethLibKnownAnswerVerifies() throws IOException, URISyntaxException {
+    final Map<String, String> fields = readFields("leansphincs/verify_valid_known_answer.yaml");
+    assertThat(fields).containsEntry("output", "true");
+
+    assertThat(
+            verifier.verify(
+                Bytes.fromHexString(fields.get("public_key")),
+                Bytes.fromHexString(fields.get("message")),
+                Bytes.fromHexString(fields.get("signature"))))
+        .isTrue();
   }
 
   // The first byte is the randomizer and the last one ends the top layer's path.
@@ -87,5 +110,20 @@ class NativeLeanSphincsVerifierTest {
     final byte[] flipped = bytes.toArray();
     flipped[offset] ^= 0x01;
     return Bytes.wrap(flipped);
+  }
+
+  // Each line of the vector is "key: value", with hex values in single quotes.
+  private static Map<String, String> readFields(final String resource)
+      throws IOException, URISyntaxException {
+    final Path file = Path.of(NativeLeanSphincsVerifierTest.class.getResource(resource).toURI());
+    final Map<String, String> fields = new HashMap<>();
+    for (final String line : Files.readAllLines(file)) {
+      final int colon = line.indexOf(':');
+      final String value = line.substring(colon + 1).trim();
+      if (colon > 0 && !value.isEmpty()) {
+        fields.put(line.substring(0, colon).trim(), value.replace("'", ""));
+      }
+    }
+    return fields;
   }
 }
