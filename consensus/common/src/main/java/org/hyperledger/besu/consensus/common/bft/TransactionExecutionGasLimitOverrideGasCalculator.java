@@ -43,7 +43,8 @@ final class TransactionExecutionGasLimitOverrideGasCalculator {
           if (method.getDeclaringClass() == Object.class) {
             return invokeObjectMethod(proxy, delegate, method, args);
           }
-          if ("stateGasCostCalculator".equals(method.getName()) && method.getParameterCount() == 0) {
+          if ("stateGasCostCalculator".equals(method.getName())
+              && method.getParameterCount() == 0) {
             return override;
           }
           return method.invoke(delegate, args);
@@ -58,8 +59,7 @@ final class TransactionExecutionGasLimitOverrideGasCalculator {
     return switch (method.getName()) {
       case "equals" -> proxy == args[0];
       case "hashCode" -> System.identityHashCode(proxy);
-      case "toString" ->
-          "TransactionExecutionGasLimitOverrideGasCalculator(" + delegate + ")";
+      case "toString" -> "TransactionExecutionGasLimitOverrideGasCalculator(" + delegate + ")";
       default -> throw new UnsupportedOperationException(method.getName());
     };
   }

@@ -26,9 +26,9 @@ import java.util.Objects;
  * {@link #transactionGasLimitCap()} and {@link #transactionIntrinsicGasLimitCap()} stay on the fork
  * (Osaka EIP-7825 / Amsterdam EIP-8037), and the EIP-8037 execution-gas cap is unchanged. Genesis
  * parsing already rejects a negative {@code pertxgaslimit}; the {@code > 0} check here is
- * defensive. A positive value {@code N} sets the {@code tx.gas} cap, the intrinsic/storage gas
- * cap, and the runtime execution-gas cap to {@code N}, so a transaction that fits {@code N} can
- * finish regardless of how the gas is spent.
+ * defensive. A positive value {@code N} sets the {@code tx.gas} cap, the intrinsic/storage gas cap,
+ * and the runtime execution-gas cap to {@code N}, so a transaction that fits {@code N} can finish
+ * regardless of how the gas is spent.
  */
 public final class TransactionGasLimitOverrideGasLimitCalculator implements GasLimitCalculator {
 

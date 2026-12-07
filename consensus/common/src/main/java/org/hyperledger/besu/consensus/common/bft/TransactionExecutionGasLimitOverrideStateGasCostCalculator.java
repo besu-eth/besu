@@ -19,11 +19,12 @@ import org.hyperledger.besu.evm.gascalculator.StateGasCostCalculator;
 import java.util.Objects;
 
 /**
- * BFT {@code pertxgaslimit} override of {@link StateGasCostCalculator#transactionExecutionGasLimit()}.
+ * BFT {@code pertxgaslimit} override of {@link
+ * StateGasCostCalculator#transactionExecutionGasLimit()}.
  *
- * <p>EIP-8037 keeps execution gas at {@code 2^24} even when {@code tx.gas} is larger. For BFT private
- * networks a positive {@code pertxgaslimit} must raise that runtime cap as well, so a transaction that
- * fits the configured limit can finish regardless of how the gas is spent.
+ * <p>EIP-8037 keeps execution gas at {@code 2^24} even when {@code tx.gas} is larger. For BFT
+ * private networks a positive {@code pertxgaslimit} must raise that runtime cap as well, so a
+ * transaction that fits the configured limit can finish regardless of how the gas is spent.
  */
 final class TransactionExecutionGasLimitOverrideStateGasCostCalculator
     implements StateGasCostCalculator {

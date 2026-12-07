@@ -30,13 +30,16 @@ class TransactionExecutionGasLimitOverrideTest {
   void positiveOverrideRaisesExecutionGasLimit() {
     final GasCalculator amsterdam = new AmsterdamGasCalculator();
     final GasLimitCalculator override =
-        new TransactionGasLimitOverrideGasLimitCalculator(mock(GasLimitCalculator.class), 40_000_000L);
+        new TransactionGasLimitOverrideGasLimitCalculator(
+            mock(GasLimitCalculator.class), 40_000_000L);
 
     final GasCalculator wrapped = override.maybeOverrideGasCalculator(amsterdam);
 
-    assertThat(wrapped.stateGasCostCalculator().transactionExecutionGasLimit()).isEqualTo(40_000_000L);
+    assertThat(wrapped.stateGasCostCalculator().transactionExecutionGasLimit())
+        .isEqualTo(40_000_000L);
     assertThat(wrapped.stateGasCostCalculator().isActive()).isTrue();
-    assertThat(wrapped.getMinimumTransactionCost()).isEqualTo(amsterdam.getMinimumTransactionCost());
+    assertThat(wrapped.getMinimumTransactionCost())
+        .isEqualTo(amsterdam.getMinimumTransactionCost());
   }
 
   @Test
