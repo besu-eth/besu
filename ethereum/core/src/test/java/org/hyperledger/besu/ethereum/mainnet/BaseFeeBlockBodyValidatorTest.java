@@ -25,7 +25,7 @@ import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.core.Block;
 import org.hyperledger.besu.ethereum.core.BlockBody;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
-import org.hyperledger.besu.ethereum.core.KeyedNonceGasCapVectors;
+import org.hyperledger.besu.ethereum.core.FrameGasCapVectors;
 import org.hyperledger.besu.ethereum.core.TransactionTestFixture;
 import org.hyperledger.besu.ethereum.mainnet.feemarket.FeeMarket;
 
@@ -120,8 +120,7 @@ public class BaseFeeBlockBodyValidatorTest {
     // is never read
     when(block.getBody())
         .thenReturn(
-            new BlockBody(
-                List.of(KeyedNonceGasCapVectors.atCapStandard()), Collections.emptyList()));
+            new BlockBody(List.of(FrameGasCapVectors.atCapStandard()), Collections.emptyList()));
 
     assertThat(blockBodyValidator.validateTransactionGasPrice(block)).isTrue();
   }

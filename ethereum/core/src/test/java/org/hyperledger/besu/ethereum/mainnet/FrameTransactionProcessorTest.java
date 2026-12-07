@@ -38,7 +38,6 @@ import org.hyperledger.besu.ethereum.processing.TransactionProcessingResult;
 import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 import org.hyperledger.besu.evm.account.MutableAccount;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
-import org.hyperledger.besu.evm.frame.KeyedNonces;
 import org.hyperledger.besu.evm.gascalculator.BogotaGasCalculator;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
@@ -439,15 +438,13 @@ class FrameTransactionProcessorTest {
         .isEqualTo(UInt256.valueOf(Frame.MODE_PROOF));
   }
 
-  /**
-   * TXPARAM 0x0B is the frame's state gas left; 0x10, past the EIP-8250 parameters, is undefined.
-   */
+  /** TXPARAM 0x0B is the frame's state gas left; 0x0C, the next index, is undefined. */
   @Test
   void txParamReadsTheStateGasLeftAtItsNewIndex() {
     // SSTORE(0, TXPARAM(0x0B)); STOP
     deploy(contractAddress, Bytes.fromHexString("0x600bb05f5500"));
-    // PUSH1 0x10; TXPARAM; STOP
-    deploy(secondContractAddress, Bytes.fromHexString("0x6010b000"));
+    // PUSH1 0x0C; TXPARAM; STOP
+    deploy(secondContractAddress, Bytes.fromHexString("0x600cb000"));
     final Transaction transaction =
         signedFrameTransaction(
             0,
@@ -680,9 +677,9 @@ class FrameTransactionProcessorTest {
       Bytes.concatenate(Bytes.of(0), UInt256.ONE, UInt256.ONE);
 
   /**
-   * EIP-8141 with EIP-8250: a transaction invalid in two ways reports the failure the reference
-   * implementation checks first: the fee budget, then the nonce, then the claims, which only hold
-   * or fail once the proof frames execute.
+   * EIP-8141: a transaction invalid in two ways reports the failure the reference implementation
+   * checks first: the fee budget, then the nonce, then the claims, which only hold or fail once the
+   * proof frames execute.
    */
   @ParameterizedTest(name = "{0}")
   @MethodSource("twoFaults")
@@ -724,8 +721,8 @@ class FrameTransactionProcessorTest {
   }
 
   /**
-   * EIP-8250: the empty key set requires the account nonce to equal the sequence. The messages are
-   * asserted verbatim, because the reference-test exception mapping matches them.
+   * EIP-8141 requires the account nonce to equal the transaction nonce. The messages are asserted
+   * verbatim, because the reference-test exception mapping matches them.
    */
   @ParameterizedTest(name = "account nonce {0}, transaction nonce {1}")
   @CsvSource({
@@ -741,7 +738,6 @@ class FrameTransactionProcessorTest {
     final Transaction transaction =
         signedFrameTransaction(
             transactionNonce, List.of(selfVerifyFrame(), senderFrame(recipient, Wei.ZERO)));
-    assertThat(transaction.getNonceKeys()).contains(KeyedNonces.LEGACY_NONCE_KEYS);
 
     final TransactionProcessingResult result = process(transaction);
 
@@ -750,102 +746,11 @@ class FrameTransactionProcessorTest {
     assertThat(result.getValidationResult().getErrorMessage()).isEqualTo(expectedMessage);
   }
 
-  /**
-   * EIP-8250: the zero key is an ordinary keyed nonce. It reads and advances its nonce manager slot
-   * and ignores the account nonce.
-   */
-  @Test
-  void theZeroKeyIgnoresTheAccountNonce() {
-    // Genesis deploys the nonce manager; as an empty account its slot writes would be cleared.
-    deploy(KeyedNonces.NONCE_MANAGER, STOP_CODE);
-    deploy(sender, APPROVE_BOTH_CODE);
-    setSenderNonce(3);
-    final List<UInt256> zeroKey = List.of(UInt256.ZERO);
-
-    final TransactionProcessingResult atAccountNonce = process(keyedTransaction(zeroKey, 3));
-    assertThat(atAccountNonce.isInvalid()).isTrue();
-    assertThat(atAccountNonce.getValidationResult().getInvalidReason())
-        .isEqualTo(TransactionInvalidReason.NONCE_TOO_HIGH);
-
-    final TransactionProcessingResult atKeySequence = process(keyedTransaction(zeroKey, 0));
-    assertThat(atKeySequence.isSuccessful()).isTrue();
-    assertThat(
-            worldState
-                .get(KeyedNonces.NONCE_MANAGER)
-                .getStorageValue(KeyedNonces.nonceSlot(sender, UInt256.ZERO)))
-        .isEqualTo(UInt256.ONE);
-    assertThat(worldState.get(sender).getNonce()).isEqualTo(3L);
-  }
-
-  /**
-   * EIP-8250: a keyed transaction at MAX_NONCE_SEQ is single-use. It needs every selected key to be
-   * unused and exhausts each one, so a used key, or a replay, is "too low".
-   */
-  @Test
-  void aSingleUseTransactionExhaustsEveryKey() {
-    deploy(KeyedNonces.NONCE_MANAGER, STOP_CODE);
-    deploy(sender, APPROVE_BOTH_CODE);
-    final List<UInt256> keys = List.of(UInt256.ONE, UInt256.valueOf(2));
-
-    final TransactionProcessingResult first =
-        process(keyedTransaction(keys, KeyedNonces.MAX_NONCE_SEQ));
-    assertThat(first.isSuccessful()).isTrue();
-    for (final UInt256 key : keys) {
-      assertThat(
-              worldState
-                  .get(KeyedNonces.NONCE_MANAGER)
-                  .getStorageValue(KeyedNonces.nonceSlot(sender, key)))
-          .isEqualTo(KeyedNonces.unsigned(KeyedNonces.MAX_NONCE_SEQ));
-    }
-
-    final TransactionProcessingResult replay =
-        process(keyedTransaction(keys, KeyedNonces.MAX_NONCE_SEQ));
-    assertThat(replay.isInvalid()).isTrue();
-    assertThat(replay.getValidationResult().getInvalidReason())
-        .isEqualTo(TransactionInvalidReason.NONCE_TOO_LOW);
-    assertThat(replay.getValidationResult().getErrorMessage())
-        .isEqualTo(
-            "transaction nonce 18446744073709551615 below nonce key 0x1 sequence"
-                + " 18446744073709551615");
-  }
-
-  @Test
-  void aSingleUseTransactionWithOneUsedKeyIsTooLow() {
-    deploy(KeyedNonces.NONCE_MANAGER, STOP_CODE);
-    deploy(sender, APPROVE_BOTH_CODE);
-    assertThat(process(keyedTransaction(List.of(UInt256.valueOf(2)), 0)).isSuccessful()).isTrue();
-
-    final TransactionProcessingResult result =
-        process(
-            keyedTransaction(List.of(UInt256.ONE, UInt256.valueOf(2)), KeyedNonces.MAX_NONCE_SEQ));
-
-    assertThat(result.isInvalid()).isTrue();
-    assertThat(result.getValidationResult().getInvalidReason())
-        .isEqualTo(TransactionInvalidReason.NONCE_TOO_LOW);
-    assertThat(result.getValidationResult().getErrorMessage())
-        .isEqualTo("transaction nonce 18446744073709551615 below nonce key 0x2 sequence 1");
-  }
-
-  private Transaction keyedTransaction(final List<UInt256> nonceKeys, final long nonce) {
-    return Transaction.builder()
-        .type(TransactionType.FRAME)
-        .chainId(CHAIN_ID)
-        .nonceKeys(nonceKeys)
-        .nonce(nonce)
-        .sender(sender)
-        .frames(List.of(selfVerifyFrame(), senderFrame(recipient, Wei.ZERO)))
-        .maxPriorityFeePerGas(PRIORITY_FEE)
-        .maxFee(MAX_FEE)
-        .build();
-  }
-
   private void setSenderNonce(final long nonce) {
     final WorldUpdater setup = worldState.updater();
     setup.getAccount(sender).setNonce(nonce);
     setup.commit();
   }
-
-  private static final Bytes STOP_CODE = Bytes.fromHexString("0x00");
 
   // EIP-8141 proof frames.
 

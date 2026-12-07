@@ -19,7 +19,6 @@ import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.ethereum.core.Frame;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.rlp.RLPOutput;
-import org.hyperledger.besu.evm.frame.KeyedNonces;
 
 import java.util.List;
 
@@ -28,9 +27,9 @@ import org.apache.tuweni.bytes.Bytes;
 /**
  * Encoder for EIP-8141 frame transactions.
  *
- * <p>Payload: {@code [chain_id, nonce_keys, nonce_seq, sender, frames, fees,
- * blob_versioned_hashes]} with {@code frames = [[mode, flags, target, [execution, state], value,
- * data], ...]} and {@code fees = [max_fee, max_priority_fee_per_gas]}.
+ * <p>Payload: {@code [chain_id, nonce, sender, frames, fees, blob_versioned_hashes]} with {@code
+ * frames = [[mode, flags, target, [execution, state], value, data], ...]} and {@code fees =
+ * [max_fee, max_priority_fee_per_gas]}.
  */
 public class FrameTransactionEncoder {
 
@@ -62,9 +61,6 @@ public class FrameTransactionEncoder {
     final List<Frame> frames = transaction.getFrames().orElse(List.of());
     out.startList();
     out.writeBigIntegerScalar(transaction.getChainId().orElseThrow());
-    out.writeList(
-        transaction.getNonceKeys().orElse(KeyedNonces.LEGACY_NONCE_KEYS),
-        (key, rlpOutput) -> rlpOutput.writeUInt256Scalar(key));
     out.writeLongScalar(transaction.getNonce());
     out.writeBytes(transaction.getSender().getBytes());
     out.writeList(frames, (frame, rlpOutput) -> encodeFrame(frame, rlpOutput, forSigning));

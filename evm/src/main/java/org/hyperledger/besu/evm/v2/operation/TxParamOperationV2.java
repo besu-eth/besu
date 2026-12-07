@@ -23,14 +23,11 @@ import static org.hyperledger.besu.evm.v2.operation.StackUtil.setWei;
 import org.hyperledger.besu.evm.EVM;
 import org.hyperledger.besu.evm.frame.ExceptionalHaltReason;
 import org.hyperledger.besu.evm.frame.FrameTransactionContext;
-import org.hyperledger.besu.evm.frame.KeyedNonces;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 import org.hyperledger.besu.evm.operation.TxParamOperation;
 
 import java.util.List;
-
-import org.apache.tuweni.bytes.Bytes32;
 
 /** The EIP-8141 TXPARAM operation (0xb0): transaction-scoped introspection. */
 public class TxParamOperationV2 extends AbstractOperationV2 {
@@ -71,14 +68,6 @@ public class TxParamOperationV2 extends AbstractOperationV2 {
       case 0x09 -> setLong(context.frames().size(), stack, slot);
       case 0x0A -> setLong(context.currentFrameIndex(), stack, slot);
       case 0x0B -> setLong(frame.getStateGasReservoir(), stack, slot);
-      case 0x0C -> setLong(context.legacyNonce(), stack, slot);
-      case 0x0D -> setLong(context.nonceKeys().size(), stack, slot);
-      case 0x0E -> setBytes32(KeyedNonces.nonceKeysHash(context.nonceKeys()), stack, slot);
-      case 0x0F ->
-          setBytes32(
-              context.nonceKeys().isEmpty() ? Bytes32.ZERO : context.nonceKeys().get(0),
-              stack,
-              slot);
       default -> {
         return haltPopping(frame, 1, INVALID);
       }

@@ -20,9 +20,6 @@ import static org.hyperledger.besu.evm.internal.Words.clampedAdd;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.datatypes.Wei;
-import org.hyperledger.besu.ethereum.core.encoding.EncodingContext;
-import org.hyperledger.besu.ethereum.core.encoding.TransactionEncoder;
-import org.hyperledger.besu.evm.frame.KeyedNonces;
 
 import java.math.BigInteger;
 import java.util.List;
@@ -30,7 +27,6 @@ import java.util.Optional;
 import java.util.stream.Stream;
 
 import org.apache.tuweni.bytes.Bytes;
-import org.apache.tuweni.units.bigints.UInt256;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -42,51 +38,11 @@ class FrameTransactionGasTest {
   private static final BigInteger CHAIN_ID = BigInteger.valueOf(7_038_851_975L);
 
   /**
-   * A self-verified transfer with the nonce keys [0xbeef], shaped like a bogota-devnet-1 spamoor
-   * transaction: a proof frame with the sender's secp256k1 signature, a VERIFY frame approving both
-   * scopes and a 1 wei SENDER frame.
+   * A transfer behind an expiry verifier frame, shaped like a bogota-devnet-1 spamoor transaction:
+   * a proof frame with the sender's secp256k1 signature, the expiry frame, a VERIFY frame approving
+   * both scopes and a SENDER frame.
    */
-  private static Transaction keyedTransaction() {
-    final Address sender = Address.fromHexString("0xbe59fef26b0b6cee61e6125b265130b8fa50d597");
-    return Transaction.builder()
-        .type(TransactionType.FRAME)
-        .chainId(CHAIN_ID)
-        .nonceKeys(List.of(UInt256.valueOf(0xbeef)))
-        .nonce(0)
-        .sender(sender)
-        .frames(
-            List.of(
-                secp256k1Proof(
-                    sender,
-                    "0x01e9347ef4d93ed05357f580423f6b4f467e076b14a53ed2660887cfaf37893fda15a862"
-                        + "61e0927c6a2eb4c7cbb475a14c3ca7cfab4f5e2a33aeee7b85825650d8"),
-                new Frame(
-                    Frame.MODE_VERIFY,
-                    Frame.APPROVE_SCOPE_MASK,
-                    Optional.empty(),
-                    50_000L,
-                    97_920L,
-                    Wei.ZERO,
-                    Bytes.of(0)),
-                new Frame(
-                    Frame.MODE_SENDER,
-                    0,
-                    Optional.of(Address.fromHexString("0xdead")),
-                    50_000L,
-                    183_600L,
-                    Wei.ONE,
-                    Bytes.EMPTY)))
-        .maxFee(Wei.fromEth(1))
-        .maxPriorityFeePerGas(Wei.of(1_000_000_000L))
-        .build();
-  }
-
-  /**
-   * A transfer behind an expiry verifier frame with the empty (legacy) key set, shaped like a
-   * bogota-devnet-1 spamoor transaction: a proof frame with the sender's secp256k1 signature, the
-   * expiry frame, a VERIFY frame approving both scopes and a SENDER frame.
-   */
-  private static Transaction legacyTransaction() {
+  private static Transaction expiryTransferTransaction() {
     final Address sender = Address.fromHexString("0x16f7d57da54f962220a557858b134a14fdae43ab");
     return Transaction.builder()
         .type(TransactionType.FRAME)
@@ -148,112 +104,21 @@ class FrameTransactionGasTest {
         .getFirst();
   }
 
-  @Test
-  void keyedNonceAccessCostIsColdStorageAccessPlusStorageWrite() {
-    assertThat(FrameTransactionGas.KEYED_NONCE_ACCESS_COST).isEqualTo(12_100L);
-  }
-
-  @Test
-  void legacyKeySetPaysNoKeyedNonceAccess() {
-    assertThat(FrameTransactionGas.keyedNonceAccessGas(KeyedNonces.LEGACY_NONCE_KEYS)).isZero();
-  }
-
-  @Test
-  void eachKeyOfANonLegacySetPaysTheAccessCost() {
-    assertThat(FrameTransactionGas.keyedNonceAccessGas(List.of(UInt256.valueOf(0xbeef))))
-        .isEqualTo(12_100L);
-    assertThat(
-            FrameTransactionGas.keyedNonceAccessGas(
-                List.of(UInt256.valueOf(1), UInt256.valueOf(2), UInt256.valueOf(3))))
-        .isEqualTo(36_300L);
-    // EIP-8250: the zero key is an ordinary keyed nonce and pays like any other.
-    assertThat(FrameTransactionGas.keyedNonceAccessGas(List.of(UInt256.ZERO))).isEqualTo(12_100L);
-    assertThat(FrameTransactionGas.keyedNonceAccessGas(List.of(UInt256.ZERO, UInt256.valueOf(1))))
-        .isEqualTo(24_200L);
-  }
-
-  /** Without the keyed nonce access cost, the intrinsic gas and max_gas come out 12,100 short. */
-  @Test
-  void keyedTransactionPaysTheKeyedNonceAccessCost() {
-    final Transaction transaction = keyedTransaction();
-
-    assertThat(FrameTransactionGas.intrinsicGas(transaction)).isEqualTo(33_145L);
-    assertThat(FrameTransactionGas.calldataFloorGas(transaction)).isEqualTo(40_165L);
-    assertThat(transaction.getGasLimit()).isEqualTo(417_765L);
-  }
-
-  @Test
-  void legacyTransactionPaysNoKeyedNonceAccessCost() {
-    final Transaction transaction = legacyTransaction();
-
-    // The nonce calldata is rlp([]) ++ rlp(666): 0xc0 0x82029a, four non-zero bytes.
-    assertThat(FrameTransactionGas.intrinsicGas(transaction)).isEqualTo(15_584L);
-    assertThat(FrameTransactionGas.calldataFloorGas(transaction)).isEqualTo(22_988L);
-    assertThat(transaction.getGasLimit()).isEqualTo(58_684L);
-  }
-
   /**
-   * EIP-8250: a keyed single-use sequence is exempt from data pricing, so only the keys are priced.
-   * The empty key set at MAX_NONCE_SEQ, and any keyed set below it, still price the sequence.
+   * Worked out by hand from the EIP-8141 formulas, since no fixture exists for an EIP-8141-only
+   * fork. Intrinsic: 12,000 + 4 x 475 = 13,900; the proof frame's claim is 44 zero and 20 non-zero
+   * bytes, 124 tokens, and its 65-byte proof is priced by length, 260 tokens; the expiry data
+   * 0x000000006ad1479e is 20 tokens and the VERIFY data 0x00 one: 13,900 + 405 x 4 = 15,520. Floor:
+   * 13,900 + 16 x 4 x (129 + 8 + 1) = 22,732. max_gas adds the 43,100 frame execution gas to the
+   * intrinsic gas.
    */
-  @ParameterizedTest(name = "{0}")
-  @MethodSource("nonceCalldataCases")
-  void nonceCalldataExemptsOnlyTheKeyedSingleUseSequence(
-      final String name,
-      final List<UInt256> nonceKeys,
-      final long nonceSeq,
-      final String expected) {
-    assertThat(FrameTransactionGas.nonceCalldata(nonceKeys, nonceSeq))
-        .isEqualTo(Bytes.fromHexString(expected));
-  }
-
-  private static Stream<Arguments> nonceCalldataCases() {
-    return Stream.of(
-        Arguments.of("single-use key", List.of(UInt256.ONE), KeyedNonces.MAX_NONCE_SEQ, "0xc101"),
-        Arguments.of(
-            "single-use zero key", List.of(UInt256.ZERO), KeyedNonces.MAX_NONCE_SEQ, "0xc180"),
-        Arguments.of(
-            "single-use two keys",
-            List.of(UInt256.ONE, UInt256.valueOf(2)),
-            KeyedNonces.MAX_NONCE_SEQ,
-            "0xc20102"),
-        Arguments.of(
-            "empty set at max",
-            KeyedNonces.LEGACY_NONCE_KEYS,
-            KeyedNonces.MAX_NONCE_SEQ,
-            "0xc088ffffffffffffffff"),
-        Arguments.of("keyed at five", List.of(UInt256.ONE), 5L, "0xc10105"),
-        Arguments.of("keyed below max", List.of(UInt256.ONE), -2L, "0xc10188fffffffffffffffe"));
-  }
-
-  /** The single-use exemption flows into the intrinsic gas, the calldata floor and max_gas. */
   @Test
-  void singleUseSequenceIsNotPricedInIntrinsicGasFloorOrMaxGas() {
-    final Transaction sequential = keyedTransaction();
-    // Rebuilt with the gas limit unset, so the builder derives max_gas for the new sequence.
-    final Transaction singleUse =
-        Transaction.builder()
-            .copiedFrom(sequential)
-            .nonce(KeyedNonces.MAX_NONCE_SEQ)
-            .gasLimit(-1L)
-            .build();
+  void expiryTransferTransactionGas() {
+    final Transaction transaction = expiryTransferTransaction();
 
-    // The sequential nonce 0 encodes as the single non-zero byte 0x80: 16 gas, 64 under the floor.
-    assertThat(FrameTransactionGas.intrinsicGas(singleUse))
-        .isEqualTo(FrameTransactionGas.intrinsicGas(sequential) - 16L);
-    assertThat(FrameTransactionGas.calldataFloorGas(singleUse))
-        .isEqualTo(FrameTransactionGas.calldataFloorGas(sequential) - 64L);
-    assertThat(singleUse.getGasLimit()).isEqualTo(sequential.getGasLimit() - 16L);
-  }
-
-  @Test
-  void sixteenKeyTransactionPaysTheAccessCostOfEveryKey() {
-    final Transaction transaction = KeyedNonceGasCapVectors.atCapStandard();
-
-    // Base 12,000 + one frame 475 + 16 keys x 12,100 = 206,075, plus the 18 non-zero bytes of the
-    // nonce calldata: 18 x 16 = 288 as intrinsic calldata, 18 x 64 = 1,152 under the floor.
-    assertThat(FrameTransactionGas.intrinsicGas(transaction)).isEqualTo(206_363L);
-    assertThat(FrameTransactionGas.calldataFloorGas(transaction)).isEqualTo(207_227L);
+    assertThat(FrameTransactionGas.intrinsicGas(transaction)).isEqualTo(15_520L);
+    assertThat(FrameTransactionGas.calldataFloorGas(transaction)).isEqualTo(22_732L);
+    assertThat(transaction.getGasLimit()).isEqualTo(58_620L);
   }
 
   /** A proof costs 16 gas per byte, zero or not, and the floor 64 gas per byte. */
@@ -266,15 +131,13 @@ class FrameTransactionGasTest {
     final Bytes proof = Bytes.repeat(Bytes.fromHexString(fill).get(0), 32);
     final List<Frame> withProof = List.of(withData(withoutProof, Bytes.concatenate(claim, proof)));
     final List<Frame> claimOnly = List.of(withData(withoutProof, claim));
-    final List<UInt256> keys = KeyedNonces.LEGACY_NONCE_KEYS;
-
     assertThat(
-            FrameTransactionGas.intrinsicGas(withProof, sender, keys, 1L)
-                - FrameTransactionGas.intrinsicGas(claimOnly, sender, keys, 1L))
+            FrameTransactionGas.intrinsicGas(withProof, sender)
+                - FrameTransactionGas.intrinsicGas(claimOnly, sender))
         .isEqualTo(512L);
     assertThat(
-            FrameTransactionGas.calldataFloorGas(withProof, sender, keys, 1L)
-                - FrameTransactionGas.calldataFloorGas(claimOnly, sender, keys, 1L))
+            FrameTransactionGas.calldataFloorGas(withProof, sender)
+                - FrameTransactionGas.calldataFloorGas(claimOnly, sender))
         .isEqualTo(2_048L);
   }
 
@@ -284,12 +147,10 @@ class FrameTransactionGasTest {
     final Address sender = Address.fromHexString("0x1111111111111111111111111111111111111111");
     final Frame empty =
         new Frame(Frame.MODE_DEFAULT, 0, Optional.of(sender), 0L, 0L, Wei.ZERO, Bytes.EMPTY);
-    final List<UInt256> keys = KeyedNonces.LEGACY_NONCE_KEYS;
-
     assertThat(
             FrameTransactionGas.intrinsicGas(
-                    List.of(withData(empty, Bytes.wrap(new byte[32]))), sender, keys, 1L)
-                - FrameTransactionGas.intrinsicGas(List.of(empty), sender, keys, 1L))
+                    List.of(withData(empty, Bytes.wrap(new byte[32]))), sender)
+                - FrameTransactionGas.intrinsicGas(List.of(empty), sender))
         .isEqualTo(128L);
   }
 
@@ -304,32 +165,22 @@ class FrameTransactionGasTest {
         data);
   }
 
-  @Test
-  void floorCapVectorReencodesToItsBytes() {
-    assertThat(
-            TransactionEncoder.encodeOpaqueBytes(
-                KeyedNonceGasCapVectors.atCapFloor(), EncodingContext.BLOCK_BODY))
-        .isEqualTo(KeyedNonceGasCapVectors.atCapFloorBytes());
-  }
-
   static Stream<Arguments> capVectors() {
     return Stream.of(
+        Arguments.of("at_cap-standard", FrameGasCapVectors.atCapStandard(), 16_777_216L, false),
         Arguments.of(
-            "at_cap-standard", KeyedNonceGasCapVectors.atCapStandard(), 16_777_216L, false),
-        Arguments.of(
-            "above_cap-standard", KeyedNonceGasCapVectors.aboveCapStandard(), 16_777_217L, false),
-        Arguments.of("at_cap-floor", KeyedNonceGasCapVectors.atCapFloor(), 16_777_174L, true),
-        Arguments.of(
-            "above_cap-floor", KeyedNonceGasCapVectors.aboveCapFloor(), 16_777_238L, true));
+            "above_cap-standard", FrameGasCapVectors.aboveCapStandard(), 16_777_217L, false),
+        Arguments.of("at_cap-floor", FrameGasCapVectors.atCapFloor(), 16_777_174L, true),
+        Arguments.of("above_cap-floor", FrameGasCapVectors.aboveCapFloor(), 16_777_238L, true));
   }
 
   /**
    * The bound the EIP-7825 cap applies to, max(intrinsic + execution gas, calldata floor), of the
-   * spec's 16-key cap vectors, and the derived gas limit, which adds the declared state gas.
+   * {@link FrameGasCapVectors}, and the derived gas limit, which adds the declared state gas.
    */
   @ParameterizedTest(name = "{0}")
   @MethodSource("capVectors")
-  void capBoundIncludesTheKeyedNonceAccessCost(
+  void capBoundIsTheLargerOfStandardGasAndFloor(
       final String name,
       final Transaction transaction,
       final long expectedBound,

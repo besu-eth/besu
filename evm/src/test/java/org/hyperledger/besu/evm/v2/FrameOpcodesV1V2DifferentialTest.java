@@ -38,7 +38,6 @@ import java.util.stream.IntStream;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
-import org.apache.tuweni.units.bigints.UInt256;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -68,13 +67,10 @@ class FrameOpcodesV1V2DifferentialTest {
 
   static {
     // EIP-8141: frame data introspection halts in a proof frame
-    CONTEXTS.put("proof frame", () -> context(SENDER, List.of(), 0));
-    CONTEXTS.put("VERIFY frame, legacy nonce", () -> context(SENDER, List.of(), 1));
-    CONTEXTS.put("contract is the sender", () -> context(CONTRACT, List.of(UInt256.ZERO), 1));
-    CONTEXTS.put(
-        "contract is the sender, keyed nonces",
-        () -> context(CONTRACT, List.of(UInt256.valueOf(5), UInt256.valueOf(7)), 1));
-    CONTEXTS.put("SENDER frame", () -> context(SENDER, List.of(), 2));
+    CONTEXTS.put("proof frame", () -> context(SENDER, 0));
+    CONTEXTS.put("VERIFY frame", () -> context(SENDER, 1));
+    CONTEXTS.put("contract is the sender", () -> context(CONTRACT, 1));
+    CONTEXTS.put("SENDER frame", () -> context(SENDER, 2));
   }
 
   /** The stacks each opcode runs on, top first. */
@@ -186,13 +182,7 @@ class FrameOpcodesV1V2DifferentialTest {
             evmName.equals("v1") ? ProgramRun.V1 : ProgramRun.V2);
     final Execution execution =
         ProgramRun.executeTracedInFrameTransaction(
-            evm,
-            Bytes.of(opcode, 0x00),
-            Bytes.EMPTY,
-            100_000L,
-            false,
-            SLOTS,
-            context(SENDER, List.of(), 1));
+            evm, Bytes.of(opcode, 0x00), Bytes.EMPTY, 100_000L, false, SLOTS, context(SENDER, 1));
     assertThat(execution.outcome().haltReason()).isEqualTo("INVALID_OPERATION");
     assertThat(execution.outcome().remainingGas()).isZero();
   }
@@ -220,8 +210,7 @@ class FrameOpcodesV1V2DifferentialTest {
    * A context with a proof frame, a VERIFY frame targeting the contract, which may approve both
    * scopes, and a SENDER frame to the callee.
    */
-  private static FrameTransactionContext context(
-      final Address sender, final List<UInt256> nonceKeys, final int currentFrame) {
+  private static FrameTransactionContext context(final Address sender, final int currentFrame) {
     final FrameTransactionContext context =
         new FrameTransactionContext(
             List.of(
@@ -255,8 +244,6 @@ class FrameOpcodesV1V2DifferentialTest {
             sender,
             PATTERN,
             9L,
-            nonceKeys,
-            4L,
             Wei.of(2),
             Wei.of(11),
             Wei.of(1_000));

@@ -55,7 +55,6 @@ import java.util.stream.Stream;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
-import org.apache.tuweni.units.bigints.UInt256;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -402,24 +401,12 @@ class FrameTransactionPoolPolicyTest {
     assertThat(result.getErrorMessage()).isEqualTo("the claim of proof frame 0 does not hold");
   }
 
-  static Stream<Arguments> rejectedTransactions() {
-    return Stream.of(
-        Arguments.of(
-            "keyed nonce",
-            frameTxBuilderWithSenderProof(List.of(SELF_VERIFY))
-                .nonceKeys(List.of(UInt256.ONE))
-                .build()),
-        Arguments.of(
-            "blobs",
-            frameTxBuilderWithSenderProof(List.of(SELF_VERIFY))
-                .versionedHashes(
-                    List.of(new VersionedHash(VersionedHash.SHA256_VERSION_ID, Hash.ZERO)))
-                .build()));
-  }
-
-  @ParameterizedTest(name = "{index}: {0}")
-  @MethodSource("rejectedTransactions")
-  void staticCheckRejectsKeyedNoncesAndBlobs(final String name, final Transaction tx) {
+  @Test
+  void staticCheckRejectsBlobs() {
+    final Transaction tx =
+        frameTxBuilderWithSenderProof(List.of(SELF_VERIFY))
+            .versionedHashes(List.of(new VersionedHash(VersionedHash.SHA256_VERSION_ID, Hash.ZERO)))
+            .build();
     assertViolation(checkStatic(tx));
   }
 

@@ -43,7 +43,7 @@ import org.hyperledger.besu.ethereum.GasLimitCalculator;
 import org.hyperledger.besu.ethereum.core.BlobTestFixture;
 import org.hyperledger.besu.ethereum.core.ChainId;
 import org.hyperledger.besu.ethereum.core.Frame;
-import org.hyperledger.besu.ethereum.core.KeyedNonceGasCapVectors;
+import org.hyperledger.besu.ethereum.core.FrameGasCapVectors;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.TransactionTestFixture;
 import org.hyperledger.besu.ethereum.core.kzg.Blob;
@@ -64,13 +64,11 @@ import java.util.List;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
-import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
 import org.apache.tuweni.bytes.Bytes48;
-import org.apache.tuweni.units.bigints.UInt256;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -1212,20 +1210,17 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
   }
 
   /**
-   * EIP-8250 static validity of the nonce key set: at most 16 strictly increasing keys. The empty
-   * set selects the account nonce, and the zero key is an ordinary key that may join others.
+   * EIP-8141 statically requires {@code tx.nonce < 2**64 - 1}, so a frame transaction at 2^64-1
+   * overflows and one at 2^64-2 is valid.
    */
-  @ParameterizedTest(name = "{0}")
-  @MethodSource("nonceKeySets")
-  void shouldValidateNonceKeySets(
-      final String name, final List<UInt256> nonceKeys, final String expectedError) {
-    // Built afresh rather than copied, so the derived gas limit prices these keys.
+  @ParameterizedTest(name = "nonce {0}")
+  @ValueSource(longs = {Account.MAX_NONCE, Account.MAX_NONCE - 1})
+  void shouldRejectAFrameTransactionNonceOf2To64Minus1(final long nonce) {
     final Transaction transaction =
         Transaction.builder()
             .type(TransactionType.FRAME)
             .chainId(BigInteger.ONE)
-            .nonceKeys(nonceKeys)
-            .nonce(0)
+            .nonce(nonce)
             .sender(Address.fromHexString("0x1111111111111111111111111111111111111111"))
             .frames(List.of(frame(50_000L, 0L)))
             .maxPriorityFeePerGas(Wei.ZERO)
@@ -1236,60 +1231,7 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
         frameValidator()
             .validate(transaction, Optional.empty(), Optional.empty(), processingBlockParams);
 
-    if (expectedError == null) {
-      assertThat(result).isEqualTo(ValidationResult.valid());
-    } else {
-      assertThat(result.getInvalidReason()).isEqualTo(TransactionInvalidReason.INVALID_FRAMES);
-      assertThat(result.getErrorMessage()).isEqualTo(expectedError);
-    }
-  }
-
-  private static Stream<Arguments> nonceKeySets() {
-    return Stream.of(
-        Arguments.of("empty set", List.of(), null),
-        Arguments.of("zero key alone", List.of(UInt256.ZERO), null),
-        Arguments.of("zero key first of two", List.of(UInt256.ZERO, UInt256.ONE), null),
-        Arguments.of(
-            "sixteen keys", IntStream.range(0, 16).mapToObj(UInt256::valueOf).toList(), null),
-        Arguments.of(
-            "seventeen keys",
-            IntStream.range(0, 17).mapToObj(UInt256::valueOf).toList(),
-            "invalid nonce key count"),
-        Arguments.of(
-            "repeated zero key",
-            List.of(UInt256.ZERO, UInt256.ZERO),
-            "nonce keys not strictly increasing"),
-        Arguments.of(
-            "decreasing keys",
-            List.of(UInt256.valueOf(2), UInt256.ONE),
-            "nonce keys not strictly increasing"));
-  }
-
-  /**
-   * EIP-8250: a frame transaction at MAX_NONCE_SEQ overflows only with the empty key set; with any
-   * keys it is single-use.
-   */
-  @ParameterizedTest(name = "{0}")
-  @MethodSource("maxNonceSeqKeySets")
-  void shouldRejectMaxNonceSeqOnlyForTheEmptyKeySet(
-      final String name, final List<UInt256> nonceKeys, final boolean overflows) {
-    final Transaction transaction =
-        Transaction.builder()
-            .type(TransactionType.FRAME)
-            .chainId(BigInteger.ONE)
-            .nonceKeys(nonceKeys)
-            .nonce(Account.MAX_NONCE)
-            .sender(Address.fromHexString("0x1111111111111111111111111111111111111111"))
-            .frames(List.of(frame(50_000L, 0L)))
-            .maxPriorityFeePerGas(Wei.ZERO)
-            .maxFee(Wei.ZERO)
-            .build();
-
-    final ValidationResult<TransactionInvalidReason> result =
-        frameValidator()
-            .validate(transaction, Optional.empty(), Optional.empty(), processingBlockParams);
-
-    if (overflows) {
+    if (nonce == Account.MAX_NONCE) {
       assertThat(result)
           .isEqualTo(ValidationResult.invalid(TransactionInvalidReason.NONCE_OVERFLOW));
     } else {
@@ -1297,21 +1239,13 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
     }
   }
 
-  private static Stream<Arguments> maxNonceSeqKeySets() {
-    return Stream.of(
-        Arguments.of("empty set", List.of(), true),
-        Arguments.of("zero key", List.of(UInt256.ZERO), false),
-        Arguments.of("two keys", List.of(UInt256.ONE, UInt256.valueOf(2)), false));
-  }
-
   /**
-   * EIP-8250: the keyed nonce access cost of a frame transaction counts towards the EIP-7825 cap.
-   * The vectors are the spec's 16-key cap tests, whose 193,600 of keyed nonce access gas is what
-   * takes the above-cap ones over.
+   * EIP-8141 caps max(intrinsic + total execution gas, calldata floor) of a frame transaction at
+   * the EIP-7825 limit, whichever of the two binds.
    */
   @ParameterizedTest(name = "{0}")
-  @MethodSource("keyedNonceCapVectors")
-  void shouldCountKeyedNonceAccessTowardsTheFrameTransactionGasCap(
+  @MethodSource("frameGasCapVectors")
+  void shouldCapTheFrameTransactionExecutionBound(
       final String name, final Transaction transaction, final boolean withinCap) {
     final var feeMarket = FeeMarket.london(0L);
     final TransactionValidator validator =
@@ -1335,16 +1269,16 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
       assertThat(result.getInvalidReason())
           .isEqualTo(TransactionInvalidReason.EXCEEDS_TRANSACTION_GAS_LIMIT);
       assertThat(result.getErrorMessage())
-          .isEqualTo("Transaction gas limit must be at most " + KeyedNonceGasCapVectors.CAP);
+          .isEqualTo("Transaction gas limit must be at most " + FrameGasCapVectors.CAP);
     }
   }
 
-  private static Stream<Arguments> keyedNonceCapVectors() {
+  private static Stream<Arguments> frameGasCapVectors() {
     return Stream.of(
-        Arguments.of("at_cap-standard", KeyedNonceGasCapVectors.atCapStandard(), true),
-        Arguments.of("above_cap-standard", KeyedNonceGasCapVectors.aboveCapStandard(), false),
-        Arguments.of("at_cap-floor", KeyedNonceGasCapVectors.atCapFloor(), true),
-        Arguments.of("above_cap-floor", KeyedNonceGasCapVectors.aboveCapFloor(), false));
+        Arguments.of("at_cap-standard", FrameGasCapVectors.atCapStandard(), true),
+        Arguments.of("above_cap-standard", FrameGasCapVectors.aboveCapStandard(), false),
+        Arguments.of("at_cap-floor", FrameGasCapVectors.atCapFloor(), true),
+        Arguments.of("above_cap-floor", FrameGasCapVectors.aboveCapFloor(), false));
   }
 
   /**
@@ -1423,9 +1357,9 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
   /**
    * EIP-8141: a frame transaction invalid in two ways reports the failure the reference
    * implementation checks first. It types the frame modes, flags and signature schemes, so it
-   * rejects an undefined one while decoding, before the chain id. It then checks the legacy nonce
-   * overflow, the nonce key set, the blobs, the frame count, each signature entry, the frames and,
-   * last, the fee budget.
+   * rejects an undefined one while decoding, before the chain id. It then checks the nonce
+   * overflow, the blobs, the frame count, each signature entry, the frames and, last, the fee
+   * budget.
    */
   @ParameterizedTest(name = "{0}")
   @MethodSource("frameTransactionsWithTwoFaults")
@@ -1460,17 +1394,15 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
     final Frame zeroKeyProof = proofFrame(0, 0L, Bytes.wrap(new byte[129]));
     final List<Frame> tooManyFrames = new ArrayList<>(List.of(zeroKeyProof));
     tooManyFrames.addAll(Collections.nCopies(64, verify));
-    final List<UInt256> seventeenKeys = IntStream.range(0, 17).mapToObj(UInt256::valueOf).toList();
     final String zeroKey = "proof frame 0 has no claim or a zero key";
     final Bytes claim =
         Bytes.concatenate(Bytes32.leftPad(Bytes.of(1)), Bytes32.ZERO, Bytes.repeat((byte) 2, 65));
     return Stream.of(
         Arguments.of(
             "undefined frame mode before the nonce overflow",
-            faultyFrameTransaction(
-                Account.MAX_NONCE, List.of(), List.of(modeFrame(5, 0, Wei.ZERO)), 0),
+            faultyFrameTransaction(Account.MAX_NONCE, List.of(modeFrame(4, 0, Wei.ZERO)), 0),
             TransactionInvalidReason.INVALID_FRAMES,
-            "unknown frame mode 5"),
+            "unknown frame mode 4"),
         Arguments.of(
             "undefined frame flags before the chain id",
             Transaction.builder()
@@ -1488,58 +1420,58 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
         Arguments.of(
             "approval scope on a proof frame",
             faultyFrameTransaction(
-                0, List.of(), List.of(proofFrame(Frame.FLAG_APPROVE_PAYMENT, 0L, claim)), 0),
+                0, List.of(proofFrame(Frame.FLAG_APPROVE_PAYMENT, 0L, claim)), 0),
             TransactionInvalidReason.INVALID_FRAMES,
             "frame flags 1 not valid in mode 3"),
         Arguments.of(
             "the removed proof read flag",
-            faultyFrameTransaction(0, List.of(), List.of(proofFrame(0x10, 0L, claim)), 0),
+            faultyFrameTransaction(0, List.of(proofFrame(0x10, 0L, claim)), 0),
             TransactionInvalidReason.INVALID_FRAMES,
             "frame flags 16 not valid in mode 3"),
         Arguments.of(
-            "nonce key set before the blobs",
-            faultyFrameTransaction(0, seventeenKeys, List.of(verify), 7),
-            TransactionInvalidReason.INVALID_FRAMES,
-            "invalid nonce key count"),
+            "nonce overflow before the blobs",
+            faultyFrameTransaction(Account.MAX_NONCE, List.of(verify), 7),
+            TransactionInvalidReason.NONCE_OVERFLOW,
+            "Nonce must be less than 2^64-1"),
         Arguments.of(
             "blobs before the frame count",
-            faultyFrameTransaction(0, List.of(), tooManyFrames, 7),
+            faultyFrameTransaction(0, tooManyFrames, 7),
             TransactionInvalidReason.TOTAL_BLOB_GAS_TOO_HIGH,
             "Blob transaction has too many blobs: 7"),
         Arguments.of(
             "frame count before the proof frames",
-            faultyFrameTransaction(0, List.of(), tooManyFrames, 0),
+            faultyFrameTransaction(0, tooManyFrames, 0),
             TransactionInvalidReason.INVALID_FRAMES,
             "frame count must be between 1 and 64"),
         Arguments.of(
             "the frames in order",
-            faultyFrameTransaction(0, List.of(), List.of(zeroKeyProof, verifyWithValue), 0),
+            faultyFrameTransaction(0, List.of(zeroKeyProof, verifyWithValue), 0),
             TransactionInvalidReason.INVALID_FRAMES,
             zeroKey),
         Arguments.of(
             "proof frames before the fee budget",
-            faultyFrameTransaction(0, List.of(), List.of(zeroKeyProof, verify), 0),
+            faultyFrameTransaction(0, List.of(zeroKeyProof, verify), 0),
             TransactionInvalidReason.INVALID_FRAMES,
             zeroKey),
         Arguments.of(
             "a proof frame after another frame",
-            faultyFrameTransaction(0, List.of(), List.of(verify, proofFrame(0, 0L, claim)), 0),
+            faultyFrameTransaction(0, List.of(verify, proofFrame(0, 0L, claim)), 0),
             TransactionInvalidReason.INVALID_FRAMES,
             "proof frame 1 does not lead the frames"),
         Arguments.of(
             "a proof frame with a state gas limit",
-            faultyFrameTransaction(0, List.of(), List.of(proofFrame(0, 1L, claim), verify), 0),
+            faultyFrameTransaction(0, List.of(proofFrame(0, 1L, claim), verify), 0),
             TransactionInvalidReason.INVALID_FRAMES,
             "proof frame 0 has a state gas limit"),
         Arguments.of(
             "a committed proof over the signature hash",
             faultyFrameTransaction(
-                0, List.of(), List.of(proofFrame(Frame.PROOF_COMMIT_FLAG, 0L, claim), verify), 0),
+                0, List.of(proofFrame(Frame.PROOF_COMMIT_FLAG, 0L, claim), verify), 0),
             TransactionInvalidReason.INVALID_FRAMES,
             "proof frame 0 commits to a proof over the signature hash"),
         Arguments.of(
             "frames before the fee budget",
-            faultyFrameTransaction(0, List.of(), List.of(verifyWithValue), 0),
+            faultyFrameTransaction(0, List.of(verifyWithValue), 0),
             TransactionInvalidReason.INVALID_FRAMES,
             "frame 0 carries value outside SENDER mode"));
   }
@@ -1557,14 +1489,10 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
 
   /** A frame transaction with a zero fee budget, which any base fee leaves short. */
   private static Transaction faultyFrameTransaction(
-      final long nonce,
-      final List<UInt256> nonceKeys,
-      final List<Frame> frames,
-      final int blobCount) {
+      final long nonce, final List<Frame> frames, final int blobCount) {
     return Transaction.builder()
         .type(TransactionType.FRAME)
         .chainId(BigInteger.ONE)
-        .nonceKeys(nonceKeys)
         .nonce(nonce)
         .sender(Address.fromHexString("0x1111111111111111111111111111111111111111"))
         .frames(frames)

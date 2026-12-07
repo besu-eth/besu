@@ -148,34 +148,11 @@ class FrameTransactionCodecTest {
   }
 
   @Test
-  void keyedNonceFieldsRoundTripAndAreSigned() {
-    final List<UInt256> keys = List.of(UInt256.valueOf(0xbeef), UInt256.valueOf(0xcafe));
-    final Transaction keyed =
-        Transaction.builder().copiedFrom(sampleTransaction()).nonceKeys(keys).build();
-    final Bytes encoded = TransactionEncoder.encodeOpaqueBytes(keyed, EncodingContext.BLOCK_BODY);
-
-    final Transaction decoded =
-        TransactionDecoder.decodeOpaqueBytes(encoded, EncodingContext.BLOCK_BODY);
-    assertThat(decoded.getNonceKeys()).contains(keys);
-    assertThat(decoded.getNonce()).isEqualTo(3);
-    assertThat(TransactionEncoder.encodeOpaqueBytes(decoded, EncodingContext.BLOCK_BODY))
-        .isEqualTo(encoded);
-    // The key set is part of the signed payload.
-    assertThat(keyed.getFrameSignatureHash())
+  void nonceIsPartOfTheSignedPayload() {
+    final Transaction otherNonce =
+        Transaction.builder().copiedFrom(sampleTransaction()).nonce(4).build();
+    assertThat(otherNonce.getFrameSignatureHash())
         .isNotEqualTo(sampleTransaction().getFrameSignatureHash());
-  }
-
-  @Test
-  void frameTransactionsDefaultToTheEmptyLegacyKeySet() {
-    final Transaction transaction = sampleTransaction();
-    assertThat(transaction.getNonceKeys()).contains(List.of());
-
-    final Transaction decoded =
-        TransactionDecoder.decodeOpaqueBytes(
-            TransactionEncoder.encodeOpaqueBytes(transaction, EncodingContext.BLOCK_BODY),
-            EncodingContext.BLOCK_BODY);
-    assertThat(decoded.getNonceKeys()).contains(List.of());
-    assertThat(decoded.getHash()).isEqualTo(transaction.getHash());
   }
 
   @Test
@@ -246,7 +223,6 @@ class FrameTransactionCodecTest {
     final BytesValueRLPOutput out = new BytesValueRLPOutput();
     out.startList();
     out.writeBigIntegerScalar(BigInteger.ONE);
-    out.writeEmptyList();
     out.writeLongScalar(3L);
     out.writeBytes(SENDER.getBytes());
     out.startList();
@@ -336,10 +312,7 @@ class FrameTransactionCodecTest {
     final Transaction transaction = sampleTransaction();
     final long expected =
         org.hyperledger.besu.ethereum.core.FrameTransactionGas.maxGas(
-            transaction.getFrames().orElseThrow(),
-            SENDER,
-            transaction.getNonceKeys().orElseThrow(),
-            transaction.getNonce());
+            transaction.getFrames().orElseThrow(), SENDER);
     assertThat(transaction.getGasLimit()).isEqualTo(expected);
     assertThat(transaction.isContractCreation()).isFalse();
   }
@@ -457,7 +430,6 @@ class FrameTransactionCodecTest {
     final BytesValueRLPOutput out = new BytesValueRLPOutput();
     out.startList();
     out.writeBigIntegerScalar(BigInteger.ONE);
-    out.writeEmptyList();
     out.writeLongScalar(0L);
     out.writeBytes(SENDER.getBytes());
     out.startList();
