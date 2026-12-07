@@ -36,7 +36,6 @@ import org.hyperledger.besu.ethereum.mainnet.ProtocolScheduleBuilder;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSpecAdapters;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSpecBuilder;
 import org.hyperledger.besu.ethereum.mainnet.WithdrawalsValidator;
-import org.hyperledger.besu.ethereum.mainnet.staterootcommitter.StateRootCommitterFactory;
 import org.hyperledger.besu.ethereum.mainnet.feemarket.FeeMarket;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.plugin.services.MetricsSystem;
@@ -171,12 +170,6 @@ public abstract class BaseBftProtocolScheduleBuilder {
         .withdrawalsValidator(new WithdrawalsValidator.NotApplicableWithdrawals())
         .miningBeneficiaryCalculator(
             header -> configOptions.getMiningBeneficiary().orElseGet(header::getCoinbase))
-        // Amsterdam enables BalStateRootCommitter by default, but BFT block rewards are applied
-        // after the BAL is finalized and are not recorded in it. Create-time state roots use the
-        // world-state accumulator (which includes rewards), so BAL-based roots diverge on every
-        // non-zero-reward empty Amsterdam block. Keep building/validating BALs; only the state-root
-        // path stays on the accumulator.
-        .stateRootCommitterFactory(new StateRootCommitterFactory(BalConfiguration.DISABLED))
         .gasLimitCalculatorBuilder(createCustomGasCalculator(builder, configOptions));
   }
 
