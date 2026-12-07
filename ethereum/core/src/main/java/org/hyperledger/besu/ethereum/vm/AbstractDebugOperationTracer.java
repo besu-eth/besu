@@ -69,6 +69,11 @@ public abstract class AbstractDebugOperationTracer implements OperationTracer {
   protected int depth;
 
   /**
+   * EIP-8037 state gas reservoir before the operation executed, set in {@link #tracePreExecution}.
+   */
+  protected long stateGasReservoir;
+
+  /**
    * Whether the current opcode should be traced (respects the {@code traceOpcodes} filter). Set by
    * {@link #tracePreExecution}, cleared by a subclass's {@link #capturePreExecutionState} to skip
    * the operation, and checked by {@link #tracePostExecution} in subclasses.
@@ -86,6 +91,8 @@ public abstract class AbstractDebugOperationTracer implements OperationTracer {
   protected boolean memoryDirty;
 
   private Operation previousOpcode = null;
+
+  private long preExecutionStateGasUsed;
 
   private Optional<UInt256> preExecutionStorageKey = Optional.empty();
   private final Map<Address, Map<UInt256, UInt256>> accessedStorage = new HashMap<>();
@@ -134,6 +141,8 @@ public abstract class AbstractDebugOperationTracer implements OperationTracer {
     }
     pc = frame.getPC();
     depth = frame.getDepth();
+    stateGasReservoir = frame.getStateGasReservoir();
+    preExecutionStateGasUsed = frame.getStateGasUsed();
     capturePreExecutionState(frame);
     preExecutionStack = traceOpcode ? captureStack(frame) : Optional.empty();
   }
@@ -163,6 +172,23 @@ public abstract class AbstractDebugOperationTracer implements OperationTracer {
       gasCost += frame.getMessageFrameStack().getFirst().getRemainingGas();
     }
     return gasCost;
+  }
+
+  /**
+   * Computes the net EIP-8037 state gas the operation charged, negative for a refill. It is 0 for
+   * an operation that halts and before the fork that activates state gas.
+   *
+   * @param operationResult the result of the operation
+   * @param frame the message frame after execution
+   * @return the net state gas to report
+   */
+  protected long computeStateGasCost(
+      final OperationResult operationResult, final MessageFrame frame) {
+    if (operationResult.getHaltReason() != null
+        || frame.getState() == MessageFrame.State.EXCEPTIONAL_HALT) {
+      return 0;
+    }
+    return frame.getStateGasUsed() - preExecutionStateGasUsed;
   }
 
   /**

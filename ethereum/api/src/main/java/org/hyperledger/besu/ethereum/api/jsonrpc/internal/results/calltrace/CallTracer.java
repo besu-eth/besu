@@ -79,6 +79,7 @@ public class CallTracer implements OperationTracer {
   private final boolean withLog;
   private final int logIndexOffset;
   private final boolean createPrecheckInParent;
+  private final boolean stateGasActive;
   private final Deque<Node> callStack = new ArrayDeque<>();
   // Identity-keyed: TransactionProcessingResult.getLogs() holds the same Log instances the frames
   // emitted, and equal logs from a reverted and a successful frame must not be confused.
@@ -132,10 +133,11 @@ public class CallTracer implements OperationTracer {
     this.onlyTopCall = onlyTopCall;
     this.withLog = withLog;
     this.logIndexOffset = logIndexOffset;
-    this.createPrecheckInParent =
+    this.stateGasActive =
         protocolSpec != null
             && protocolSpec.getGasCalculator() != null
             && protocolSpec.getGasCalculator().stateGasCostCalculator().isActive();
+    this.createPrecheckInParent = stateGasActive;
   }
 
   @Override
@@ -272,6 +274,9 @@ public class CallTracer implements OperationTracer {
       }
       callBuilder.input(frame.getCode().getBytes().toHexString());
     }
+    if (stateGasActive) {
+      callBuilder.stateGasReservoir(frame.getStateGasReservoir());
+    }
 
     if (isRoot) {
       rootBuilder = callBuilder;
@@ -335,11 +340,20 @@ public class CallTracer implements OperationTracer {
               .value(tx.getValue().toShortHexString())
               .gas(tx.getGasLimit())
               .input(tx.getPayload().toHexString());
+      if (stateGasActive) {
+        rootBuilder.stateGasReservoir(0L);
+      }
       if (result.getOutput() != null && !result.getOutput().isEmpty()) {
         rootBuilder.output(result.getOutput().toHexString());
       }
     }
     rootBuilder.gasUsed(tx.getGasLimit() - result.getGasRemaining());
+    if (stateGasActive) {
+      rootBuilder
+          .regularGasUsed(result.getExecutionGasUsedForBlock())
+          .stateGasUsed(result.getStateGasUsed())
+          .gasRefund(result.getGasRefund());
+    }
     if (!result.isSuccessful()) {
       applyRootError(tx, result);
     }
@@ -495,6 +509,9 @@ public class CallTracer implements OperationTracer {
             .getGasAvailableForChildCall()
             .orElse(Math.max(0L, gasAfterSoft - gasAfterSoft / GAS_CALL_STIPEND_DIVISOR)));
     cb.gasUsed(0L);
+    if (stateGasActive) {
+      cb.stateGasReservoir(frame.getStateGasReservoir());
+    }
     cb.error(soft.get().getDescription());
     if (!callStack.isEmpty()) {
       callStack.peek().builder.addCall(cb.build());
@@ -511,15 +528,16 @@ public class CallTracer implements OperationTracer {
     final Address beneficiary = Address.fromHexString(pendingBuilder.getTo());
     final Address from = frame.getRecipientAddress();
     final Wei value = frame.getRefunds().getOrDefault(beneficiary, Wei.ZERO);
-    final CallTracerResult selfDestructCall =
-        pendingBuilder
-            .from(from.getBytes().toHexString())
-            .gas(0L)
-            .gasUsed(0L)
-            .value(value.toShortHexString())
-            .input("0x")
-            .build();
-    callStack.peek().builder.addCall(selfDestructCall);
+    pendingBuilder
+        .from(from.getBytes().toHexString())
+        .gas(0L)
+        .gasUsed(0L)
+        .value(value.toShortHexString())
+        .input("0x");
+    if (stateGasActive) {
+      pendingBuilder.stateGasReservoir(0L);
+    }
+    callStack.peek().builder.addCall(pendingBuilder.build());
     pendingBuilder = null;
   }
 

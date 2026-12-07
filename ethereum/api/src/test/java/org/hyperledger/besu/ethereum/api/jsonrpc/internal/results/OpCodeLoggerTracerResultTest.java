@@ -30,6 +30,8 @@ import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
 import org.junit.jupiter.api.Test;
@@ -112,6 +114,32 @@ class OpCodeLoggerTracerResultTest {
 
     assertThat(opCodeResult.getStructLogs()).hasSize(1);
     assertThat(opCodeResult.getStructLogs().get(0).op()).isEqualTo("STOP");
+  }
+
+  @Test
+  void stateGasFieldsArePresentOnlyWithStateGas() throws Exception {
+    when(result.getOutput()).thenReturn(Bytes.EMPTY);
+    when(result.isSuccessful()).thenReturn(true);
+    when(result.getExecutionGasUsedForBlock()).thenReturn(30_564L);
+    when(result.getStateGasUsed()).thenReturn(0L);
+    when(result.getGasRefund()).thenReturn(6_112L);
+    final TransactionTrace trace = new TransactionTrace(transaction, result, List.of());
+    final ObjectMapper mapper = new ObjectMapper();
+
+    final JsonNode withStateGas =
+        mapper.valueToTree(new OpCodeLoggerTracerResult(trace, false, true));
+    assertThat(withStateGas.get("regularGasUsed").isIntegralNumber()).isTrue();
+    assertThat(withStateGas.get("regularGasUsed").asLong()).isEqualTo(30_564L);
+    assertThat(withStateGas.get("stateGasUsed").isIntegralNumber()).isTrue();
+    assertThat(withStateGas.get("stateGasUsed").asLong()).isZero();
+    assertThat(withStateGas.get("gasRefund").isIntegralNumber()).isTrue();
+    assertThat(withStateGas.get("gasRefund").asLong()).isEqualTo(6_112L);
+
+    final JsonNode withoutStateGas =
+        mapper.valueToTree(new OpCodeLoggerTracerResult(trace, false, false));
+    assertThat(withoutStateGas.has("regularGasUsed")).isFalse();
+    assertThat(withoutStateGas.has("stateGasUsed")).isFalse();
+    assertThat(withoutStateGas.has("gasRefund")).isFalse();
   }
 
   private TraceFrame virtualStop(final Optional<Code> maybeCode) {

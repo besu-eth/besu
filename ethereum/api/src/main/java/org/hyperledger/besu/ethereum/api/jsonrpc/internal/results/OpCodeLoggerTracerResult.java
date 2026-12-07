@@ -15,6 +15,7 @@
 package org.hyperledger.besu.ethereum.api.jsonrpc.internal.results;
 
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.processor.TransactionTrace;
+import org.hyperledger.besu.ethereum.processing.TransactionProcessingResult;
 import org.hyperledger.besu.ethereum.vm.AbstractDebugOperationTracer;
 import org.hyperledger.besu.evm.tracing.TraceFrame;
 
@@ -27,7 +28,16 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonPropertyOrder;
 import org.apache.tuweni.bytes.Bytes;
 
-@JsonPropertyOrder({"gas", "failed", "returnValue", "structLogs", "truncated"})
+@JsonPropertyOrder({
+  "gas",
+  "failed",
+  "returnValue",
+  "structLogs",
+  "regularGasUsed",
+  "stateGasUsed",
+  "gasRefund",
+  "truncated"
+})
 public class OpCodeLoggerTracerResult {
 
   private final List<StructLog> structLogs;
@@ -35,13 +45,18 @@ public class OpCodeLoggerTracerResult {
   private final long gas;
   private final boolean failed;
   private final boolean truncated;
+  private final Long regularGasUsed;
+  private final Long stateGasUsed;
+  private final Long gasRefund;
 
   public OpCodeLoggerTracerResult(final TransactionTrace transactionTrace) {
-    this(transactionTrace, false);
+    this(transactionTrace, false, false);
   }
 
   public OpCodeLoggerTracerResult(
-      final TransactionTrace transactionTrace, final boolean truncated) {
+      final TransactionTrace transactionTrace,
+      final boolean truncated,
+      final boolean stateGasActive) {
     gas = transactionTrace.getGas();
     final Bytes output = transactionTrace.getResult().getOutput();
     returnValue = output.toHexString();
@@ -52,6 +67,10 @@ public class OpCodeLoggerTracerResult {
         .forEachOrdered(structLogs::add);
     failed = !transactionTrace.getResult().isSuccessful();
     this.truncated = truncated;
+    final TransactionProcessingResult result = transactionTrace.getResult();
+    regularGasUsed = stateGasActive ? result.getExecutionGasUsedForBlock() : null;
+    stateGasUsed = stateGasActive ? result.getStateGasUsed() : null;
+    gasRefund = stateGasActive ? result.getGasRefund() : null;
   }
 
   public static Collection<DebugTraceTransactionResult> of(
@@ -97,6 +116,24 @@ public class OpCodeLoggerTracerResult {
   @JsonGetter(value = "failed")
   public boolean failed() {
     return failed;
+  }
+
+  @JsonGetter(value = "regularGasUsed")
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  public Long getRegularGasUsed() {
+    return regularGasUsed;
+  }
+
+  @JsonGetter(value = "stateGasUsed")
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  public Long getStateGasUsed() {
+    return stateGasUsed;
+  }
+
+  @JsonGetter(value = "gasRefund")
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  public Long getGasRefund() {
+    return gasRefund;
   }
 
   @JsonGetter(value = "truncated")

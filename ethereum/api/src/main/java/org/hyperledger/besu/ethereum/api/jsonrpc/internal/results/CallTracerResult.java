@@ -72,6 +72,10 @@ import org.apache.tuweni.bytes.Bytes;
   "calls",
   "logs",
   "value",
+  "regularGasUsed",
+  "stateGasUsed",
+  "gasRefund",
+  "stateGasReservoir",
   "type",
 })
 @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -94,6 +98,18 @@ public class CallTracerResult {
 
   /** The amount of gas actually used by the call */
   private BigInteger gasUsed;
+
+  /** EIP-8037 execution gas the transaction adds to the block, root call only */
+  private BigInteger regularGasUsed;
+
+  /** EIP-8037 state gas the transaction adds to the block, root call only */
+  private BigInteger stateGasUsed;
+
+  /** EIP-8037 refund of the transaction before the calldata floor, root call only */
+  private BigInteger gasRefund;
+
+  /** EIP-8037 state gas reservoir when the call was entered */
+  private BigInteger stateGasReservoir;
 
   /** The input data sent with the call (as hex string) */
   private String input;
@@ -125,6 +141,10 @@ public class CallTracerResult {
     this.value = builder.value;
     this.gas = builder.gas;
     this.gasUsed = builder.gasUsed;
+    this.regularGasUsed = builder.regularGasUsed;
+    this.stateGasUsed = builder.stateGasUsed;
+    this.gasRefund = builder.gasRefund;
+    this.stateGasReservoir = builder.stateGasReservoir;
     this.input = builder.input;
     this.output = builder.output;
     this.error = builder.error;
@@ -196,6 +216,46 @@ public class CallTracerResult {
   @JsonGetter("gasUsed")
   public String getGasUsed() {
     return toHexString(gasUsed);
+  }
+
+  /**
+   * Gets the EIP-8037 execution gas the transaction adds to the block.
+   *
+   * @return the gas as a hex string, or null on a nested call and before EIP-8037
+   */
+  @JsonGetter("regularGasUsed")
+  public String getRegularGasUsed() {
+    return toHexString(regularGasUsed);
+  }
+
+  /**
+   * Gets the EIP-8037 state gas the transaction adds to the block.
+   *
+   * @return the gas as a hex string, or null on a nested call and before EIP-8037
+   */
+  @JsonGetter("stateGasUsed")
+  public String getStateGasUsed() {
+    return toHexString(stateGasUsed);
+  }
+
+  /**
+   * Gets the EIP-8037 refund of the transaction before the calldata floor.
+   *
+   * @return the refund as a hex string, or null on a nested call and before EIP-8037
+   */
+  @JsonGetter("gasRefund")
+  public String getGasRefund() {
+    return toHexString(gasRefund);
+  }
+
+  /**
+   * Gets the EIP-8037 state gas reservoir when the call was entered.
+   *
+   * @return the reservoir as a hex string, or null before EIP-8037
+   */
+  @JsonGetter("stateGasReservoir")
+  public String getStateGasReservoir() {
+    return toHexString(stateGasReservoir);
   }
 
   /**
@@ -325,6 +385,10 @@ public class CallTracerResult {
     private String value;
     private BigInteger gas;
     private BigInteger gasUsed;
+    private BigInteger regularGasUsed;
+    private BigInteger stateGasUsed;
+    private BigInteger gasRefund;
+    private BigInteger stateGasReservoir;
     private String input;
     private String output;
     private String error;
@@ -398,6 +462,50 @@ public class CallTracerResult {
      */
     public Builder gasUsed(final long gasUsed) {
       this.gasUsed = BigInteger.valueOf(gasUsed);
+      return this;
+    }
+
+    /**
+     * Sets the EIP-8037 execution gas the transaction adds to the block.
+     *
+     * @param regularGasUsed the gas as a long value
+     * @return this builder instance for method chaining
+     */
+    public Builder regularGasUsed(final long regularGasUsed) {
+      this.regularGasUsed = BigInteger.valueOf(regularGasUsed);
+      return this;
+    }
+
+    /**
+     * Sets the EIP-8037 state gas the transaction adds to the block.
+     *
+     * @param stateGasUsed the gas as a long value
+     * @return this builder instance for method chaining
+     */
+    public Builder stateGasUsed(final long stateGasUsed) {
+      this.stateGasUsed = BigInteger.valueOf(stateGasUsed);
+      return this;
+    }
+
+    /**
+     * Sets the EIP-8037 refund of the transaction before the calldata floor.
+     *
+     * @param gasRefund the refund as a long value
+     * @return this builder instance for method chaining
+     */
+    public Builder gasRefund(final long gasRefund) {
+      this.gasRefund = BigInteger.valueOf(gasRefund);
+      return this;
+    }
+
+    /**
+     * Sets the EIP-8037 state gas reservoir when the call was entered.
+     *
+     * @param stateGasReservoir the reservoir as a long value
+     * @return this builder instance for method chaining
+     */
+    public Builder stateGasReservoir(final long stateGasReservoir) {
+      this.stateGasReservoir = BigInteger.valueOf(stateGasReservoir);
       return this;
     }
 

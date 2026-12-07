@@ -100,7 +100,11 @@ public interface DebugTraceTransactionStep {
             @Override
             public DebugTraceTransactionResult buildResult(final TransactionTrace trace) {
               return new DebugTraceTransactionResult(
-                  trace, new OpCodeLoggerTracerResult(trace, tracer.isLimitReached()));
+                  trace,
+                  new OpCodeLoggerTracerResult(
+                      trace,
+                      tracer.isLimitReached(),
+                      protocolSpec.getGasCalculator().stateGasCostCalculator().isActive()));
             }
           };
       case PRESTATE_TRACER ->

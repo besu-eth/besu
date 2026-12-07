@@ -155,6 +155,8 @@ public class DebugOperationTracer extends AbstractDebugOperationTracer {
             .setMaybeUpdatedStorage(frame.getMaybeUpdatedStorage())
             .setSoftFailureReason(operationResult.getSoftFailureReason())
             .setGasAvailableForChildCall(gasAvailableForChildCall)
+            .setStateGasCost(computeStateGasCost(operationResult, frame))
+            .setStateGasReservoir(stateGasReservoir)
             .build();
 
     traceFrames.add(lastFrame);
