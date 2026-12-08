@@ -20,11 +20,14 @@ import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.ProcessableBlockHeader;
+import org.hyperledger.besu.ethereum.mainnet.block.access.list.AccessLocationTracker;
+import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList.BlockAccessListBuilder;
 import org.hyperledger.besu.evm.account.MutableAccount;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
 
 import java.util.List;
+import java.util.Optional;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -60,7 +63,9 @@ public class MainnetBlockRewardProcessor implements BlockRewardProcessor {
       final MutableWorldState worldState,
       final ProcessableBlockHeader header,
       final List<BlockHeader> ommers,
-      final Address miningBeneficiary) {
+      final Address miningBeneficiary,
+      final Optional<AccessLocationTracker> tracker,
+      final Optional<BlockAccessListBuilder> builder) {
     for (final BlockHeader ommerHeader : ommers) {
       final long distance = header.getNumber() - ommerHeader.getNumber();
       if (distance < 1 || distance > MAX_GENERATION) {
@@ -73,14 +78,19 @@ public class MainnetBlockRewardProcessor implements BlockRewardProcessor {
       }
     }
 
-    final WorldUpdater updater = worldState.updater();
+    final WorldUpdater blockUpdater = worldState.updater();
+    final WorldUpdater updater = blockUpdater.updater();
     updater.getOrCreate(miningBeneficiary).incrementBalance(getCoinbaseReward(ommers.size()));
+    tracker.ifPresent(t -> t.addTouchedAccount(miningBeneficiary));
     for (final BlockHeader ommerHeader : ommers) {
       final MutableAccount ommerCoinbase = updater.getOrCreate(ommerHeader.getCoinbase());
       ommerCoinbase.incrementBalance(getOmmerReward(header.getNumber(), ommerHeader.getNumber()));
+      tracker.ifPresent(t -> t.addTouchedAccount(ommerHeader.getCoinbase()));
     }
 
+    tracker.ifPresent(t -> builder.ifPresent(b -> b.apply(t, updater)));
     updater.commit();
+    blockUpdater.commit();
     return true;
   }
 
