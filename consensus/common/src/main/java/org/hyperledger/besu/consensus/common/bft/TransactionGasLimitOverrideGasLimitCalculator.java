@@ -15,10 +15,21 @@
 package org.hyperledger.besu.consensus.common.bft;
 
 import org.hyperledger.besu.ethereum.GasLimitCalculator;
+import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 
 import java.util.Objects;
 
-/** A delegating gas limit calculator that overrides the per-transaction gas limit cap. */
+/**
+ * BFT {@code pertxgaslimit} override of the per-transaction gas caps.
+ *
+ * <p>A configured value of {@code 0} (or any non-positive value) means "no BFT override": both
+ * {@link #transactionGasLimitCap()} and {@link #transactionIntrinsicGasLimitCap()} stay on the fork
+ * (Osaka EIP-7825 / Amsterdam EIP-8037), and the EIP-8037 execution-gas cap is unchanged. Genesis
+ * parsing already rejects a negative {@code pertxgaslimit}; the {@code > 0} check here is
+ * defensive. A positive value {@code N} sets the {@code tx.gas} cap, the intrinsic/storage gas cap,
+ * and the runtime execution-gas cap to {@code N}, so a transaction that fits {@code N} can finish
+ * regardless of how the gas is spent.
+ */
 public final class TransactionGasLimitOverrideGasLimitCalculator implements GasLimitCalculator {
 
   private final GasLimitCalculator delegate;
@@ -28,7 +39,8 @@ public final class TransactionGasLimitOverrideGasLimitCalculator implements GasL
    * Instantiates a new TransactionGasLimitOverrideGasLimitCalculator.
    *
    * @param delegate the delegate gas limit calculator
-   * @param transactionGasLimitCap the transaction gas limit cap to apply
+   * @param transactionGasLimitCap the BFT per-transaction gas limit; {@code 0} disables the BFT
+   *     override
    */
   public TransactionGasLimitOverrideGasLimitCalculator(
       final GasLimitCalculator delegate, final long transactionGasLimitCap) {
@@ -60,7 +72,19 @@ public final class TransactionGasLimitOverrideGasLimitCalculator implements GasL
 
   @Override
   public long transactionGasLimitCap() {
-    return transactionGasLimitCap;
+    if (transactionGasLimitCap > 0L) {
+      return transactionGasLimitCap;
+    }
+    return delegate.transactionGasLimitCap();
+  }
+
+  @Override
+  public long transactionIntrinsicGasLimitCap() {
+    if (transactionGasLimitCap > 0L) {
+      // Same N for tx.gas and intrinsic/storage budget (matthew1001 / #11492 review).
+      return transactionGasLimitCap;
+    }
+    return delegate.transactionIntrinsicGasLimitCap();
   }
 
   @Override
@@ -76,5 +100,24 @@ public final class TransactionGasLimitOverrideGasLimitCalculator implements GasL
   @Override
   public long blockBuilderBlobGasLimit() {
     return delegate.blockBuilderBlobGasLimit();
+  }
+
+  @Override
+  public GasCalculator maybeOverrideGasCalculator(final GasCalculator gasCalculator) {
+    if (transactionGasLimitCap > 0L) {
+      return TransactionExecutionGasLimitOverrideGasCalculator.wrap(
+          gasCalculator, transactionGasLimitCap);
+    }
+    return gasCalculator;
+  }
+
+  /**
+   * Returns the calculator this override wraps. Used when a later BFT fork sets {@code
+   * pertxgaslimit} to {@code 0} and must clear a previous override down to the ethereum fork caps.
+   *
+   * @return the delegate gas limit calculator
+   */
+  GasLimitCalculator getDelegate() {
+    return delegate;
   }
 }
