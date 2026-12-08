@@ -62,7 +62,7 @@ class MessageCallProcessorTest extends AbstractMessageProcessorTest<MessageCallP
     final WorldUpdater updater = world.updater();
     final MessageFrame frame = callFrame(updater, Wei.ZERO);
 
-    getAbstractMessageProcessor().start(frame, operationTracer);
+    getAbstractMessageProcessor().start(frame);
 
     assertThat(frame.getState()).isEqualTo(MessageFrame.State.CODE_EXECUTING);
     assertThat(updater.getTouchedAccounts())
@@ -77,7 +77,7 @@ class MessageCallProcessorTest extends AbstractMessageProcessorTest<MessageCallP
     final WorldUpdater updater = world.updater();
     final MessageFrame frame = callFrame(updater, Wei.of(3));
 
-    getAbstractMessageProcessor().start(frame, operationTracer);
+    getAbstractMessageProcessor().start(frame);
 
     assertThat(frame.getState()).isEqualTo(MessageFrame.State.CODE_EXECUTING);
     assertThat(updater.get(SENDER).getBalance()).isEqualTo(Wei.of(7));
