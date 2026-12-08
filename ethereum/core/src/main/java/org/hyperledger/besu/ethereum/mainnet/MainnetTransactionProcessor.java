@@ -674,10 +674,7 @@ public class MainnetTransactionProcessor {
               blockHeader, transactionGasPrice, transactionValidationParams);
       if (coinbaseCalculator.isEmpty()) {
         final Optional<PartialBlockAccessView> partialBlockAccessView =
-            accessLocationTracker.map(
-                tracker ->
-                    tracker.createPartialBlockAccessView(
-                        worldState, initialFrame.getAdoptedCode()));
+            accessLocationTracker.map(tracker -> tracker.createPartialBlockAccessView(worldState));
         final TransactionProcessingResult underpricedResult =
             TransactionProcessingResult.failed(
                 totalGasBudget,
@@ -733,9 +730,7 @@ public class MainnetTransactionProcessor {
       }
 
       final Optional<PartialBlockAccessView> partialBlockAccessView =
-          accessLocationTracker.map(
-              tracker ->
-                  tracker.createPartialBlockAccessView(worldState, initialFrame.getAdoptedCode()));
+          accessLocationTracker.map(tracker -> tracker.createPartialBlockAccessView(worldState));
 
       if (txSucceeded) {
         final TransactionProcessingResult successResult =

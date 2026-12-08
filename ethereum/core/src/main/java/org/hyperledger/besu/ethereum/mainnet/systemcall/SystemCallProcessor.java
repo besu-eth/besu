@@ -155,7 +155,7 @@ public class SystemCallProcessor {
     accessLocationTracker.ifPresent(tracker -> tracker.addTouchedAccount(callAddress));
     final Account maybeContract = systemCallUpdater.get(callAddress);
     if (maybeContract == null || maybeContract.getCode().isEmpty()) {
-      applyAccessLocationTracker(accessLocationTracker, context, systemCallUpdater, Set.of());
+      applyAccessLocationTracker(accessLocationTracker, context, systemCallUpdater);
       return Optional.empty();
     }
 
@@ -183,8 +183,7 @@ public class SystemCallProcessor {
       mainnetTransactionProcessor.getMessageProcessor(current.getType()).process(current);
     }
 
-    applyAccessLocationTracker(
-        accessLocationTracker, context, systemCallUpdater, frame.getAdoptedCode());
+    applyAccessLocationTracker(accessLocationTracker, context, systemCallUpdater);
 
     if (frame.getState() == MessageFrame.State.COMPLETED_SUCCESS) {
       systemCallUpdater.commit();
@@ -196,16 +195,12 @@ public class SystemCallProcessor {
   private static void applyAccessLocationTracker(
       final Optional<AccessLocationTracker> accessLocationTracker,
       final BlockProcessingContext context,
-      final WorldUpdater systemCallUpdater,
-      final Set<Address> adoptedCode) {
+      final WorldUpdater systemCallUpdater) {
     accessLocationTracker.ifPresent(
         tracker ->
             context
                 .getBlockAccessListBuilder()
-                .ifPresent(
-                    builder ->
-                        builder.apply(
-                            tracker.createPartialBlockAccessView(systemCallUpdater, adoptedCode))));
+                .ifPresent(builder -> builder.apply(tracker, systemCallUpdater)));
   }
 
   private MessageFrame createMessageFrame(
