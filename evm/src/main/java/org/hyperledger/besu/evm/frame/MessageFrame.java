@@ -316,9 +316,9 @@ public class MessageFrame {
             completer,
             Map.of(),
             Optional.empty(),
-            parent.txValues,
+            parent.txContext,
             parent.eip7928AccessList);
-    parent.txValues.messageFrameStack().addFirst(child);
+    parent.txContext.messageFrameStack().addFirst(child);
     return child;
   }
 
