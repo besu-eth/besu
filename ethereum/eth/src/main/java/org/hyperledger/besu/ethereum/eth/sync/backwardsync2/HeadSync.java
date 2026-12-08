@@ -125,14 +125,17 @@ class HeadSync {
   /** Imports {@code head} and the blocks between it and the chain, or throws if it cannot. */
   void syncTo(final Head head) {
     final BlockHeader target =
-        head.block().map(Block::getHeader).orElseGet(() -> downloadHeader(head.hash()));
+        head.block()
+            .map(Block::getHeader)
+            .orElseGet(() -> headersByHash(head.hash(), 1).getFirst());
     // the parents that came in new payloads are not downloaded, peers may not serve them yet
     final List<Head> payloadParents =
         head.payloadParents(newPayload, protocolContext.getBlockchain()::contains);
     LOG.info("Backward sync to {}", target.toLogString());
     headerStore.clear();
     try {
-      final StoreHeadersStep storeHeaders = new StoreHeadersStep(headerStore, target);
+      final StoreHeadersStep storeHeaders =
+          new StoreHeadersStep(headerStore, target, this::headersByHash);
       final BlockHeader anchor = downloadHeaders(target, payloadParents, storeHeaders);
       importBlocks(head, payloadParents, target, anchor);
     } finally {
@@ -153,8 +156,8 @@ class HeadSync {
         .orElseGet(blockchain::getChainHeadHeader);
   }
 
-  private BlockHeader downloadHeader(final Hash hash) {
-    final int maxHeaders = 1;
+  // up to count headers from the one with hash down: a peer on another chain does not have it
+  private List<BlockHeader> headersByHash(final Hash hash, final int count) {
     final int skip = 0;
     final int retries = Math.max(1, ethContext.getEthPeers().peerCount());
     final PeerTaskExecutorResult<List<BlockHeader>> result =
@@ -162,14 +165,14 @@ class HeadSync {
             .getPeerTaskExecutor()
             .execute(
                 new GetHeadersFromPeerTask(
-                    hash, maxHeaders, skip, Direction.FORWARD, retries, protocolSchedule));
+                    hash, count, skip, Direction.REVERSE, retries, protocolSchedule));
     final List<BlockHeader> headers = result.result().orElse(List.of());
     checkState(
         result.responseCode() == PeerTaskExecutorResponseCode.SUCCESS && !headers.isEmpty(),
-        "Cannot download the header of head %s: %s",
+        "Cannot download the headers from %s: %s",
         hash,
         result.responseCode());
-    return headers.getFirst();
+    return headers;
   }
 
   /**
