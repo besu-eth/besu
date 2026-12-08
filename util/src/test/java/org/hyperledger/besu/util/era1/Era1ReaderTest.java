@@ -18,9 +18,11 @@ import org.hyperledger.besu.util.io.InputStreamFactory;
 import org.hyperledger.besu.util.snappy.SnappyFactory;
 
 import java.io.BufferedInputStream;
+import java.io.ByteArrayInputStream;
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.HexFormat;
 import java.util.List;
 
 import org.junit.jupiter.api.Assertions;
@@ -115,6 +117,43 @@ public class Era1ReaderTest {
     Mockito.verify(bufferedInputStream).readNBytes(6);
     Mockito.verify(bufferedInputStream).skipNBytes(3);
     Mockito.verifyNoInteractions(listener);
+  }
+
+  @Test
+  public void testReadContinuesAfterSkippedUnknownType() throws IOException {
+    InputStream inputStream = Mockito.mock(InputStream.class);
+    Era1ReaderListener listener = Mockito.mock(Era1ReaderListener.class);
+    // A total difficulty entry, an entry of unknown type 0x8001 whose 3 data bytes start like a
+    // total difficulty header, and a second total difficulty entry
+    byte[] era1Bytes =
+        HexFormat.of()
+            .parseHex(
+                "0600"
+                    + "020000000000"
+                    + "1112"
+                    + "8001"
+                    + "030000000000"
+                    + "060007"
+                    + "0600"
+                    + "020000000000"
+                    + "2122");
+    Mockito.when(inputStreamFactory.wrapInBufferedInputStream(inputStream))
+        .thenReturn(new BufferedInputStream(new ByteArrayInputStream(era1Bytes)));
+
+    reader.read(inputStream, listener);
+
+    ArgumentCaptor<Era1TotalDifficulty> totalDifficultyCaptor =
+        ArgumentCaptor.forClass(Era1TotalDifficulty.class);
+    Mockito.verify(listener, Mockito.times(2))
+        .handleTotalDifficulty(totalDifficultyCaptor.capture());
+    List<Era1TotalDifficulty> totalDifficulties = totalDifficultyCaptor.getAllValues();
+    Assertions.assertArrayEquals(
+        new byte[] {0x11, 0x12}, totalDifficulties.get(0).totalDifficulty());
+    Assertions.assertEquals(0, totalDifficulties.get(0).blockIndex());
+    Assertions.assertArrayEquals(
+        new byte[] {0x21, 0x22}, totalDifficulties.get(1).totalDifficulty());
+    Assertions.assertEquals(1, totalDifficulties.get(1).blockIndex());
+    Mockito.verifyNoMoreInteractions(listener);
   }
 
   @Test
