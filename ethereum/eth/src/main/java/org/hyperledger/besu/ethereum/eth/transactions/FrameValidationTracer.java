@@ -30,8 +30,8 @@ import org.apache.tuweni.bytes.Bytes32;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Checks the validation trace rules of EIP-8141 and EIP-8151 while the pool simulates a validation
- * prefix, and records the first violation.
+ * Checks the validation trace rules of EIP-8141 while the pool simulates a validation prefix, and
+ * records the first violation.
  */
 final class FrameValidationTracer implements OperationTracer {
 
@@ -92,17 +92,6 @@ final class FrameValidationTracer implements OperationTracer {
   public void tracePreExecution(final MessageFrame frame) {
     if (violation == null) {
       violation = check(frame);
-    }
-  }
-
-  @Override
-  public void tracePrecompileCall(
-      final MessageFrame frame, final long gasRequirement, final Bytes output) {
-    // An empty output may hide a refused account, so it counts too.
-    if (violation == null
-        && frame.getContractAddress().equals(Address.ECREC)
-        && !Bytes32.leftPad(sender.getBytes()).equals(output)) {
-      violation = "the validation prefix runs ECRECOVER without recovering the sender";
     }
   }
 

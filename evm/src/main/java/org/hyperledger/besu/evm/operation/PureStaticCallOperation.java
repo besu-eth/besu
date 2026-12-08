@@ -20,35 +20,25 @@ import org.hyperledger.besu.evm.frame.ExceptionalHaltReason;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 
-import java.util.Set;
-
-/**
- * STATICCALL in the EIP-8141 pure context: it halts unless the target is a precompile that reads no
- * state.
- */
+/** STATICCALL in the EIP-8141 pure context: it halts unless the target is a precompile. */
 public class PureStaticCallOperation extends StaticCallOperation {
 
   private static final OperationResult NOT_A_PURE_PRECOMPILE =
       new OperationResult(0L, ExceptionalHaltReason.INVALID_OPERATION);
 
-  private final Set<Address> statefulPrecompiles;
-
   /**
    * Instantiates the operation.
    *
    * @param gasCalculator the gas calculator
-   * @param statefulPrecompiles the active precompiles that read state
    */
-  public PureStaticCallOperation(
-      final GasCalculator gasCalculator, final Set<Address> statefulPrecompiles) {
+  public PureStaticCallOperation(final GasCalculator gasCalculator) {
     super(gasCalculator);
-    this.statefulPrecompiles = statefulPrecompiles;
   }
 
   @Override
   public OperationResult execute(final MessageFrame frame, final EVM evm) {
     final Address to = to(frame);
-    if (!gasCalculator().isPrecompile(to) || statefulPrecompiles.contains(to)) {
+    if (!gasCalculator().isPrecompile(to)) {
       return NOT_A_PURE_PRECOMPILE;
     }
     return super.execute(frame, evm);

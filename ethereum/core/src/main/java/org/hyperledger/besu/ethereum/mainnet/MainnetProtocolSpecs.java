@@ -1378,7 +1378,7 @@ public abstract class MainnetProtocolSpecs {
                     .build())
         // EIP-8141: frame transaction receipts
         .transactionReceiptFactory(new BogotaTransactionReceiptFactory(enableRevertReason))
-        // EIP-8151: account code restricted ecrecover; EIP-8141: protocol verifiers
+        // EIP-8141: protocol verifiers
         .precompileContractRegistryBuilder(MainnetPrecompiledContractRegistries::bogota)
         .hardforkId(BOGOTA);
   }

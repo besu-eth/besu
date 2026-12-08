@@ -229,9 +229,6 @@ public interface MainnetPrecompiledContracts {
       final PrecompileContractRegistry registry, final GasCalculator gasCalculator) {
     populateForOsaka(registry, gasCalculator);
 
-    // EIP-8151 - account code restricted ecrecover
-    registry.put(Address.ECREC, new AccountCodeRestrictedECRECPrecompiledContract(gasCalculator));
-
     // EIP-8141 - protocol verifiers
     registry.put(Address.SECP256K1_VERIFIER, new Secp256k1ProtocolVerifier(gasCalculator));
     registry.put(Address.P256_VERIFIER, new P256ProtocolVerifier(gasCalculator));
