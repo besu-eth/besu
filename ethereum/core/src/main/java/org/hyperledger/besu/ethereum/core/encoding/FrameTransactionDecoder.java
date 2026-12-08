@@ -31,9 +31,9 @@ import org.apache.tuweni.bytes.Bytes;
 /**
  * Decoder for EIP-8141 frame transactions.
  *
- * <p>Payload: {@code [chain_id, nonce, sender, frames, fees, blob_versioned_hashes]} with {@code
- * frames = [[mode, flags, target, [execution, state], value, data], ...]} and {@code fees =
- * [max_fee, max_priority_fee_per_gas]}.
+ * <p>Payload: {@code [chain_id, nonce_keys, nonce, sender, frames, fees, blob_versioned_hashes]}
+ * with {@code nonce_keys} reserved and empty, {@code frames = [[mode, flags, target, [execution,
+ * state], value, data], ...]} and {@code fees = [max_fee, max_priority_fee_per_gas]}.
  */
 public class FrameTransactionDecoder {
 
@@ -57,9 +57,9 @@ public class FrameTransactionDecoder {
 
   static void readTransactionPayloadInner(final Transaction.Builder builder, final RLPInput input) {
     input.enterList();
+    builder.type(TransactionType.FRAME).chainId(input.readBigIntegerScalar());
+    readEmptyNonceKeys(input);
     builder
-        .type(TransactionType.FRAME)
-        .chainId(input.readBigIntegerScalar())
         .nonce(readBoundedLong(input, "nonce"))
         .sender(readAddress(input, "Frame transaction sender"))
         .frames(input.readList(FrameTransactionDecoder::decodeFrame));
@@ -70,6 +70,14 @@ public class FrameTransactionDecoder {
     input.leaveList();
     builder.versionedHashes(
         input.readList(versionedHashes -> new VersionedHash(versionedHashes.readBytes32())));
+    input.leaveList();
+  }
+
+  /** Reads {@code nonce_keys}, which is reserved and must be empty. */
+  private static void readEmptyNonceKeys(final RLPInput input) {
+    if (input.enterList() != 0) {
+      throw new RLPException("nonce keys must be empty");
+    }
     input.leaveList();
   }
 

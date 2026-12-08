@@ -27,7 +27,7 @@ import org.apache.tuweni.bytes.Bytes32;
  *
  * @param mode the execution mode ({@link #MODE_DEFAULT}, {@link #MODE_VERIFY}, {@link #MODE_SENDER}
  *     or {@link #MODE_PROOF})
- * @param flags the frame flags (bits 0-1 approval scope, bit 2 atomic batch, bit 3 committed proof)
+ * @param flags the frame flags (bits 0-1 approval scope, bit 2 atomic batch)
  * @param target the destination address, or empty to target the transaction sender
  * @param executionGasLimit the maximum execution gas for the frame
  * @param stateGasLimit the maximum EIP-8037 state gas for the frame
@@ -66,9 +66,6 @@ public record Frame(
 
   /** Flag bit marking the frame as atomically batched with the following frame. */
   public static final int ATOMIC_BATCH_FLAG = 0x4;
-
-  /** Proof flag: the signature hash commits to the proof's digest. */
-  public static final int PROOF_COMMIT_FLAG = 0x8;
 
   /** Size of a proof frame's claim, {@code key (32 bytes) || msg (32 bytes)}. */
   public static final int CLAIM_SIZE = 64;
