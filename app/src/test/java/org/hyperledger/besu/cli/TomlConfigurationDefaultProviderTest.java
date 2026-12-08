@@ -403,4 +403,26 @@ public class TomlConfigurationDefaultProviderTest {
     assertThat(options.optionalBoolean).contains(true);
     assertThat(options.unsetOptionalInt).isEmpty();
   }
+
+  @Test
+  public void optionalOptionsStillReadQuotedTomlValues(final @TempDir Path temp)
+      throws IOException {
+    final File tempConfigFile = temp.resolve("config.toml").toFile();
+    Files.writeString(
+        tempConfigFile.toPath(),
+        """
+        an-optional-int-option="6500"
+        an-optional-double-option="0.25"
+        """,
+        UTF_8);
+
+    final OptionalOptions options = new OptionalOptions();
+    final CommandLine commandLine = new CommandLine(options);
+    commandLine.setDefaultValueProvider(
+        TomlConfigurationDefaultProvider.fromFile(commandLine, tempConfigFile));
+    commandLine.parseArgs();
+
+    assertThat(options.optionalInt).contains(6500);
+    assertThat(options.optionalDouble).contains(0.25);
+  }
 }
