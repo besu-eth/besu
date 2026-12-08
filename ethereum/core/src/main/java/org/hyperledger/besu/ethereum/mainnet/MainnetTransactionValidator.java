@@ -640,8 +640,8 @@ public class MainnetTransactionValidator implements TransactionValidator {
           "replay protected signatures is not supported");
     }
 
-    // EIP-8141: frame transactions declare their sender and have no outer signature; the
-    // signature entries are validated with the other frame rules.
+    // EIP-8141: frame transactions declare their sender and have no outer signature; their proof
+    // frames are validated with the other frame rules.
     if (transaction.getType().supportsFrames()) {
       return ValidationResult.valid();
     }

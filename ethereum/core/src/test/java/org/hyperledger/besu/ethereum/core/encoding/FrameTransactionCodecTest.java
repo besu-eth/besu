@@ -426,7 +426,8 @@ class FrameTransactionCodecTest {
 
     assertThatThrownBy(
             () -> TransactionDecoder.decodeOpaqueBytes(encoded, EncodingContext.BLOCK_BODY))
-        .isInstanceOf(RLPException.class);
+        .isInstanceOf(RLPException.class)
+        .hasMessageContaining("Expected current item to be a list");
   }
 
   @Test
@@ -455,6 +456,7 @@ class FrameTransactionCodecTest {
         });
   }
 
+  /** Writes a valid fees list. */
   private static void writeFees(final RLPOutput out) {
     out.startList();
     out.writeUInt256Scalar(UInt256.valueOf(1_000_000));

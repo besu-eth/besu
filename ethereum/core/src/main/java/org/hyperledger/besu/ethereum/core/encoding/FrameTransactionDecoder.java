@@ -58,7 +58,7 @@ public class FrameTransactionDecoder {
   static void readTransactionPayloadInner(final Transaction.Builder builder, final RLPInput input) {
     input.enterList();
     builder.type(TransactionType.FRAME).chainId(input.readBigIntegerScalar());
-    readNonceKeys(input);
+    readEmptyNonceKeys(input);
     builder
         .nonce(readBoundedLong(input, "nonce"))
         .sender(readAddress(input, "Frame transaction sender"))
@@ -73,8 +73,8 @@ public class FrameTransactionDecoder {
     input.leaveList();
   }
 
-  /** Reads the nonce keys, a list reserved for keyed nonces that must be empty. */
-  private static void readNonceKeys(final RLPInput input) {
+  /** Reads {@code nonce_keys}, which is reserved and must be empty. */
+  private static void readEmptyNonceKeys(final RLPInput input) {
     if (input.enterList() != 0) {
       throw new RLPException("nonce keys must be empty");
     }

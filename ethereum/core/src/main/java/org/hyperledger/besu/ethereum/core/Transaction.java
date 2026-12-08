@@ -1046,8 +1046,7 @@ public class Transaction
   @Override
   public Bytes encodedPreimage() {
     if (transactionType.supportsFrames()) {
-      // EIP-8141: the signing payload replaces the raw signature bytes of canonical-hash entries
-      // with their length.
+      // EIP-8141: the signing payload elides each proof to its length.
       return Bytes.concatenate(
           Bytes.of(transactionType.getSerializedType()),
           RLP.encode(rlpOutput -> FrameTransactionEncoder.encodeForSigning(this, rlpOutput)));

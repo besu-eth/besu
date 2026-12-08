@@ -45,8 +45,8 @@ public class FrameTransactionEncoder {
   }
 
   /**
-   * Encodes the signing payload of a frame transaction (without the type byte), with the proofs
-   * elided.
+   * Encodes the signing payload of a frame transaction (without the type byte), where each proof
+   * frame's data becomes {@code [claim, len(proof)]}.
    *
    * @param transaction the frame transaction
    * @param out the RLP output
@@ -60,7 +60,7 @@ public class FrameTransactionEncoder {
     final List<Frame> frames = transaction.getFrames().orElse(List.of());
     out.startList();
     out.writeBigIntegerScalar(transaction.getChainId().orElseThrow());
-    out.writeEmptyList();
+    out.writeEmptyList(); // nonce_keys, reserved
     out.writeLongScalar(transaction.getNonce());
     out.writeBytes(transaction.getSender().getBytes());
     out.writeList(frames, (frame, rlpOutput) -> encodeFrame(frame, rlpOutput, forSigning));
@@ -92,6 +92,7 @@ public class FrameTransactionEncoder {
     out.endList();
   }
 
+  /** Writes a proof frame's data as {@code [claim, len(proof)]}. */
   private static void writeElidedProofData(final Frame frame, final RLPOutput out) {
     out.startList();
     out.writeBytes(frame.claim());
