@@ -23,10 +23,12 @@ import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.plugin.data.TransactionSelectionResult;
 
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
 public interface PendingTransactions {
@@ -92,6 +94,17 @@ public interface PendingTransactions {
   SenderPendingTransactionsData getPendingTransactionsFor(Address sender);
 
   Map<Address, SenderPendingTransactionsData> getPendingTransactionsBySender();
+
+  /**
+   * Gets the senders that have pending transactions.
+   *
+   * @return the senders
+   */
+  default Set<Address> getSenders() {
+    final Set<Address> senders = new HashSet<>();
+    getPendingTransactions().forEach(pendingTx -> senders.add(pendingTx.getSender()));
+    return senders;
+  }
 
   OptionalLong getNextNonceForSender(Address sender);
 

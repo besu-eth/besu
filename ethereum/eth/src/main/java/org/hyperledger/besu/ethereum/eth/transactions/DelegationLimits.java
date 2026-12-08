@@ -39,6 +39,7 @@ import java.util.Map;
 import java.util.NavigableSet;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Supplier;
 
 import com.google.common.annotations.VisibleForTesting;
 import org.apache.tuweni.bytes.Bytes;
@@ -148,22 +149,31 @@ class DelegationLimits {
    *
    * @param blockHeader the header of the block that has been added
    * @param confirmedTransactions the transactions of the block
-   * @param deepChainReorg whether the block is the new head of a reorg too deep to list the
-   *     transactions of its other blocks, so every account with pending transactions is checked
    */
   synchronized void blockAdded(
-      final BlockHeader blockHeader,
-      final List<Transaction> confirmedTransactions,
-      final boolean deepChainReorg) {
+      final BlockHeader blockHeader, final List<Transaction> confirmedTransactions) {
+    purgeAndForgetDropped(
+        blockHeader, () -> authoritiesWithPendingTransactions(confirmedTransactions));
+  }
+
+  /**
+   * Like {@link #blockAdded}, for the new head of a reorg too deep to list the transactions of its
+   * other blocks, so every sender with pending transactions is checked.
+   *
+   * @param blockHeader the new head
+   * @param senders the senders with pending transactions
+   */
+  synchronized void deepChainReorg(final BlockHeader blockHeader, final Set<Address> senders) {
+    purgeAndForgetDropped(blockHeader, () -> senders);
+  }
+
+  private void purgeAndForgetDropped(
+      final BlockHeader blockHeader, final Supplier<Set<Address>> authoritiesWithPendingTxs) {
     // nothing that fails here can be allowed to escape, the block event is not processed again, so
     // it would skip the purge for good, silently, and the transactions that are re-added after a
     // reorg. The removal of the transactions notifies the drop listeners, that are not ours
     try {
-      purgeDelegatedAuthorities(
-          blockHeader,
-          deepChainReorg
-              ? sendersWithPendingTransactions()
-              : authoritiesWithPendingTransactions(confirmedTransactions));
+      purgeDelegatedAuthorities(blockHeader, authoritiesWithPendingTxs.get());
     } catch (final Exception e) {
       LOG.error(
           "Error purging the pending transactions of the accounts delegated by block {}",
@@ -190,14 +200,6 @@ class DelegationLimits {
                     .isEmpty())
         .forEach(authoritiesWithPendingTxs::add);
     return authoritiesWithPendingTxs;
-  }
-
-  private Set<Address> sendersWithPendingTransactions() {
-    final Set<Address> senders = new HashSet<>();
-    pendingTransactions
-        .getPendingTransactions()
-        .forEach(pendingTx -> senders.add(pendingTx.getSender()));
-    return senders;
   }
 
   private void purgeDelegatedAuthorities(

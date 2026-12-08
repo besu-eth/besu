@@ -74,7 +74,6 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -451,20 +450,15 @@ public class TransactionPool implements BlockAddedObserver {
   private void processBlockAddedEvent(final BlockAddedEvent e) {
     final long started = System.currentTimeMillis();
     final FeeMarket feeMarket = protocolSchedule.getByBlockHeader(e.getHeader()).getFeeMarket();
-
-    // a deep reorg lists only the transactions of its new head, so the ones its new branch
-    // confirmed below it are found by the nonces their senders have at the new head
-    final Optional<Map<Address, Long>> maybeSenderNonces =
-        e.isDeepChainReorg() ? senderNoncesAt(e.getHeader()) : Optional.empty();
-    if (maybeSenderNonces.isPresent()) {
-      pendingTransactions.manageDeepChainReorg(e.getHeader(), maybeSenderNonces.get(), feeMarket);
+    if (e.isDeepChainReorg()) {
+      manageDeepChainReorg(e, feeMarket);
     } else {
       pendingTransactions.manageBlockAdded(
           e.getHeader(), e.getAddedTransactions(), e.getRemovedTransactions(), feeMarket);
+      delegationLimits.ifPresent(
+          limits -> limits.blockAdded(e.getHeader(), e.getAddedTransactions()));
     }
 
-    delegationLimits.ifPresent(
-        limits -> limits.blockAdded(e.getHeader(), e.getAddedTransactions(), e.isDeepChainReorg()));
     reAddTransactions(e.getRemovedTransactions());
     LOG.atTrace()
         .setMessage("Block added event {} processed in {}ms")
@@ -473,19 +467,28 @@ public class TransactionPool implements BlockAddedObserver {
         .log();
   }
 
+  private void manageDeepChainReorg(final BlockAddedEvent e, final FeeMarket feeMarket) {
+    final Set<Address> senders = pendingTransactions.getSenders();
+    final Optional<Map<Address, Long>> maybeSenderNonces = senderNoncesAt(e.getHeader(), senders);
+    if (maybeSenderNonces.isPresent()) {
+      pendingTransactions.manageDeepChainReorg(e.getHeader(), maybeSenderNonces.get(), feeMarket);
+    } else {
+      pendingTransactions.manageBlockAdded(
+          e.getHeader(), e.getAddedTransactions(), e.getRemovedTransactions(), feeMarket);
+    }
+
+    delegationLimits.ifPresent(limits -> limits.deepChainReorg(e.getHeader(), senders));
+  }
+
   /**
-   * Reads the nonces at a block of the senders with pending transactions, which is bounded by the
-   * size of the pool rather than by the depth of a reorg.
+   * Reads the nonces at a block of the senders with pending transactions.
    *
    * @param blockHeader the block to read the nonces at
+   * @param senders the senders with pending transactions
    * @return the nonces, or empty if the world state at the block can not be read
    */
-  private Optional<Map<Address, Long>> senderNoncesAt(final BlockHeader blockHeader) {
-    final Set<Address> senders = new HashSet<>();
-    pendingTransactions
-        .getPendingTransactions()
-        .forEach(pendingTx -> senders.add(pendingTx.getSender()));
-
+  private Optional<Map<Address, Long>> senderNoncesAt(
+      final BlockHeader blockHeader, final Set<Address> senders) {
     try {
       final var maybeWorldState =
           protocolContext
