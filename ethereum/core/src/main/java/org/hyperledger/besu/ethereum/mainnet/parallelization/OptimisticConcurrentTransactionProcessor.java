@@ -17,6 +17,7 @@ package org.hyperledger.besu.ethereum.mainnet.parallelization;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.StorageSlotKey;
 import org.hyperledger.besu.datatypes.Wei;
+import org.hyperledger.besu.ethereum.BlockProcessingResult.ExecutionPath;
 import org.hyperledger.besu.ethereum.ProtocolContext;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.Transaction;
@@ -1019,5 +1020,10 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
                                 && accountChanges.getPostBalance().isPresent())
                     .findFirst()
                     .ifPresent(accountChanges -> accountChanges.setPostBalance(balance)));
+  }
+
+  @Override
+  public ExecutionPath getExecutionPath() {
+    return ExecutionPath.PARALLEL_OPTIMISTIC;
   }
 }
