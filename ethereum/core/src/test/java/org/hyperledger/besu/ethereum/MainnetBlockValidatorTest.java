@@ -755,6 +755,20 @@ public class MainnetBlockValidatorTest {
   }
 
   @Test
+  void bftValidatorCreatesBlocksWithinTheOsakaLimitButAcceptsBlocksOfAnySize() {
+    final BlockValidator osaka =
+        MainnetBlockValidatorBuilder.osaka(
+            blockHeaderValidator, blockBodyValidator, blockProcessor, blockAccessListValidator);
+    final BlockValidator bft =
+        MainnetBlockValidatorBuilder.bft(
+            blockHeaderValidator, blockBodyValidator, blockProcessor, blockAccessListValidator);
+
+    assertThat(osaka.maxRlpBlockSizeToCreate()).isEqualTo(osaka.maxRlpBlockSize());
+    assertThat(bft.maxRlpBlockSize()).isEqualTo(Integer.MAX_VALUE);
+    assertThat(bft.maxRlpBlockSizeToCreate()).isEqualTo(osaka.maxRlpBlockSize());
+  }
+
+  @Test
   void validationFailsForBlockGreaterThanMaxBlockSize() {
     BlockDataGenerator generator = new BlockDataGenerator();
     BadBlockManager badBlockManager = new BadBlockManager();

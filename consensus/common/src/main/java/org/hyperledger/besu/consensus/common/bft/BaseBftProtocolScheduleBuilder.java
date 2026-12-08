@@ -158,7 +158,7 @@ public abstract class BaseBftProtocolScheduleBuilder {
             (feeMarket, gasCalculator, gasLimitCalculator) ->
                 createBlockHeaderRuleset(configOptions, feeMarket))
         .blockBodyValidatorBuilder(MainnetBlockBodyValidator::new)
-        .blockValidatorBuilder(MainnetBlockValidatorBuilder::frontier)
+        .blockValidatorBuilder(MainnetBlockValidatorBuilder::bft)
         .blockImporterBuilder(this::createBlockImporter)
         .difficultyCalculator((time, parent) -> BigInteger.ONE)
         // BFT is a PoA consensus, so specs must not be marked as PoS even when the network is

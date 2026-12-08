@@ -27,6 +27,7 @@ import org.hyperledger.besu.consensus.common.ForkSpec;
 import org.hyperledger.besu.consensus.common.ForksSchedule;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Wei;
+import org.hyperledger.besu.ethereum.BlockValidator;
 import org.hyperledger.besu.ethereum.chain.BadBlockManager;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.BlockHeaderTestFixture;
@@ -166,6 +167,22 @@ public class BaseBftProtocolScheduleBuilderTest {
       assertThat(spec.getMiningBeneficiaryCalculator().calculateBeneficiary(header))
           .isEqualTo(expectedBeneficiary);
     }
+  }
+
+  @Test
+  public void createsBlocksThatFitInAProposalButAcceptsBlocksOfAnySize() {
+    final BftConfigOptions configOptions = createBftConfig(BigInteger.ONE);
+    when(genesisConfig.getBftConfigOptions()).thenReturn(configOptions);
+    when(genesisConfig.getTransitions()).thenReturn(TransitionsConfigOptions.DEFAULT);
+
+    final ProtocolSchedule schedule =
+        createProtocolSchedule(List.of(new ForkSpec<>(0, configOptions)));
+    final BlockValidator blockValidator =
+        schedule.getByBlockHeader(blockHeader(1)).getBlockValidator();
+
+    assertThat(blockValidator.maxRlpBlockSize()).isEqualTo(Integer.MAX_VALUE);
+    // 8 MiB: the Osaka limit, 10 MiB devp2p messages less a 2 MiB margin
+    assertThat(blockValidator.maxRlpBlockSizeToCreate()).isEqualTo(8 * 1024 * 1024);
   }
 
   @Test
