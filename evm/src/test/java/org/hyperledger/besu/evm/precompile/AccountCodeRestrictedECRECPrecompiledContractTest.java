@@ -81,7 +81,12 @@ class AccountCodeRestrictedECRECPrecompiledContractTest {
         Arguments.of("delegation designation", DELEGATION, true),
         Arguments.of("contract code", Bytes.fromHexString("0x60006000f3"), false),
         Arguments.of("truncated delegation", DELEGATION.slice(0, 22), false),
-        Arguments.of("bare delegation prefix", CodeDelegationHelper.CODE_DELEGATION_PREFIX, false));
+        Arguments.of("bare delegation prefix", CodeDelegationHelper.CODE_DELEGATION_PREFIX, false),
+        // EIP-8151 permits exactly 0xef0100, so an EIP-7851 ECDSA-disabled delegation is refused.
+        Arguments.of(
+            "ECDSA-disabled delegation",
+            Bytes.concatenate(Bytes.fromHexString("0xef0101"), DELEGATION.slice(3)),
+            false));
   }
 
   @ParameterizedTest(name = "{0}")
