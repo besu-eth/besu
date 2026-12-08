@@ -238,7 +238,9 @@ public class QbftProtocolScheduleBuilderTest {
   }
 
   @Test
-  public void zeroOnTransitionForkReturnsLongMaxValue() {
+  public void zeroOnTransitionForkClearsPriorOverrideToForkCaps() {
+    // Explicit pertxgaslimit 0 clears a previous positive override and restores the ethereum fork
+    // caps (Long.MAX_VALUE before Osaka). It must not keep the prior fork's 8M override.
     final JsonGenesisConfigOptions genesisConfig =
         JsonGenesisConfigOptions.fromJsonObject(JsonUtil.objectNodeFromMap(java.util.Map.of()));
 
@@ -254,6 +256,12 @@ public class QbftProtocolScheduleBuilderTest {
         createProtocolSchedule(
             genesisConfig, List.of(new ForkSpec<>(0, fork0), new ForkSpec<>(10, fork10)));
 
+    assertThat(
+            schedule
+                .getByBlockNumberOrTimestamp(9, 0)
+                .getGasLimitCalculator()
+                .transactionGasLimitCap())
+        .isEqualTo(8_000_000L);
     assertThat(
             schedule
                 .getByBlockNumberOrTimestamp(10, 0)
