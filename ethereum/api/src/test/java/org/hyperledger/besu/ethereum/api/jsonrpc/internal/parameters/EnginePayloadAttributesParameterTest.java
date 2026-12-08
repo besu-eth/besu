@@ -15,15 +15,15 @@
 package org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.WithdrawalParameterTestFixture.WITHDRAWAL_PARAM_1;
-import static org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.WithdrawalParameterTestFixture.WITHDRAWAL_PARAM_2;
 
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.GWei;
+import org.hyperledger.besu.ethereum.core.Withdrawal;
 
 import java.util.List;
 
 import org.apache.tuweni.bytes.Bytes32;
+import org.apache.tuweni.units.bigints.UInt64;
 import org.junit.jupiter.api.Test;
 
 public class EnginePayloadAttributesParameterTest {
@@ -61,42 +61,6 @@ public class EnginePayloadAttributesParameterTest {
   }
 
   @Test
-  public void serialize_WithdrawalsOmitted() {
-    assertThat(parameterWithdrawalsOmitted().serialize())
-        .isEqualTo(
-            "{"
-                + "\"timestamp\":80,"
-                + "\"prevRandao\":\"0xff00000000000000000000000000000000000000000000000000000000000000\","
-                + "\"suggestedFeeRecipient\":\"0xaa00000000000000000000000000000000000000\""
-                + "}");
-  }
-
-  @Test
-  public void serialize_WithdrawalsPresent() {
-    assertThat(parameterWithdrawalsPresent().serialize())
-        .isEqualTo(
-            "{"
-                + "\"timestamp\":80,"
-                + "\"prevRandao\":\"0xff00000000000000000000000000000000000000000000000000000000000000\","
-                + "\"suggestedFeeRecipient\":\"0xaa00000000000000000000000000000000000000\","
-                + "\"withdrawals\":[{"
-                + "\"index\":\"0x0\","
-                + "\"validatorIndex\":\"0xffff\","
-                + "\"address\":\"0x0000000000000000000000000000000000000000\","
-                + "\"amount\":\"0x0\""
-                + "},"
-                + "{"
-                + "\"index\":\"0x1\","
-                + "\"validatorIndex\":\"0x10000\","
-                + "\"address\":\"0x0100000000000000000000000000000000000000\","
-                + "\"amount\":\""
-                + GWei.ONE.toHexString()
-                + "\""
-                + "}]"
-                + "}");
-  }
-
-  @Test
   public void targetGasLimitIsDecodedFromHexString() {
     final EnginePayloadAttributesParameter parameter =
         new EnginePayloadAttributesParameter(
@@ -118,26 +82,20 @@ public class EnginePayloadAttributesParameterTest {
     assertThat(parameter.getTargetGasLimit()).isEqualTo(Long.MAX_VALUE);
   }
 
-  @Test
-  public void serialize_TargetGasLimitPresent() {
-    final EnginePayloadAttributesParameter parameter =
-        new EnginePayloadAttributesParameter(
-            TIMESTAMP, PREV_RANDAO, SUGGESTED_FEE_RECIPIENT_ADDRESS, null, null, null, "0x1c9c380");
-    assertThat(parameter.serialize()).contains("\"targetGasLimit\":30000000");
-  }
-
-  @Test
-  public void serialize_TargetGasLimitOmittedWhenNull() {
-    assertThat(parameterWithdrawalsOmitted().serialize()).doesNotContain("targetGasLimit");
-  }
-
   private EnginePayloadAttributesParameter parameterWithdrawalsOmitted() {
     return new EnginePayloadAttributesParameter(
         TIMESTAMP, PREV_RANDAO, SUGGESTED_FEE_RECIPIENT_ADDRESS, null, null, null, null);
   }
 
   private EnginePayloadAttributesParameter parameterWithdrawalsPresent() {
-    final List<WithdrawalParameter> withdrawals = List.of(WITHDRAWAL_PARAM_1, WITHDRAWAL_PARAM_2);
+    final List<Withdrawal> withdrawals =
+        List.of(
+            new Withdrawal(UInt64.ZERO, UInt64.valueOf(0xffff), Address.ZERO, GWei.ZERO),
+            new Withdrawal(
+                UInt64.ONE,
+                UInt64.valueOf(0x10000),
+                Address.fromHexString("0x0100000000000000000000000000000000000000"),
+                GWei.ONE));
     return new EnginePayloadAttributesParameter(
         TIMESTAMP, PREV_RANDAO, SUGGESTED_FEE_RECIPIENT_ADDRESS, withdrawals, null, null, null);
   }
