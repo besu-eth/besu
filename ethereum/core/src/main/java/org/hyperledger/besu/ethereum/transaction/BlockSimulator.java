@@ -21,6 +21,7 @@ import static org.hyperledger.besu.ethereum.worldstate.WorldStateQueryParams.wit
 import org.hyperledger.besu.crypto.SECPSignature;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.BlobGas;
+import org.hyperledger.besu.datatypes.GWei;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.StateOverride;
 import org.hyperledger.besu.datatypes.StateOverrideMap;
@@ -198,7 +199,11 @@ public class BlockSimulator {
         fillBlockStateCalls(simulationParameter.getBlockStateCalls(), blockHeader);
 
     BlockHeader currentBlockHeader = blockHeader;
-    HashMap<Long, Hash> blockHashCache = HashMap.newHashMap(countStateCalls);
+    HashMap<Long, Hash> blockHashCache = HashMap.newHashMap(countStateCalls + 1);
+    // A lookup from a simulated block's header cannot walk back past the simulated blocks, and a
+    // lookup from the chain head finds only the blocks below the head, so neither returns the hash
+    // of a base block that is the head.
+    blockHashCache.put(blockHeader.getNumber(), blockHeader.getHash());
     long simulationCumulativeGasUsed = 0;
     for (BlockStateCall stateCall : blockStateCalls) {
       BlockSimulationResult result =
@@ -269,6 +274,14 @@ public class BlockSimulator {
             .blockHeaderFunctions(new MainnetBlockHeaderFunctions())
             .buildBlockHeader();
     ProtocolSpec protocolSpec = protocolSchedule.getByBlockHeader(syntheticNextBlockHeader);
+    // After the merge the difficulty of a block is 0, so a difficulty override is rejected.
+    if (protocolSpec.isPoS() && blockOverrides.getDifficulty().isPresent()) {
+      throw new BlockStateCallException(
+          String.format(
+              "block %d: difficulty override is not allowed after the merge",
+              blockOverrides.getBlockNumber().orElseThrow()),
+          BlockStateCallError.DIFFICULTY_OVERRIDE_AFTER_MERGE);
+    }
 
     BlockHeader overridenBaseBlockHeader =
         overrideBlockHeader(
@@ -348,6 +361,31 @@ public class BlockSimulator {
                 BlockAccessListBuilder.createPostExecutionAccessLocationTracker(
                     blockStateCallSimulationResult.getTransactions().size()));
 
+    final List<Withdrawal> withdrawals =
+        blockOverrides
+            .getWithdrawals()
+            .map(
+                list ->
+                    list.stream()
+                        .map(
+                            w ->
+                                new Withdrawal(
+                                    w.getIndex(),
+                                    w.getValidatorIndex(),
+                                    w.getAddress(),
+                                    GWei.of(w.getAmount().getAsBigInteger())))
+                        .toList())
+            .orElse(List.of());
+    protocolSpec
+        .getWithdrawalsProcessor()
+        .ifPresent(
+            processor ->
+                processor.processWithdrawals(
+                    withdrawals,
+                    ws.updater(),
+                    postExecutionAccessLocationTracker,
+                    blockAccessListBuilder));
+
     // EIP-7685: process EL requests
     final Optional<RequestProcessorCoordinator> requestProcessor =
         protocolSpec.getRequestProcessorCoordinator();
@@ -363,24 +401,29 @@ public class BlockSimulator {
                   .process(requestProcessingContext, postExecutionAccessLocationTracker));
     }
 
+    // Apply rewards before finalizing the block access list.
+    protocolSpec
+        .getBlockRewardProcessor()
+        .rewardBeneficiaries(
+            ws,
+            overridenBaseBlockHeader,
+            List.of(),
+            overridenBaseBlockHeader.getCoinbase(),
+            postExecutionAccessLocationTracker,
+            blockAccessListBuilder);
+
     postExecutionAccessLocationTracker.ifPresent(
         tracker ->
             blockAccessListBuilder.ifPresent(
                 builder -> builder.apply(tracker, ws.updater().updater())));
     blockAccessListBuilder.ifPresent(b -> blockStateCallSimulationResult.set(b.build()));
 
-    // Apply block reward for PoW blocks, matching geth's FinalizeAndAssemble behaviour.
-    // Post-merge specs use BlockRewardProcessor.NO_REWARDS, so no reward is applied for them.
-    protocolSpec
-        .getBlockRewardProcessor()
-        .rewardBeneficiaries(
-            ws, overridenBaseBlockHeader, List.of(), overridenBaseBlockHeader.getCoinbase());
-
     var finalBlock =
         createFinalBlock(
             overridenBaseBlockHeader,
             blockStateCallSimulationResult,
             blockOverrides,
+            withdrawals,
             protocolSpec,
             ws,
             maybeRequests,
@@ -575,6 +618,7 @@ public class BlockSimulator {
       final BlockHeader blockHeader,
       final BlockStateCallSimulationResult simResult,
       final BlockOverrides blockOverrides,
+      final List<Withdrawal> withdrawals,
       final ProtocolSpec protocolSpec,
       final MutableWorldState ws,
       final Optional<List<Request>> maybeRequests,
@@ -610,15 +654,16 @@ public class BlockSimulator {
     }
 
     if (isShanghaiPlus) {
-      headerBuilder.withdrawalsRoot(BodyValidation.withdrawalsRoot(List.of()));
+      headerBuilder.withdrawalsRoot(BodyValidation.withdrawalsRoot(withdrawals));
     }
 
     BlockHeader finalBlockHeader = headerBuilder.buildBlockHeader();
 
-    Optional<List<Withdrawal>> withdrawals =
-        isShanghaiPlus ? Optional.of(List.of()) : Optional.empty();
+    Optional<List<Withdrawal>> maybeWithdrawals =
+        isShanghaiPlus ? Optional.of(withdrawals) : Optional.empty();
 
-    Block block = new Block(finalBlockHeader, new BlockBody(transactions, List.of(), withdrawals));
+    Block block =
+        new Block(finalBlockHeader, new BlockBody(transactions, List.of(), maybeWithdrawals));
 
     // if we have a block-aware operation tracer, trace end block here
     maybeBlockAwareOperationTracer.ifPresent(

@@ -17,13 +17,15 @@ package org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.Wei;
+import org.hyperledger.besu.datatypes.parameters.UInt256Parameter;
 import org.hyperledger.besu.datatypes.parameters.UnsignedLongParameter;
 import org.hyperledger.besu.ethereum.core.json.Bytes32Json;
 import org.hyperledger.besu.ethereum.core.json.BytesJson;
 import org.hyperledger.besu.ethereum.core.json.QuantityJson;
 import org.hyperledger.besu.plugin.data.BlockOverrides;
+import org.hyperledger.besu.plugin.data.Withdrawal;
 
-import java.math.BigInteger;
+import java.util.List;
 import java.util.Optional;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
@@ -48,6 +50,7 @@ public class BlockOverridesParameter extends BlockOverrides {
    * @param difficulty the optional difficulty
    * @param extraData the optional extra data
    * @param mixHash the optional mix hash
+   * @param withdrawals the optional withdrawals
    */
   @JsonCreator
   public BlockOverridesParameter(
@@ -60,9 +63,10 @@ public class BlockOverridesParameter extends BlockOverrides {
       @JsonProperty("baseFeePerGas") final Optional<Wei> baseFeePerGas,
       @JsonProperty("blobBaseFee") final Optional<Wei> blobBaseFee,
       @JsonProperty("stateRoot") final Optional<Hash> stateRoot,
-      @JsonProperty("difficulty") final Optional<BigInteger> difficulty,
+      @JsonProperty("difficulty") final Optional<UInt256Parameter> difficulty,
       @JsonProperty("extraData") final Optional<Bytes> extraData,
       @JsonProperty("mixHash") final Optional<String> mixHash,
+      @JsonProperty("withdrawals") final Optional<List<WithdrawalParameter>> withdrawals,
       @JsonProperty("parentBeaconBlockRoot") final Optional<String> parentBeaconBlockRoot) {
     super(
         timestamp,
@@ -73,9 +77,11 @@ public class BlockOverridesParameter extends BlockOverrides {
         baseFeePerGas,
         blobBaseFee,
         stateRoot,
-        difficulty,
+        difficulty.map(d -> d.getValue().toBigInteger()),
         extraData,
         mixHash.isPresent() ? mixHash : prevRandao,
+        withdrawals.map(
+            list -> list.stream().<Withdrawal>map(WithdrawalParameter::toWithdrawal).toList()),
         parentBeaconBlockRoot);
   }
 

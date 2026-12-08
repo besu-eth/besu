@@ -15,7 +15,9 @@
 package org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods;
 
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.JsonRpcRequestContext;
+import org.hyperledger.besu.ethereum.api.jsonrpc.internal.exception.RejectedParametersException;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.BlockParameter;
+import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcError;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcErrorResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcSuccessResponse;
@@ -68,6 +70,17 @@ public abstract class AbstractBlockParameterMethod implements JsonRpcMethod {
     return posRelatedResult(request, BlockchainQueries::safeBlockHeader);
   }
 
+  /**
+   * Returns the result when the safe or finalized tag does not resolve to a block. Methods whose
+   * result for an unknown block is null override this to return null.
+   *
+   * @param request the JSON-RPC request
+   * @return the result for an unresolved safe or finalized tag
+   */
+  protected Object unresolvedTagResult(final JsonRpcRequestContext request) {
+    return new JsonRpcErrorResponse(request.getRequest().getId(), RpcErrorType.UNKNOWN_BLOCK);
+  }
+
   private Object posRelatedResult(
       final JsonRpcRequestContext request,
       final Function<BlockchainQueries, Optional<BlockHeader>> blockHeaderSupplier) {
@@ -75,9 +88,7 @@ public abstract class AbstractBlockParameterMethod implements JsonRpcMethod {
     return blockHeaderSupplier
         .apply(blockchainQueriesSupplier.get())
         .map(header -> resultByBlockNumber(request, header.getNumber()))
-        .orElseGet(
-            () ->
-                new JsonRpcErrorResponse(request.getRequest().getId(), RpcErrorType.UNKNOWN_BLOCK));
+        .orElseGet(() -> unresolvedTagResult(request));
   }
 
   protected Object findResultByParamType(final JsonRpcRequestContext request) {
@@ -99,7 +110,14 @@ public abstract class AbstractBlockParameterMethod implements JsonRpcMethod {
 
   @Override
   public JsonRpcResponse response(final JsonRpcRequestContext requestContext) {
-    Object response = findResultByParamType(requestContext);
+    final Object response;
+    try {
+      response = findResultByParamType(requestContext);
+    } catch (final RejectedParametersException e) {
+      return new JsonRpcErrorResponse(
+          requestContext.getRequest().getId(),
+          new JsonRpcError(e.getRpcErrorType().getCode(), e.getMessage(), null));
+    }
 
     if (response instanceof JsonRpcErrorResponse jsonRpcErrorResponse) {
       return new JsonRpcErrorResponse(

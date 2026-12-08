@@ -26,13 +26,12 @@ import org.hyperledger.besu.ethereum.rlp.BytesValueRLPOutput;
 
 import java.math.BigInteger;
 import java.util.Optional;
-import java.util.function.Supplier;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
-import com.google.common.base.Suppliers;
+import com.google.common.annotations.VisibleForTesting;
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
 
@@ -44,12 +43,31 @@ public class CodeDelegation implements org.hyperledger.besu.datatypes.CodeDelega
 
   public static final Bytes MAGIC = Bytes.fromHexString("05");
 
-  private final BigInteger chainId;
+  private final ChainId chainId;
   private final Address address;
   private final long nonce;
   private final SECPSignature signature;
-  private final Supplier<Optional<Address>> authorizerSupplier =
-      Suppliers.memoize(this::computeAuthority);
+  // null until recovered; empty when the signature recovers no authority
+  private volatile Optional<Address> authorizer;
+
+  /**
+   * An access list entry as defined in EIP-7702
+   *
+   * @param chainId can be either the current chain id or zero
+   * @param address the address from which the code will be set into the EOA account
+   * @param nonce the nonce after which this auth expires
+   * @param signature the signature of the EOA account which will be used to set the code
+   */
+  public CodeDelegation(
+      final ChainId chainId,
+      final Address address,
+      final long nonce,
+      final SECPSignature signature) {
+    this.chainId = chainId;
+    this.address = address;
+    this.nonce = nonce;
+    this.signature = signature;
+  }
 
   /**
    * An access list entry as defined in EIP-7702
@@ -64,10 +82,7 @@ public class CodeDelegation implements org.hyperledger.besu.datatypes.CodeDelega
       final Address address,
       final long nonce,
       final SECPSignature signature) {
-    this.chainId = chainId;
-    this.address = address;
-    this.nonce = nonce;
-    this.signature = signature;
+    this(ChainId.of(chainId), address, nonce, signature);
   }
 
   /**
@@ -103,6 +118,15 @@ public class CodeDelegation implements org.hyperledger.besu.datatypes.CodeDelega
   @JsonProperty("chainId")
   @Override
   public BigInteger chainId() {
+    return chainId.toBigInteger();
+  }
+
+  /**
+   * Return the chain id, that is zero if the authorization is valid on any chain.
+   *
+   * @return chain id
+   */
+  public ChainId chainIdentifier() {
     return chainId;
   }
 
@@ -126,7 +150,31 @@ public class CodeDelegation implements org.hyperledger.besu.datatypes.CodeDelega
       return Optional.empty();
     }
 
-    return authorizerSupplier.get();
+    Optional<Address> recovered = authorizer;
+    if (recovered == null) {
+      // Per-instance lock: stops duplicate signature recovery on this authorization.
+      synchronized (this) {
+        recovered = authorizer;
+        if (recovered == null) {
+          recovered = computeAuthority();
+          authorizer = recovered;
+        }
+      }
+    }
+    return recovered;
+  }
+
+  /**
+   * Creates a copy of this authorization that does not share the address's byte array, and keeps
+   * its authority if that is already recovered.
+   *
+   * @return a copy of the authorization
+   */
+  CodeDelegation detachedCopy() {
+    final CodeDelegation copy =
+        new CodeDelegation(chainId, Address.wrap(address.getBytes().copy()), nonce, signature);
+    copy.authorizer = authorizer;
+    return copy;
   }
 
   @Override
@@ -152,7 +200,8 @@ public class CodeDelegation implements org.hyperledger.besu.datatypes.CodeDelega
     return signature.getS();
   }
 
-  private Optional<Address> computeAuthority() {
+  @VisibleForTesting
+  Optional<Address> computeAuthority() {
     BytesValueRLPOutput rlpOutput = new BytesValueRLPOutput();
     CodeDelegationTransactionEncoder.encodeSingleCodeDelegationWithoutSignature(this, rlpOutput);
 
@@ -174,7 +223,7 @@ public class CodeDelegation implements org.hyperledger.besu.datatypes.CodeDelega
 
   /** Builder for CodeDelegation authorizations. */
   public static class Builder {
-    private BigInteger chainId = BigInteger.ZERO;
+    private ChainId chainId = ChainId.of(0);
     private Address address;
     private Long nonce;
     private SECPSignature signature;
@@ -189,6 +238,17 @@ public class CodeDelegation implements org.hyperledger.besu.datatypes.CodeDelega
      * @return this builder
      */
     public Builder chainId(final BigInteger chainId) {
+      this.chainId = ChainId.of(chainId);
+      return this;
+    }
+
+    /**
+     * Set the optional chain id.
+     *
+     * @param chainId the chain id
+     * @return this builder
+     */
+    public Builder chainId(final ChainId chainId) {
       this.chainId = chainId;
       return this;
     }
@@ -235,7 +295,7 @@ public class CodeDelegation implements org.hyperledger.besu.datatypes.CodeDelega
     public org.hyperledger.besu.datatypes.CodeDelegation signAndBuild(final KeyPair keyPair) {
       final BytesValueRLPOutput output = new BytesValueRLPOutput();
       output.startList();
-      output.writeBigIntegerScalar(chainId);
+      chainId.writeTo(output);
       output.writeBytes(address.getBytes());
       output.writeLongScalar(nonce);
       output.endList();
@@ -280,8 +340,8 @@ public class CodeDelegation implements org.hyperledger.besu.datatypes.CodeDelega
         + nonce
         + ", signature="
         + signature
-        + ", authorizerSupplier="
-        + authorizerSupplier
+        + ", authorizer="
+        + authorizer
         + '}';
   }
 }

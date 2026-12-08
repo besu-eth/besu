@@ -36,14 +36,15 @@ public class OsakaTargetingGasLimitCalculator extends CancunTargetingGasLimitCal
    */
   public static final long EIP_7825_TRANSACTION_GAS_LIMIT_CAP = 16_777_216L;
 
-  /** The constant max number of blobs per transaction defined for Osaka */
-  private static final int DEFAULT_MAX_BLOBS_PER_TRANSACTION = 6;
+  /** The max number of blobs per transaction defined for Osaka (BLOB_COUNT_LIMIT) */
+  private static final int PROTOCOL_MAX_BLOBS_PER_TRANSACTION = 6;
 
   /** The blob base cost constant for Osaka */
   private static final long BLOB_BASE_COST = 1 << 13; // 2^13
 
   private final long transactionGasLimitCap;
   private final long transactionBlobGasLimitCap;
+  private final long blockBuilderTransactionBlobGasLimit;
   private final long blockBuilderBlobGasLimit;
 
   public OsakaTargetingGasLimitCalculator(
@@ -76,17 +77,21 @@ public class OsakaTargetingGasLimitCalculator extends CancunTargetingGasLimitCal
       final long transactionGasLimitCap) {
     super(londonForkBlock, feeMarket, gasCalculator, maxBlobsPerBlock, targetBlobsPerBlock);
     final long blobGasPerBlob = gasCalculator.getBlobGasPerBlob();
-    int effectiveMaxBlobsPerTx = maxBlobsPerTransaction.orElse(DEFAULT_MAX_BLOBS_PER_TRANSACTION);
-    if (effectiveMaxBlobsPerTx > maxBlobsPerBlock) {
+    // the protocol limit decides which blocks are valid, so the user option must not change it
+    final int protocolMaxBlobsPerTx =
+        Math.min(PROTOCOL_MAX_BLOBS_PER_TRANSACTION, maxBlobsPerBlock);
+    int builderMaxBlobsPerTx = maxBlobsPerTransaction.orElse(protocolMaxBlobsPerTx);
+    if (builderMaxBlobsPerTx > protocolMaxBlobsPerTx) {
       LOG.warn(
-          "--max-blobs-per-transaction ({}) exceeds the hardfork max blobs per block ({}), clamping to {}",
-          effectiveMaxBlobsPerTx,
-          maxBlobsPerBlock,
-          maxBlobsPerBlock);
-      effectiveMaxBlobsPerTx = maxBlobsPerBlock;
+          "--max-blobs-per-transaction ({}) exceeds the protocol max blobs per transaction ({}), clamping to {}",
+          builderMaxBlobsPerTx,
+          protocolMaxBlobsPerTx,
+          protocolMaxBlobsPerTx);
+      builderMaxBlobsPerTx = protocolMaxBlobsPerTx;
     }
     this.transactionGasLimitCap = transactionGasLimitCap;
-    this.transactionBlobGasLimitCap = blobGasPerBlob * effectiveMaxBlobsPerTx;
+    this.transactionBlobGasLimitCap = blobGasPerBlob * protocolMaxBlobsPerTx;
+    this.blockBuilderTransactionBlobGasLimit = blobGasPerBlob * builderMaxBlobsPerTx;
     if (userMaxBlobsPerBlock.isPresent()) {
       final int effectiveMax = Math.min(userMaxBlobsPerBlock.getAsInt(), maxBlobsPerBlock);
       this.blockBuilderBlobGasLimit = blobGasPerBlob * effectiveMax;
@@ -133,6 +138,11 @@ public class OsakaTargetingGasLimitCalculator extends CancunTargetingGasLimitCal
   @Override
   public long transactionBlobGasLimitCap() {
     return transactionBlobGasLimitCap;
+  }
+
+  @Override
+  public long blockBuilderTransactionBlobGasLimit() {
+    return blockBuilderTransactionBlobGasLimit;
   }
 
   @Override

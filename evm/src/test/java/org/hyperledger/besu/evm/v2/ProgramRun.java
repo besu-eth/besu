@@ -333,6 +333,7 @@ final class ProgramRun {
             .blockHashLookup((__, number) -> Hash.hash(Words.longBytes(number)))
             .isStatic(isStatic)
             .eip7928AccessList(accesses)
+            .operationTracer(tracer)
             .build();
     final AbstractMessageProcessor call =
         new MessageCallProcessor(evm, new PrecompileContractRegistry());
@@ -340,7 +341,7 @@ final class ProgramRun {
     final Deque<MessageFrame> frames = frame.getMessageFrameStack();
     while (!frames.isEmpty()) {
       final MessageFrame next = frames.peekFirst();
-      (next.getType() == MessageFrame.Type.CONTRACT_CREATION ? create : call).process(next, tracer);
+      (next.getType() == MessageFrame.Type.CONTRACT_CREATION ? create : call).process(next);
     }
     final boolean halted = frame.getExceptionalHaltReason().isPresent();
     final Outcome outcome =

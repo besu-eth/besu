@@ -24,12 +24,12 @@ import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.log.TransferLogEmitter;
 import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
 import org.hyperledger.besu.evm.precompile.PrecompiledContract;
-import org.hyperledger.besu.evm.tracing.OperationTracer;
 
 import java.util.Collections;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 
 import com.google.common.annotations.VisibleForTesting;
 import org.apache.tuweni.bytes.Bytes;
@@ -88,8 +88,28 @@ public class MessageCallProcessor extends AbstractMessageProcessor {
     this.transferLogEmitter = transferLogEmitter;
   }
 
+  /**
+   * Returns a message call processor that differs from this one only in its precompile registry, as
+   * a simulation needs when a state override moves a precompile. The accounts to force delete when
+   * empty and the transfer log emitter are kept, so a call deletes the same touched empty accounts
+   * and emits the same transfer logs as it would with this processor.
+   *
+   * @param precompileContractRegistryAdapter maps this processor's precompile registry to the one
+   *     the returned processor uses
+   * @return the message call processor
+   */
+  public MessageCallProcessor withPrecompiles(
+      final Function<PrecompileContractRegistry, PrecompileContractRegistry>
+          precompileContractRegistryAdapter) {
+    return new MessageCallProcessor(
+        evm,
+        precompileContractRegistryAdapter.apply(precompiles),
+        forceDeleteAccountsWhenEmpty,
+        transferLogEmitter);
+  }
+
   @Override
-  public void start(final MessageFrame frame, final OperationTracer operationTracer) {
+  public void start(final MessageFrame frame) {
     LOG.trace("Executing message-call");
     try {
       transferValue(frame);
@@ -97,7 +117,7 @@ public class MessageCallProcessor extends AbstractMessageProcessor {
       // Check first if the message call is to a pre-compile contract
       final PrecompiledContract precompile = precompiles.get(frame.getContractAddress());
       if (precompile != null) {
-        executePrecompile(precompile, frame, operationTracer);
+        executePrecompile(precompile, frame);
       } else {
         frame.setState(MessageFrame.State.CODE_EXECUTING);
       }
@@ -109,7 +129,7 @@ public class MessageCallProcessor extends AbstractMessageProcessor {
   }
 
   @Override
-  protected void codeSuccess(final MessageFrame frame, final OperationTracer operationTracer) {
+  protected void codeSuccess(final MessageFrame frame) {
     LOG.trace(
         "Successful message call of {} to {} (Gas remaining: {})",
         frame.getSenderAddress(),
@@ -177,10 +197,7 @@ public class MessageCallProcessor extends AbstractMessageProcessor {
    *
    * @param contract The contract this is a message call to.
    */
-  private void executePrecompile(
-      final PrecompiledContract contract,
-      final MessageFrame frame,
-      final OperationTracer operationTracer) {
+  private void executePrecompile(final PrecompiledContract contract, final MessageFrame frame) {
     final long gasRequirement = contract.gasRequirement(frame.getInputData());
     final Bytes output;
     if (frame.getRemainingGas() < gasRequirement) {
@@ -203,7 +220,9 @@ public class MessageCallProcessor extends AbstractMessageProcessor {
       frame.setState(result.state());
       frame.setExceptionalHaltReason(result.haltReason());
     }
-    operationTracer.tracePrecompileCall(frame, gasRequirement, output);
+    if (frame.isTracingEnabled()) {
+      frame.getOperationTracer().tracePrecompileCall(frame, gasRequirement, output);
+    }
   }
 
   /**
@@ -214,5 +233,15 @@ public class MessageCallProcessor extends AbstractMessageProcessor {
   @VisibleForTesting
   public Set<Address> getPrecompileAddresses() {
     return precompiles.getPrecompileAddresses();
+  }
+
+  /**
+   * Gets the precompiles.
+   *
+   * @return the precompile contract registry
+   */
+  @VisibleForTesting
+  public PrecompileContractRegistry getPrecompiles() {
+    return precompiles;
   }
 }
