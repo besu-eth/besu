@@ -89,6 +89,8 @@
 - Parallel transaction execution runs a transaction again on the values earlier transactions of the block leave, before block processing reaches it, when the values its speculative run read have changed. [#12054](https://github.com/besu-eth/besu/pull/12054)
 - Peers syncing from a node with `--snapsync-server-enabled` slow its block import less. Snap requests run on 2 threads of their own (`--Xsnapsync-server-threads`), and a request that waited more than 1 second is answered empty (`snap_service_requests_expired_total`). Only the world states the node already caches are served, without the lock the block import takes; another state root is answered empty. Scans no longer fill the RocksDB block cache, and a range read from a layered world state starts at its first key instead of scanning the whole segment. [#12085](https://github.com/besu-eth/besu/pull/12085)
 - Upgrade graphql-java to 24.5 to resolve CVE-2026-102554 in its bundled Guava, reported by Docker Scout. [#12197](https://github.com/besu-eth/besu/pull/12197)
+- Implement [EIP-8141: Frame Transactions](https://eips.ethereum.org/EIPS/eip-8141) in the Bogota milestone (`bogotaTime` genesis option), which only devnets schedule. Transaction type `0x06` carries frames with their own execution and state gas limits and a `max_fee` fee budget, and its senders and paymasters approve execution and payment with `APPROVE`. Proof frames verify signatures with the secp256k1, P256 and leanSPHINCS protocol verifiers. Bogota adds the `APPROVE`, `TXPARAM`, `FRAMEDATALOAD`, `FRAMEDATACOPY`, `FRAMEPARAM` and `HASCLAIM` opcodes. The transaction pool admits and gossips frame transactions whose validation it can evaluate, and JSON-RPC renders them and reports their rejections.
+
 ## 26.11.3
 
 ### Additions and Improvements
@@ -550,7 +552,6 @@ This release is identical to 26.10.0 but will not activate Glamsterdam on Hoodi 
 ### Additions and Improvements
 - Add `eth_getRawTransactionByHash` JSON-RPC method. [#11170](https://github.com/besu-eth/besu/pull/11170)
 - Add `eth_getHeaderByHash` and `eth_getHeaderByNumber`, header-only alternatives to the block getters proposed for standardization in [execution-apis#877](https://github.com/ethereum/execution-apis/pull/877) [#11220](https://github.com/besu-eth/besu/pull/11220)
-- Implement [EIP-8141: Frame Transactions](https://eips.ethereum.org/EIPS/eip-8141) behind the new Bogota milestone (`bogotaTime` genesis option): transaction type `0x06` with per-frame execution/state gas budgets, APPROVE-based payment (including contract paymasters), the frame receipt payload, protocol-side signature validation (secp256k1, P256, arbitrary), and the APPROVE/TXPARAM/FRAMEDATALOAD/FRAMEDATACOPY/FRAMEPARAM/SIGPARAM/SIGDATACOPY opcodes. Mempool rules are not yet implemented, so frame transactions are only accepted in blocks.
 - Add JMH `GasProfiler` that emits `mgas_per_s` as a secondary metric on each benchmark iteration using Besu's own `GasCalculator`. Enable with `-PgasProfiler=true`; override the EVM fork with `-PgasProfilerFork=<fork>` (defaults to Osaka). [#10807](https://github.com/besu-eth/besu/pull/10807)
 - Align Kotlin runtime dependencies to 2.4.0 to support plugins compiled against the Kotlin 2.4 API. [#10983](https://github.com/besu-eth/besu/pull/10983)
 - Upgrade log4j to 2.25.5 [#11075](https://github.com/besu-eth/besu/pull/11075)
