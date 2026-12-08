@@ -336,7 +336,6 @@ public class QbftProtocolScheduleBuilderTest {
         .isEqualTo(8_000_000L);
   }
 
-
   @Test
   public void shanghaiQbftSpecRejectsByzantineInjectedWithdrawals() {
     // Regression test for GHSA-p4h2-gvh4-pv6j: verify that the BFT protocol schedule wires
