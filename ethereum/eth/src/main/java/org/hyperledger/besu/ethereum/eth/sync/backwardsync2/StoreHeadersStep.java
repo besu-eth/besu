@@ -14,6 +14,7 @@
  */
 package org.hyperledger.besu.ethereum.eth.sync.backwardsync2;
 
+import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 
 import java.util.List;
@@ -23,15 +24,21 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Last stage of the headers pipeline: checks that each batch, highest header first, is the parent
- * chain of the headers already stored, then stores it.
+ * Last stage of the headers pipeline: stores each batch, highest header first, once checked to be
+ * the parent chain of the headers already stored. A batch that is not is downloaded again by hash.
  */
 class StoreHeadersStep implements Consumer<List<BlockHeader>> {
+
+  /** Downloads up to {@code count} headers from the one with {@code hash} down, highest first. */
+  interface HeadersByHash {
+    List<BlockHeader> download(Hash hash, int count);
+  }
 
   private static final Logger LOG = LoggerFactory.getLogger(StoreHeadersStep.class);
   private static final long LOG_INTERVAL_MILLIS = 10_000;
 
   private final HeaderStore headerStore;
+  private final HeadersByHash headersByHash;
   private final long targetNumber;
   private BlockHeader lowest;
   private long lastLogMillis;
@@ -39,28 +46,60 @@ class StoreHeadersStep implements Consumer<List<BlockHeader>> {
   /**
    * @param target the header of the head to sync to, already stored
    */
-  StoreHeadersStep(final HeaderStore headerStore, final BlockHeader target) {
+  StoreHeadersStep(
+      final HeaderStore headerStore, final BlockHeader target, final HeadersByHash headersByHash) {
     this.headerStore = headerStore;
+    this.headersByHash = headersByHash;
     this.targetNumber = target.getNumber();
     this.lowest = target;
   }
 
   @Override
-  public void accept(final List<BlockHeader> headers) {
-    for (final BlockHeader header : headers) {
-      if (!header.getHash().equals(lowest.getParentHash())) {
-        throw new IllegalStateException(
-            "Header #" + header.getNumber() + " is not the parent of " + lowest.toLogString());
-      }
-      lowest = header;
+  public void accept(final List<BlockHeader> batch) {
+    if (isParentChain(batch)) {
+      store(batch);
+    } else {
+      // a peer on another chain answers a request by number with its own headers, not one by hash
+      LOG.debug(
+          "Headers down to #{} are not the parents of {}, downloading them by hash",
+          batch.getLast().getNumber(),
+          lowest.toLogString());
+      downloadByHashDownTo(batch.getLast().getNumber());
     }
-    headerStore.putAll(headers);
     logProgress();
   }
 
   /** The lowest stored header, the next batch to store being its parent chain. */
   BlockHeader lowest() {
     return lowest;
+  }
+
+  private void downloadByHashDownTo(final long bottom) {
+    while (lowest.getNumber() > bottom) {
+      final List<BlockHeader> parents =
+          headersByHash.download(
+              lowest.getParentHash(), Math.toIntExact(lowest.getNumber() - bottom));
+      if (parents.isEmpty() || !isParentChain(parents)) {
+        throw new IllegalStateException("Cannot download the parents of " + lowest.toLogString());
+      }
+      store(parents);
+    }
+  }
+
+  private boolean isParentChain(final List<BlockHeader> headers) {
+    BlockHeader child = lowest;
+    for (final BlockHeader header : headers) {
+      if (!header.getHash().equals(child.getParentHash())) {
+        return false;
+      }
+      child = header;
+    }
+    return true;
+  }
+
+  private void store(final List<BlockHeader> headers) {
+    headerStore.putAll(headers);
+    lowest = headers.getLast();
   }
 
   private void logProgress() {
