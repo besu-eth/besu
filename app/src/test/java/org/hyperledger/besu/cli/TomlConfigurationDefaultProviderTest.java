@@ -30,6 +30,7 @@ import java.nio.file.Path;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -363,5 +364,43 @@ public class TomlConfigurationDefaultProviderTest {
                     OptionSpec.builder("an-option").type(String.class).build()))
         .isInstanceOf(ParameterException.class)
         .hasMessage("Unknown option in TOML configuration file: invalid-option");
+  }
+
+  static class OptionalOptions {
+    @CommandLine.Option(names = "--an-optional-int-option")
+    Optional<Integer> optionalInt = Optional.empty();
+
+    @CommandLine.Option(names = "--an-optional-double-option")
+    Optional<Double> optionalDouble = Optional.empty();
+
+    @CommandLine.Option(names = "--an-optional-boolean-option")
+    Optional<Boolean> optionalBoolean = Optional.empty();
+
+    @CommandLine.Option(names = "--an-unset-optional-int-option")
+    Optional<Integer> unsetOptionalInt = Optional.empty();
+  }
+
+  @Test
+  public void optionalOptionsReadUnquotedTomlValues(final @TempDir Path temp) throws IOException {
+    final File tempConfigFile = temp.resolve("config.toml").toFile();
+    Files.writeString(
+        tempConfigFile.toPath(),
+        """
+        an-optional-int-option=6500
+        an-optional-double-option=0.25
+        an-optional-boolean-option=true
+        """,
+        UTF_8);
+
+    final OptionalOptions options = new OptionalOptions();
+    final CommandLine commandLine = new CommandLine(options);
+    commandLine.setDefaultValueProvider(
+        TomlConfigurationDefaultProvider.fromFile(commandLine, tempConfigFile));
+    commandLine.parseArgs();
+
+    assertThat(options.optionalInt).contains(6500);
+    assertThat(options.optionalDouble).contains(0.25);
+    assertThat(options.optionalBoolean).contains(true);
+    assertThat(options.unsetOptionalInt).isEmpty();
   }
 }
