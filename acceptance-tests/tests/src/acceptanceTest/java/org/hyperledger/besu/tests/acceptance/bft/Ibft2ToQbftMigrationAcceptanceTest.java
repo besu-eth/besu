@@ -86,7 +86,7 @@ public class Ibft2ToQbftMigrationAcceptanceTest extends AcceptanceTestBase {
     final BesuNode lateJoiner =
         besu.createIbft2ToQbftMigrationNode("late-joiner", DataStorageFormat.BONSAI);
     cluster.addNode(lateJoiner);
-    cluster.verify(blockchain.reachesHeight(lateJoiner, chainHeight.intValueExact(), 120));
+    cluster.verify(blockchain.minimumHeight(chainHeight.longValueExact(), 120));
 
     verifyIbft2Block(lateJoiner, QBFT_START_BLOCK - 1, expectedValidators);
     verifyQbftBlock(lateJoiner, QBFT_START_BLOCK, expectedValidators);
