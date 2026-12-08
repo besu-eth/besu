@@ -1212,14 +1212,14 @@ public class MessageFrame {
     final long gasLeftBefore = gasRemaining;
     // EIP-8141: each frame's state-gas pool is explicit and isolated; execution gas can never be
     // spent on state charges, so the reservoir never spills into gasRemaining.
-    if (txValues.frameTransactionContext().isPresent()) {
+    if (txContext.frameTransactionContext().isPresent()) {
       if (reservoirBefore < amount) {
         traceConsumeState(
             amount, reservoirBefore, gasLeftBefore, false, reservoirBefore, gasLeftBefore);
         return false;
       }
-      txValues.stateGasReservoir().set(reservoirBefore - amount);
-      txValues.stateGasUsed().set(txValues.stateGasUsed().get() + amount);
+      txContext.stateGasReservoir().set(reservoirBefore - amount);
+      txContext.stateGasUsed().set(txContext.stateGasUsed().get() + amount);
       traceConsumeState(
           amount, reservoirBefore, gasLeftBefore, true, reservoirBefore - amount, gasLeftBefore);
       return true;
@@ -1275,7 +1275,7 @@ public class MessageFrame {
    */
   public void refillStateGasReservoir(final long amount) {
     // EIP-8141: no spill exists; the refill goes straight back to the frame's pool.
-    if (txValues.frameTransactionContext().isPresent()) {
+    if (txContext.frameTransactionContext().isPresent()) {
       incrementStateGasReservoir(amount);
       decrementStateGasUsed(amount);
       return;
@@ -1327,7 +1327,7 @@ public class MessageFrame {
     if (!consumeStateGas(amount)) {
       return false;
     }
-    txValues
+    txContext
         .frameTransactionContext()
         .ifPresent(context -> context.recordSlotCharge(address, slotKey));
     return true;
@@ -1345,7 +1345,7 @@ public class MessageFrame {
    */
   public void refillStateGasForStorageClear(
       final Address address, final Bytes32 slotKey, final long amount) {
-    final var maybeContext = txValues.frameTransactionContext();
+    final var maybeContext = txContext.frameTransactionContext();
     if (maybeContext.isEmpty()) {
       refillStateGasReservoir(amount);
       return;
@@ -1369,7 +1369,7 @@ public class MessageFrame {
    * @return the frame transaction context
    */
   public Optional<FrameTransactionContext> getFrameTransactionContext() {
-    return txValues.frameTransactionContext();
+    return txContext.frameTransactionContext();
   }
 
   // ============================================================
@@ -1451,7 +1451,7 @@ public class MessageFrame {
    * @param address the account that adopted code
    */
   public void addAdoptedCode(final Address address) {
-    txValues.adoptedCode().add(address);
+    txContext.adoptedCode().add(address);
   }
 
   /**
@@ -1461,7 +1461,7 @@ public class MessageFrame {
    * @return the adopted-code set
    */
   public Set<Address> getAdoptedCode() {
-    return txValues.adoptedCode();
+    return txContext.adoptedCode();
   }
 
   /**
@@ -1958,7 +1958,7 @@ public class MessageFrame {
 
     private long initialStateGasReservoir = 0L;
 
-    private TxValues existingTxValues;
+    private TxContext existingTxContext;
 
     private boolean enableEvmV2 = false;
 
@@ -2297,16 +2297,16 @@ public class MessageFrame {
     }
 
     /**
-     * Injects an existing {@link TxValues} into a top-level frame, so several sequential top-level
+     * Injects an existing {@link TxContext} into a top-level frame, so several sequential top-level
      * frames can share one transaction-scoped context (EIP-8141 frame transactions). The caller
      * manages warm-address seeding: unlike a normal top frame, neither the contract nor the sender
      * is auto-warmed, per EIP-8141 ("being a frame target does not warm an address").
      *
-     * @param txValues the transaction values to share
+     * @param txContext the transaction context to share
      * @return the builder
      */
-    public Builder txValues(final TxValues txValues) {
-      this.existingTxValues = txValues;
+    public Builder txContext(final TxContext txContext) {
+      this.existingTxContext = txContext;
       return this;
     }
 
@@ -2346,8 +2346,8 @@ public class MessageFrame {
       TxContext newTxContext;
       boolean newEnableEvmV2;
 
-      if (parentMessageFrame == null && existingTxValues != null) {
-        newTxValues = existingTxValues;
+      if (parentMessageFrame == null && existingTxContext != null) {
+        newTxContext = existingTxContext;
         updater = worldUpdater;
         newStatic = isStatic;
         MessageFrame injectedFrame =
@@ -2367,9 +2367,9 @@ public class MessageFrame {
                 completer,
                 contextVariables == null ? Map.of() : contextVariables,
                 reason,
-                newTxValues,
+                newTxContext,
                 eip7928AccessList);
-        newTxValues.messageFrameStack().addFirst(injectedFrame);
+        newTxContext.messageFrameStack().addFirst(injectedFrame);
         return injectedFrame;
       }
 

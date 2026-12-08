@@ -28,7 +28,6 @@ import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.evm.testutils.TestMessageFrameBuilder;
 import org.hyperledger.besu.evm.toy.ToyWorld;
-import org.hyperledger.besu.evm.tracing.OperationTracer;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 
 import java.util.Collections;
@@ -216,7 +215,7 @@ class ContractCreationProcessorTest
     messageFrame.setOutputData(returnedBytes);
     messageFrame.setGasRemaining(1L);
 
-    processor.codeSuccess(messageFrame, OperationTracer.NO_TRACING);
+    processor.codeSuccess(messageFrame);
 
     assertThat(messageFrame.getState()).isEqualTo(COMPLETED_SUCCESS);
     assertThat(messageFrame.getRemainingGas()).isEqualTo(1L);

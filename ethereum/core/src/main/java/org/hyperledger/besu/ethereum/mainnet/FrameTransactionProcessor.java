@@ -37,7 +37,7 @@ import org.hyperledger.besu.evm.account.MutableAccount;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
 import org.hyperledger.besu.evm.frame.FrameTransactionContext;
 import org.hyperledger.besu.evm.frame.MessageFrame;
-import org.hyperledger.besu.evm.frame.TxValues;
+import org.hyperledger.besu.evm.frame.TxContext;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 import org.hyperledger.besu.evm.operation.ApproveOperation;
 import org.hyperledger.besu.evm.precompile.ProtocolVerifier;
@@ -274,8 +274,8 @@ public class FrameTransactionProcessor {
     final TreeSet<Address> initialWarmth = new TreeSet<>();
     initialWarmth.add(senderAddress);
     initialWarmth.add(miningBeneficiary);
-    final TxValues txValues =
-        TxValues.forTransaction(
+    final TxContext txContext =
+        TxContext.forTransaction(
             blockHashLookup,
             maxStackSize,
             UndoSet.of(initialWarmth),
@@ -285,9 +285,10 @@ public class FrameTransactionProcessor {
             blockHeader,
             miningBeneficiary,
             transaction.getVersionedHashes().map(List::copyOf),
-            0L);
-    txValues.setFrameTransactionContext(context);
-    final long txStartMark = txValues.transientStorage().mark();
+            0L,
+            operationTracer);
+    txContext.setFrameTransactionContext(context);
+    final long txStartMark = txContext.transientStorage().mark();
 
     // Frame loop state.
     final FrameExecution[] executions = new FrameExecution[frames.size()];
@@ -313,7 +314,7 @@ public class FrameTransactionProcessor {
       final boolean batchOpen = batchUpdater != null;
       if (!batchOpen && frame.isAtomicBatch()) {
         batchUpdater = worldUpdater.updater();
-        batchMark = txValues.transientStorage().mark();
+        batchMark = txContext.transientStorage().mark();
       }
       final WorldUpdater activeUpdater = batchUpdater != null ? batchUpdater : worldUpdater;
 
@@ -326,15 +327,15 @@ public class FrameTransactionProcessor {
       }
 
       // Discard transient storage between frames.
-      txValues.transientStorage().undo(txStartMark);
+      txContext.transientStorage().undo(txStartMark);
 
       final Address caller =
           frame.mode() == Frame.MODE_SENDER ? senderAddress : FrameTransactionContext.ENTRY_POINT;
-      txValues.setOriginator(caller);
+      txContext.setOriginator(caller);
 
       // Seed the frame's isolated state-gas pool before the frame's undo mark is taken, so a
       // frame revert restores the seeded value rather than unwinding it.
-      txValues.stateGasReservoir().set(frame.stateGasLimit());
+      txContext.stateGasReservoir().set(frame.stateGasLimit());
 
       final Address resolvedTarget = frame.resolvedTarget(senderAddress);
       final boolean isPrecompile = gasCalculator.isPrecompile(resolvedTarget);
@@ -355,7 +356,7 @@ public class FrameTransactionProcessor {
 
       final MessageFrame.Builder evmFrameBuilder =
           MessageFrame.builder()
-              .txValues(txValues)
+              .txContext(txContext)
               .type(MessageFrame.Type.MESSAGE_CALL)
               .worldUpdater(activeUpdater.updater())
               .initialGas(frame.executionGasLimit())
@@ -445,7 +446,7 @@ public class FrameTransactionProcessor {
       if (!prepared) {
         // The frame never executed: unwind its journal entries (target warmth, state charges).
         evmFrame.rollback();
-        txValues.messageFrameStack().clear();
+        txContext.messageFrameStack().clear();
         execution.status = FrameReceipt.STATUS_FAILURE;
         execution.executionGasUsed =
             exceptionalPreparation
@@ -460,13 +461,13 @@ public class FrameTransactionProcessor {
             evmFrame.getRemainingGas() >= protocolVerifier.gasCost()
                 && (transaction.proofsHoldUnder(messageCallProcessor.getPrecompiles())
                     || protocolVerifier.verify(frame.verifierInput(signatureHash)));
-        txValues.messageFrameStack().clear();
+        txContext.messageFrameStack().clear();
         execution.status = holds ? FrameReceipt.STATUS_SUCCESS : FrameReceipt.STATUS_FAILURE;
         execution.executionGasUsed = frame.executionGasLimit();
         context.recordFrameCompletion(i, execution.status, execution.executionGasUsed, 0L);
       } else if (nativeDefaultVerify) {
         final boolean approved = executeDefaultVerifyCode(evmFrame, context, frame);
-        txValues.messageFrameStack().clear();
+        txContext.messageFrameStack().clear();
         if (approved) {
           evmFrame.getWorldUpdater().commit();
           execution.status = FrameReceipt.STATUS_SUCCESS;
@@ -484,14 +485,14 @@ public class FrameTransactionProcessor {
         }
       } else {
         // Run the frame in the EVM.
-        while (!txValues.messageFrameStack().isEmpty()) {
-          final MessageFrame current = txValues.messageFrameStack().peekFirst();
+        while (!txContext.messageFrameStack().isEmpty()) {
+          final MessageFrame current = txContext.messageFrameStack().peekFirst();
           // A CREATE inside a frame pushes a contract-creation frame, which needs the creation
           // processor: run as a call it gets no nonce 1, no code deposit and no deposit charge.
           (current.getType() == MessageFrame.Type.CONTRACT_CREATION
                   ? contractCreationProcessor
                   : frameCallProcessor)
-              .process(current, operationTracer);
+              .process(current);
         }
         final boolean success = evmFrame.getState() == MessageFrame.State.COMPLETED_SUCCESS;
         execution.status = success ? FrameReceipt.STATUS_SUCCESS : FrameReceipt.STATUS_FAILURE;
@@ -528,7 +529,7 @@ public class FrameTransactionProcessor {
           // Unroll: discard the batch's state, roll back the journal (which also zeroes the
           // executed batch frames' state-gas receipts and undoes refills to earlier receipts),
           // discard executed batch frames' logs, and skip the remaining batch frames.
-          txValues.undoChanges(batchMark);
+          txContext.undoChanges(batchMark);
           for (int j = 0; j <= i; j++) {
             if (executions[j] != null && !executions[j].skipped) {
               // Frames at or after the batch start lose their logs.
@@ -576,7 +577,7 @@ public class FrameTransactionProcessor {
       txStateGas += stateUsed;
     }
     final long gasUsedBeforeRefund = standardGasLimit - txUnusedGas;
-    final long refundCounter = txValues.gasRefunds().get();
+    final long refundCounter = txContext.gasRefunds().get();
     final long appliedRefund =
         Math.min(refundCounter, gasUsedBeforeRefund / gasCalculator.getMaxRefundQuotient());
     final long gasUsedAfterRefund = gasUsedBeforeRefund - appliedRefund;
@@ -600,7 +601,7 @@ public class FrameTransactionProcessor {
 
     worldUpdater.commit();
 
-    final Set<Address> selfDestructs = Set.copyOf(txValues.selfDestructs());
+    final Set<Address> selfDestructs = Set.copyOf(txContext.selfDestructs());
     topLevelSupport.settleSelfDestructs(worldState, selfDestructs);
     if (clearEmptyAccounts) {
       worldState.clearAccountsThatAreEmpty();
@@ -627,7 +628,7 @@ public class FrameTransactionProcessor {
     // transaction updater sees the final state, matching MainnetTransactionProcessor.
     final Optional<PartialBlockAccessView> partialBlockAccessView =
         accessLocationTracker.map(
-            tracker -> tracker.createPartialBlockAccessView(worldState, txValues.adoptedCode()));
+            tracker -> tracker.createPartialBlockAccessView(worldState, txContext.adoptedCode()));
 
     final TransactionProcessingResult result =
         TransactionProcessingResult.successful(

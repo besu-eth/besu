@@ -29,11 +29,11 @@ import org.apache.tuweni.bytes.Bytes32;
 
 /**
  * Transaction-scoped context of an EIP-8141 frame transaction, shared by all EVM call frames of
- * every frame of the transaction via {@link TxValues}.
+ * every frame of the transaction via {@link TxContext}.
  *
  * <p>The immutable inputs describe the transaction; the mutable approval context (payer, sender
  * approval), the per-frame state-gas receipts and the outstanding SSTORE charge owners are
- * journaled with the same global undo clock as the rest of {@link TxValues} so they roll back at
+ * journaled with the same global undo clock as the rest of {@link TxContext} so they roll back at
  * exactly the same boundaries as the state changes that produced them.
  */
 public class FrameTransactionContext {
