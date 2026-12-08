@@ -151,4 +151,15 @@ public interface BlockValidator {
    * @return the maximum rlp block size
    */
   int maxRlpBlockSize();
+
+  /**
+   * Returns the maximum size in bytes of an RLP encoded block that this node creates. It is at most
+   * {@link #maxRlpBlockSize()}, and can be smaller where larger blocks are valid but could not be
+   * delivered.
+   *
+   * @return the maximum rlp size of a created block
+   */
+  default int maxRlpBlockSizeToCreate() {
+    return maxRlpBlockSize();
+  }
 }

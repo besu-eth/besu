@@ -74,6 +74,9 @@ public class MainnetBlockValidator implements BlockValidator {
   /** The maximum size of a block in RLP encoding. */
   private final int maxRlpBlockSize;
 
+  /** The maximum size in RLP encoding of a block that this node creates. */
+  private final int maxRlpBlockSizeToCreate;
+
   /**
    * Constructs a new MainnetBlockValidator with the given BlockHeaderValidator, BlockBodyValidator,
    * BlockProcessor, BlockAccessListValidator, and maximum RLP block size.
@@ -91,11 +94,48 @@ public class MainnetBlockValidator implements BlockValidator {
       final BlockProcessor blockProcessor,
       final BlockAccessListValidator blockAccessListValidator,
       final int maxRlpBlockSize) {
+    this(
+        blockHeaderValidator,
+        blockBodyValidator,
+        blockProcessor,
+        blockAccessListValidator,
+        maxRlpBlockSize,
+        maxRlpBlockSize);
+  }
+
+  /**
+   * Constructs a new MainnetBlockValidator that creates blocks smaller than the largest valid
+   * block.
+   *
+   * @param blockHeaderValidator the BlockHeaderValidator used to validate block headers
+   * @param blockBodyValidator the BlockBodyValidator used to validate block bodies
+   * @param blockProcessor the BlockProcessor used to process blocks
+   * @param blockAccessListValidator the BlockAccessListValidator used to validate block access
+   *     lists
+   * @param maxRlpBlockSize the maximum size of a valid block in RLP encoding
+   * @param maxRlpBlockSizeToCreate the maximum size in RLP encoding of a block that this node
+   *     creates, at most {@code maxRlpBlockSize}
+   */
+  protected MainnetBlockValidator(
+      final BlockHeaderValidator blockHeaderValidator,
+      final BlockBodyValidator blockBodyValidator,
+      final BlockProcessor blockProcessor,
+      final BlockAccessListValidator blockAccessListValidator,
+      final int maxRlpBlockSize,
+      final int maxRlpBlockSizeToCreate) {
+    if (maxRlpBlockSizeToCreate > maxRlpBlockSize) {
+      throw new IllegalArgumentException(
+          "maxRlpBlockSizeToCreate "
+              + maxRlpBlockSizeToCreate
+              + " exceeds maxRlpBlockSize "
+              + maxRlpBlockSize);
+    }
     this.blockHeaderValidator = blockHeaderValidator;
     this.blockBodyValidator = blockBodyValidator;
     this.blockProcessor = blockProcessor;
     this.blockAccessListValidator = blockAccessListValidator;
     this.maxRlpBlockSize = maxRlpBlockSize;
+    this.maxRlpBlockSizeToCreate = maxRlpBlockSizeToCreate;
   }
 
   /**
@@ -548,5 +588,10 @@ public class MainnetBlockValidator implements BlockValidator {
   @Override
   public int maxRlpBlockSize() {
     return maxRlpBlockSize;
+  }
+
+  @Override
+  public int maxRlpBlockSizeToCreate() {
+    return maxRlpBlockSizeToCreate;
   }
 }

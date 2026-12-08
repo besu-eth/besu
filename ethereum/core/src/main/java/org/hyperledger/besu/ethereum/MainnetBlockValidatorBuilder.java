@@ -71,4 +71,30 @@ public class MainnetBlockValidatorBuilder {
         blockAccessListValidator,
         OSAKA_MAX_RLP_BLOCK_SIZE);
   }
+
+  /**
+   * Creates a block validator for BFT networks: a block of any size is still valid, but the blocks
+   * this node creates stay within the Osaka limit. A BFT proposal carries the whole block in one
+   * devp2p message, which peers drop when it exceeds 10 MiB, so a larger block could never be
+   * agreed and every round would time out.
+   *
+   * @param blockHeaderValidator the block header validator
+   * @param blockBodyValidator the block body validator
+   * @param blockProcessor the block processor
+   * @param blockAccessListValidator the block access list validator
+   * @return a BlockValidator instance that creates blocks within the Osaka size limit
+   */
+  public static BlockValidator bft(
+      final BlockHeaderValidator blockHeaderValidator,
+      final BlockBodyValidator blockBodyValidator,
+      final BlockProcessor blockProcessor,
+      final BlockAccessListValidator blockAccessListValidator) {
+    return new MainnetBlockValidator(
+        blockHeaderValidator,
+        blockBodyValidator,
+        blockProcessor,
+        blockAccessListValidator,
+        Integer.MAX_VALUE,
+        OSAKA_MAX_RLP_BLOCK_SIZE);
+  }
 }

@@ -50,6 +50,6 @@ public record BlockSelectionContext(
   }
 
   public int maxRlpBlockSize() {
-    return protocolSpec.getBlockValidator().maxRlpBlockSize();
+    return protocolSpec.getBlockValidator().maxRlpBlockSizeToCreate();
   }
 }
