@@ -166,36 +166,27 @@ class TestingBuildBlockV1Test {
 
   @Test
   void shouldReturnInvalidParamsForMalformedWithdrawal() {
-    final BlockHeader parentHeader =
-        new BlockHeaderTestFixture().timestamp(DEFAULT_TIMESTAMP).buildHeader();
-    when(blockchain.getBlockHeader(any(Hash.class))).thenReturn(Optional.of(parentHeader));
-    final Map<String, Object> payloadAttributes = new LinkedHashMap<>();
-    payloadAttributes.put(
-        "timestamp", Bytes.ofUnsignedLong(DEFAULT_TIMESTAMP + 1).toQuantityHexString());
-    payloadAttributes.put("prevRandao", Hash.ZERO.toHexString());
-    payloadAttributes.put("suggestedFeeRecipient", "0x0000000000000000000000000000000000000000");
-    payloadAttributes.put(
-        "withdrawals",
-        List.of(
-            Map.of(
-                "index",
-                "0x0",
-                "validatorIndex",
-                "0x0",
-                "address",
-                "0x0000000000000000000000000000000000000000",
-                "amount",
-                "0xzz")));
-    payloadAttributes.put("parentBeaconBlockRoot", Bytes32.ZERO.toHexString());
-
     final JsonRpcRequestContext request =
-        new JsonRpcRequestContext(
-            new JsonRpcRequest(
-                "2.0",
-                "testing_buildBlockV1",
-                new Object[] {
-                  parentHeader.getHash().toHexString(), payloadAttributes, new String[0], null
-                }));
+        requestWithWithdrawals(
+            List.of(
+                Map.of(
+                    "index",
+                    "0x0",
+                    "validatorIndex",
+                    "0x0",
+                    "address",
+                    "0x0000000000000000000000000000000000000000",
+                    "amount",
+                    "0xzz")));
+
+    assertThatThrownBy(() -> method.response(request))
+        .isInstanceOf(InvalidJsonRpcParameters.class)
+        .hasFieldOrPropertyWithValue("rpcErrorType", RpcErrorType.INVALID_PARAMS);
+  }
+
+  @Test
+  void shouldReturnInvalidParamsForNullWithdrawal() {
+    final JsonRpcRequestContext request = requestWithWithdrawals(Collections.singletonList(null));
 
     assertThatThrownBy(() -> method.response(request))
         .isInstanceOf(InvalidJsonRpcParameters.class)
@@ -428,6 +419,27 @@ class TestingBuildBlockV1Test {
             "2.0",
             "testing_buildBlockV1",
             new Object[] {parentHash, payloadAttributes, transactions, null}));
+  }
+
+  private JsonRpcRequestContext requestWithWithdrawals(final List<?> withdrawals) {
+    final BlockHeader parentHeader =
+        new BlockHeaderTestFixture().timestamp(DEFAULT_TIMESTAMP).buildHeader();
+    when(blockchain.getBlockHeader(any(Hash.class))).thenReturn(Optional.of(parentHeader));
+    final Map<String, Object> payloadAttributes = new LinkedHashMap<>();
+    payloadAttributes.put(
+        "timestamp", Bytes.ofUnsignedLong(DEFAULT_TIMESTAMP + 1).toQuantityHexString());
+    payloadAttributes.put("prevRandao", Hash.ZERO.toHexString());
+    payloadAttributes.put("suggestedFeeRecipient", "0x0000000000000000000000000000000000000000");
+    payloadAttributes.put("withdrawals", withdrawals);
+    payloadAttributes.put("parentBeaconBlockRoot", Bytes32.ZERO.toHexString());
+
+    return new JsonRpcRequestContext(
+        new JsonRpcRequest(
+            "2.0",
+            "testing_buildBlockV1",
+            new Object[] {
+              parentHeader.getHash().toHexString(), payloadAttributes, new String[0], null
+            }));
   }
 
   private JsonRpcRequestContext requestWithSuggestedFeeRecipient(
