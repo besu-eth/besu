@@ -137,8 +137,7 @@ public class NestedCallBenchmarkV2 {
       throw new IllegalStateException("The driver did not run out of gas");
     }
     if (!depthCheck.test(tracer.maxDepth)) {
-      throw new IllegalStateException(
-          "Expected calls " + depth + " deep, got " + tracer.maxDepth);
+      throw new IllegalStateException("Expected calls " + depth + " deep, got " + tracer.maxDepth);
     }
     executor.tracer(OperationTracer.NO_TRACING);
   }

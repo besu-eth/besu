@@ -159,11 +159,10 @@ public class MessageCallProcessor extends AbstractMessageProcessor {
       return;
     }
 
-    final MutableAccount senderAccount = frame.getWorldUpdater().getSenderAccount(frame);
-
     if (frame.getRecipientAddress().equals(frame.getSenderAddress())) {
       LOG.trace("Message call of {} to itself: no fund transferred", frame.getSenderAddress());
     } else {
+      final MutableAccount senderAccount = frame.getWorldUpdater().getSenderAccount(frame);
       frame.getEip7928AccessList().ifPresent(t -> t.addTouchedAccount(senderAccount.getAddress()));
       frame
           .getEip7928AccessList()
