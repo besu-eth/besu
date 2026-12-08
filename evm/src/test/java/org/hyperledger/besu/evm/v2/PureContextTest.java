@@ -16,10 +16,13 @@ package org.hyperledger.besu.evm.v2;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.evm.EVM;
 import org.hyperledger.besu.evm.MainnetEVMs;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.gascalculator.AmsterdamGasCalculator;
+import org.hyperledger.besu.evm.precompile.AccountCodeRestrictedECRECPrecompiledContract;
+import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
 
 import java.math.BigInteger;
 import java.util.List;
@@ -38,7 +41,14 @@ class PureContextTest {
   private static final AmsterdamGasCalculator GAS_CALCULATOR = new AmsterdamGasCalculator();
   private static final EVM BOGOTA =
       MainnetEVMs.bogota(GAS_CALCULATOR, BigInteger.ONE, ProgramRun.V1);
-  private static final EVM PURE = MainnetEVMs.pureContext(BOGOTA);
+  private static final EVM PURE = MainnetEVMs.pureContext(BOGOTA, precompiles());
+
+  // The EIP-8151 ECRECOVER, which reads state.
+  private static PrecompileContractRegistry precompiles() {
+    final PrecompileContractRegistry registry = new PrecompileContractRegistry();
+    registry.put(Address.ECREC, new AccountCodeRestrictedECRECPrecompiledContract(GAS_CALCULATOR));
+    return registry;
+  }
 
   private static ProgramRun.Outcome run(final EVM evm, final Bytes code) {
     return ProgramRun.run(evm, code, Bytes.EMPTY, Bytes.EMPTY, 100_000L, true, List.of());
@@ -100,10 +110,16 @@ class PureContextTest {
     assertThat(run(BOGOTA, toContract).state()).isEqualTo(MessageFrame.State.COMPLETED_SUCCESS);
   }
 
-  @Test
-  void staticCallToAProtocolVerifierHalts() {
-    // PUSH0 PUSH0 PUSH0 PUSH0 PUSH2 0x81a1 GAS STATICCALL STOP
-    final ProgramRun.Outcome outcome = run(PURE, Bytes.fromHexString("0x5f5f5f5f6181a15afa00"));
+  @ParameterizedTest(name = "{0}")
+  @ValueSource(
+      strings = {
+        // PUSH0 PUSH0 PUSH0 PUSH0 PUSH1 0x01 GAS STATICCALL STOP: ECRECOVER reads state
+        "0x5f5f5f5f60015afa00",
+        // PUSH0 PUSH0 PUSH0 PUSH0 PUSH2 0x81a1 GAS STATICCALL STOP: a protocol verifier
+        "0x5f5f5f5f6181a15afa00"
+      })
+  void staticCallToAStatefulPrecompileOrAProtocolVerifierHalts(final String code) {
+    final ProgramRun.Outcome outcome = run(PURE, Bytes.fromHexString(code));
 
     assertThat(outcome.state()).isEqualTo(MessageFrame.State.COMPLETED_FAILED);
     assertThat(outcome.haltReason()).isEqualTo("INVALID_OPERATION");

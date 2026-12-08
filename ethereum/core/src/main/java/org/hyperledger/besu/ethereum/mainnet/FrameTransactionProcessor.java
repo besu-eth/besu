@@ -102,7 +102,9 @@ public class FrameTransactionProcessor {
     this.gasCalculator = gasCalculator;
     this.transactionValidatorFactory = transactionValidatorFactory;
     this.messageCallProcessor = messageCallProcessor;
-    this.proofMessageCallProcessor = messageCallProcessor.withEvm(MainnetEVMs::pureContext);
+    this.proofMessageCallProcessor =
+        messageCallProcessor.withEvm(
+            evm -> MainnetEVMs.pureContext(evm, messageCallProcessor.getPrecompiles()));
     this.contractCreationProcessor = contractCreationProcessor;
     this.topLevelSupport = topLevelSupport;
     this.clearEmptyAccounts = clearEmptyAccounts;

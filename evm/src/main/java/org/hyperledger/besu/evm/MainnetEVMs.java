@@ -14,6 +14,7 @@
  */
 package org.hyperledger.besu.evm;
 
+import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.evm.gascalculator.BerlinGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.BogotaGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.ByzantiumGasCalculator;
@@ -146,8 +147,12 @@ import org.hyperledger.besu.evm.operation.TimestampOperation;
 import org.hyperledger.besu.evm.operation.TxParamOperation;
 import org.hyperledger.besu.evm.operation.XorOperation;
 import org.hyperledger.besu.evm.operation.XorOperationOptimized;
+import org.hyperledger.besu.evm.precompile.AccountCodeRestrictedECRECPrecompiledContract;
+import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
 
 import java.math.BigInteger;
+import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
@@ -1269,9 +1274,10 @@ public class MainnetEVMs {
    * its input and gas limit only. It runs on EVM v1 only.
    *
    * @param evm the EVM of the fork the proof frame runs in
+   * @param precompiles the precompiles of that fork
    * @return the pure context EVM
    */
-  public static EVM pureContext(final EVM evm) {
+  public static EVM pureContext(final EVM evm, final PrecompileContractRegistry precompiles) {
     final GasCalculator gasCalculator = evm.getGasCalculator();
     final EvmConfiguration fork = evm.getEvmConfiguration();
     final EvmConfiguration v1Only =
@@ -1288,7 +1294,13 @@ public class MainnetEVMs {
     for (final int opcode : PURE_CONTEXT_HALTING_OPCODES) {
       registry.put(new InvalidOperation(opcode, gasCalculator));
     }
-    registry.put(new PureStaticCallOperation(gasCalculator));
+    // EIP-8151 ECRECOVER reads the code of the recovered account.
+    final Set<Address> statefulPrecompiles =
+        precompiles.getPrecompileAddresses().stream()
+            .filter(
+                a -> precompiles.get(a) instanceof AccountCodeRestrictedECRECPrecompiledContract)
+            .collect(Collectors.toUnmodifiableSet());
+    registry.put(new PureStaticCallOperation(gasCalculator, statefulPrecompiles));
     return new EVM(registry, gasCalculator, v1Only, evm.getEvmVersion());
   }
 

@@ -211,6 +211,7 @@ public class MessageCallProcessor extends AbstractMessageProcessor {
    */
   private void executePrecompile(final PrecompiledContract contract, final MessageFrame frame) {
     final long gasRequirement = contract.gasRequirement(frame.getInputData());
+    long gasUsed = gasRequirement;
     final Bytes output;
     if (frame.getRemainingGas() < gasRequirement) {
       frame.setExceptionalHaltReason(Optional.of(ExceptionalHaltReason.INSUFFICIENT_GAS));
@@ -218,8 +219,11 @@ public class MessageCallProcessor extends AbstractMessageProcessor {
       output = null;
     } else {
       frame.decrementRemainingGas(gasRequirement);
+      final long remainingGasBeforeCompute = frame.getRemainingGas();
       final PrecompiledContract.PrecompileContractResult result =
           contract.computePrecompile(frame.getInputData(), frame);
+      // EIP-8151 ecrecover charges for the recovered account while it executes.
+      gasUsed += remainingGasBeforeCompute - frame.getRemainingGas();
       output = result.output();
       if (result.isRefundGas()) {
         frame.incrementRemainingGas(gasRequirement);
@@ -233,7 +237,7 @@ public class MessageCallProcessor extends AbstractMessageProcessor {
       frame.setExceptionalHaltReason(result.haltReason());
     }
     if (frame.isTracingEnabled()) {
-      frame.getOperationTracer().tracePrecompileCall(frame, gasRequirement, output);
+      frame.getOperationTracer().tracePrecompileCall(frame, gasUsed, output);
     }
   }
 

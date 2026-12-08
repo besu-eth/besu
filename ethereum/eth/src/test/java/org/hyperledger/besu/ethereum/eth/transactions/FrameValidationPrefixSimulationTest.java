@@ -18,6 +18,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import org.hyperledger.besu.config.StubGenesisConfigOptions;
 import org.hyperledger.besu.crypto.KeyPair;
+import org.hyperledger.besu.crypto.SECPSignature;
 import org.hyperledger.besu.crypto.SignatureAlgorithm;
 import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
 import org.hyperledger.besu.datatypes.Address;
@@ -50,6 +51,7 @@ import java.util.stream.Stream;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
+import org.apache.tuweni.units.bigints.UInt256;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -61,8 +63,11 @@ class FrameValidationPrefixSimulationTest {
 
   private static final SignatureAlgorithm SIGNATURE_ALGORITHM =
       SignatureAlgorithmFactory.getInstance();
+  // Fixed keys: ECDSA signing is deterministic, so the signatures are the same every run.
   private static final KeyPair SENDER_KEYS = keys("0x" + "11".repeat(32));
+  private static final KeyPair OTHER_KEYS = keys("0x" + "22".repeat(32));
   private static final Address SENDER = Address.extract(SENDER_KEYS.getPublicKey());
+  private static final Bytes32 MESSAGE = Bytes32.fromHexString("0x" + "42".repeat(32));
   // STOP
   private static final Address HELPER =
       Address.fromHexString("0x2000000000000000000000000000000000000002");
@@ -83,6 +88,9 @@ class FrameValidationPrefixSimulationTest {
   // TIMESTAMP PUSH0 SSTORE
   private static final Address TIMESTAMP_WRITER =
       Address.fromHexString("0x7000000000000000000000000000000000000007");
+  // ECRECOVER of the sender's signature, then APPROVE(0, 0, sender and payment).
+  private static final Address SENDER_RECOVERER =
+      Address.fromHexString("0xa00000000000000000000000000000000000000a");
 
   private static final long HEAD_TIMESTAMP = 1_000L;
   private static final String APPROVE = "60035f5faa";
@@ -128,6 +136,9 @@ class FrameValidationPrefixSimulationTest {
                 CodeDelegationHelper.ECDSA_DISABLED_CODE_DELEGATION_PREFIX, HELPER.getBytes()));
     setup.getOrCreate(APPROVER).setCode(Bytes.fromHexString(APPROVE));
     setup.getOrCreate(TIMESTAMP_WRITER).setCode(Bytes.fromHexString("0x425f55"));
+    setup
+        .getOrCreate(SENDER_RECOVERER)
+        .setCode(Bytes.fromHexString(ecrecover(SENDER_KEYS) + APPROVE));
     setup
         .getOrCreate(MainnetTransactionValidator.EXPIRY_VERIFIER)
         .setCode(CANONICAL_EXPIRY_VERIFIER_CODE);
@@ -178,6 +189,14 @@ class FrameValidationPrefixSimulationTest {
             "calling an ECDSA-disabled delegated account",
             staticCall(ECDSA_DISABLED_DELEGATED),
             "runs STATICCALL on " + ECDSA_DISABLED_DELEGATED),
+        Arguments.of("recovering another account", ecrecover(OTHER_KEYS), "runs ECRECOVER without"),
+        // EIP-8151: the sender holds code, so ECRECOVER refuses it.
+        Arguments.of(
+            "recovering the sender while it holds code",
+            ecrecover(SENDER_KEYS),
+            "runs ECRECOVER without"),
+        // STATICCALL(GAS, 0x01, 0, 0, 0, 0) POP
+        Arguments.of("a failed recovery", "5f5f5f5f60015afa50", "runs ECRECOVER without"),
         // EXTCODEHASH(NO_CODE) POP
         Arguments.of(
             "reading the code hash of an account without code",
@@ -257,6 +276,14 @@ class FrameValidationPrefixSimulationTest {
     assertThat(simulate(delegation, List.of(selfVerify()))).isEqualTo(ValidationResult.valid());
   }
 
+  /** EIP-8151: recovering the sender adds no dependency on another account. */
+  @Test
+  void aDelegatedSenderMayRecoverItsOwnKey() {
+    final Bytes delegation =
+        Bytes.concatenate(CodeDelegationHelper.CODE_DELEGATION_PREFIX, SENDER_RECOVERER.getBytes());
+    assertThat(simulate(delegation, List.of(selfVerify()))).isEqualTo(ValidationResult.valid());
+  }
+
   @Test
   void theSimulationLeavesTheChainHeadStateUnchanged() {
     final WorldUpdater updater = worldState.updater();
@@ -318,6 +345,24 @@ class FrameValidationPrefixSimulationTest {
   private static KeyPair keys(final String privateKey) {
     return SIGNATURE_ALGORITHM.createKeyPair(
         SIGNATURE_ALGORITHM.createPrivateKey(Bytes32.fromHexString(privateKey)));
+  }
+
+  // MSTORE the input MESSAGE, v, r, s at 0, then STATICCALL(GAS, 0x01, 0, 128, 0, 32) POP
+  private static String ecrecover(final KeyPair keys) {
+    final SECPSignature signature = SIGNATURE_ALGORITHM.sign(MESSAGE, keys);
+    return "7f"
+        + MESSAGE.toUnprefixedHexString()
+        + "5f52"
+        + "7f"
+        + UInt256.valueOf(27 + signature.getRecId()).toUnprefixedHexString()
+        + "602052"
+        + "7f"
+        + UInt256.valueOf(signature.getR()).toUnprefixedHexString()
+        + "604052"
+        + "7f"
+        + UInt256.valueOf(signature.getS()).toUnprefixedHexString()
+        + "606052"
+        + "60205f60805f60015afa50";
   }
 
   // STATICCALL(GAS, target, 0, 0, 0, 0) POP
