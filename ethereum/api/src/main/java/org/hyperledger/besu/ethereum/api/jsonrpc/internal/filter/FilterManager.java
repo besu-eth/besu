@@ -147,8 +147,7 @@ public class FilterManager extends AbstractVerticle {
           }
         });
 
-    // a reorg carries the logs of every block of both branches, while the number and the bloom of
-    // the new head only cover its own logs, so its logs are checked one by one
+    // a reorg's logs span many blocks, so the head's number and bloom can't filter them
     final boolean chainReorg = event.getEventType() == EventType.CHAIN_REORG;
     final long blockNumber = event.getHeader().getNumber();
     final LogsBloomFilter blockBloom = event.getHeader().getLogsBloom();
@@ -164,8 +163,6 @@ public class FilterManager extends AbstractVerticle {
       return;
     }
 
-    // a deep reorg reads its logs back from storage when they are streamed, so they are streamed
-    // once for all filters
     final List<List<LogWithMetadata>> matchingLogs = new ArrayList<>();
     logFilters.forEach(filter -> matchingLogs.add(new ArrayList<>()));
     event

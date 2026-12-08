@@ -37,7 +37,6 @@ public class LogsSubscriptionService implements BlockAddedObserver {
   public void onBlockAdded(final BlockAddedEvent event) {
     final List<LogsSubscription> subscriptions =
         subscriptionManager.subscriptionsOfType(SubscriptionType.LOGS, LogsSubscription.class);
-    // a deep reorg reads its logs back from storage when they are streamed
     if (subscriptions.isEmpty()) {
       return;
     }

@@ -113,10 +113,8 @@ public class BlockAddedEvent {
   }
 
   /**
-   * Creates the event of a reorg too deep to hold its transactions and logs in memory. Like a head
-   * advancement, it gives the transaction pool only the new head's transactions, so the removed
-   * ones are not put back into it, and its logs are read back from storage whenever they are
-   * streamed.
+   * Creates the event of a reorg too deep to hold in memory. It lists only the new head's
+   * transactions, and its logs are read from storage each time they are streamed.
    *
    * @param block the new head
    * @param transactionReceipts the receipts of the new head

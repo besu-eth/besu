@@ -71,8 +71,7 @@ public class DefaultBlockchain implements MutableBlockchain {
   private static final Logger LOG = LoggerFactory.getLogger(DefaultBlockchain.class);
   // bounds the memory of a deep reorg, whose blocks are decoded in parallel this many at a time
   private static final int REORG_BLOCKS_LOADED_AT_ONCE = 512;
-  // a reorg with more blocks on either branch neither returns its transactions to the transaction
-  // pool nor holds its logs in memory
+  // a reorg with more blocks than this on either branch is a deep reorg
   private static final int DEEP_REORG_BLOCKS = 64;
 
   /**
@@ -1089,9 +1088,6 @@ public class DefaultBlockchain implements MutableBlockchain {
     // Update chain head
     updater.setChainHead(newChainHead.getHash());
 
-    // a deep reorg moves too many transactions and logs to hold, and its old transactions are
-    // rarely worth keeping, so they are not put back into the transaction pool and its logs are
-    // read back from storage when the event is consumed
     final boolean deepReorg = branches.isDeep();
 
     // Unindex the old branch first: the transactions the new branch includes again are then
@@ -1115,8 +1111,7 @@ public class DefaultBlockchain implements MutableBlockchain {
           }
         });
 
-    // Index the new branch. Its senders are read by the sender-nonce index, and by the transaction
-    // pool unless the reorg is deep
+    // Index the new branch
     final List<Transaction> addedTransactions = new ArrayList<>();
     final List<List<LogWithMetadata>> addedLogsByBlock = new ArrayList<>();
     forEachBlockWithReceipts(
@@ -1318,14 +1313,11 @@ public class DefaultBlockchain implements MutableBlockchain {
   }
 
   /**
-   * Runs an action on the blocks of a branch in order. Decoding the blocks and receipts of a deep
-   * reorg, and recovering the senders the transaction index needs, dominate its cost, so the blocks
-   * are loaded in parallel, a chunk at a time to bound memory.
+   * Runs an action on the blocks of a branch in order, loading them in parallel a chunk at a time.
    *
    * @param branchHeaders the headers of the branch, in the order to run the action on
    * @param branchHead the first block of the branch if it is not stored yet, or null
-   * @param recoverSenders whether the senders of the transactions are read, by the transaction
-   *     index or the transaction pool
+   * @param recoverSenders whether to recover the senders of the transactions
    */
   private void forEachBlockWithReceipts(
       final List<BlockHeader> branchHeaders,
@@ -1527,9 +1519,7 @@ public class DefaultBlockchain implements MutableBlockchain {
   /**
    * Removes the index entries of transactions no longer on the chain.
    *
-   * @param removeSenderNonceEntries false to keep the sender-nonce entries, which are only resolved
-   *     through the location index and so find nothing once it is removed: a deep reorg keeps them
-   *     rather than recovering the sender of every transaction it removes
+   * @param removeSenderNonceEntries whether to also remove the sender-nonce entries
    */
   private void clearIndexedTransactionsForBlock(
       final BlockchainStorage.Updater updater,
