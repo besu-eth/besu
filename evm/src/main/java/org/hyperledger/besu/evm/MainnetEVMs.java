@@ -129,7 +129,6 @@ import org.hyperledger.besu.evm.operation.SarOperation;
 import org.hyperledger.besu.evm.operation.SarOperationOptimized;
 import org.hyperledger.besu.evm.operation.SelfBalanceOperation;
 import org.hyperledger.besu.evm.operation.SelfDestructOperation;
-import org.hyperledger.besu.evm.operation.SetCodeFromOperation;
 import org.hyperledger.besu.evm.operation.ShlOperation;
 import org.hyperledger.besu.evm.operation.ShlOperationOptimized;
 import org.hyperledger.besu.evm.operation.ShrOperation;
@@ -1252,9 +1251,6 @@ public class MainnetEVMs {
     registry.put(new FrameDataCopyOperation(gasCalculator));
     registry.put(new FrameParamOperation(gasCalculator));
     registry.put(new HasClaimOperation(gasCalculator));
-
-    // EIP-8298: SETCODEFROM
-    registry.put(new SetCodeFromOperation(gasCalculator));
   }
 
   // Opcodes that halt in the EIP-8141 pure context.

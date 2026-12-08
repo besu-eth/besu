@@ -85,12 +85,6 @@ class FrameValidationPrefixSimulationTest {
   // TIMESTAMP PUSH0 SSTORE
   private static final Address TIMESTAMP_WRITER =
       Address.fromHexString("0x7000000000000000000000000000000000000007");
-  // PUSH0 SETCODEFROM STOP: its code can change.
-  private static final Address CODE_ADOPTER =
-      Address.fromHexString("0x8000000000000000000000000000000000000008");
-  // STOP; PUSH1 0xa7; DUPN 0xa7: SETCODEFROM's byte only as immediates.
-  private static final Address IMMEDIATE_HOLDER =
-      Address.fromHexString("0x9000000000000000000000000000000000000009");
   // ECRECOVER of the sender's signature, then APPROVE(0, 0, sender and payment).
   private static final Address SENDER_RECOVERER =
       Address.fromHexString("0xa00000000000000000000000000000000000000a");
@@ -134,8 +128,6 @@ class FrameValidationPrefixSimulationTest {
         .setCode(Bytes.concatenate(CodeDelegationHelper.CODE_DELEGATION_PREFIX, HELPER.getBytes()));
     setup.getOrCreate(APPROVER).setCode(Bytes.fromHexString(APPROVE));
     setup.getOrCreate(TIMESTAMP_WRITER).setCode(Bytes.fromHexString("0x425f55"));
-    setup.getOrCreate(CODE_ADOPTER).setCode(Bytes.fromHexString("0x5fa700"));
-    setup.getOrCreate(IMMEDIATE_HOLDER).setCode(Bytes.fromHexString("0x0060a7e6a7"));
     setup
         .getOrCreate(SENDER_RECOVERER)
         .setCode(Bytes.fromHexString(ecrecover(SENDER_KEYS) + APPROVE));
@@ -154,10 +146,7 @@ class FrameValidationPrefixSimulationTest {
         Arguments.of("passing gas to a precompile", "5f5f5f5f60045afa50"),
         Arguments.of("passing gas to a contract", staticCall(HELPER)),
         // EXTCODESIZE(HELPER) POP
-        Arguments.of("reading the code size of a contract", "73" + hex(HELPER) + "3b50"),
-        Arguments.of(
-            "calling a contract with SETCODEFROM's byte as an immediate",
-            staticCall(IMMEDIATE_HOLDER)));
+        Arguments.of("reading the code size of a contract", "73" + hex(HELPER) + "3b50"));
   }
 
   @ParameterizedTest(name = "{index}: {0}")
@@ -186,10 +175,6 @@ class FrameValidationPrefixSimulationTest {
             "calling a delegated account",
             staticCall(DELEGATED),
             "runs STATICCALL on " + DELEGATED),
-        Arguments.of(
-            "calling a contract that can adopt other code",
-            staticCall(CODE_ADOPTER),
-            "runs STATICCALL on " + CODE_ADOPTER),
         Arguments.of("recovering another account", ecrecover(OTHER_KEYS), "runs ECRECOVER without"),
         // EIP-8151: the sender holds code, so ECRECOVER refuses it.
         Arguments.of(

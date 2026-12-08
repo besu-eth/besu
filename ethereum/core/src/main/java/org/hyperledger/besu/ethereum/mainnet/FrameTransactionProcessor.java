@@ -627,8 +627,7 @@ public class FrameTransactionProcessor {
     // Built after self-destruct settlement and empty-account clearing, so the diff against the
     // transaction updater sees the final state, matching MainnetTransactionProcessor.
     final Optional<PartialBlockAccessView> partialBlockAccessView =
-        accessLocationTracker.map(
-            tracker -> tracker.createPartialBlockAccessView(worldState, txContext.adoptedCode()));
+        accessLocationTracker.map(tracker -> tracker.createPartialBlockAccessView(worldState));
 
     final TransactionProcessingResult result =
         TransactionProcessingResult.successful(

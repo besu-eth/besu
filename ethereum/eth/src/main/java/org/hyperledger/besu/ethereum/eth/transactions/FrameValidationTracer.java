@@ -18,10 +18,6 @@ import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.ethereum.mainnet.MainnetTransactionValidator;
 import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.frame.MessageFrame;
-import org.hyperledger.besu.evm.operation.DupNOperation;
-import org.hyperledger.besu.evm.operation.ExchangeOperation;
-import org.hyperledger.besu.evm.operation.SetCodeFromOperation;
-import org.hyperledger.besu.evm.operation.SwapNOperation;
 import org.hyperledger.besu.evm.tracing.OperationTracer;
 import org.hyperledger.besu.evm.tracing.TracedStack;
 import org.hyperledger.besu.evm.worldstate.CodeDelegationHelper;
@@ -34,8 +30,8 @@ import org.apache.tuweni.bytes.Bytes32;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Checks the validation trace rules of EIP-8141, EIP-8151 and EIP-8298 while the pool simulates a
- * validation prefix, and records the first violation.
+ * Checks the validation trace rules of EIP-8141 and EIP-8151 while the pool simulates a validation
+ * prefix, and records the first violation.
  */
 final class FrameValidationTracer implements OperationTracer {
 
@@ -67,11 +63,6 @@ final class FrameValidationTracer implements OperationTracer {
   private static final Set<Integer> CALLS = Set.of(0xF1, 0xF2, 0xF4, 0xFA);
   // EXTCODESIZE, EXTCODECOPY and EXTCODEHASH, with the target on top of the stack.
   private static final Set<Integer> CODE_READS = Set.of(0x3B, 0x3C, 0x3F);
-  private static final int PUSH1 = 0x60;
-  private static final int PUSH32 = 0x7F;
-  // The EIP-8024 instructions, each with a one-byte immediate.
-  private static final Set<Integer> ONE_BYTE_IMMEDIATE =
-      Set.of(DupNOperation.OPCODE, SwapNOperation.OPCODE, ExchangeOperation.OPCODE);
 
   private final Address sender;
   private final Predicate<Address> isPrecompile;
@@ -168,8 +159,7 @@ final class FrameValidationTracer implements OperationTracer {
     final Account account = frame.getWorldUpdater().get(target);
     if (account == null
         || account.getCode().isEmpty()
-        || CodeDelegationHelper.hasCodeDelegation(account.getCode())
-        || containsSetCodeFrom(account.getCode())) {
+        || CodeDelegationHelper.hasCodeDelegation(account.getCode())) {
       return "the validation prefix runs "
           + name
           + " on "
@@ -177,25 +167,5 @@ final class FrameValidationTracer implements OperationTracer {
           + ", which is neither a precompile nor a contract whose code cannot change";
     }
     return null;
-  }
-
-  // EIP-8298: SETCODEFROM as an instruction, not inside PUSH data or another immediate.
-  private static boolean containsSetCodeFrom(final Bytes code) {
-    int pc = 0;
-    while (pc < code.size()) {
-      final int opcode = Byte.toUnsignedInt(code.get(pc));
-      if (opcode == SetCodeFromOperation.OPCODE) {
-        return true;
-      }
-      pc += 1 + immediateSize(opcode);
-    }
-    return false;
-  }
-
-  private static int immediateSize(final int opcode) {
-    if (opcode >= PUSH1 && opcode <= PUSH32) {
-      return opcode - PUSH1 + 1;
-    }
-    return ONE_BYTE_IMMEDIATE.contains(opcode) ? 1 : 0;
   }
 }
