@@ -20,9 +20,12 @@ import org.hyperledger.besu.collections.undo.UndoSet;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.VersionedHash;
 import org.hyperledger.besu.datatypes.Wei;
+import org.hyperledger.besu.evm.Code;
+import org.hyperledger.besu.evm.account.MutableAccount;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
 import org.hyperledger.besu.evm.internal.AddressStorageSlotKey;
 import org.hyperledger.besu.evm.tracing.OperationTracer;
+import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 
 import java.util.ArrayDeque;
 import java.util.Deque;
@@ -57,6 +60,8 @@ public class TxContext {
   private final UndoMap<AddressStorageSlotKey, Bytes32> transientStorage;
   private final UndoSet<Address> creates;
   private final UndoSet<Address> selfDestructs;
+  private final UndoSet<Address> adoptedCode;
+  private final UndoMap<Address, Code> pendingCode;
   private final UndoScalar<Long> gasRefunds;
   private final UndoScalar<Long> stateGasUsed;
   private final UndoScalar<Long> stateGasReservoir;
@@ -82,6 +87,8 @@ public class TxContext {
       final UndoMap<AddressStorageSlotKey, Bytes32> transientStorage,
       final UndoSet<Address> creates,
       final UndoSet<Address> selfDestructs,
+      final UndoSet<Address> adoptedCode,
+      final UndoMap<Address, Code> pendingCode,
       final UndoScalar<Long> gasRefunds,
       final UndoScalar<Long> stateGasUsed,
       final UndoScalar<Long> stateGasReservoir,
@@ -100,6 +107,8 @@ public class TxContext {
     this.transientStorage = transientStorage;
     this.creates = creates;
     this.selfDestructs = selfDestructs;
+    this.adoptedCode = adoptedCode;
+    this.pendingCode = pendingCode;
     this.gasRefunds = gasRefunds;
     this.stateGasUsed = stateGasUsed;
     this.stateGasReservoir = stateGasReservoir;
@@ -155,6 +164,8 @@ public class TxContext {
         new UndoMap<>(new HashMap<>()),
         UndoSet.of(new HashSet<>()),
         UndoSet.of(new HashSet<>()),
+        UndoSet.of(new HashSet<>()),
+        new UndoMap<>(new HashMap<>()),
         new UndoScalar<>(0L),
         new UndoScalar<>(0L),
         new UndoScalar<>(initialStateGasReservoir),
@@ -172,6 +183,8 @@ public class TxContext {
     transientStorage.undo(mark);
     creates.undo(mark);
     selfDestructs.undo(mark);
+    adoptedCode.undo(mark);
+    pendingCode.undo(mark);
     gasRefunds.undo(mark);
     stateGasUsed.undo(mark);
     stateGasReservoir.undo(mark);
@@ -331,6 +344,60 @@ public class TxContext {
    */
   public UndoSet<Address> selfDestructs() {
     return selfDestructs;
+  }
+
+  /**
+   * Returns the set of addresses whose code was last written in this transaction from code adopted
+   * through EIP-8298 SETCODEFROM, which the block access list records as a code hash instead of
+   * bytecode.
+   *
+   * @return the adopted-code set
+   */
+  public UndoSet<Address> adoptedCode() {
+    return adoptedCode;
+  }
+
+  /**
+   * Returns the code each account adopted through EIP-8298 SETCODEFROM and has not yet been
+   * written, keyed by the adopting account.
+   *
+   * @return the pending code
+   */
+  public UndoMap<Address, Code> pendingCode() {
+    return pendingCode;
+  }
+
+  /**
+   * Writes the code pending for every account and clears it, as EIP-8298 does when a top-level
+   * frame ends successfully. An account that already holds its pending code is not written.
+   *
+   * @param updater the updater that the top-level frame's changes were committed to
+   */
+  public void writePendingCode(final WorldUpdater updater) {
+    if (pendingCode.isEmpty()) {
+      return;
+    }
+    pendingCode.forEach((address, code) -> writeCode(updater, address, code));
+    pendingCode.clear();
+  }
+
+  /**
+   * Writes the code pending for one account and clears it, as EIP-8298 does when the creation of
+   * that account completes.
+   *
+   * @param updater the updater of the creation frame
+   * @param address the created account, which must have pending code
+   */
+  public void writePendingCode(final WorldUpdater updater, final Address address) {
+    writeCode(updater, address, pendingCode.remove(address));
+  }
+
+  private void writeCode(final WorldUpdater updater, final Address address, final Code code) {
+    final MutableAccount account = updater.getOrCreate(address);
+    if (!account.getCodeHash().equals(code.getCodeHash())) {
+      account.setCode(code.getBytes());
+      adoptedCode.add(address);
+    }
   }
 
   /**

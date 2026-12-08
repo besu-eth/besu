@@ -91,6 +91,45 @@ class MessageFrameTest {
     assertThat(messageFrame.memoryWordSize()).isEqualTo(initialActiveWords);
   }
 
+  @Test
+  void pendingCodeIsRolledBackWithTheFrame() {
+    final Address kept = Address.fromHexString("0x1000");
+    final Address reverted = Address.fromHexString("0x2000");
+    final Code first = new Code(Bytes.fromHexString("0x6001"));
+    final Code second = new Code(Bytes.fromHexString("0x6002"));
+    final MessageFrame parent = messageFrameBuilder.build();
+    parent.setPendingCode(kept, first);
+    final MessageFrame child = messageFrameBuilder.parentMessageFrame(parent).build();
+    child.setPendingCode(kept, second);
+    child.setPendingCode(reverted, second);
+
+    assertThat(parent.getPendingCode(kept)).contains(second);
+    child.rollback();
+    assertThat(parent.getPendingCode(kept)).contains(first);
+    assertThat(parent.getPendingCode(reverted)).isEmpty();
+  }
+
+  @Test
+  void writingPendingCodeSetsTheCodeAndClearsIt() {
+    final ToyWorld world = new ToyWorld();
+    final Address adopter = Address.fromHexString("0x1000");
+    final Address unchanged = Address.fromHexString("0x2000");
+    final Code adopted = new Code(Bytes.fromHexString("0x6001"));
+    world.getOrCreate(adopter).setCode(Bytes.fromHexString("0x6000"));
+    world.getOrCreate(unchanged).setCode(adopted.getBytes());
+    final MessageFrame frame = messageFrameBuilder.worldUpdater(world).build();
+    frame.setPendingCode(adopter, adopted);
+    frame.setPendingCode(unchanged, adopted);
+
+    frame.writePendingCode(world);
+
+    assertThat(world.get(adopter).getCode()).isEqualTo(adopted.getBytes());
+    assertThat(frame.getPendingCode(adopter)).isEmpty();
+    assertThat(frame.getPendingCode(unchanged)).isEmpty();
+    // An account that already holds the code is not written, so it is not an adopter.
+    assertThat(frame.getAdoptedCode()).containsExactly(adopter);
+  }
+
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
   void childFrameRunsOnTheEvmOfItsParent(final boolean parentOnEvmV2) {

@@ -18,14 +18,19 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.hyperledger.besu.evm.frame.MessageFrame.State.COMPLETED_SUCCESS;
 import static org.hyperledger.besu.evm.frame.MessageFrame.State.EXCEPTIONAL_HALT;
 
+import org.hyperledger.besu.datatypes.Address;
+import org.hyperledger.besu.evm.Code;
 import org.hyperledger.besu.evm.EVM;
 import org.hyperledger.besu.evm.EvmSpecVersion;
 import org.hyperledger.besu.evm.MainnetEVMs;
 import org.hyperledger.besu.evm.contractvalidation.MaxCodeSizeRule;
 import org.hyperledger.besu.evm.contractvalidation.PrefixCodeRule;
+import org.hyperledger.besu.evm.frame.ExceptionalHaltReason;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.evm.testutils.TestMessageFrameBuilder;
+import org.hyperledger.besu.evm.toy.ToyWorld;
+import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 
 import java.util.Collections;
 
@@ -196,6 +201,59 @@ class ContractCreationProcessorTest
 
     processor.codeSuccess(messageFrame);
     assertThat(messageFrame.getState()).isEqualTo(COMPLETED_SUCCESS);
+  }
+
+  @Test
+  void installsCodeAdoptedThroughSetCodeFromWithoutValidationOrDeposit() {
+    processor =
+        new ContractCreationProcessor(evm, true, Collections.singletonList(PrefixCodeRule.of()), 1);
+    final Address created = Address.fromHexString("0xc0de");
+    final Code adoptedCode = new Code(Bytes.fromHexString("0x6002"));
+    final WorldUpdater worldUpdater = new ToyWorld().updater();
+    worldUpdater.getOrCreate(created);
+    final MessageFrame messageFrame =
+        new TestMessageFrameBuilder()
+            .type(MessageFrame.Type.CONTRACT_CREATION)
+            .worldUpdater(worldUpdater)
+            .contract(created)
+            .build();
+    messageFrame.setPendingCode(created, adoptedCode);
+    messageFrame.setGasRemaining(1L);
+
+    processor.codeSuccess(messageFrame);
+
+    assertThat(messageFrame.getState()).isEqualTo(COMPLETED_SUCCESS);
+    assertThat(messageFrame.getRemainingGas()).isEqualTo(1L);
+    assertThat(messageFrame.getStateGasUsed()).isZero();
+    assertThat(messageFrame.getOutputData()).isEqualTo(adoptedCode.getBytes());
+    assertThat(worldUpdater.get(created).getCode()).isEqualTo(adoptedCode.getBytes());
+    assertThat(messageFrame.getPendingCode(created)).isEmpty();
+    assertThat(messageFrame.getAdoptedCode()).containsExactly(created);
+  }
+
+  @Test
+  void failsACreationThatAdoptedCodeAndReturnedData() {
+    processor = new ContractCreationProcessor(evm, true, Collections.emptyList(), 1);
+    final Address created = Address.fromHexString("0xc0de");
+    final WorldUpdater worldUpdater = new ToyWorld().updater();
+    worldUpdater.getOrCreate(created);
+    final MessageFrame messageFrame =
+        new TestMessageFrameBuilder()
+            .type(MessageFrame.Type.CONTRACT_CREATION)
+            .worldUpdater(worldUpdater)
+            .contract(created)
+            .build();
+    messageFrame.setPendingCode(created, new Code(Bytes.fromHexString("0x6002")));
+    messageFrame.setOutputData(Bytes.fromHexString("0x6003"));
+    messageFrame.setGasRemaining(100_000L);
+
+    processor.codeSuccess(messageFrame);
+
+    assertThat(messageFrame.getState()).isEqualTo(EXCEPTIONAL_HALT);
+    assertThat(messageFrame.getExceptionalHaltReason())
+        .contains(ExceptionalHaltReason.CODE_ADOPTION_WITH_RETURN_DATA);
+    assertThat(worldUpdater.get(created).getCode()).isEqualTo(Bytes.EMPTY);
+    assertThat(messageFrame.getAdoptedCode()).isEmpty();
   }
 
   @Override

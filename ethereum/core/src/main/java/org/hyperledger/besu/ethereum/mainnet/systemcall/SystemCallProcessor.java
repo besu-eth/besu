@@ -155,7 +155,7 @@ public class SystemCallProcessor {
     accessLocationTracker.ifPresent(tracker -> tracker.addTouchedAccount(callAddress));
     final Account maybeContract = systemCallUpdater.get(callAddress);
     if (maybeContract == null || maybeContract.getCode().isEmpty()) {
-      applyAccessLocationTracker(accessLocationTracker, context, systemCallUpdater);
+      applyAccessLocationTracker(accessLocationTracker, context, systemCallUpdater, Set.of());
       return Optional.empty();
     }
 
@@ -183,9 +183,15 @@ public class SystemCallProcessor {
       mainnetTransactionProcessor.getMessageProcessor(current.getType()).process(current);
     }
 
-    applyAccessLocationTracker(accessLocationTracker, context, systemCallUpdater);
+    final boolean succeeded = frame.getState() == MessageFrame.State.COMPLETED_SUCCESS;
+    if (succeeded) {
+      // EIP-8298: a system call is a top-level frame, so it writes the code adopted in it.
+      frame.writePendingCode(systemCallUpdater);
+    }
+    applyAccessLocationTracker(
+        accessLocationTracker, context, systemCallUpdater, frame.getAdoptedCode());
 
-    if (frame.getState() == MessageFrame.State.COMPLETED_SUCCESS) {
+    if (succeeded) {
       systemCallUpdater.commit();
       blockUpdater.commit();
     }
@@ -195,12 +201,16 @@ public class SystemCallProcessor {
   private static void applyAccessLocationTracker(
       final Optional<AccessLocationTracker> accessLocationTracker,
       final BlockProcessingContext context,
-      final WorldUpdater systemCallUpdater) {
+      final WorldUpdater systemCallUpdater,
+      final Set<Address> adoptedCode) {
     accessLocationTracker.ifPresent(
         tracker ->
             context
                 .getBlockAccessListBuilder()
-                .ifPresent(builder -> builder.apply(tracker, systemCallUpdater)));
+                .ifPresent(
+                    builder ->
+                        builder.apply(
+                            tracker.createPartialBlockAccessView(systemCallUpdater, adoptedCode))));
   }
 
   private MessageFrame createMessageFrame(

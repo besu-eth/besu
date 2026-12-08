@@ -1444,6 +1444,58 @@ public class MessageFrame {
   }
 
   /**
+   * Records the code that the account at this address adopts through EIP-8298 SETCODEFROM,
+   * replacing any code recorded for it earlier. The record is rolled back with the frame. The code
+   * is written when the top-level frame ends successfully, or when the account's creation
+   * completes.
+   *
+   * @param address the adopting account
+   * @param code the adopted code, with its hash
+   */
+  public void setPendingCode(final Address address, final Code code) {
+    txContext.pendingCode().put(address, code);
+  }
+
+  /**
+   * Returns the code that the account at this address adopted through EIP-8298 SETCODEFROM and that
+   * has not been written yet.
+   *
+   * @param address the account
+   * @return the pending code, or empty if none is recorded
+   */
+  public Optional<Code> getPendingCode(final Address address) {
+    return Optional.ofNullable(txContext.pendingCode().get(address));
+  }
+
+  /**
+   * Writes the pending code of every account into the given updater and clears it, as EIP-8298 does
+   * when a top-level frame ends successfully.
+   *
+   * @param updater the updater that the top-level frame's changes were committed to
+   */
+  public void writePendingCode(final WorldUpdater updater) {
+    txContext.writePendingCode(updater);
+  }
+
+  /**
+   * Writes the pending code of the account this frame creates into the frame's updater and clears
+   * it, as EIP-8298 does when a creation completes.
+   */
+  public void writePendingCodeOfCreatedContract() {
+    txContext.writePendingCode(worldUpdater, contract);
+  }
+
+  /**
+   * Returns the accounts whose code was last written in this transaction from code adopted through
+   * EIP-8298 SETCODEFROM.
+   *
+   * @return the adopted-code set
+   */
+  public Set<Address> getAdoptedCode() {
+    return txContext.adoptedCode();
+  }
+
+  /**
    * Add refund to the refunds map if not already present.
    *
    * @param beneficiary the beneficiary of the refund.

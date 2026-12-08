@@ -566,6 +566,9 @@ public class EvmToolCommand implements Runnable {
         lastTime = stopwatch.elapsed().toNanos();
         stopwatch.reset();
         if (lastLoop) {
+          if (initialMessageFrame.getState() == MessageFrame.State.COMPLETED_SUCCESS) {
+            initialMessageFrame.writePendingCode(updater);
+          }
           initialMessageFrame.getSelfDestructs().forEach(updater::deleteAccount);
           updater.clearAccountsThatAreEmpty();
           updater.commit();
