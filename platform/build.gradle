@@ -106,7 +106,7 @@ dependencies {
 
     api 'com.google.protobuf:protobuf-java:3.25.5'
 
-    api 'com.graphql-java:graphql-java:22.3'
+    api 'com.graphql-java:graphql-java:24.5'
 
     api 'com.splunk.logging:splunk-library-javalogging:1.11.8'
 
