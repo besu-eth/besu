@@ -73,6 +73,7 @@
 - Backward sync keeps the block access lists received with `newPayload` on disk until their blocks are imported, so a node far behind the head of an Amsterdam chain no longer runs out of heap. [#12086](https://github.com/besu-eth/besu/pull/12086)
 - `eth_simulateV1` returns the hash of the base block from `BLOCKHASH` in every simulated block. When the base block was the chain head, `BLOCKHASH` of it returned 0 from the second simulated block on. [#12175](https://github.com/besu-eth/besu/issues/12175)
 - Some tracer calls are not controlled by `OperationTracer.isEnabled()`. [#12127](https://github.com/besu-eth/besu/pull/12127)
+- A legacy transaction whose EIP-155 chain id doesn't fit in 64 bits is rejected as an invalid signature instead of as a wrong chain id, as the execution specs require. [#12224](https://github.com/besu-eth/besu/pull/12224)
 
 ### Additions and Improvements
 - BFT `pertxgaslimit` also overrides Amsterdam's EIP-8037 total gas cap. A positive value sets the `tx.gas` cap, the intrinsic/storage gas cap, and the runtime execution-gas cap to that value, so a transaction that fits the configured limit can finish regardless of how the gas is spent. [#12010](https://github.com/besu-eth/besu/pull/12010)
