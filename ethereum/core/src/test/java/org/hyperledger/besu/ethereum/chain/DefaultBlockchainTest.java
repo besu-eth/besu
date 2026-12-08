@@ -1685,6 +1685,52 @@ public class DefaultBlockchainTest {
     assertThat(blockchain.getChainHeadHeader()).isEqualTo(genesisBlock.getHeader());
   }
 
+  @Test
+  public void keepsTheChainHeadWhenTheCommitOfAnAppendedBlockFails() {
+    final BlockDataGenerator gen = new BlockDataGenerator();
+    final Block genesisBlock = gen.genesisBlock();
+    final BlockchainStorage storage =
+        spy(createStorage(new InMemoryKeyValueStorage(), new InMemoryKeyValueStorage()));
+    final DefaultBlockchain blockchain =
+        (DefaultBlockchain)
+            DefaultBlockchain.createMutable(genesisBlock, storage, new NoOpMetricsSystem(), 0);
+    failCommits(storage);
+    final Block block =
+        gen.block(new BlockOptions().setBlockNumber(1L).setParentHash(genesisBlock.getHash()));
+
+    assertThatThrownBy(() -> blockchain.appendBlock(block, gen.receipts(block)))
+        .isInstanceOf(StorageException.class);
+    // a reader of the chain head would not find the block under its number
+    assertThat(blockchain.getChainHeadHeader()).isEqualTo(genesisBlock.getHeader());
+    assertThat(blockchain.getBlockHashByNumber(1L)).isEmpty();
+  }
+
+  @Test
+  public void keepsTheChainHeadWhenTheCommitOfAForwardedBlockFails() {
+    final BlockDataGenerator gen = new BlockDataGenerator();
+    final Block genesisBlock = gen.genesisBlock();
+    final BlockchainStorage storage =
+        spy(createStorage(new InMemoryKeyValueStorage(), new InMemoryKeyValueStorage()));
+    final DefaultBlockchain blockchain =
+        (DefaultBlockchain)
+            DefaultBlockchain.createMutable(genesisBlock, storage, new NoOpMetricsSystem(), 0);
+    final Block block =
+        gen.block(new BlockOptions().setBlockNumber(1L).setParentHash(genesisBlock.getHash()));
+    blockchain.storeBlock(block, gen.receipts(block));
+    failCommits(storage);
+
+    assertThatThrownBy(() -> blockchain.forwardToBlock(block.getHeader()))
+        .isInstanceOf(StorageException.class);
+    assertThat(blockchain.getChainHeadHeader()).isEqualTo(genesisBlock.getHeader());
+    assertThat(blockchain.getBlockHashByNumber(1L)).isEmpty();
+  }
+
+  private static void failCommits(final BlockchainStorage storage) {
+    final BlockchainStorage.Updater failing = spy(storage.updater());
+    doThrow(new StorageException("not committed")).when(failing).commit();
+    doReturn(failing).when(storage).updater();
+  }
+
   // the supplier of the transaction count gauge of the chain head
   private static AtomicReference<IntSupplier> chainHeadTransactionCount(
       final MetricsSystem metricsSystem) {

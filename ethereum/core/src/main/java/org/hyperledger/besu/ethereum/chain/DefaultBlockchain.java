@@ -790,12 +790,13 @@ public class DefaultBlockchain implements MutableBlockchain {
       blockAddedEvent = handleStoreOnly(blockWithReceipts);
     } else {
       blockAddedEvent = updateCanonicalChainData(updater, blockWithReceipts, transactionIndexing);
-      if (blockAddedEvent.isNewCanonicalHead()) {
-        updateCacheForNewCanonicalHead(block, td);
-      }
     }
 
     updater.commit();
+    // once committed, so that a reader of the chain head finds the block stored under its number
+    if (blockAddedEvent.isNewCanonicalHead()) {
+      updateCacheForNewCanonicalHead(block, td);
+    }
     blockAccessListRlp.ifPresent(
         rlp -> blockAccessListCache.ifPresent(cache -> cache.put(hash, rlp)));
     blockAddedObservers.forEach(observer -> observer.onBlockAdded(blockAddedEvent));
@@ -1222,9 +1223,9 @@ public class DefaultBlockchain implements MutableBlockchain {
       final BlockWithReceipts blockWithReceipts = getBlockWithReceipts(blockHeader).get();
 
       BlockAddedEvent newHeadEvent = handleNewHead(updater, blockWithReceipts, true);
+      updater.commit();
       updateCacheForNewCanonicalHead(
           blockWithReceipts.getBlock(), calculateTotalDifficulty(blockHeader));
-      updater.commit();
       blockAddedObservers.forEach(observer -> observer.onBlockAdded(newHeadEvent));
       return true;
     } catch (final NoSuchElementException e) {
