@@ -141,10 +141,9 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
   private final OperationTracer operationTracer;
   private final EthScheduler ethScheduler;
   private final AtomicBoolean isTimeout = new AtomicBoolean(false);
-  // Set once the selection results are handed to the block creator. A selection task that timed
-  // out or was cancelled can still be executing a transaction at that point, and must not commit
-  // it into a block that is being assembled. Guarded by isTimeout, as commit is.
-  private boolean selectionClosed = false;
+  // Set once the selection results are handed to the block creator, see stopAcceptingCommits.
+  // Guarded by isTimeout, as commit is.
+  private boolean commitsStopped = false;
   private final long blockTxsSelectionMaxTimeNanos;
   private final long pluginTxsSelectionMaxTimeNanos;
   private final Optional<BlockAccessList.BlockAccessListBuilder> maybeBlockAccessListBuilder;
@@ -247,11 +246,14 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
    *     evaluation.
    */
   public TransactionSelectionResults buildTransactionListForBlock() {
-    blockSelectionContext.transactionPool().selectTransactions(this::timeLimitedSelection);
+    try {
+      blockSelectionContext.transactionPool().selectTransactions(this::timeLimitedSelection);
 
-    selectInclusionListTransactions();
-
-    closeSelection();
+      selectInclusionListTransactions();
+    } finally {
+      // the block creator assembles the block from the results once this method returns
+      stopAcceptingCommits();
+    }
 
     LOG.atTrace()
         .setMessage("Transaction selection result {}")
@@ -261,13 +263,16 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
   }
 
   /**
-   * Stops any further transaction from being committed. Once this returns, no commit is in progress
-   * and none can start, so the selection results and the world state the block is assembled from do
-   * not change, even if a cancelled or timed-out selection task is still executing.
+   * Stops any further transaction from being committed, when the selection results are handed to
+   * the block creator. A selection task that was cancelled or timed out can still be executing a
+   * transaction at that point, as the selection only waits for it for the rest of its time budget.
+   * Once this returns, no commit is in progress and none can start, so the selection results and
+   * the world state the block is assembled from no longer change. A commit that happens before,
+   * while the selection still waits for the task, includes the transaction as usual.
    */
-  private void closeSelection() {
+  private void stopAcceptingCommits() {
     synchronized (isTimeout) {
-      selectionClosed = true;
+      commitsStopped = true;
     }
   }
 
@@ -762,12 +767,15 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
 
     LOG.debug("Considering only passed {} transactions for block creation", transactions.size());
 
-    transactions.forEach(
-        transaction -> evaluateTransaction(new PendingTransaction.Local.Priority(transaction)));
+    try {
+      transactions.forEach(
+          transaction -> evaluateTransaction(new PendingTransaction.Local.Priority(transaction)));
 
-    selectInclusionListTransactions();
-
-    closeSelection();
+      selectInclusionListTransactions();
+    } finally {
+      // the block creator assembles the block from the results once this method returns
+      stopAcceptingCommits();
+    }
 
     return transactionSelectionResults;
   }
@@ -847,7 +855,7 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
     // selection, could start packing a block while we are updating the state here
     final boolean isTooLate;
     synchronized (isTimeout) {
-      isTooLate = isTimeout.get() || selectionClosed;
+      isTooLate = isTimeout.get() || commitsStopped;
       if (!isTooLate) {
         // commit the state manager before executing the pending actions
         // so the onTransactionSelected method on selectors has access to
