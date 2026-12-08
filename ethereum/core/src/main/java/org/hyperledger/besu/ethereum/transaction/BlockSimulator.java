@@ -314,6 +314,7 @@ public class BlockSimulator {
         blockAccessListBuilder.map(
             b -> BlockAccessListBuilder.createPreExecutionAccessLocationTracker());
 
+    // The system calls see the same COINBASE and BLOBBASEFEE as the simulated transactions
     final BlockProcessingContext blockProcessingContext =
         new BlockProcessingContext(
             overridenBaseBlockHeader,
@@ -321,7 +322,13 @@ public class BlockSimulator {
             protocolSpec,
             blockHashLookup,
             operationTracer,
-            blockAccessListBuilder);
+            blockAccessListBuilder,
+            miningBeneficiaryCalculator(blockOverrides, protocolSpec)
+                .calculateBeneficiary(overridenBaseBlockHeader),
+            getBlobGasPricePerGasSupplier(blockOverrides, validationParams)
+                .apply(
+                    protocolSpec,
+                    blockchain.getBlockHeader(overridenBaseBlockHeader.getParentHash())));
 
     // if operationTracer is block-aware, traceStart and hold onto the option ref for traceEnd
     var maybeBlockAwareOperationTracer =
@@ -455,11 +462,7 @@ public class BlockSimulator {
             validationParams.isAllowExceedingExecutionGasLimit());
 
     MiningBeneficiaryCalculator miningBeneficiaryCalculator =
-        blockStateCall
-            .getBlockOverrides()
-            .getFeeRecipient()
-            .<MiningBeneficiaryCalculator>map(feeRecipient -> header -> feeRecipient)
-            .orElseGet(protocolSpec::getMiningBeneficiaryCalculator);
+        miningBeneficiaryCalculator(blockStateCall.getBlockOverrides(), protocolSpec);
 
     final WorldUpdater blockUpdater = ws.updater();
     for (int transactionLocation = 0;
@@ -787,6 +790,14 @@ public class BlockSimulator {
     return builder
         .blockHeaderFunctions(new BlockStateCallBlockHeaderFunctions(blockOverrides))
         .buildBlockHeader();
+  }
+
+  private static MiningBeneficiaryCalculator miningBeneficiaryCalculator(
+      final BlockOverrides blockOverrides, final ProtocolSpec protocolSpec) {
+    return blockOverrides
+        .getFeeRecipient()
+        .<MiningBeneficiaryCalculator>map(feeRecipient -> header -> feeRecipient)
+        .orElseGet(protocolSpec::getMiningBeneficiaryCalculator);
   }
 
   private BiFunction<ProtocolSpec, Optional<BlockHeader>, Wei> getBlobGasPricePerGasSupplier(

@@ -26,6 +26,7 @@ import static org.mockito.Mockito.when;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.StorageSlotKey;
+import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.core.InMemoryKeyValueStorageProvider;
 import org.hyperledger.besu.ethereum.core.ProcessableBlockHeader;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
@@ -398,18 +399,31 @@ public class MainnetBlockContextProcessorTest {
   }
 
   @Test
-  void systemCallSeesTheBlockCoinbase() {
+  void systemCallSeesTheMiningBeneficiaryAsCoinbase() {
     useRealMessageCallProcessor();
-    final Address coinbase = Address.fromHexString("0x2adc25665018aa1fe0e6bc666dac8fc2697ff9ba");
-    when(mockBlockHeader.getCoinbase()).thenReturn(coinbase);
+    // On a PoA network the beneficiary can differ from the header coinbase
+    final Address beneficiary = Address.fromHexString("0x2adc25665018aa1fe0e6bc666dac8fc2697ff9ba");
     // COINBASE PUSH1 0 SSTORE STOP
     final MutableWorldState worldState =
         createWorldState(CALL_ADDRESS, Bytes.fromHexString("0x4160005500"));
 
-    processSystemCall(worldState);
+    processSystemCall(worldState, BlockAwareOperationTracer.NO_TRACING, beneficiary, Wei.ZERO);
 
     assertThat(worldState.get(CALL_ADDRESS).getStorageValue(UInt256.ZERO))
-        .isEqualTo(UInt256.fromBytes(Bytes32.leftPad(coinbase.getBytes())));
+        .isEqualTo(UInt256.fromBytes(Bytes32.leftPad(beneficiary.getBytes())));
+  }
+
+  @Test
+  void systemCallSeesTheBlockBlobGasPrice() {
+    useRealMessageCallProcessor();
+    // BLOBBASEFEE PUSH1 0 SSTORE STOP
+    final MutableWorldState worldState =
+        createWorldState(CALL_ADDRESS, Bytes.fromHexString("0x4a60005500"));
+
+    processSystemCall(worldState, BlockAwareOperationTracer.NO_TRACING, COINBASE, Wei.of(0x18f));
+
+    assertThat(worldState.get(CALL_ADDRESS).getStorageValue(UInt256.ZERO))
+        .isEqualTo(UInt256.valueOf(0x18f));
   }
 
   private void useRealMessageCallProcessor() {
@@ -441,7 +455,9 @@ public class MainnetBlockContextProcessorTest {
             mock(ProtocolSpec.class),
             mockBlockHashLookup,
             BlockAwareOperationTracer.NO_TRACING,
-            Optional.of(balBuilder));
+            Optional.of(balBuilder),
+            COINBASE,
+            Wei.ZERO);
     new SystemCallProcessor(mockTransactionProcessor)
         .processUnchecked(
             CALL_ADDRESS,
@@ -476,6 +492,14 @@ public class MainnetBlockContextProcessorTest {
 
   Bytes processSystemCallWithTracer(
       final MutableWorldState worldState, final BlockAwareOperationTracer tracer) {
+    return processSystemCall(worldState, tracer, COINBASE, Wei.ZERO);
+  }
+
+  Bytes processSystemCall(
+      final MutableWorldState worldState,
+      final BlockAwareOperationTracer tracer,
+      final Address miningBeneficiary,
+      final Wei blobGasPrice) {
     SystemCallProcessor systemCallProcessor = new SystemCallProcessor(mockTransactionProcessor);
 
     BlockProcessingContext blockProcessingContext =
@@ -485,7 +509,9 @@ public class MainnetBlockContextProcessorTest {
             mock(ProtocolSpec.class),
             mockBlockHashLookup,
             tracer,
-            Optional.empty());
+            Optional.empty(),
+            miningBeneficiary,
+            blobGasPrice);
 
     when(mockBlockHashLookup.apply(any(), any())).thenReturn(Hash.EMPTY);
     return systemCallProcessor.process(

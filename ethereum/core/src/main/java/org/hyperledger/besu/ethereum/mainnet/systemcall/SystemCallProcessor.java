@@ -172,6 +172,8 @@ public class SystemCallProcessor {
             callAddress,
             systemCallUpdater.updater(),
             context.getBlockHeader(),
+            context.getMiningBeneficiary(),
+            context.getBlobGasPrice(),
             context.getBlockHashLookup(),
             inputData,
             accessLocationTracker,
@@ -207,6 +209,8 @@ public class SystemCallProcessor {
       final Address callAddress,
       final WorldUpdater worldUpdater,
       final ProcessableBlockHeader blockHeader,
+      final Address miningBeneficiary,
+      final Wei blobGasPrice,
       final BlockHashLookup blockHashLookup,
       final Bytes inputData,
       final Optional<AccessLocationTracker> maybeAccessLocationTracker,
@@ -227,12 +231,12 @@ public class SystemCallProcessor {
             .initialGas(SYSTEM_CALL_GAS_LIMIT)
             .originator(SYSTEM_ADDRESS)
             .gasPrice(Wei.ZERO)
-            .blobGasPrice(Wei.ZERO)
+            .blobGasPrice(blobGasPrice)
             .value(Wei.ZERO)
             .apparentValue(Wei.ZERO)
             .blockValues(blockHeader)
             .completer(__ -> {})
-            .miningBeneficiary(blockHeader.getCoinbase())
+            .miningBeneficiary(miningBeneficiary)
             .type(MessageFrame.Type.MESSAGE_CALL)
             .address(callAddress)
             .contract(callAddress)
@@ -255,7 +259,7 @@ public class SystemCallProcessor {
     // From Amsterdam the system call runs as a top-level transaction, and execution-specs
     // create_evm warms the block's coinbase for it. Before that the coinbase stays cold.
     if (gasCalculator.stateGasCostCalculator().isActive()) {
-      builder.eip2930AccessListWarmAddresses(Set.of(blockHeader.getCoinbase()));
+      builder.eip2930AccessListWarmAddresses(Set.of(miningBeneficiary));
     }
 
     maybeAccessLocationTracker.ifPresent(
