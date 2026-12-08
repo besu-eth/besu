@@ -353,31 +353,13 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
             preparePayloadArgs.targetGasLimit(),
             preparePayloadArgs.parentHeader(),
             inclusionListTransactions);
-    final Block minimalBlock = minimalBlockResult.getBlock();
+    // the empty block is the payload until a better one is built; publishProposal logs a rejection
+    publishProposal(payloadIdentifier, minimalBlockResult);
 
-    BlockProcessingResult result =
-        validateProposedBlock(minimalBlock, minimalBlockResult.getBlockAccessList());
-    if (result.isSuccessful()) {
-      mergeContext.putPayloadById(
-          new PayloadWrapper(
-              payloadIdentifier,
-              new BlockWithReceipts(minimalBlock, result.getReceipts()),
-              minimalBlockResult.getBlockAccessList(),
-              result.getRequests(),
-              minimalBlockResult.getBlockCreationTimings()));
-      LOG.info(
-          "Start building proposals for block {} identified by {}",
-          minimalBlock.getHeader().getNumber(),
-          payloadIdentifier);
-    } else {
-      LOG.warn(
-          "failed to validate minimal block proposal {}, reason {}",
-          minimalBlock.getHash(),
-          result.errorMessage);
-      if (result.causedBy().isPresent()) {
-        LOG.warn("caused by", result.causedBy().get());
-      }
-    }
+    LOG.info(
+        "Start building proposals for block {} identified by {}",
+        preparePayloadArgs.parentHeader().getNumber() + 1,
+        payloadIdentifier);
 
     // Create the async block building task and store it
     tryToBuildBetterBlock(
@@ -671,17 +653,7 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
       final PayloadIdentifier payloadIdentifier,
       final long startedAt) {
     final var bestBlock = blockCreationResult.getBlock();
-    final var resultBest =
-        validateProposedBlock(bestBlock, blockCreationResult.getBlockAccessList());
-    if (resultBest.isSuccessful()) {
-
-      mergeContext.putPayloadById(
-          new PayloadWrapper(
-              payloadIdentifier,
-              new BlockWithReceipts(bestBlock, resultBest.getReceipts()),
-              blockCreationResult.getBlockAccessList(),
-              resultBest.getRequests(),
-              blockCreationResult.getBlockCreationTimings()));
+    if (publishProposal(payloadIdentifier, blockCreationResult)) {
       LOG.atDebug()
           .setMessage(
               "Successfully built block {} for proposal identified by {}, with {} transactions, in {}ms")
@@ -690,16 +662,54 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
           .addArgument(bestBlock.getBody().getTransactions()::size)
           .addArgument(() -> System.currentTimeMillis() - startedAt)
           .log();
-    } else {
-      LOG.warn(
-          "Block {} built for proposal identified by {}, is not valid reason {}",
-          bestBlock.getHash(),
-          payloadIdentifier.toString(),
-          resultBest.errorMessage);
-      if (resultBest.causedBy().isPresent()) {
-        LOG.warn("caused by", resultBest.cause.get());
-      }
     }
+  }
+
+  /**
+   * Publishes a block built for a proposal as a candidate payload, without executing it again. Its
+   * receipts, requests, block access list and state root come from the execution that built it.
+   * Executing it again would delay the candidate by about as long as building it took, and a
+   * cancelled build that getPayload is waiting for could not be returned in time. Only the header
+   * is checked against its parent, which costs no execution.
+   *
+   * @param payloadIdentifier the payload the block was built for
+   * @param blockCreationResult the built block, with the results of its execution
+   * @return whether the block was published
+   */
+  private boolean publishProposal(
+      final PayloadIdentifier payloadIdentifier, final BlockCreationResult blockCreationResult) {
+    final Block block = blockCreationResult.getBlock();
+    final BlockHeader header = block.getHeader();
+    final Optional<BlockHeader> parentHeader =
+        protocolContext.getBlockchain().getBlockHeader(header.getParentHash());
+    if (parentHeader.isEmpty()) {
+      LOG.warn(
+          "Block {} built for proposal identified by {} is not published, its parent {} is not on the chain",
+          block.toLogString(),
+          payloadIdentifier,
+          header.getParentHash());
+      return false;
+    }
+    if (!protocolSchedule
+        .getByBlockHeader(header)
+        .getBlockHeaderValidator()
+        .validateHeader(header, parentHeader.get(), protocolContext, HeaderValidationMode.FULL)) {
+      LOG.warn(
+          "Block {} built for proposal identified by {} is not published, its header is not valid",
+          block.toLogString(),
+          payloadIdentifier);
+      return false;
+    }
+
+    mergeContext.putPayloadById(
+        new PayloadWrapper(
+            payloadIdentifier,
+            new BlockWithReceipts(
+                block, blockCreationResult.getTransactionSelectionResults().getReceipts()),
+            blockCreationResult.getBlockAccessList(),
+            blockCreationResult.getRequests(),
+            blockCreationResult.getBlockCreationTimings()));
+    return true;
   }
 
   private boolean canRetryBlockCreation(final Throwable throwable) {
@@ -790,26 +800,6 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
     } finally {
       mempoolPrewarmer.ifPresent(MempoolPrewarmer::executionEnded);
     }
-  }
-
-  private BlockProcessingResult validateProposedBlock(
-      final Block block, final Optional<BlockAccessList> blockAccessList) {
-    final var validationResult =
-        protocolSchedule
-            .getByBlockHeader(block.getHeader())
-            .getBlockValidator()
-            .validateAndProcessBlock(
-                protocolContext,
-                block,
-                HeaderValidationMode.FULL,
-                HeaderValidationMode.NONE,
-                blockAccessList,
-                // the inclusion list validation result is not used for a proposed block
-                InclusionListTransactions.EMPTY,
-                false,
-                false);
-
-    return validationResult;
   }
 
   @Override

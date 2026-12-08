@@ -33,6 +33,7 @@ import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockingDetails;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
@@ -84,6 +85,8 @@ import org.hyperledger.besu.ethereum.eth.transactions.TransactionPool;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPoolConfiguration;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPoolMetrics;
 import org.hyperledger.besu.ethereum.eth.transactions.sorter.BaseFeePendingTransactionsSorter;
+import org.hyperledger.besu.ethereum.mainnet.BlockHeaderValidator;
+import org.hyperledger.besu.ethereum.mainnet.HeaderValidationMode;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
 import org.hyperledger.besu.ethereum.mainnet.feemarket.BaseFeeMarket;
@@ -114,6 +117,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.stream.Stream;
 
 import org.apache.tuweni.bytes.Bytes;
@@ -558,6 +562,81 @@ public class MergeCoordinatorTest implements MergeGenesisConfigHelper {
                   .getTransactions())
           .hasSize(i);
     }
+  }
+
+  @Test
+  public void proposalsArePublishedWithoutExecutingTheBlockAgain()
+      throws InterruptedException, ExecutionException {
+    // block building reads the maximum block size from the validator, so the real one is spied
+    final BlockValidator blockValidator =
+        spy(
+            protocolSchedule
+                .getByBlockHeader(genesisState.getBlock().getHeader())
+                .getBlockValidator());
+    withProtocolSpecs(spec -> doReturn(blockValidator).when(spec).getBlockValidator());
+    transactions.addTransaction(createLocalTransaction(0), Optional.empty());
+
+    doAnswer(
+            invocation -> {
+              final PayloadWrapper payload = invocation.getArgument(0, PayloadWrapper.class);
+              if (!payload.blockWithReceipts().getBlock().getBody().getTransactions().isEmpty()) {
+                coordinator.finalizeProposalById(payload.payloadIdentifier());
+              }
+              return null;
+            })
+        .when(mergeContext)
+        .putPayloadById(any());
+
+    coordinator.preparePayload(
+        new PreparePayloadArgsBuilder()
+            .parentHeader(genesisState.getBlock().getHeader())
+            .timestamp(System.currentTimeMillis() / 1000)
+            .prevRandao(Bytes32.ZERO)
+            .feeRecipient(suggestedFeeRecipient)
+            .build());
+    blockCreationTask.get();
+
+    final ArgumentCaptor<PayloadWrapper> payloadWrapper =
+        ArgumentCaptor.forClass(PayloadWrapper.class);
+    verify(mergeContext, atLeast(2)).putPayloadById(payloadWrapper.capture());
+    final PayloadWrapper best = payloadWrapper.getValue();
+    assertThat(best.blockWithReceipts().getBlock().getBody().getTransactions()).hasSize(1);
+    // the receipts come from the execution that built the block
+    assertThat(best.blockWithReceipts().getReceipts()).hasSize(1);
+    assertThat(mockingDetails(blockValidator).getInvocations())
+        .noneMatch(invocation -> invocation.getMethod().getName().startsWith("validateAndProcess"));
+  }
+
+  @Test
+  public void proposalWithAnInvalidHeaderIsNotPublished()
+      throws InterruptedException, ExecutionException {
+    final BlockHeaderValidator headerValidator = mock(BlockHeaderValidator.class);
+    when(headerValidator.validateHeader(any(), any(), any(), any())).thenReturn(false);
+    withProtocolSpecs(spec -> doReturn(headerValidator).when(spec).getBlockHeaderValidator());
+
+    final PayloadIdentifier payloadId =
+        coordinator.preparePayload(
+            new PreparePayloadArgsBuilder()
+                .parentHeader(genesisState.getBlock().getHeader())
+                .timestamp(System.currentTimeMillis() / 1000)
+                .prevRandao(Bytes32.ZERO)
+                .feeRecipient(suggestedFeeRecipient)
+                .build());
+    coordinator.finalizeProposalById(payloadId);
+    blockCreationTask.get();
+
+    verify(headerValidator, atLeastOnce())
+        .validateHeader(any(), any(), any(), eq(HeaderValidationMode.FULL));
+    verify(mergeContext, never()).putPayloadById(any());
+    verify(badBlockManager, never()).addBadBlock(any(), any());
+  }
+
+  /** Lets a test change the protocol spec of the blocks the coordinator builds. */
+  private void withProtocolSpecs(final Consumer<ProtocolSpec> customization) {
+    final ProtocolSpec spec =
+        spy(protocolSchedule.getByBlockHeader(genesisState.getBlock().getHeader()));
+    customization.accept(spec);
+    doReturn(spec).when(protocolSchedule).getByBlockHeader(any());
   }
 
   @Test

@@ -141,6 +141,10 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
   private final OperationTracer operationTracer;
   private final EthScheduler ethScheduler;
   private final AtomicBoolean isTimeout = new AtomicBoolean(false);
+  // Set once the selection results are handed to the block creator. A selection task that timed
+  // out or was cancelled can still be executing a transaction at that point, and must not commit
+  // it into a block that is being assembled. Guarded by isTimeout, as commit is.
+  private boolean selectionClosed = false;
   private final long blockTxsSelectionMaxTimeNanos;
   private final long pluginTxsSelectionMaxTimeNanos;
   private final Optional<BlockAccessList.BlockAccessListBuilder> maybeBlockAccessListBuilder;
@@ -247,11 +251,24 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
 
     selectInclusionListTransactions();
 
+    closeSelection();
+
     LOG.atTrace()
         .setMessage("Transaction selection result {}")
         .addArgument(transactionSelectionResults::toTraceLog)
         .log();
     return transactionSelectionResults;
+  }
+
+  /**
+   * Stops any further transaction from being committed. Once this returns, no commit is in progress
+   * and none can start, so the selection results and the world state the block is assembled from do
+   * not change, even if a cancelled or timed-out selection task is still executing.
+   */
+  private void closeSelection() {
+    synchronized (isTimeout) {
+      selectionClosed = true;
+    }
   }
 
   /**
@@ -750,6 +767,8 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
 
     selectInclusionListTransactions();
 
+    closeSelection();
+
     return transactionSelectionResults;
   }
 
@@ -771,7 +790,10 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
     }
 
     if (evaluationResult.selected()) {
-      return commit() ? evaluationResult : BLOCK_SELECTION_TIMEOUT;
+      if (commit()) {
+        return evaluationResult;
+      }
+      return isCancelled.get() ? SELECTION_CANCELLED : BLOCK_SELECTION_TIMEOUT;
     } else {
       rollback();
       return evaluationResult;
@@ -821,11 +843,11 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
   @Override
   public boolean commit() {
     // only add this tx to the selected set if it is not too late,
-    // this needs to be done synchronously to avoid that a concurrent timeout
-    // could start packing a block while we are updating the state here
+    // this needs to be done synchronously to avoid that a concurrent timeout, or the end of the
+    // selection, could start packing a block while we are updating the state here
     final boolean isTooLate;
     synchronized (isTimeout) {
-      isTooLate = isTimeout.get();
+      isTooLate = isTimeout.get() || selectionClosed;
       if (!isTooLate) {
         // commit the state manager before executing the pending actions
         // so the onTransactionSelected method on selectors has access to

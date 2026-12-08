@@ -346,7 +346,7 @@ public abstract class MiningConfiguration {
     int DEFAULT_MAX_OMMERS_DEPTH = 8;
     long DEFAULT_POS_BLOCK_CREATION_MAX_TIME = Duration.ofSeconds(12).toMillis();
     long DEFAULT_POS_BLOCK_CREATION_REPETITION_MIN_DURATION = Duration.ofMillis(500).toMillis();
-    long DEFAULT_POS_BLOCK_FINALIZATION_TIMEOUT_MS = 0L;
+    long DEFAULT_POS_BLOCK_FINALIZATION_TIMEOUT_MS = 250L;
     Integer DEFAULT_POS_SLOT_DURATION_SECS = 12;
     int DEFAULT_MEMPOOL_PREWARM_THREADS =
         Math.max(1, Runtime.getRuntime().availableProcessors() / 2);
