@@ -14,7 +14,6 @@
  */
 package org.hyperledger.besu.ethereum.core.encoding;
 
-import org.hyperledger.besu.crypto.Hash;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.ethereum.core.Frame;
 import org.hyperledger.besu.ethereum.core.Transaction;
@@ -27,9 +26,9 @@ import org.apache.tuweni.bytes.Bytes;
 /**
  * Encoder for EIP-8141 frame transactions.
  *
- * <p>Payload: {@code [chain_id, nonce, sender, frames, fees, blob_versioned_hashes]} with {@code
- * frames = [[mode, flags, target, [execution, state], value, data], ...]} and {@code fees =
- * [max_fee, max_priority_fee_per_gas]}.
+ * <p>Payload: {@code [chain_id, nonce_keys, nonce, sender, frames, fees, blob_versioned_hashes]}
+ * with {@code nonce_keys} reserved and empty, {@code frames = [[mode, flags, target, [execution,
+ * state], value, data], ...]} and {@code fees = [max_fee, max_priority_fee_per_gas]}.
  */
 public class FrameTransactionEncoder {
 
@@ -61,6 +60,7 @@ public class FrameTransactionEncoder {
     final List<Frame> frames = transaction.getFrames().orElse(List.of());
     out.startList();
     out.writeBigIntegerScalar(transaction.getChainId().orElseThrow());
+    out.writeEmptyList();
     out.writeLongScalar(transaction.getNonce());
     out.writeBytes(transaction.getSender().getBytes());
     out.writeList(frames, (frame, rlpOutput) -> encodeFrame(frame, rlpOutput, forSigning));
@@ -93,13 +93,9 @@ public class FrameTransactionEncoder {
   }
 
   private static void writeElidedProofData(final Frame frame, final RLPOutput out) {
-    final Bytes proof = frame.proof();
     out.startList();
     out.writeBytes(frame.claim());
-    out.writeLongScalar(proof.size());
-    if ((frame.flags() & Frame.PROOF_COMMIT_FLAG) != 0) {
-      out.writeBytes(Hash.keccak256(proof));
-    }
+    out.writeLongScalar(frame.proof().size());
     out.endList();
   }
 }

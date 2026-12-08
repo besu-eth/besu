@@ -1464,11 +1464,10 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
             TransactionInvalidReason.INVALID_FRAMES,
             "proof frame 0 has a state gas limit"),
         Arguments.of(
-            "a committed proof over the signature hash",
-            faultyFrameTransaction(
-                0, List.of(proofFrame(Frame.PROOF_COMMIT_FLAG, 0L, claim), verify), 0),
+            "a proof frame with a flag set",
+            faultyFrameTransaction(0, List.of(proofFrame(0x8, 0L, claim), verify), 0),
             TransactionInvalidReason.INVALID_FRAMES,
-            "proof frame 0 commits to a proof over the signature hash"),
+            "frame flags 8 not valid in mode 3"),
         Arguments.of(
             "frames before the fee budget",
             faultyFrameTransaction(0, List.of(verifyWithValue), 0),

@@ -192,8 +192,7 @@ public class MainnetTransactionValidator implements TransactionValidator {
 
   private static final int MAX_FRAMES = 64;
 
-  private static final int PROOF_FRAME_FLAGS =
-      org.hyperledger.besu.ethereum.core.Frame.PROOF_COMMIT_FLAG;
+  private static final int PROOF_FRAME_FLAGS = 0;
   private static final int OTHER_FRAME_FLAGS =
       org.hyperledger.besu.ethereum.core.Frame.APPROVE_SCOPE_MASK
           | org.hyperledger.besu.ethereum.core.Frame.ATOMIC_BATCH_FLAG;
@@ -319,11 +318,6 @@ public class MainnetTransactionValidator implements TransactionValidator {
     if (claim.size() < org.hyperledger.besu.ethereum.core.Frame.CLAIM_SIZE
         || claim.slice(0, Bytes32.SIZE).isZero()) {
       return frameInvalid("proof frame " + i + " has no claim or a zero key");
-    }
-    // A proof over the canonical signature hash cannot commit to itself.
-    if ((frame.flags() & org.hyperledger.besu.ethereum.core.Frame.PROOF_COMMIT_FLAG) != 0
-        && claim.slice(Bytes32.SIZE, Bytes32.SIZE).isZero()) {
-      return frameInvalid("proof frame " + i + " commits to a proof over the signature hash");
     }
     return ValidationResult.valid();
   }

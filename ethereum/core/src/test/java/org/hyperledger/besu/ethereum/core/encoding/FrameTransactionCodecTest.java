@@ -37,6 +37,7 @@ import org.hyperledger.besu.ethereum.core.encoding.receipt.TransactionReceiptEnc
 import org.hyperledger.besu.ethereum.rlp.BytesValueRLPOutput;
 import org.hyperledger.besu.ethereum.rlp.RLP;
 import org.hyperledger.besu.ethereum.rlp.RLPException;
+import org.hyperledger.besu.ethereum.rlp.RLPInput;
 import org.hyperledger.besu.ethereum.rlp.RLPOutput;
 import org.hyperledger.besu.evm.gascalculator.AmsterdamGasCalculator;
 import org.hyperledger.besu.evm.precompile.Secp256k1ProtocolVerifier;
@@ -81,11 +82,7 @@ class FrameTransactionCodecTest {
     return frameTransaction(
         List.of(
             proofFrame(Address.SECP256K1_VERIFIER, 0, Bytes.EMPTY, Bytes.repeat((byte) 7, 65)),
-            proofFrame(
-                APP_VERIFIER,
-                Frame.PROOF_COMMIT_FLAG,
-                Bytes.of(9),
-                Bytes.fromHexString("0x0102030405")),
+            proofFrame(APP_VERIFIER, 0, Bytes.of(9), Bytes.fromHexString("0x0102030405")),
             new Frame(
                 Frame.MODE_VERIFY,
                 Frame.APPROVE_SCOPE_MASK,
@@ -148,6 +145,18 @@ class FrameTransactionCodecTest {
   }
 
   @Test
+  void encodesEmptyNonceKeysAfterTheChainId() {
+    final RLPInput payload =
+        RLP.input(
+            TransactionEncoder.encodeOpaqueBytes(sampleTransaction(), EncodingContext.BLOCK_BODY)
+                .slice(1));
+    payload.enterList();
+
+    assertThat(payload.readBigIntegerScalar()).isEqualTo(BigInteger.ONE);
+    assertThat(payload.enterList()).isZero();
+  }
+
+  @Test
   void nonceIsPartOfTheSignedPayload() {
     final Transaction otherNonce =
         Transaction.builder().copiedFrom(sampleTransaction()).nonce(4).build();
@@ -156,7 +165,7 @@ class FrameTransactionCodecTest {
   }
 
   @Test
-  void signatureHashElidesProofsButCommitsToCommittedDigests() {
+  void signatureHashElidesEveryProofToItsLength() {
     final Bytes signatureHash = sampleTransaction().getFrameSignatureHash().getBytes();
 
     // Another proof of the same length over the signature hash: same hash.
@@ -177,58 +186,44 @@ class FrameTransactionCodecTest {
                 .getFrameSignatureHash()
                 .getBytes())
         .isNotEqualTo(signatureHash);
-    // Other bytes for the committed proof: another hash, through its digest.
-    assertThat(
-            withFrame(
-                    1,
-                    proofFrame(
-                        APP_VERIFIER,
-                        Frame.PROOF_COMMIT_FLAG,
-                        Bytes.of(9),
-                        Bytes.fromHexString("0x0102030499")))
-                .getFrameSignatureHash()
-                .getBytes())
-        .isNotEqualTo(signatureHash);
-    // The same bytes without the commit flag: elided like any proof, so only the flag differs.
+    // Other bytes for a proof over an explicit msg: same hash.
     assertThat(
             withFrame(
                     1,
                     proofFrame(APP_VERIFIER, 0, Bytes.of(9), Bytes.fromHexString("0x0102030499")))
-                .getFrameSignatureHash())
-        .isEqualTo(
+                .getFrameSignatureHash()
+                .getBytes())
+        .isEqualTo(signatureHash);
+    // Another msg: another hash, since the claim is signed.
+    assertThat(
             withFrame(
                     1,
-                    proofFrame(APP_VERIFIER, 0, Bytes.of(9), Bytes.fromHexString("0x0102030405")))
-                .getFrameSignatureHash());
+                    proofFrame(APP_VERIFIER, 0, Bytes.of(8), Bytes.fromHexString("0x0102030405")))
+                .getFrameSignatureHash()
+                .getBytes())
+        .isNotEqualTo(signatureHash);
   }
 
   /**
-   * The signing payload carries {@code [claim, len(proof)]} in place of a proof frame's data, with
-   * {@code keccak(proof)} appended under {@code PROOF_COMMIT_FLAG}, the length as an RLP scalar.
-   * The expected preimage is written out here field by field.
+   * The signing payload carries {@code [claim, len(proof)]} in place of a proof frame's data, the
+   * length as an RLP scalar. The expected preimage is written out here field by field.
    */
   @ParameterizedTest(name = "{0}")
-  @CsvSource({
-    "empty, 0, 0",
-    "one_byte_length, 65, 0",
-    "two_byte_length, 256, 0",
-    "committed, 5, 8"
-  })
-  void signingPayloadReplacesTheProofWithItsLength(
-      final String name, final int length, final int flags) {
-    final Bytes msg = flags == 0 ? Bytes.EMPTY : Bytes.of(9);
-    final Frame proof = proofFrame(APP_VERIFIER, flags, msg, Bytes.repeat((byte) 0x54, length));
+  @CsvSource({"empty, 0", "one_byte_length, 65", "two_byte_length, 256"})
+  void signingPayloadReplacesTheProofWithItsLength(final String name, final int length) {
+    final Frame proof = proofFrame(APP_VERIFIER, 0, Bytes.of(9), Bytes.repeat((byte) 0x54, length));
     final Transaction transaction = frameTransaction(List.of(proof));
 
     final BytesValueRLPOutput out = new BytesValueRLPOutput();
     out.startList();
     out.writeBigIntegerScalar(BigInteger.ONE);
+    out.writeEmptyList();
     out.writeLongScalar(3L);
     out.writeBytes(SENDER.getBytes());
     out.startList();
     out.startList();
     out.writeIntScalar(Frame.MODE_PROOF);
-    out.writeIntScalar(flags);
+    out.writeIntScalar(0);
     out.writeBytes(APP_VERIFIER.getBytes());
     out.startList();
     out.writeLongScalar(20_000L);
@@ -238,9 +233,6 @@ class FrameTransactionCodecTest {
     out.startList();
     out.writeBytes(proof.claim());
     out.writeLongScalar(length);
-    if (flags != 0) {
-      out.writeBytes(Hash.keccak256(proof.proof()));
-    }
     out.endList();
     out.endList();
     out.endList();
@@ -297,7 +289,7 @@ class FrameTransactionCodecTest {
   }
 
   @Test
-  void replacingAnUncommittedProofChangesOnlyTheTransactionHash() {
+  void replacingAProofChangesOnlyTheTransactionHash() {
     final Transaction transaction = sampleTransaction();
     final Transaction replaced =
         withFrame(
@@ -411,6 +403,33 @@ class FrameTransactionCodecTest {
   }
 
   @Test
+  void rejectsNonEmptyNonceKeys() {
+    final Bytes encoded =
+        encodedFrameTransaction(
+            nonceKeys -> {
+              nonceKeys.startList();
+              nonceKeys.writeLongScalar(1L);
+              nonceKeys.endList();
+            },
+            FrameTransactionCodecTest::writeFees);
+
+    assertThatThrownBy(
+            () -> TransactionDecoder.decodeOpaqueBytes(encoded, EncodingContext.BLOCK_BODY))
+        .isInstanceOf(RLPException.class)
+        .hasMessage("nonce keys must be empty");
+  }
+
+  @Test
+  void rejectsThePayloadWithoutNonceKeys() {
+    final Bytes encoded =
+        encodedFrameTransaction(nonceKeys -> {}, FrameTransactionCodecTest::writeFees);
+
+    assertThatThrownBy(
+            () -> TransactionDecoder.decodeOpaqueBytes(encoded, EncodingContext.BLOCK_BODY))
+        .isInstanceOf(RLPException.class);
+  }
+
+  @Test
   void rejectsTheDevnet1ThreeFieldFeesList() {
     final Bytes encoded =
         frameTransactionWithFees(
@@ -427,9 +446,29 @@ class FrameTransactionCodecTest {
 
   /** A frame transaction payload with one empty DEFAULT frame and the given fees list items. */
   private static Bytes frameTransactionWithFees(final Consumer<RLPOutput> fees) {
+    return encodedFrameTransaction(
+        RLPOutput::writeEmptyList,
+        out -> {
+          out.startList();
+          fees.accept(out);
+          out.endList();
+        });
+  }
+
+  private static void writeFees(final RLPOutput out) {
+    out.startList();
+    out.writeUInt256Scalar(UInt256.valueOf(1_000_000));
+    out.writeUInt256Scalar(UInt256.valueOf(2));
+    out.endList();
+  }
+
+  /** A frame transaction payload with one empty DEFAULT frame, the given nonce keys and fees. */
+  private static Bytes encodedFrameTransaction(
+      final Consumer<RLPOutput> nonceKeys, final Consumer<RLPOutput> fees) {
     final BytesValueRLPOutput out = new BytesValueRLPOutput();
     out.startList();
     out.writeBigIntegerScalar(BigInteger.ONE);
+    nonceKeys.accept(out);
     out.writeLongScalar(0L);
     out.writeBytes(SENDER.getBytes());
     out.startList();
@@ -445,9 +484,7 @@ class FrameTransactionCodecTest {
     out.writeBytes(Bytes.EMPTY);
     out.endList();
     out.endList();
-    out.startList();
     fees.accept(out);
-    out.endList();
     out.writeEmptyList();
     out.endList();
     return Bytes.concatenate(Bytes.of(TransactionType.FRAME.getSerializedType()), out.encoded());
