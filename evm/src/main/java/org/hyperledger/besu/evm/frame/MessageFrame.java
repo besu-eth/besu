@@ -197,6 +197,9 @@ public class MessageFrame {
   /** The constant DEFAULT_MAX_STACK_SIZE. */
   public static final int DEFAULT_MAX_STACK_SIZE = 1024;
 
+  /** The constant MAX_CALL_DEPTH. */
+  public static final int MAX_CALL_DEPTH = 1024;
+
   // Global data fields.
   private final WorldUpdater worldUpdater;
 

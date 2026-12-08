@@ -15,6 +15,7 @@
 package org.hyperledger.besu.ethereum.vm.operations.v2;
 
 import static org.hyperledger.besu.ethereum.core.InMemoryKeyValueStorageProvider.createBonsaiInMemoryWorldStateArchive;
+import static org.hyperledger.besu.evm.frame.MessageFrame.MAX_CALL_DEPTH;
 import static org.mockito.Mockito.mock;
 
 import org.hyperledger.besu.datatypes.Address;
@@ -35,6 +36,7 @@ import java.math.BigInteger;
 import java.util.Arrays;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Predicate;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.openjdk.jmh.annotations.Benchmark;
@@ -117,14 +119,15 @@ public class NestedCallBenchmarkV2 {
             .contract(DRIVER)
             .worldUpdater(worldState.updater());
 
-    final Bytes callGas;
-    final int expectedDepth;
-    if (depth.equals("max")) {
-      callGas = ALL_GAS;
-      expectedDepth = -1;
-    } else {
-      expectedDepth = Integer.parseInt(depth);
+    Bytes callGas = ALL_GAS;
+    Predicate<Integer> depthCheck = maxDepth -> maxDepth < MAX_CALL_DEPTH;
+    if (!depth.equals("max")) {
+      final int expectedDepth = Integer.parseInt(depth);
+      if (expectedDepth < 0 || expectedDepth > MAX_CALL_DEPTH) {
+        throw new IllegalStateException("invalid call depth " + expectedDepth);
+      }
       callGas = push4(callGasToReach(expectedDepth));
+      depthCheck = maxDepth -> maxDepth.equals(expectedDepth);
     }
 
     final FrameTracer tracer = new FrameTracer();
@@ -133,9 +136,9 @@ public class NestedCallBenchmarkV2 {
     if (tracer.rootHaltReason.filter(ExceptionalHaltReason.INSUFFICIENT_GAS::equals).isEmpty()) {
       throw new IllegalStateException("The driver did not run out of gas");
     }
-    if (expectedDepth >= 0 && tracer.maxDepth != expectedDepth) {
+    if (!depthCheck.test(tracer.maxDepth)) {
       throw new IllegalStateException(
-          "Expected calls " + expectedDepth + " deep, got " + tracer.maxDepth);
+          "Expected calls " + depth + " deep, got " + tracer.maxDepth);
     }
     executor.tracer(OperationTracer.NO_TRACING);
   }

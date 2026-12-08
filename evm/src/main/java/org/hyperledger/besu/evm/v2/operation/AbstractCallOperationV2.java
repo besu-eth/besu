@@ -265,7 +265,7 @@ public abstract class AbstractCallOperationV2 extends AbstractOperationV2 {
       frame.getWorldUpdater().observeSpending(frame.getRecipientAddress(), balance, transferValue);
       insufficientBalance = transferValue.compareTo(balance) > 0;
     }
-    final boolean isFrameDepthTooDeep = frame.getDepth() >= 1024;
+    final boolean isFrameDepthTooDeep = frame.getDepth() >= MessageFrame.MAX_CALL_DEPTH;
     if (insufficientBalance || isFrameDepthTooDeep) {
       // EIP-8037: no child frame runs, so no account is created — undo the charge above.
       refundCallNewAccountStateGas(frame, recipientAddress, transferValue);
