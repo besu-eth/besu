@@ -182,7 +182,7 @@ public class ReadyTransactions extends AbstractSequentialTransactionsLayer {
       final var senderTxs = txsBySender.get(senderFirstTx.getSender());
       for (final var candidateTx : senderTxs.values()) {
         final var txType = candidateTx.getTransaction().getType();
-        if (promotionFilter.test(candidateTx) && remainingPromotionsPerType[txType.ordinal()] > 0) {
+        if (promotionFilter.test(candidateTx)) {
           accumulatedSpace += candidateTx.memorySize();
           if (promotedTxs.size() < freeSlots && accumulatedSpace <= freeSpace) {
             promotedTxs.add(candidateTx);

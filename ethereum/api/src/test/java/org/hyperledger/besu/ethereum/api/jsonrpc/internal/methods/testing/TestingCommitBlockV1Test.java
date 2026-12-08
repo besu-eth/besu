@@ -15,6 +15,7 @@
 package org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods.testing;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -22,6 +23,7 @@ import org.hyperledger.besu.ethereum.ProtocolContext;
 import org.hyperledger.besu.ethereum.api.jsonrpc.RpcMethod;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.JsonRpcRequest;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.JsonRpcRequestContext;
+import org.hyperledger.besu.ethereum.api.jsonrpc.internal.exception.InvalidJsonRpcParameters;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcErrorResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType;
@@ -35,6 +37,7 @@ import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
 
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import org.apache.tuweni.bytes.Bytes;
@@ -105,6 +108,39 @@ class TestingCommitBlockV1Test {
     assertThat(response).isInstanceOf(JsonRpcErrorResponse.class);
     assertThat(((JsonRpcErrorResponse) response).getErrorType())
         .isEqualTo(RpcErrorType.INVALID_TRANSACTION_PARAMS);
+    verifyNoInteractions(blockchain);
+  }
+
+  @Test
+  void shouldReturnInvalidParamsForMalformedWithdrawal() {
+    final Map<String, Object> attrs = validAttributes(DEFAULT_TIMESTAMP);
+    attrs.put(
+        "withdrawals",
+        List.of(
+            Map.of(
+                "index",
+                "0x0",
+                "validatorIndex",
+                "0x0",
+                "address",
+                "0x0000000000000000000000000000000000000000",
+                "amount",
+                "0xzz")));
+
+    assertThatThrownBy(() -> method.response(buildRequest(attrs, new String[0], null)))
+        .isInstanceOf(InvalidJsonRpcParameters.class)
+        .hasFieldOrPropertyWithValue("rpcErrorType", RpcErrorType.INVALID_PARAMS);
+    verifyNoInteractions(blockchain);
+  }
+
+  @Test
+  void shouldReturnInvalidParamsForNullWithdrawal() {
+    final Map<String, Object> attrs = validAttributes(DEFAULT_TIMESTAMP);
+    attrs.put("withdrawals", Collections.singletonList(null));
+
+    assertThatThrownBy(() -> method.response(buildRequest(attrs, new String[0], null)))
+        .isInstanceOf(InvalidJsonRpcParameters.class)
+        .hasFieldOrPropertyWithValue("rpcErrorType", RpcErrorType.INVALID_PARAMS);
     verifyNoInteractions(blockchain);
   }
 

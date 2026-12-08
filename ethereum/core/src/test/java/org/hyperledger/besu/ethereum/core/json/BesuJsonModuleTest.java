@@ -15,6 +15,7 @@
 package org.hyperledger.besu.ethereum.core.json;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.BlobGas;
@@ -33,12 +34,15 @@ import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
 
 import java.util.List;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
 import org.apache.tuweni.bytes.Bytes48;
 import org.apache.tuweni.units.bigints.UInt64;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class BesuJsonModuleTest {
 
@@ -149,5 +153,21 @@ class BesuJsonModuleTest {
     assertThat(blockAccessListJson).startsWith("\"0x");
     assertThat(mapper.readValue(blockAccessListJson, BlockAccessList.class))
         .isEqualTo(blockAccessList);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"1793629250", "0x01", "0X1", "ffff"})
+  void withdrawalIndexRejectsNonQuantity(final String index) {
+    assertThatThrownBy(
+            () ->
+                mapper.readValue(
+                    "{\"index\":\""
+                        + index
+                        + "\",\"validatorIndex\":\"0xffff\",\"address\":\"0x0000000000000000000000000000000000000000\",\"amount\":\"0x0\"}",
+                    Withdrawal.class))
+        .isInstanceOf(JsonProcessingException.class)
+        .rootCause()
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("Invalid QUANTITY");
   }
 }
