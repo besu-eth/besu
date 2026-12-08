@@ -66,7 +66,8 @@ public class BlockOverridesParameter extends BlockOverrides {
       @JsonProperty("difficulty") final Optional<UInt256Parameter> difficulty,
       @JsonProperty("extraData") final Optional<Bytes> extraData,
       @JsonProperty("mixHash") final Optional<String> mixHash,
-      @JsonProperty("withdrawals") final Optional<List<Withdrawal>> withdrawals,
+      @JsonProperty("withdrawals")
+          final Optional<List<org.hyperledger.besu.ethereum.core.Withdrawal>> withdrawals,
       @JsonProperty("parentBeaconBlockRoot") final Optional<String> parentBeaconBlockRoot) {
     super(
         timestamp,
@@ -80,7 +81,7 @@ public class BlockOverridesParameter extends BlockOverrides {
         difficulty.map(d -> d.getValue().toBigInteger()),
         extraData,
         mixHash.isPresent() ? mixHash : prevRandao,
-        withdrawals.map(List::copyOf),
+        withdrawals.map(List::<Withdrawal>copyOf),
         parentBeaconBlockRoot);
   }
 
