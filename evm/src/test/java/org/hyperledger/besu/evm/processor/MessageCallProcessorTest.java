@@ -83,6 +83,7 @@ class MessageCallProcessorTest extends AbstractMessageProcessorTest<MessageCallP
   @ParameterizedTest(name = "{index}: charged while executing {0}")
   @ValueSource(longs = {0L, 200L, 3100L})
   void shouldTracePrecompileGasActuallyUsed(final long chargedWhileExecuting) {
+    when(operationTracer.isEnabled()).thenReturn(true);
     final Address sender = Address.ZERO;
     final Address recipient = Address.fromHexString("0x1");
 
@@ -96,6 +97,7 @@ class MessageCallProcessorTest extends AbstractMessageProcessorTest<MessageCallP
             .sender(sender)
             .address(recipient)
             .initialGas(10_000L)
+            .operationTracer(operationTracer)
             .build();
 
     when(precompileContractRegistry.get(any())).thenReturn(contract);
@@ -107,7 +109,7 @@ class MessageCallProcessorTest extends AbstractMessageProcessorTest<MessageCallP
               return PrecompiledContract.PrecompileContractResult.success(Bytes.EMPTY);
             });
 
-    getAbstractMessageProcessor().process(messageFrame, operationTracer);
+    getAbstractMessageProcessor().process(messageFrame);
 
     verify(operationTracer)
         .tracePrecompileCall(messageFrame, 3000L + chargedWhileExecuting, Bytes.EMPTY);

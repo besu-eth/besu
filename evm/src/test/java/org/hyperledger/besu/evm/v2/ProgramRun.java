@@ -28,7 +28,7 @@ import org.hyperledger.besu.evm.frame.Eip7928AccessList;
 import org.hyperledger.besu.evm.frame.ExceptionalHaltReason;
 import org.hyperledger.besu.evm.frame.FrameTransactionContext;
 import org.hyperledger.besu.evm.frame.MessageFrame;
-import org.hyperledger.besu.evm.frame.TxValues;
+import org.hyperledger.besu.evm.frame.TxContext;
 import org.hyperledger.besu.evm.gascalculator.AmsterdamGasCalculator;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.evm.internal.Words;
@@ -376,8 +376,8 @@ final class ProgramRun {
             .eip7928AccessList(accesses)
             .operationTracer(tracer);
     if (frameTransactionContext != null) {
-      final TxValues txValues =
-          TxValues.forTransaction(
+      final TxContext txContext =
+          TxContext.forTransaction(
               (__, number) -> Hash.hash(Words.longBytes(number)),
               1024,
               UndoSet.of(new TreeSet<>(List.of(ORIGINATOR, CONTRACT))),
@@ -387,9 +387,10 @@ final class ProgramRun {
               BLOCK_VALUES,
               Address.ZERO,
               Optional.empty(),
-              0L);
-      txValues.setFrameTransactionContext(frameTransactionContext);
-      builder.txValues(txValues);
+              0L,
+              tracer);
+      txContext.setFrameTransactionContext(frameTransactionContext);
+      builder.txContext(txContext);
     }
     final MessageFrame frame = builder.build();
     final AbstractMessageProcessor call =
