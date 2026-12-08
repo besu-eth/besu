@@ -42,11 +42,13 @@ import org.hyperledger.besu.ethereum.mainnet.requests.RequestProcessingContext;
 import org.hyperledger.besu.ethereum.mainnet.requests.RequestProcessorCoordinator;
 import org.hyperledger.besu.ethereum.mainnet.systemcall.BlockProcessingContext;
 import org.hyperledger.besu.ethereum.processing.TransactionProcessingResult;
+import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 import org.hyperledger.besu.ethereum.trie.MerkleTrieException;
 import org.hyperledger.besu.ethereum.trie.common.StateRootMismatchException;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.BonsaiWorldState;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.accumulator.BonsaiWorldStateUpdateAccumulator;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
+import org.hyperledger.besu.evm.internal.EvmInterruptedException;
 import org.hyperledger.besu.evm.tracing.OperationTracer;
 import org.hyperledger.besu.evm.worldstate.StackedUpdater;
 import org.hyperledger.besu.evm.worldstate.WorldState;
@@ -281,6 +283,22 @@ public abstract class AbstractBlockProcessor implements BlockProcessor {
                 transactionLocationTracker);
 
         if (transactionProcessingResult.isInvalid()) {
+          if (isExecutionInterrupted(transactionProcessingResult)) {
+            // the thread processing the block was interrupted, which says nothing about the
+            // block: fail with an interruption as the cause so that the block is not recorded as
+            // bad nor reported invalid
+            final String interruptedMessage =
+                MessageFormat.format(
+                    "Block processing interrupted. Block {0} Transaction {1}",
+                    blockHeader.getHash().getBytes().toHexString(),
+                    transaction.getHash().getBytes().toHexString());
+            LOG.info(interruptedMessage);
+            resetWorldStateOnFailure(worldState);
+            // the kill switch cleared the interrupt it threw on, and the caller must still see it
+            Thread.currentThread().interrupt();
+            return new BlockProcessingResult(
+                Optional.empty(), new EvmInterruptedException(interruptedMessage));
+          }
           String errorMessage =
               MessageFormat.format(
                   "Block processing error: transaction invalid {0}. Block {1} Transaction {2}",
@@ -616,6 +634,15 @@ public abstract class AbstractBlockProcessor implements BlockProcessor {
         TransactionValidationParams.processingBlock(),
         blobGasPrice,
         accessLocationTracker);
+  }
+
+  /**
+   * Whether a transaction failed because the thread executing it was interrupted, rather than
+   * because the transaction is invalid.
+   */
+  private static boolean isExecutionInterrupted(final TransactionProcessingResult result) {
+    return result.getValidationResult().getInvalidReason()
+        == TransactionInvalidReason.EXECUTION_INTERRUPTED;
   }
 
   @VisibleForTesting
