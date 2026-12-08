@@ -34,7 +34,6 @@ import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
 
 import java.util.List;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
@@ -165,8 +164,6 @@ class BesuJsonModuleTest {
                         + index
                         + "\",\"validatorIndex\":\"0xffff\",\"address\":\"0x0000000000000000000000000000000000000000\",\"amount\":\"0x0\"}",
                     Withdrawal.class))
-        .isInstanceOf(JsonProcessingException.class)
-        .rootCause()
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("Invalid QUANTITY");
   }
