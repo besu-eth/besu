@@ -79,9 +79,8 @@ public class ExtCodeCopyOperation extends AbstractOperation {
     final Account account = getAccount(address, frame);
     final Bytes code = account != null ? account.getCode() : Bytes.EMPTY;
 
-    final CodeAccessTracer codeAccessTracer = frame.getCodeAccessTracer();
     if (CodeAccessTracer.ENABLED && account != null) {
-      codeAccessTracer.traceCodeRead(address, account.getCodeHash());
+      frame.getCodeAccessTracer().traceCodeRead(address, account.getCodeHash());
     }
     frame.writeMemory(memOffset, sourceOffset, numBytes, code);
 

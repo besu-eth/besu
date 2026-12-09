@@ -67,9 +67,8 @@ public class ExtCodeSizeOperation extends AbstractOperation {
         frame.pushStackItem(codeSize);
 
         // The account's code was loaded above to measure its size.
-        final CodeAccessTracer codeAccessTracer = frame.getCodeAccessTracer();
         if (CodeAccessTracer.ENABLED && account != null) {
-          codeAccessTracer.traceCodeRead(address, account.getCodeHash());
+          frame.getCodeAccessTracer().traceCodeRead(address, account.getCodeHash());
         }
         return new OperationResult(cost, null);
       }

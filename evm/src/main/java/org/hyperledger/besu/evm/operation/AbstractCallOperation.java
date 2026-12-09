@@ -234,9 +234,8 @@ public abstract class AbstractCallOperation extends AbstractOperation {
     final Account contract = getAccount(to, frame);
     cost = clampedAdd(cost, gasCalculator().calculateCodeDelegationResolutionGas(frame, contract));
     // Resolving a possible delegation reads `to`'s code, even if the call then runs out of gas.
-    final CodeAccessTracer codeAccessTracer = frame.getCodeAccessTracer();
     if (CodeAccessTracer.ENABLED && contract != null) {
-      codeAccessTracer.traceCodeRead(to, contract.getCodeHash());
+      frame.getCodeAccessTracer().traceCodeRead(to, contract.getCodeHash());
     }
 
     if (frame.getRemainingGas() < cost) {
@@ -266,7 +265,7 @@ public abstract class AbstractCallOperation extends AbstractOperation {
           final Address target = getTargetAddress(contractCode);
           final Account targetAccount = frame.getWorldUpdater().get(target);
           if (targetAccount != null) {
-            codeAccessTracer.traceCodeRead(target, targetAccount.getCodeHash());
+            frame.getCodeAccessTracer().traceCodeRead(target, targetAccount.getCodeHash());
           }
         }
       }
