@@ -15,17 +15,30 @@
 package org.hyperledger.besu.ethereum.p2p.discovery.dns;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.net.InetAddress;
+import java.util.List;
 import java.util.Optional;
 import java.util.stream.Stream;
 
 import org.apache.tuweni.bytes.Bytes;
+import org.apache.tuweni.units.bigints.UInt64;
+import org.ethereum.beacon.discovery.schema.EnrField;
+import org.ethereum.beacon.discovery.schema.IdentitySchema;
+import org.ethereum.beacon.discovery.schema.NodeRecord;
+import org.ethereum.beacon.discovery.schema.NodeRecordFactory;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 class EthereumNodeRecordTest {
+
+  private static final String ENR_WITH_ADDRESS =
+      "enr:-KO4QK1ecw-CGrDDZ4YwFrhgqctD0tWMHKJhUVxsS4um3aUFe3yBHRtVL9uYKk16DurN1IdSKTOB1zNCvjBybjZ_KAq"
+          + "GAYtJ5U8wg2V0aMfGhJsZKtCAgmlkgnY0gmlwhA_MtDmJc2VjcDI1NmsxoQNXD7fj3sscyOKBiHYy14igj1vJYWdKYZH7n3T8qRpIcYRzb"
+          + "mFwwIN0Y3CCdl-DdWRwgnZf";
 
   @ParameterizedTest
   @MethodSource("validEnrNodes")
@@ -40,6 +53,31 @@ class EthereumNodeRecordTest {
     assertThat(record.ip().get()).isEqualTo(expectedIp);
     assertThat(record.tcp()).isEqualTo(Optional.of(expectedTcpPort));
     assertThat(record.udp()).isEqualTo(Optional.of(expectedUdpPort));
+  }
+
+  @Test
+  void recordWithAddressIsAddressable() {
+    final NodeRecord nodeRecord = NodeRecordFactory.DEFAULT.fromEnr(ENR_WITH_ADDRESS);
+
+    assertThat(EthereumNodeRecord.fromNodeRecordIfAddressable(nodeRecord))
+        .contains(EthereumNodeRecord.fromNodeRecord(nodeRecord));
+  }
+
+  @Test
+  void recordWithoutAddressIsNotAddressable() {
+    final Bytes compressedKey =
+        (Bytes) NodeRecordFactory.DEFAULT.fromEnr(ENR_WITH_ADDRESS).get(EnrField.PKEY_SECP256K1);
+    final NodeRecord nodeRecord =
+        NodeRecordFactory.DEFAULT.createFromValues(
+            UInt64.ONE,
+            List.of(
+                new EnrField(EnrField.ID, IdentitySchema.V4),
+                new EnrField(EnrField.PKEY_SECP256K1, compressedKey)));
+
+    assertThat(EthereumNodeRecord.fromNodeRecordIfAddressable(nodeRecord)).isEmpty();
+    assertThatThrownBy(() -> EthereumNodeRecord.fromNodeRecord(nodeRecord))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("no IPv4 or IPv6 address");
   }
 
   private static Stream<Arguments> validEnrNodes() throws Exception {

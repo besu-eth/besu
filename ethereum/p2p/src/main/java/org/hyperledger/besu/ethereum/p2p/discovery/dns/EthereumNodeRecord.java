@@ -51,12 +51,14 @@ public record EthereumNodeRecord(
   // ENR identity scheme v4 always uses secp256k1, independent of the node's signature algorithm
   private static final SignatureAlgorithm SECP256K1 = new SECP256K1();
 
+  private static final String NO_ADDRESS_MESSAGE =
+      "Unable to create EthereumNodeRecord with no IPv4 or IPv6 address";
+
   @SuppressWarnings(
       "MethodInputParametersMustBeFinal") // needed since record constructors are not yet supported
   public EthereumNodeRecord {
     if (ip.isEmpty() && ipV6.isEmpty()) {
-      throw new IllegalArgumentException(
-          "Unable to create EthereumNodeRecord with no IPv4 or IPv6 address");
+      throw new IllegalArgumentException(NO_ADDRESS_MESSAGE);
     }
   }
 
@@ -78,17 +80,39 @@ public record EthereumNodeRecord(
    * @return the EthereumNodeRecord
    */
   public static EthereumNodeRecord fromNodeRecord(final NodeRecord nodeRecord) {
+    return fromNodeRecordIfAddressable(nodeRecord)
+        .orElseThrow(() -> new IllegalArgumentException(NO_ADDRESS_MESSAGE));
+  }
+
+  /**
+   * Creates an EthereumNodeRecord from a NodeRecord, or returns empty when the record carries no
+   * usable IPv4 or IPv6 address. Such records are valid ENRs (DiscV5 keeps them in its table) but
+   * cannot be dialed.
+   *
+   * @param nodeRecord the NodeRecord
+   * @return the EthereumNodeRecord, or empty if the record has no IPv4 or IPv6 address
+   * @throws IllegalArgumentException if the secp256k1 key is missing or malformed
+   */
+  public static Optional<EthereumNodeRecord> fromNodeRecordIfAddressable(
+      final NodeRecord nodeRecord) {
     final Map<String, Object> fields = new HashMap<>();
     nodeRecord.forEachField(fields::put);
-    return new EthereumNodeRecord(
-        initPublicKeyBytes(fields),
-        initIPAddr(fields),
-        initTCP(fields),
-        initUDP(fields),
-        initIPv6Addr(fields),
-        initTCPV6(fields),
-        initUDPV6(fields),
-        nodeRecord);
+    final Bytes publicKey = initPublicKeyBytes(fields);
+    final Optional<InetAddress> ip = initIPAddr(fields);
+    final Optional<InetAddress> ipV6 = initIPv6Addr(fields);
+    if (ip.isEmpty() && ipV6.isEmpty()) {
+      return Optional.empty();
+    }
+    return Optional.of(
+        new EthereumNodeRecord(
+            publicKey,
+            ip,
+            initTCP(fields),
+            initUDP(fields),
+            ipV6,
+            initTCPV6(fields),
+            initUDPV6(fields),
+            nodeRecord));
   }
 
   /**

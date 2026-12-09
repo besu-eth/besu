@@ -18,6 +18,8 @@ import org.hyperledger.besu.ethereum.p2p.discovery.discv4.internal.DiscoveryPeer
 import org.hyperledger.besu.ethereum.p2p.discovery.dns.EthereumNodeRecord;
 import org.hyperledger.besu.ethereum.p2p.peers.EnodeURLImpl;
 
+import java.util.Optional;
+
 import org.ethereum.beacon.discovery.schema.NodeRecord;
 
 public class DiscoveryPeerFactory {
@@ -34,6 +36,21 @@ public class DiscoveryPeerFactory {
       final NodeRecord nodeRecord, final boolean preferIpv6Outbound) {
     EthereumNodeRecord enr = EthereumNodeRecord.fromNodeRecord(nodeRecord);
     return fromEthereumNodeRecord(enr, preferIpv6Outbound);
+  }
+
+  /**
+   * Builds a peer from a node record, or returns empty when the record has no IPv4 or IPv6 address.
+   * DiscV5 admits such records to its table (a peer can reach us without advertising an address),
+   * so code that turns table entries into peers must skip them rather than fail.
+   *
+   * @param nodeRecord the node record
+   * @param preferIpv6Outbound whether to prefer the IPv6 endpoint when both are present
+   * @return the peer, or empty if the record has no address to dial
+   */
+  public static Optional<DiscoveryPeer> fromNodeRecordIfAddressable(
+      final NodeRecord nodeRecord, final boolean preferIpv6Outbound) {
+    return EthereumNodeRecord.fromNodeRecordIfAddressable(nodeRecord)
+        .map(enr -> fromEthereumNodeRecord(enr, preferIpv6Outbound));
   }
 
   public static DiscoveryPeer fromEthereumNodeRecord(final EthereumNodeRecord enr) {

@@ -22,6 +22,8 @@ import org.hyperledger.besu.ethereum.p2p.discovery.DiscoveryPeerFactory;
 import org.hyperledger.besu.ethereum.p2p.discovery.HostEndpoint;
 import org.hyperledger.besu.ethereum.p2p.discovery.NodeRecordManager;
 import org.hyperledger.besu.ethereum.p2p.discovery.PeerDiscoveryAgent;
+import org.hyperledger.besu.ethereum.p2p.discovery.dns.EthereumNodeRecord;
+import org.hyperledger.besu.ethereum.p2p.peers.DefaultPeerId;
 import org.hyperledger.besu.ethereum.p2p.peers.Peer;
 import org.hyperledger.besu.ethereum.p2p.peers.PeerId;
 import org.hyperledger.besu.ethereum.p2p.permissions.PeerPermissions;
@@ -326,7 +328,9 @@ public final class PeerDiscoveryAgentV5 implements PeerDiscoveryAgent {
     }
     return system
         .streamLiveNodes()
-        .map(nr -> DiscoveryPeerFactory.fromNodeRecord(nr, preferIpv6Outbound));
+        .flatMap(
+            nr ->
+                DiscoveryPeerFactory.fromNodeRecordIfAddressable(nr, preferIpv6Outbound).stream());
   }
 
   /**
@@ -394,7 +398,7 @@ public final class PeerDiscoveryAgentV5 implements PeerDiscoveryAgent {
     }
     return system
         .lookupNode(peerId.getId())
-        .map(nr -> DiscoveryPeerFactory.fromNodeRecord(nr, preferIpv6Outbound));
+        .flatMap(nr -> DiscoveryPeerFactory.fromNodeRecordIfAddressable(nr, preferIpv6Outbound));
   }
 
   /**
@@ -574,7 +578,10 @@ public final class PeerDiscoveryAgentV5 implements PeerDiscoveryAgent {
             .distinct()
             // Defensive: exclude the local node record, in case it's ever included.
             .filter(nr -> !nr.getNodeId().equals(localNodeId))
-            .map(nr -> DiscoveryPeerFactory.fromNodeRecord(nr, preferIpv6Outbound))
+            .flatMap(
+                nr ->
+                    DiscoveryPeerFactory.fromNodeRecordIfAddressable(nr, preferIpv6Outbound)
+                        .stream())
             // Use isListening() instead of isReadyForConnections() because
             // DiscoveryPeerV4.isReadyForConnections() requires DiscV4 bonding status,
             // which is never set for DiscV5-discovered peers.
@@ -710,10 +717,26 @@ public final class PeerDiscoveryAgentV5 implements PeerDiscoveryAgent {
                     () ->
                         discoverySystem.get().getNodeRecordBuckets().stream()
                             .flatMap(List::stream)
-                            .map(nr -> DiscoveryPeerFactory.fromNodeRecord(nr, preferIpv6Outbound))
-                            .filter((peer) -> !isPeerPermitted(localNode, peer))
-                            .forEach(this::dropPeer));
+                            .forEach(nr -> dropIfNotPermitted(localNode, nr)));
               }));
+    }
+  }
+
+  // Mirrors the peer-table admission filter in PeerDiscoveryAgentFactoryV5: a record without an
+  // address cannot become a DiscoveryPeer, so it is checked by node ID only.
+  private void dropIfNotPermitted(final Peer localNode, final NodeRecord record) {
+    final Optional<DiscoveryPeer> peer =
+        DiscoveryPeerFactory.fromNodeRecordIfAddressable(record, preferIpv6Outbound);
+    if (peer.isPresent()) {
+      if (!isPeerPermitted(localNode, peer.get())) {
+        dropPeer(peer.get());
+      }
+      return;
+    }
+    final PeerId peerId = new DefaultPeerId(EthereumNodeRecord.uncompressedPublicKey(record));
+    if (!peerPermissions.isPermitted(
+        localNode, peerId, PeerPermissions.Action.DISCOVERY_ALLOW_IN_PEER_TABLE)) {
+      dropPeer(peerId);
     }
   }
 }

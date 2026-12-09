@@ -26,6 +26,8 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import org.hyperledger.besu.crypto.SECP256K1;
+import org.hyperledger.besu.crypto.SignatureAlgorithm;
 import org.hyperledger.besu.ethereum.forkid.ForkId;
 import org.hyperledger.besu.ethereum.forkid.ForkIdManager;
 import org.hyperledger.besu.ethereum.p2p.config.DiscoveryConfiguration;
@@ -35,6 +37,8 @@ import org.hyperledger.besu.ethereum.p2p.discovery.DiscoveryPeer;
 import org.hyperledger.besu.ethereum.p2p.discovery.DiscoveryPeerFactory;
 import org.hyperledger.besu.ethereum.p2p.discovery.NodeRecordManager;
 import org.hyperledger.besu.ethereum.p2p.discovery.discv4.internal.DiscoveryPeerV4;
+import org.hyperledger.besu.ethereum.p2p.discovery.dns.EthereumNodeRecord;
+import org.hyperledger.besu.ethereum.p2p.peers.DefaultPeerId;
 import org.hyperledger.besu.ethereum.p2p.peers.Peer;
 import org.hyperledger.besu.ethereum.p2p.permissions.PeerPermissions;
 import org.hyperledger.besu.ethereum.p2p.permissions.PeerPermissions.Action;
@@ -84,6 +88,11 @@ class PeerDiscoveryAgentV5Test {
   @Mock private MutableDiscoverySystem mockSystem;
   @Mock private DiscoveryPeerV4 localPeer;
   @Mock private NodeRecord localNodeRecord;
+
+  private static final String PEER_ENR =
+      "enr:-KO4QK1ecw-CGrDDZ4YwFrhgqctD0tWMHKJhUVxsS4um3aUFe3yBHRtVL9uYKk16DurN1IdSKTOB1zNCvjBybjZ_KAq"
+          + "GAYtJ5U8wg2V0aMfGhJsZKtCAgmlkgnY0gmlwhA_MtDmJc2VjcDI1NmsxoQNXD7fj3sscyOKBiHYy14igj1vJYWdKYZH7n3T8qRpIcYRzb"
+          + "mFwwIN0Y3CCdl-DdWRwgnZf";
 
   private NetworkingConfiguration config;
   private PeerDiscoveryAgentV5 agent;
@@ -351,6 +360,100 @@ class PeerDiscoveryAgentV5Test {
     } finally {
       restrictedAgent.stop();
     }
+  }
+
+  @Test
+  void streamDiscoveredPeersSkipsLiveNodeWithoutAddress() throws Exception {
+    final NodeRecord addressless = nodeRecordWithoutAddress();
+    final NodeRecord addressable = NodeRecordFactory.DEFAULT.fromEnr(PEER_ENR);
+    when(mockSystem.start()).thenReturn(CompletableFuture.completedFuture(null));
+    when(mockSystem.streamLiveNodes())
+        .thenAnswer(invocation -> Stream.of(addressless, addressable));
+
+    agent.start(1234).get();
+
+    assertThat(agent.streamDiscoveredPeers().map(DiscoveryPeer::getId))
+        .containsExactly(DiscoveryPeerFactory.fromNodeRecord(addressable, false).getId());
+  }
+
+  @Test
+  void discoveryTickConnectsPeersWhenAnotherNodeHasNoAddress() throws Exception {
+    final NodeRecord addressless = nodeRecordWithoutAddress();
+    final NodeRecord addressable = NodeRecordFactory.DEFAULT.fromEnr(PEER_ENR);
+    when(mockSystem.start()).thenReturn(CompletableFuture.completedFuture(null));
+    when(mockSystem.searchForNewPeers())
+        .thenReturn(CompletableFuture.completedFuture(List.of(addressless)));
+    when(mockSystem.streamLiveNodes())
+        .thenAnswer(invocation -> Stream.of(addressless, addressable));
+    when(forkIdManager.peerCheck(any(ForkId.class))).thenReturn(true);
+
+    agent.start(1234);
+
+    Awaitility.await()
+        .pollInterval(50, TimeUnit.MILLISECONDS)
+        .atMost(3, TimeUnit.SECONDS)
+        .untilAsserted(
+            () -> verify(rlpxAgent, atLeastOnce()).connect(any(), eq(ConnectSource.DISCV5)));
+  }
+
+  @Test
+  void getPeerReturnsEmptyForNodeWithoutAddress() throws Exception {
+    final NodeRecord addressless = nodeRecordWithoutAddress();
+    final Bytes peerId = EthereumNodeRecord.uncompressedPublicKey(addressless);
+    when(mockSystem.start()).thenReturn(CompletableFuture.completedFuture(null));
+    when(mockSystem.lookupNode(peerId)).thenReturn(Optional.of(addressless));
+
+    agent.start(1234).get();
+
+    assertThat(agent.getPeer(new DefaultPeerId(peerId))).isEmpty();
+  }
+
+  @Test
+  void permissionsUpdateEvictsDeniedNodesWhenTableHoldsNodeWithoutAddress() throws Exception {
+    final NodeRecord addressless = nodeRecordWithoutAddress();
+    final NodeRecord addressable = NodeRecordFactory.DEFAULT.fromEnr(PEER_ENR);
+    final Bytes addresslessId = EthereumNodeRecord.uncompressedPublicKey(addressless);
+    final Bytes addressableId = DiscoveryPeerFactory.fromNodeRecord(addressable, false).getId();
+    final PeerPermissionsDenylist denylist = PeerPermissionsDenylist.create();
+    when(mockSystem.start()).thenReturn(CompletableFuture.completedFuture(null));
+    when(mockSystem.getNodeRecordBuckets()).thenReturn(List.of(List.of(addressless, addressable)));
+
+    final PeerDiscoveryAgentV5 restrictedAgent =
+        new PeerDiscoveryAgentV5(
+            config,
+            denylist,
+            forkIdManager,
+            nodeRecordManager,
+            rlpxAgent,
+            new NoOpMetricsSystem(),
+            false,
+            (nodeRecord, listener) -> mockSystem);
+
+    try {
+      restrictedAgent.start(1234).get();
+
+      denylist.add(addressableId);
+      verify(mockSystem, Mockito.timeout(5000)).deleteNodeRecord(addressableId);
+      verify(mockSystem, never()).deleteNodeRecord(addresslessId);
+
+      // A node without an address is still checked by node ID, as when it entered the table.
+      denylist.add(addresslessId);
+      verify(mockSystem, Mockito.timeout(5000)).deleteNodeRecord(addresslessId);
+    } finally {
+      restrictedAgent.stop();
+    }
+  }
+
+  // A valid ENR carrying only an identity scheme and a key: DiscV5 admits these to its table.
+  private static NodeRecord nodeRecordWithoutAddress() {
+    final SignatureAlgorithm secp256k1 = new SECP256K1();
+    final Bytes compressedKey =
+        secp256k1.compressPublicKey(secp256k1.generateKeyPair().getPublicKey());
+    return NodeRecordFactory.DEFAULT.createFromValues(
+        UInt64.ONE,
+        List.of(
+            new EnrField(EnrField.ID, IdentitySchema.V4),
+            new EnrField(EnrField.PKEY_SECP256K1, compressedKey)));
   }
 
   static Stream<Object> malformedEthEntries() {
