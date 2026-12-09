@@ -65,22 +65,22 @@ class EvmKillSwitchTest {
 
   @Test
   void scopedArmDisarmsOnRelease() {
-    EvmKillSwitch.armScoped();
+    final long token = EvmKillSwitch.armScoped();
     assertThat(EvmKillSwitch.isArmed()).isTrue();
 
-    EvmKillSwitch.release();
+    EvmKillSwitch.release(token);
     assertThat(EvmKillSwitch.isArmed()).isFalse();
   }
 
   @Test
   void scopedArmsDisarmOnlyWhenAllAreReleased() {
-    EvmKillSwitch.armScoped();
-    EvmKillSwitch.armScoped();
+    final long first = EvmKillSwitch.armScoped();
+    final long second = EvmKillSwitch.armScoped();
 
-    EvmKillSwitch.release();
+    EvmKillSwitch.release(first);
     assertThat(EvmKillSwitch.isArmed()).isTrue();
 
-    EvmKillSwitch.release();
+    EvmKillSwitch.release(second);
     assertThat(EvmKillSwitch.isArmed()).isFalse();
   }
 
@@ -89,6 +89,20 @@ class EvmKillSwitchTest {
     EvmKillSwitch.armScoped();
     assertThat(EvmKillSwitch.isArmed()).isTrue();
 
+    awaitDisarm();
+  }
+
+  @Test
+  void writtenOffReleaseDoesNotDisarmANewerKill() throws Exception {
+    final long stale = EvmKillSwitch.armScoped();
+    awaitDisarm(); // the safety net writes the un-released arm off
+
+    EvmKillSwitch.armScoped();
+    EvmKillSwitch.release(stale); // the late release of the written-off arm must be ignored
+    assertThat(EvmKillSwitch.isArmed()).isTrue();
+  }
+
+  private static void awaitDisarm() throws InterruptedException {
     final long deadline = System.currentTimeMillis() + 10_000;
     while (EvmKillSwitch.isArmed() && System.currentTimeMillis() < deadline) {
       Thread.sleep(10);

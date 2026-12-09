@@ -35,6 +35,7 @@ public final class InterruptibleExecution {
   // All guarded by this.
   private Thread thread;
   private boolean interrupted;
+  private long killToken;
 
   /** Creates an InterruptibleExecution. */
   public InterruptibleExecution() {}
@@ -55,12 +56,14 @@ public final class InterruptibleExecution {
     } finally {
       synchronized (this) {
         thread = null;
-        // clear an interrupt that landed after the task finished its work, so it cannot leak
-        // into an unrelated task scheduled next on this pool thread
+        // clear a leftover interrupt unconditionally, so it cannot leak into an unrelated task
+        // scheduled next on this pool thread: every caller pairs interrupt() with
+        // Future.cancel(true), whose interrupt is also aimed at this task but can land before the
+        // thread is registered, leaving this.interrupted false
         Thread.interrupted();
         if (interrupted) {
           interrupted = false;
-          EvmKillSwitch.release();
+          EvmKillSwitch.release(killToken);
         }
       }
     }
@@ -85,9 +88,12 @@ public final class InterruptibleExecution {
    */
   public synchronized void interrupt() {
     if (thread != null) {
-      if (!interrupted) {
+      if (!interrupted || !EvmKillSwitch.isLive(killToken)) {
+        // arm on the first interrupt, and arm again when the earlier arm was written off as
+        // stale while the task sat blocked outside the EVM: the kill is still wanted, so it is
+        // worth another armed period
         interrupted = true;
-        EvmKillSwitch.armScoped();
+        killToken = EvmKillSwitch.armScoped();
       }
       thread.interrupt();
     }

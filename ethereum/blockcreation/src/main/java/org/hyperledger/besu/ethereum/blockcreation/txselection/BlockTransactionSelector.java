@@ -196,8 +196,7 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
     this.pluginTransactionSelector = pluginTransactionSelector;
     // Interruption is handled by the EvmKillSwitch polls inside the EVM loops, so no tracer is
     // needed for it: with no plugin tracer the selection runs the fast untraced loop. The
-    // canonical NO_TRACING keeps the tracer call sites monomorphic, see the assert in
-    // EVM.runToHalt.
+    // canonical NO_TRACING is what the interpreter loops test for to take their untraced paths.
     final var pluginOperationTracer = pluginTransactionSelector.getOperationTracer();
     this.operationTracer =
         pluginOperationTracer.isEnabled() ? pluginOperationTracer : OperationTracer.NO_TRACING;

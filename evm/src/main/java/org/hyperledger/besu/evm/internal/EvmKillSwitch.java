@@ -52,11 +52,13 @@ import com.google.common.annotations.VisibleForTesting;
  * <p>Only the <em>disarmed</em> poll is free: while armed, every polling EVM thread reads its own
  * interrupt status on every poll, which is a real per-JUMPDEST cost on every EVM thread in the
  * process. The armed duty cycle must therefore stay low, which is why arming is scoped: {@link
- * #armScoped()} and {@link #release()} keep the switch armed only for the actual stop latency of
- * the kill, typically a few milliseconds. Callers normally get the pairing for free by running the
- * interruptible task inside an {@link InterruptibleExecution}. A scoped arm whose {@code release}
- * never arrives is treated as stale after {@link #DEFAULT_ARMED_PERIOD}, so a missed release costs
- * at most one second of armed polls instead of leaving the switch armed forever.
+ * #armScoped()} and {@link #release(long)} keep the switch armed only for the actual stop latency
+ * of the kill, typically a few milliseconds. Callers normally get the pairing for free by running
+ * the interruptible task inside an {@link InterruptibleExecution}. A scoped arm whose {@code
+ * release} has not arrived after {@link #DEFAULT_ARMED_PERIOD} is written off as stale, so a missed
+ * or late release costs at most one second of armed polls instead of leaving the switch armed
+ * forever, and a release arriving after the write-off is ignored rather than disarming a newer kill
+ * early.
  *
  * <p>A thread that never reaches a poll while the switch is armed, because it is blocked in a
  * precompile, native code or storage I/O, is not stopped by this class; its interrupt flag stays
@@ -92,6 +94,11 @@ public final class EvmKillSwitch {
   // Guarded by the EvmKillSwitch.class lock.
   private static long pendingKillsStaleNanos = Long.MIN_VALUE;
 
+  // Identifies the kills counted in pendingKills. Bumped when stale kills are written off, so
+  // their releases, arriving late rather than never, cannot disarm a newer kill early.
+  // Guarded by the EvmKillSwitch.class lock.
+  private static long epoch;
+
   private EvmKillSwitch() {}
 
   /**
@@ -112,29 +119,36 @@ public final class EvmKillSwitch {
   }
 
   /**
-   * Arm the switch until the matching {@link #release()}. Call right before interrupting a thread
-   * whose exit the caller can observe; call {@code release} exactly once when the interrupted task
-   * has stopped (or finished on its own). The switch stays armed only while kills are in flight,
-   * typically a few milliseconds.
+   * Arm the switch until the matching {@link #release(long)}. Call right before interrupting a
+   * thread whose exit the caller can observe; call {@code release} exactly once when the
+   * interrupted task has stopped (or finished on its own). The switch stays armed only while kills
+   * are in flight, typically a few milliseconds.
    *
-   * <p>If a release is missed, the pending kill is treated as stale after {@link
-   * #DEFAULT_ARMED_PERIOD} and the switch disarms anyway, so a pairing bug costs at most that
-   * period of armed polls.
+   * <p>If a release is missed, or arrives late because the interrupted task sat blocked outside the
+   * EVM, the pending kill is treated as stale after {@link #DEFAULT_ARMED_PERIOD} and written off,
+   * so one unresponsive task costs at most that period of armed polls without holding later kills
+   * armed for their full period.
+   *
+   * @return the token identifying this arm, to pass to {@link #release(long)}
    */
-  public static synchronized void armScoped() {
+  public static synchronized long armScoped() {
     pendingKills++;
     pendingKillsStaleNanos = System.nanoTime() + DEFAULT_ARMED_PERIOD.toNanos();
     ARMED.set(true);
     // The safety-net check, in case the release never arrives.
     scheduleDisarmCheck(DEFAULT_ARMED_PERIOD);
+    return epoch;
   }
 
   /**
    * Release one {@link #armScoped()} arm, because its interrupted task has been observed to exit.
-   * Disarms the switch immediately when no other scoped arm is keeping it armed.
+   * Disarms the switch immediately when no other scoped arm is keeping it armed. A release whose
+   * arm was already written off as stale is ignored, so it cannot disarm a newer kill early.
+   *
+   * @param token the token the {@code armScoped} call to release returned
    */
-  public static synchronized void release() {
-    if (pendingKills > 0) {
+  public static synchronized void release(final long token) {
+    if (token == epoch && pendingKills > 0) {
       pendingKills--;
     }
     maybeDisarm();
@@ -153,10 +167,27 @@ public final class EvmKillSwitch {
 
   // Caller must hold the EvmKillSwitch.class lock.
   private static void maybeDisarm() {
-    if (pendingKills > 0 && System.nanoTime() < pendingKillsStaleNanos) {
-      return;
+    if (pendingKills > 0) {
+      if (System.nanoTime() - pendingKillsStaleNanos < 0) {
+        return;
+      }
+      // even the newest pending kill has lapsed: write them all off, under a new epoch so their
+      // late releases are ignored instead of disarming a newer kill early
+      pendingKills = 0;
+      epoch++;
     }
     ARMED.set(false);
+  }
+
+  /**
+   * Whether an {@link #armScoped()} arm is still counted, or has been written off as stale. A
+   * caller still wanting its kill after a write-off should arm again.
+   *
+   * @param token the token the {@code armScoped} call returned
+   * @return true while the arm has not been written off
+   */
+  public static synchronized boolean isLive(final long token) {
+    return token == epoch;
   }
 
   @VisibleForTesting
@@ -168,6 +199,7 @@ public final class EvmKillSwitch {
   static synchronized void disarmForTesting() {
     pendingKills = 0;
     pendingKillsStaleNanos = Long.MIN_VALUE;
+    epoch++;
     ARMED.set(false);
   }
 }

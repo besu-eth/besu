@@ -46,6 +46,9 @@ import org.junit.jupiter.params.provider.ValueSource;
  */
 class EvmKillSwitchWorstCaseLatencyTest {
 
+  // The latency scales linearly with the code that fits between two polls: EIP-3860 initcode
+  // (48 KiB) doubles the figures below, and EIP-7954 (Amsterdam, 64 KiB runtime / 128 KiB
+  // initcode) multiplies them by up to ~5.3x, still far below the periods the arm replaces.
   private static final int CODE_SIZE_LIMIT = 24576; // EIP-170
   private static final int KILLS = 30;
   private static final int TIMED_ITERATIONS = 200;

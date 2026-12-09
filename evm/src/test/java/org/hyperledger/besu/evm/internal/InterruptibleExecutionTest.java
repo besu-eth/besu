@@ -99,4 +99,57 @@ class InterruptibleExecutionTest {
     assertThat(EvmKillSwitch.isArmed()).isFalse();
     assertThat(Thread.currentThread().isInterrupted()).isFalse();
   }
+
+  @Test
+  void clearsAnInterruptItDidNotDeliver() {
+    final InterruptibleExecution execution = new InterruptibleExecution();
+    // a Future.cancel(true) aimed at this task can land before the thread is registered, so a
+    // flag still set when the task exits is cleared even when this execution never interrupted
+    execution.run(() -> Thread.currentThread().interrupt());
+
+    assertThat(Thread.currentThread().isInterrupted()).isFalse();
+  }
+
+  @Test
+  void interruptArmsAgainAfterTheFirstArmWasWrittenOffAsStale() throws Exception {
+    final InterruptibleExecution execution = new InterruptibleExecution();
+    final AtomicBoolean stop = new AtomicBoolean();
+    final Thread worker =
+        new Thread(
+            () ->
+                execution.run(
+                    () -> {
+                      // sits "blocked outside the EVM", ignoring the interrupt
+                      while (!stop.get()) {
+                        Thread.onSpinWait();
+                      }
+                    }),
+            "stale-rearm-worker");
+    worker.start();
+    try {
+      // the registration may not have happened yet, so interrupt until the arm lands
+      final long armDeadline = System.currentTimeMillis() + 10_000;
+      while (!EvmKillSwitch.isArmed() && System.currentTimeMillis() < armDeadline) {
+        execution.interrupt();
+        Thread.sleep(1);
+      }
+      assertThat(EvmKillSwitch.isArmed()).isTrue();
+
+      // the safety net writes the arm off while the task stays stuck
+      final long disarmDeadline = System.currentTimeMillis() + 10_000;
+      while (EvmKillSwitch.isArmed() && System.currentTimeMillis() < disarmDeadline) {
+        Thread.sleep(10);
+      }
+      assertThat(EvmKillSwitch.isArmed()).isFalse();
+
+      // the kill is still wanted: a new interrupt arms a fresh period
+      execution.interrupt();
+      assertThat(EvmKillSwitch.isArmed()).isTrue();
+    } finally {
+      stop.set(true);
+      worker.join(10_000);
+    }
+    assertThat(worker.isAlive()).isFalse();
+    assertThat(EvmKillSwitch.isArmed()).isFalse(); // the exit released the re-arm
+  }
 }

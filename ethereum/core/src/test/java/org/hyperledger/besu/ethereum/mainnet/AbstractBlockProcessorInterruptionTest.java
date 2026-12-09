@@ -37,6 +37,7 @@ import org.hyperledger.besu.ethereum.core.BlockHeaderTestFixture;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.AccessLocationTracker;
 import org.hyperledger.besu.ethereum.mainnet.blockhash.FrontierPreExecutionProcessor;
+import org.hyperledger.besu.ethereum.mainnet.blockhash.PreExecutionProcessor;
 import org.hyperledger.besu.ethereum.mainnet.parallelization.ParallelBlockTransactionProcessor;
 import org.hyperledger.besu.ethereum.mainnet.requests.RequestProcessorCoordinator;
 import org.hyperledger.besu.ethereum.mainnet.staterootcommitter.StateRootCommitterFactory;
@@ -135,25 +136,45 @@ class AbstractBlockProcessorInterruptionTest {
         .thenThrow(new EvmInterruptedException("EVM execution cancelled by thread interrupt"));
     when(protocolSpec.getRequestProcessorCoordinator()).thenReturn(Optional.of(requestProcessor));
 
-    final BlockProcessingResult result =
-        processor(
-                __ -> {
-                  throw new AssertionError("the block has no transactions");
-                })
-            .processBlock(
-                BlockExecutionContext.builder()
-                    .protocolContext(protocolContext)
-                    .worldState(worldState)
-                    .block(
-                        new Block(
-                            new BlockHeaderTestFixture().buildHeader(),
-                            new BlockBody(emptyList(), emptyList(), Optional.empty())))
-                    .blockAccessList(Optional.empty())
-                    .sequentialExecutionRequested(true)
-                    .build());
+    final BlockProcessingResult result = processEmptyBlock();
+    final boolean interruptRestored = Thread.interrupted();
 
     assertThat(result.isFailed()).isTrue();
     assertThat(result.isLocalFailure()).isTrue();
+    assertThat(interruptRestored).isTrue();
+  }
+
+  @Test
+  void interruptedPreExecutionSystemCallIsALocalFailure() {
+    final PreExecutionProcessor preExecutionProcessor = mock(PreExecutionProcessor.class);
+    when(preExecutionProcessor.process(any(), any()))
+        .thenThrow(new EvmInterruptedException("EVM execution cancelled by thread interrupt"));
+    when(protocolSpec.getPreExecutionProcessor()).thenReturn(preExecutionProcessor);
+
+    final BlockProcessingResult result = processEmptyBlock();
+    final boolean interruptRestored = Thread.interrupted();
+
+    assertThat(result.isFailed()).isTrue();
+    assertThat(result.isLocalFailure()).isTrue();
+    assertThat(interruptRestored).isTrue();
+  }
+
+  private BlockProcessingResult processEmptyBlock() {
+    return processor(
+            __ -> {
+              throw new AssertionError("the block has no transactions");
+            })
+        .processBlock(
+            BlockExecutionContext.builder()
+                .protocolContext(protocolContext)
+                .worldState(worldState)
+                .block(
+                    new Block(
+                        new BlockHeaderTestFixture().buildHeader(),
+                        new BlockBody(emptyList(), emptyList(), Optional.empty())))
+                .blockAccessList(Optional.empty())
+                .sequentialExecutionRequested(true)
+                .build());
   }
 
   @Test

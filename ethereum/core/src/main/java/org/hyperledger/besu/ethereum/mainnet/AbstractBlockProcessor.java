@@ -284,20 +284,13 @@ public abstract class AbstractBlockProcessor implements BlockProcessor {
 
         if (transactionProcessingResult.isInvalid()) {
           if (isExecutionInterrupted(transactionProcessingResult)) {
-            // the thread processing the block was interrupted, which says nothing about the
-            // block: fail with an interruption as the cause so that the block is not recorded as
-            // bad nor reported invalid
-            final String interruptedMessage =
+            // rethrown, as the transaction processor caught the interruption of this thread and
+            // turned it into an invalid result; the outer catch makes it a local failure and
+            // logs the block context
+            throw new EvmInterruptedException(
                 MessageFormat.format(
-                    "Block processing interrupted. Block {0} Transaction {1}",
-                    blockHeader.getHash().getBytes().toHexString(),
-                    transaction.getHash().getBytes().toHexString());
-            LOG.info(interruptedMessage);
-            resetWorldStateOnFailure(worldState);
-            // the kill switch cleared the interrupt it threw on, and the caller must still see it
-            Thread.currentThread().interrupt();
-            return new BlockProcessingResult(
-                Optional.empty(), new EvmInterruptedException(interruptedMessage));
+                    "interrupted at transaction {0}",
+                    transaction.getHash().getBytes().toHexString()));
           }
           String errorMessage =
               MessageFormat.format(
@@ -430,6 +423,9 @@ public abstract class AbstractBlockProcessor implements BlockProcessor {
                       .get()
                       .process(requestProcessingContext, postExecutionAccessLocationTracker));
         }
+      } catch (final EvmInterruptedException e) {
+        // kept out of the catch below, the outer catch returns it as a local failure
+        throw e;
       } catch (final Exception e) {
         LOG.error("failed processing requests", e);
         resetWorldStateOnFailure(worldState);
@@ -552,6 +548,15 @@ public abstract class AbstractBlockProcessor implements BlockProcessor {
                   blockHashLookup.getAccessedAncestors(),
                   inclusionListValidationResult)),
           parallelizedTxFound ? Optional.of(nbParallelTx) : Optional.empty());
+    } catch (final EvmInterruptedException e) {
+      // this thread was interrupted, which says nothing about the block: fail with the
+      // interruption as the cause so that the block is neither recorded as bad nor reported
+      // invalid, whether it hit a transaction or a pre-execution or request system call
+      LOG.info("Block processing interrupted. Block {}: {}", blockHeader.getHash(), e.getMessage());
+      resetWorldStateOnFailure(worldState);
+      // the kill switch cleared the interrupt it threw on, and the caller must still see it
+      Thread.currentThread().interrupt();
+      return new BlockProcessingResult(Optional.empty(), e);
     } catch (final MerkleTrieException | StorageException e) {
       // the block may be processed again on this world state, without the transactions before
       resetWorldStateOnFailure(worldState);

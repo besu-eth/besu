@@ -30,7 +30,6 @@ import org.hyperledger.besu.evm.tracing.OperationTracer;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 
 import java.math.BigInteger;
-import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 import org.apache.tuweni.bytes.Bytes;
@@ -63,18 +62,11 @@ import org.openjdk.jmh.annotations.Warmup;
  * InterruptibleOperationTracer} lives in {@code :ethereum:blockcreation}, which this module's jmh
  * source set does not depend on, and the kill-switch branch deletes the class altogether, so a
  * benchmark that referenced it could not compile on both sides of the comparison. What is
- * reproduced is the whole per-operation path a default node runs, both layers of it, so the cost
- * measured is the real one:
- *
- * <ol>
- *   <li>{@code InterruptibleOperationTracer}: check the interrupt status, then call the delegate.
- *       Reporting {@code isEnabled() == true} is what puts the EVM on its traced path.
- *   <li>{@code TransactionSelectionServiceImpl.TracerAggregator}: {@code forEach} over the plugin
- *       tracers, with a lambda capturing the frame. The list is empty on a node with no
- *       transaction-selector plugin, which is the case measured here.
- * </ol>
- *
- * Dropping either layer would understate what block building pays today.
+ * reproduced is exactly the per-operation path a node with no transaction-selector plugin runs on
+ * main: {@code InterruptibleOperationTracer} checking the interrupt status and then calling its
+ * delegate, which for that node is the no-op {@code NO_TRACING} ({@code
+ * PluginTransactionSelector.ACCEPT_ALL.getOperationTracer()}), not an aggregator over an empty
+ * plugin list. Reporting {@code isEnabled() == true} is what puts the EVM on its traced path.
  */
 @State(Scope.Thread)
 @BenchmarkMode(Mode.AverageTime)
@@ -82,26 +74,6 @@ import org.openjdk.jmh.annotations.Warmup;
 @Warmup(iterations = 3, time = 2)
 @Measurement(iterations = 4, time = 2)
 public class BlockBuildingEvmLoopBenchmark {
-
-  /** Mirrors TracerAggregator: the delegate the selection tracer wraps. */
-  static final class TracerAggregator implements OperationTracer {
-    private final List<OperationTracer> tracers;
-
-    TracerAggregator(final List<OperationTracer> tracers) {
-      this.tracers = tracers;
-    }
-
-    @Override
-    public void tracePreExecution(final MessageFrame frame) {
-      tracers.forEach(tracer -> tracer.tracePreExecution(frame));
-    }
-
-    @Override
-    public void tracePostExecution(
-        final MessageFrame frame, final Operation.OperationResult operationResult) {
-      tracers.forEach(tracer -> tracer.tracePostExecution(frame, operationResult));
-    }
-  }
 
   /** Mirrors InterruptibleOperationTracer: interrupt check, then delegation, in every hook. */
   static final class SelectionTracer implements OperationTracer {
@@ -205,10 +177,10 @@ public class BlockBuildingEvmLoopBenchmark {
                 EvmConfiguration.DEFAULT.worldUpdaterMode(),
                 EvmConfiguration.DEFAULT.enableOptimizedOpcodes(),
                 evmV2));
-    // empty plugin list: the default node, with no transaction-selector plugin
+    // the no-op delegate of a node with no transaction-selector plugin, the case measured here
     tracer =
         tracerMode == TracerMode.SELECTION_TRACER
-            ? new SelectionTracer(new TracerAggregator(List.of()))
+            ? new SelectionTracer(OperationTracer.NO_TRACING)
             : null;
     frame =
         MessageFrame.builder()
