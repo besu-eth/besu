@@ -70,6 +70,9 @@ import org.hyperledger.besu.evm.operation.ExpOperation;
 import org.hyperledger.besu.evm.operation.ExtCodeCopyOperation;
 import org.hyperledger.besu.evm.operation.ExtCodeHashOperation;
 import org.hyperledger.besu.evm.operation.ExtCodeSizeOperation;
+import org.hyperledger.besu.evm.operation.FrameDataCopyOperation;
+import org.hyperledger.besu.evm.operation.FrameDataLoadOperation;
+import org.hyperledger.besu.evm.operation.FrameParamOperation;
 import org.hyperledger.besu.evm.operation.GasLimitOperation;
 import org.hyperledger.besu.evm.operation.GasOperation;
 import org.hyperledger.besu.evm.operation.GasPriceOperation;
@@ -1228,6 +1231,11 @@ public class MainnetEVMs {
       final BigInteger chainID,
       final EvmConfiguration evmConfiguration) {
     registerAmsterdamOperations(registry, gasCalculator, chainID, evmConfiguration);
+
+    // EIP-8141: frame transaction approval and introspection operations
+    registry.put(new FrameDataLoadOperation(gasCalculator));
+    registry.put(new FrameDataCopyOperation(gasCalculator));
+    registry.put(new FrameParamOperation(gasCalculator));
   }
 
   /**
