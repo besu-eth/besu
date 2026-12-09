@@ -1117,8 +1117,6 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
     VersionMetadata.versionCompatibilityChecks(versionCompatibilityProtection, dataDir());
 
     configureNativeLibs(Optional.ofNullable(network));
-    Util.setParallelRootHashingEnabled(
-        unstableBlockValidationOptions.getParallelBlockRootsEnabled());
     if (enablePrecompileCaching) {
       configurePrecompileCaching();
     }
@@ -2259,6 +2257,9 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
    * @return instance of BesuControllerBuilder
    */
   public BesuControllerBuilder setupControllerBuilder() {
+    Util.setParallelRootHashingEnabled(
+        unstableBlockValidationOptions.getParallelBlockRootsEnabled());
+
     pluginCommonConfiguration
         .init(dataDir(), dataDir().resolve(DATABASE_PATH), getDataStorageConfiguration())
         .withMiningParameters(miningParametersSupplier.get())

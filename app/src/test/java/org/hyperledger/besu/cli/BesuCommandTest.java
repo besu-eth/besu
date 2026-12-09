@@ -2822,10 +2822,14 @@ public class BesuCommandTest extends CommandTestAbstract {
 
   @Test
   public void parallelBlockRootsCanBeDisabled() {
-    parseCommand("--Xparallel-block-roots-enabled", "false");
+    try {
+      parseCommand("--Xparallel-block-roots-enabled", "false");
 
-    assertThat(Util.isParallelRootHashingEnabled()).isFalse();
-    assertThat(commandErrorOutput.toString(UTF_8)).isEmpty();
+      assertThat(Util.isParallelRootHashingEnabled()).isFalse();
+      assertThat(commandErrorOutput.toString(UTF_8)).isEmpty();
+    } finally {
+      Util.setParallelRootHashingEnabled(true);
+    }
   }
 
   @Test

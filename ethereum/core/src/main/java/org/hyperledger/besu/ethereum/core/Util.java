@@ -19,12 +19,21 @@ import org.hyperledger.besu.crypto.SECPSignature;
 import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
+import org.hyperledger.besu.ethereum.mainnet.parallelization.BlockProcessingExecutors;
 import org.hyperledger.besu.ethereum.rlp.RLP;
+import org.hyperledger.besu.ethereum.trie.MerkleTrie;
+import org.hyperledger.besu.ethereum.trie.NodeUpdater;
+import org.hyperledger.besu.ethereum.trie.patricia.AscendingCollapsePatriciaTrie;
+import org.hyperledger.besu.ethereum.trie.patricia.AscendingCollapsePatriciaTrie.Subtree;
+import org.hyperledger.besu.ethereum.trie.patricia.AscendingCollapsePatriciaTrie.SubtreeBuilder;
 import org.hyperledger.besu.ethereum.trie.patricia.SimpleMerklePatriciaTrie;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.Future;
 import java.util.stream.IntStream;
 
+import com.google.common.util.concurrent.Futures;
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
 import org.apache.tuweni.units.bigints.UInt256;
@@ -34,9 +43,7 @@ public class Util {
   // A list this long, such as the transactions or receipts of a large block, is hashed in parallel.
   private static final int MIN_ENTRIES_TO_HASH_IN_PARALLEL = 512;
 
-  // The keys are RLP-encoded indices that share their first nibbles, so the subtries split by
-  // index only from the third level on; four levels down they hold 256 entries each.
-  private static final int PARALLEL_HASH_DEPTH = 4;
+  private static final NodeUpdater NO_SINK = (location, hash, node) -> {};
 
   private static volatile boolean parallelRootHashingEnabled = true;
 
@@ -114,15 +121,62 @@ public class Util {
     if (bytes.isEmpty()) {
       return Hash.EMPTY_TRIE_HASH;
     }
-    final SimpleMerklePatriciaTrie<Bytes, Bytes> trie = new SimpleMerklePatriciaTrie<>(b -> b);
+
+    // the ascending trie rejects an empty entry, which a peer can send
+    if (parallelRootHashingEnabled
+        && bytes.size() >= MIN_ENTRIES_TO_HASH_IN_PARALLEL
+        && bytes.stream().noneMatch(Bytes::isEmpty)) {
+      return getRootInParallel(bytes);
+    }
+
+    final MerkleTrie<Bytes, Bytes> trie = new SimpleMerklePatriciaTrie<>(b -> b);
     IntStream.range(0, bytes.size())
         .forEach(
             i -> {
               trie.put(indexKey(i), bytes.get(i));
             });
-    return Hash.wrap(
-        parallelRootHashingEnabled && bytes.size() >= MIN_ENTRIES_TO_HASH_IN_PARALLEL
-            ? trie.getRootHashInParallel(PARALLEL_HASH_DEPTH)
-            : trie.getRootHash());
+    return Hash.wrap(trie.getRootHash());
+  }
+
+  // The keys sort as the indices 1 to 127, 0, then 128 on. The indices 128 to 255 share their
+  // first byte, and from 256 on each run of 256 indices shares all but its last byte, so every run
+  // is a complete subtrie that a pool thread can build and hash on its own.
+  private static Hash getRootInParallel(final List<Bytes> bytes) {
+    final AscendingCollapsePatriciaTrie trie = new AscendingCollapsePatriciaTrie();
+    final List<Future<Subtree>> runs = new ArrayList<>();
+    for (int start = 128; start < bytes.size(); start = nextRunStart(start)) {
+      final int from = start;
+      final int to = Math.min(nextRunStart(start), bytes.size());
+      runs.add(
+          BlockProcessingExecutors.cpuExecutor().submit(() -> buildRun(trie, bytes, from, to)));
+    }
+
+    for (int i = 1; i < Math.min(128, bytes.size()); i++) {
+      trie.insert(indexKey(i), bytes.get(i));
+    }
+    trie.insert(indexKey(0), bytes.get(0));
+
+    for (final Future<Subtree> run : runs) {
+      trie.insert(Futures.getUnchecked(run));
+    }
+
+    return Hash.wrap(trie.rootHash());
+  }
+
+  private static int nextRunStart(final int start) {
+    return start < 256 ? 256 : start + 256;
+  }
+
+  private static Subtree buildRun(
+      final AscendingCollapsePatriciaTrie trie,
+      final List<Bytes> bytes,
+      final int from,
+      final int to) {
+    final SubtreeBuilder run = trie.subtreeBuilder(NO_SINK);
+    for (int i = from; i < to; i++) {
+      run.insert(indexKey(i), bytes.get(i));
+    }
+
+    return run.build();
   }
 }
