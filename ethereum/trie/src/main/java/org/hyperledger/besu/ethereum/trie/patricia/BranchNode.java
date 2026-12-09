@@ -24,6 +24,7 @@ import org.hyperledger.besu.ethereum.trie.NodeFactory;
 import org.hyperledger.besu.ethereum.trie.NodeVisitor;
 import org.hyperledger.besu.ethereum.trie.NullNode;
 import org.hyperledger.besu.ethereum.trie.PathNodeVisitor;
+import org.hyperledger.besu.ethereum.trie.StoredNode;
 
 import java.lang.ref.SoftReference;
 import java.lang.ref.WeakReference;
@@ -130,7 +131,13 @@ public class BranchNode<V> implements Node<V> {
     final BytesValueRLPOutput out = new BytesValueRLPOutput();
     out.startList();
     for (int i = 0; i < maxChild(); ++i) {
-      out.writeRaw(children.get(i).getEncodedBytesRef());
+      final Node<V> child = children.get(i);
+      if (child instanceof StoredNode) {
+        // the same bytes as its getEncodedBytesRef(), without encoding the hash alone first
+        out.writeBytes(child.getHash());
+      } else {
+        out.writeRaw(child.getEncodedBytesRef());
+      }
     }
     if (value.isPresent()) {
       out.writeBytes(valueSerializer.apply(value.get()));
