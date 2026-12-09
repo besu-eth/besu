@@ -19,6 +19,7 @@ import static java.util.Collections.singletonList;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -30,10 +31,12 @@ import static org.mockito.Mockito.when;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.Difficulty;
+import org.hyperledger.besu.ethereum.eth.EthProtocolConfiguration;
 import org.hyperledger.besu.ethereum.eth.SnapProtocolVersion;
 import org.hyperledger.besu.ethereum.eth.manager.exceptions.NoAvailablePeersException;
 import org.hyperledger.besu.ethereum.eth.manager.exceptions.PeerDisconnectedException;
 import org.hyperledger.besu.ethereum.eth.messages.BlockBodiesMessage;
+import org.hyperledger.besu.ethereum.eth.messages.StatusMessage;
 import org.hyperledger.besu.ethereum.eth.sync.ChainHeadTracker;
 import org.hyperledger.besu.ethereum.eth.sync.SyncMode;
 import org.hyperledger.besu.ethereum.p2p.peers.Peer;
@@ -44,12 +47,14 @@ import org.hyperledger.besu.ethereum.p2p.rlpx.wire.MessageData;
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.messages.DisconnectMessage.DisconnectReason;
 
 import java.math.BigInteger;
+import java.time.Clock;
 import java.util.Collections;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 import com.google.common.cache.RemovalCause;
@@ -680,6 +685,43 @@ public class EthPeersTest {
     verify(connection, never()).disconnect(any());
   }
 
+  // Second STATUS after handshake: keep older wire; expire the loser.
+  @Test
+  public void secondConnectionStatusAfterHandshakeKeepsOlderAndClosesLoserOnExpiry() {
+    final Bytes remoteId = Bytes.random(64);
+    final Peer remotePeer = mock(Peer.class);
+    when(remotePeer.getId()).thenReturn(remoteId);
+
+    final PeerConnection first = connectionWithHandshakeState(remotePeer, 1L);
+    final PeerConnection second = connectionWithHandshakeState(remotePeer, 2L);
+    final EthPeer peer =
+        new EthPeer(
+            first,
+            ignored -> {},
+            emptyList(),
+            EthProtocolConfiguration.DEFAULT_MAX_MESSAGE_SIZE,
+            Clock.systemUTC(),
+            emptyList(),
+            Bytes.random(64));
+    final StatusMessage status = handshakeStatus();
+
+    peer.registerStatusSent(first);
+    peer.registerStatusReceived(status, first);
+    assertThat(peer.getConnection()).isSameAs(first);
+    assertThat(peer.readyForRequests()).isTrue();
+
+    peer.registerStatusSent(second);
+    peer.registerStatusReceived(status, second);
+    assertThat(peer.getConnection()).isSameAs(first);
+
+    ethPeers.onCacheRemoval(RemovalNotification.create(second, peer, RemovalCause.EXPIRED));
+    verify(second).disconnect(DisconnectReason.ALREADY_CONNECTED);
+    verify(first, never()).disconnect(any());
+
+    ethPeers.onCacheRemoval(RemovalNotification.create(first, peer, RemovalCause.EXPIRED));
+    verify(first, never()).disconnect(any());
+  }
+
   // Explicit cache invalidation (e.g. a normal disconnect path) must not trigger a second
   // disconnect from the removal listener.
   @Test
@@ -692,6 +734,44 @@ public class EthPeersTest {
     ethPeers.onCacheRemoval(RemovalNotification.create(connection, peer, RemovalCause.EXPLICIT));
 
     verify(connection, never()).disconnect(any());
+  }
+
+  private static StatusMessage handshakeStatus() {
+    final StatusMessage status = mock(StatusMessage.class);
+    when(status.isEth69Compatible()).thenReturn(false);
+    when(status.protocolVersion()).thenReturn(68);
+    when(status.bestHash()).thenReturn(Hash.ZERO);
+    when(status.totalDifficulty()).thenReturn(Optional.of(Difficulty.ONE));
+    return status;
+  }
+
+  private static PeerConnection connectionWithHandshakeState(
+      final Peer remotePeer, final long initiatedAt) {
+    final PeerConnection connection = mock(PeerConnection.class);
+    final AtomicBoolean statusSent = new AtomicBoolean();
+    final AtomicBoolean statusReceived = new AtomicBoolean();
+    when(connection.getPeer()).thenReturn(remotePeer);
+    when(connection.isDisconnected()).thenReturn(false);
+    when(connection.inboundInitiated()).thenReturn(false);
+    when(connection.getInitiatedAt()).thenReturn(initiatedAt);
+    doAnswer(
+            invocation -> {
+              statusSent.set(true);
+              return null;
+            })
+        .when(connection)
+        .setStatusSent();
+    doAnswer(
+            invocation -> {
+              statusReceived.set(true);
+              return null;
+            })
+        .when(connection)
+        .setStatusReceived();
+    when(connection.getStatusReceived()).thenAnswer(invocation -> statusReceived.get());
+    when(connection.getStatusExchanged())
+        .thenAnswer(invocation -> statusSent.get() && statusReceived.get());
+    return connection;
   }
 
   private PeerConnection mockIncompleteConnection(final int index) {

@@ -241,13 +241,15 @@ public class EthPeer implements Comparable<EthPeer> {
   }
 
   /**
-   * This method is only used for sending the status message, as it is possible that we have
-   * multiple connections to the same peer at that time.
+   * Sends {@code messageData} on {@code connectionToUse}, not this peer's selected connection. Use
+   * this when a request arrived on a duplicate RLPx connection so the reply (or a STATUS handshake)
+   * must go out on that same wire. The two-argument {@link #send(MessageData, String)} uses the
+   * selected connection.
    *
    * @param messageData the data to send
    * @param protocolName the protocol to use for sending
-   * @param connectionToUse the connection to use for sending
-   * @return the response stream from the peer
+   * @param connectionToUse the connection that should carry this message
+   * @return the response stream from the peer, or null if the protocol is unavailable
    * @throws PeerNotConnected if the peer is not connected
    */
   public RequestManager.ResponseStream send(
