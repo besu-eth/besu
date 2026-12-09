@@ -24,8 +24,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.IntFunction;
+import java.util.stream.IntStream;
 
 import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.core.JsonParser;
@@ -76,8 +75,6 @@ public final class TransactionJson {
 
   /**
    * Deserializes a list of transactions, each block-body encoded, decoding a long list in parallel.
-   * Decoding hashes every transaction, which for a large block would otherwise run one transaction
-   * at a time on the thread that reads the request.
    */
   public static class BlockBodyListDeserializer extends StdDeserializer<List<Transaction>> {
 
@@ -92,46 +89,34 @@ public final class TransactionJson {
         final JsonParser jsonParser, final DeserializationContext context) throws IOException {
       final String[] encoded = context.readValue(jsonParser, String[].class);
       final Transaction[] decoded = new Transaction[encoded.length];
-      final AtomicReference<Failure> firstFailure = new AtomicReference<>();
-      final IntFunction<Transaction> decodeAt = i -> decodeAt(encoded, i, firstFailure);
-      if (encoded.length >= MIN_TRANSACTIONS_TO_DECODE_IN_PARALLEL) {
-        Arrays.parallelSetAll(decoded, decodeAt);
-      } else {
-        Arrays.setAll(decoded, decodeAt);
+      final RuntimeException[] errors = new RuntimeException[encoded.length];
+      final IntStream indexes = IntStream.range(0, encoded.length);
+
+      (encoded.length >= MIN_TRANSACTIONS_TO_DECODE_IN_PARALLEL ? indexes.parallel() : indexes)
+          .forEach(
+              i -> {
+                try {
+                  decoded[i] = decode(encoded[i]);
+                } catch (final RuntimeException e) {
+                  errors[i] = e;
+                }
+              });
+
+      for (int i = 0; i < errors.length; i++) {
+        if (errors[i] != null) {
+          throw JsonMappingException.wrapWithPath(errors[i], List.class, i);
+        }
       }
-      final Failure failure = firstFailure.get();
-      if (failure != null) {
-        throw JsonMappingException.wrapWithPath(failure.cause(), List.class, failure.index());
-      }
+
       return new ArrayList<>(Arrays.asList(decoded));
     }
-
-    // A failure is recorded rather than thrown: an exception thrown on a pool worker reaches the
-    // caller re-wrapped, and the error reported has to be the first in the list, not the first in
-    // time.
-    private static Transaction decodeAt(
-        final String[] encoded, final int index, final AtomicReference<Failure> firstFailure) {
-      final Failure failure = firstFailure.get();
-      if (failure != null && failure.index() < index) {
-        return null;
-      }
-      try {
-        if (encoded[index] == null) {
-          throw new IllegalArgumentException("Null transaction");
-        }
-        return decode(encoded[index]);
-      } catch (final RuntimeException e) {
-        firstFailure.accumulateAndGet(
-            new Failure(index, e),
-            (current, next) -> current == null || next.index() < current.index() ? next : current);
-        return null;
-      }
-    }
-
-    private record Failure(int index, RuntimeException cause) {}
   }
 
   private static Transaction decode(final String encoded) {
+    if (encoded == null) {
+      throw new IllegalArgumentException("Null transaction");
+    }
+
     return TransactionDecoder.decodeOpaqueBytes(
         Bytes.fromHexString(encoded), EncodingContext.BLOCK_BODY);
   }
