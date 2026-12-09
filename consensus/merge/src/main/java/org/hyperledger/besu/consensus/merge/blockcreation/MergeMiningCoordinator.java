@@ -40,8 +40,8 @@ import org.immutables.value.Value;
 
 /** The interface Merge mining coordinator. */
 public interface MergeMiningCoordinator extends MiningCoordinator {
-  /** The maximum number of blocks that we can reorg back to */
-  long MAX_REORG_DEPTH = 90_000L;
+  /** The maximum number of blocks that we can reorg back to, the EIP-8252 reorg retention window */
+  long MAX_REORG_DEPTH = 262_144L;
 
   /**
    * Arguments passed to {@link MergeMiningCoordinator#preparePayload(PreparePayloadArgs)}.
