@@ -80,7 +80,7 @@ abstract class AbstractBlockProcessorTest {
     // Reject at the reward step so processBlock stops right after withdrawals; these tests only
     // care about withdrawal handling, not the BAL / state-root steps that follow.
     lenient()
-        .when(blockRewardProcessor.rewardBeneficiaries(any(), any(), any(), any()))
+        .when(blockRewardProcessor.rewardBeneficiaries(any(), any(), any(), any(), any(), any()))
         .thenReturn(false);
     lenient().when(protocolSpec.getBlockRewardProcessor()).thenReturn(blockRewardProcessor);
     lenient()
