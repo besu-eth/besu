@@ -399,8 +399,10 @@ final class BlockReadWriteSets {
         return null;
       }
 
-      // the ones up to it stay invalidated, which keeps their readers waiting for their reports
-      for (int position = invalidated.nextSetBit(blockProcessingAt + 2);
+      // left to block processing, which reaches it before a refresh would finish; the ones up to
+      // it stay invalidated, which keeps their readers waiting for their reports
+      final int next = blockProcessingAt + 1;
+      for (int position = invalidated.nextSetBit(next + 1);
           position >= 0;
           position = invalidated.nextSetBit(position + 1)) {
         final Refresh refresh = refreshOf(position);
