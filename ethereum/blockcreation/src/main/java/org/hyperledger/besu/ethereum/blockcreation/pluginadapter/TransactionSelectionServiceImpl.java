@@ -236,28 +236,15 @@ public class TransactionSelectionServiceImpl implements TransactionSelectionServ
     }
 
     @Override
-    public boolean isCodeAccessTracing() {
-      return blockAwareOperationTracers.stream()
-          .anyMatch(BlockAwareOperationTracer::isCodeAccessTracing);
-    }
-
-    // Code access events only go to the tracers that opted in, as when each is used on its own.
-    @Override
     public void traceCodeRead(final Address address, final Hash codeHash) {
-      blockAwareOperationTracers.stream()
-          .filter(BlockAwareOperationTracer::isCodeAccessTracing)
-          .forEach(
-              blockAwareOperationTracer ->
-                  blockAwareOperationTracer.traceCodeRead(address, codeHash));
+      blockAwareOperationTracers.forEach(
+          blockAwareOperationTracer -> blockAwareOperationTracer.traceCodeRead(address, codeHash));
     }
 
     @Override
     public void traceCodeWrite(final Address address, final Hash codeHash) {
-      blockAwareOperationTracers.stream()
-          .filter(BlockAwareOperationTracer::isCodeAccessTracing)
-          .forEach(
-              blockAwareOperationTracer ->
-                  blockAwareOperationTracer.traceCodeWrite(address, codeHash));
+      blockAwareOperationTracers.forEach(
+          blockAwareOperationTracer -> blockAwareOperationTracer.traceCodeWrite(address, codeHash));
     }
 
     @Override

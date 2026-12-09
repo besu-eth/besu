@@ -78,19 +78,7 @@ class CodeEventTracingTest {
     world.createAccount(CONTRACT, 1, Wei.ZERO);
     world.createAccount(TARGET, 0, Wei.ZERO).setCode(TARGET_CODE);
     world.createAccount(DELEGATED, 0, Wei.ZERO).setCode(DESIGNATOR);
-    tracer = new RecordingTracer(true);
-  }
-
-  @Test
-  void tracerNotOptedInReceivesNoCodeEvents() {
-    tracer = new RecordingTracer(false);
-
-    run(Bytes.fromHexString("0x73" + TARGET.getBytes().toUnprefixedHexString() + "3b00"), 100_000);
-    run(callCode(DELEGATED), 100_000);
-    run(CREATE_THEN_REVERT, 1_000_000);
-
-    assertThat(tracer.events).isNotEmpty();
-    assertThat(tracer.events).noneMatch(e -> e.startsWith("read ") || e.startsWith("write "));
+    tracer = new RecordingTracer();
   }
 
   @Test
@@ -210,18 +198,8 @@ class CodeEventTracingTest {
   }
 
   private static final class RecordingTracer implements OperationTracer {
-    final boolean codeAccessTracing;
     final List<String> reads = new ArrayList<>();
     final List<String> events = new ArrayList<>();
-
-    RecordingTracer(final boolean codeAccessTracing) {
-      this.codeAccessTracing = codeAccessTracing;
-    }
-
-    @Override
-    public boolean isCodeAccessTracing() {
-      return codeAccessTracing;
-    }
 
     @Override
     public void traceCodeRead(final Address address, final Hash codeHash) {

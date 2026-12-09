@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Breaking Changes
+- `debug_executionWitness` and `engine_newPayloadWithWitnessV5` are now only available when Besu starts with the JVM option `-Dbesu.evm.codeAccessTracing=true`, which switches on the EVM code access tracing they rely on. [#11675](https://github.com/besu-eth/besu/pull/11675)
 - `eth_call`, `eth_estimateGas`, `eth_createAccessList`, `trace_call` and `trace_callMany` now reject a call that sets `maxFeePerBlobGas` without blob versioned hashes, or that sets an empty `blobVersionedHashes` list, with `Invalid blob count` (`-32602`) at every fork. Previously a `maxFeePerBlobGas` without hashes was accepted and the call ran without blobs, and a `maxFeePerBlobGas` of 0 also set the blob base fee the call saw to 0. An empty list failed with `Internal error` (`-32603`). Each call in a `trace_callMany` bundle gets the same rule. `debug_traceCall` and `eth_simulateV1` reject only an empty `blobVersionedHashes` list, and still accept a `maxFeePerBlobGas` without hashes. [#11556](https://github.com/besu-eth/besu/pull/11556)
 
 ### Bug fixes

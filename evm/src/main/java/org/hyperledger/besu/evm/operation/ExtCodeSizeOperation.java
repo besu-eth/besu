@@ -68,7 +68,7 @@ public class ExtCodeSizeOperation extends AbstractOperation {
 
         // The account's code was loaded above to measure its size.
         final CodeAccessTracer codeAccessTracer = frame.getCodeAccessTracer();
-        if (CodeAccessTracer.ENABLED && codeAccessTracer.isCodeAccessTracing() && account != null) {
+        if (CodeAccessTracer.ENABLED && account != null) {
           codeAccessTracer.traceCodeRead(address, account.getCodeHash());
         }
         return new OperationResult(cost, null);

@@ -181,3 +181,8 @@ tasks.register('generateTestBlockchain') {
   dependsOn exportTestBlocks
 }
 test.dependsOn(generateTestBlockchain)
+
+test {
+  // The witness methods are only registered with code access tracing on (see CodeAccessTracer).
+  systemProperty 'besu.evm.codeAccessTracing', 'true'
+}

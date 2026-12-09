@@ -62,6 +62,7 @@ import org.hyperledger.besu.ethereum.eth.manager.EthPeers;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPool;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.provider.PathBasedWorldStateProvider;
+import org.hyperledger.besu.evm.frame.CodeAccessTracer;
 import org.hyperledger.besu.plugin.services.MetricsSystem;
 
 import java.util.ArrayList;
@@ -207,11 +208,13 @@ public class ExecutionEngineJsonRpcMethods extends ApiGroupJsonRpcMethods {
    * newPayload series, so it is scheduled on its own from Amsterdam onwards.
    *
    * <p>The witness can only be built from a path-based (Bonsai) world state. On any other world
-   * state the node is unable to serve the method, so it is neither registered nor advertised.
+   * state the node is unable to serve the method, so it is neither registered nor advertised. The
+   * same holds when code access tracing, which the witness needs, was not switched on at startup.
    */
   private Collection<? extends JsonRpcMethod> createEngineNewPayloadWithWitnessMethods(
       final ConstructorArguments constructorArguments) {
-    if (!(protocolContext.getWorldStateArchive() instanceof PathBasedWorldStateProvider)) {
+    if (!CodeAccessTracer.ENABLED
+        || !(protocolContext.getWorldStateArchive() instanceof PathBasedWorldStateProvider)) {
       return List.of();
     }
     return VersionScheduler.startsFrom(AMSTERDAM, EngineNewPayloadWithWitnessV5::new)

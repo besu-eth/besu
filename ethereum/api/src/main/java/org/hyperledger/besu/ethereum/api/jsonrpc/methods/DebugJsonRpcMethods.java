@@ -52,9 +52,13 @@ import org.hyperledger.besu.ethereum.core.Synchronizer;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPool;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
 import org.hyperledger.besu.ethereum.transaction.TransactionSimulator;
+import org.hyperledger.besu.evm.frame.CodeAccessTracer;
 import org.hyperledger.besu.metrics.ObservableMetricsSystem;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 
 public class DebugJsonRpcMethods extends ApiGroupJsonRpcMethods {
@@ -102,7 +106,9 @@ public class DebugJsonRpcMethods extends ApiGroupJsonRpcMethods {
     final BlockReplay blockReplay =
         new BlockReplay(protocolSchedule, protocolContext, blockchainQueries.getBlockchain());
 
-    return mapOf(
+    final List<JsonRpcMethod> methods = new ArrayList<>();
+    Collections.addAll(
+        methods,
         new DebugTraceTransaction(
             blockchainQueries,
             new TransactionTracer(blockReplay),
@@ -130,10 +136,14 @@ public class DebugJsonRpcMethods extends ApiGroupJsonRpcMethods {
         new DebugGetRawBlockAccessList(blockchainQueries),
         new DebugGetRawExecutionRequests(blockchainQueries, protocolContext, protocolSchedule),
         new DebugGetRawTransaction(blockchainQueries),
-        new DebugExecutionWitness(blockchainQueries, protocolContext, protocolSchedule),
         new DebugTraceCall(
             blockchainQueries, protocolSchedule, transactionSimulator, apiConfiguration),
         new DebugGetModifiedAccountsByHash(blockchainQueries),
         new DebugGetModifiedAccountsByNumber(blockchainQueries));
+    // The witness needs code access tracing, which is switched on when the JVM starts.
+    if (CodeAccessTracer.ENABLED) {
+      methods.add(new DebugExecutionWitness(blockchainQueries, protocolContext, protocolSchedule));
+    }
+    return mapOf(methods);
   }
 }

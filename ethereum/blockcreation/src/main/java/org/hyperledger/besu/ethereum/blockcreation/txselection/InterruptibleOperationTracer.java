@@ -85,12 +85,6 @@ public class InterruptibleOperationTracer implements OperationTracer {
   }
 
   @Override
-  public boolean isCodeAccessTracing() {
-    checkInterrupt();
-    return delegate.isCodeAccessTracing();
-  }
-
-  @Override
   public void traceCodeRead(final Address address, final Hash codeHash) {
     checkInterrupt();
     delegate.traceCodeRead(address, codeHash);

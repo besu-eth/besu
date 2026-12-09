@@ -235,7 +235,7 @@ public abstract class AbstractCallOperation extends AbstractOperation {
     cost = clampedAdd(cost, gasCalculator().calculateCodeDelegationResolutionGas(frame, contract));
     // Resolving a possible delegation reads `to`'s code, even if the call then runs out of gas.
     final CodeAccessTracer codeAccessTracer = frame.getCodeAccessTracer();
-    if (CodeAccessTracer.ENABLED && codeAccessTracer.isCodeAccessTracing() && contract != null) {
+    if (CodeAccessTracer.ENABLED && contract != null) {
       codeAccessTracer.traceCodeRead(to, contract.getCodeHash());
     }
 
@@ -262,7 +262,7 @@ public abstract class AbstractCallOperation extends AbstractOperation {
             .getEip7928AccessList()
             .ifPresent(t -> t.addTouchedAccount(getTargetAddress(contractCode)));
         // Likewise, the target's code is read even on a soft failure: report it here too.
-        if (CodeAccessTracer.ENABLED && codeAccessTracer.isCodeAccessTracing()) {
+        if (CodeAccessTracer.ENABLED) {
           final Address target = getTargetAddress(contractCode);
           final Account targetAccount = frame.getWorldUpdater().get(target);
           if (targetAccount != null) {
