@@ -31,6 +31,7 @@ import org.hyperledger.besu.evm.worldstate.UpdateTrackingAccount;
 
 import java.util.HashSet;
 import java.util.Set;
+import java.util.concurrent.Executor;
 
 public class BonsaiWorldStateUpdateAccumulator
     extends PathBasedWorldStateUpdateAccumulator<BonsaiAccount> {
@@ -159,8 +160,19 @@ public class BonsaiWorldStateUpdateAccumulator
   public void importStateChangesFromSource(
       final PathBasedWorldStateUpdateAccumulator<BonsaiAccount> source) {
     super.importStateChangesFromSource(source);
-    // Parallel tx processing imports state changes here instead of via commit(); emit the same
-    // snapshot from this path so listeners observe both code paths uniformly.
+    notifyImported(source);
+  }
+
+  @Override
+  public void importStateChangesFromSource(
+      final PathBasedWorldStateUpdateAccumulator<BonsaiAccount> source, final Executor preloads) {
+    super.importStateChangesFromSource(source, preloads);
+    notifyImported(source);
+  }
+
+  // Parallel tx processing imports state changes here instead of via commit(); emit the same
+  // snapshot from this path so listeners observe both code paths uniformly.
+  private void notifyImported(final PathBasedWorldStateUpdateAccumulator<BonsaiAccount> source) {
     final Set<Address> changed = new HashSet<>(source.getAccountsToUpdate().keySet());
     if (!changed.isEmpty()) {
       committedTransactionListener.onTransactionCommitted(new CommittedTransactionChanges(changed));

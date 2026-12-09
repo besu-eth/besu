@@ -53,6 +53,19 @@ public class AccountConsumingMap<T extends BonsaiValue<? extends BonsaiAccount>>
   }
 
   /**
+   * Puts an account like {@link #put}, but leaves its preload to the caller.
+   *
+   * @param address the account
+   * @param value the account's value
+   * @return whether the block changed the account, which the caller then preloads with {@link
+   *     #preload}
+   */
+  public boolean putDeferringPreload(final Address address, final T value) {
+    accounts.put(address, value);
+    return isChanged(value);
+  }
+
+  /**
    * Preloads an account whose fields the block changed in place.
    *
    * @param address the account

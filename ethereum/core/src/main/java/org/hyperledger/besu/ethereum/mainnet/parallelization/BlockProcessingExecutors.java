@@ -27,11 +27,11 @@ import org.slf4j.LoggerFactory;
 /**
  * Typed thread pools for block processing: one for CPU work (tx execution), one for the runs of
  * heavy transactions, one for IO (RocksDB prefetch), one for parallel storage-trie updates, one for
- * BAL state-root, one for refreshes of speculative runs. Sizes, except of the refresh pool, which
- * grows as needed, can be set with system properties {@code besu.block.cpuThreads}, {@code
- * besu.block.heavyRunThreads}, {@code besu.block.ioThreads}, {@code besu.block.storageTrieThreads},
- * {@code besu.block.accountTrieThreads}, {@code besu.block.stateRootThreads}. All threads are
- * daemon.
+ * BAL state-root, one for refreshes of speculative runs, and a thread for the preloads of taken
+ * results. Sizes, except of the refresh pool, which grows as needed, and of the preload thread, can
+ * be set with system properties {@code besu.block.cpuThreads}, {@code besu.block.heavyRunThreads},
+ * {@code besu.block.ioThreads}, {@code besu.block.storageTrieThreads}, {@code
+ * besu.block.accountTrieThreads}, {@code besu.block.stateRootThreads}. All threads are daemon.
  */
 public final class BlockProcessingExecutors {
 
@@ -83,6 +83,11 @@ public final class BlockProcessingExecutors {
   // before it notices, so the pool grows rather than queueing it behind.
   private static final ExecutorService REFRESH_EXECUTOR =
       Executors.newCachedThreadPool(namedDaemonThreadFactory("besu-block-refresh"));
+
+  // Submits the trie preloads of the results block processing takes, off its thread. One thread
+  // keeps up, as submitting a preload is cheap and the preloads run elsewhere.
+  private static final ExecutorService TAKE_PRELOAD_EXECUTOR =
+      Executors.newSingleThreadExecutor(namedDaemonThreadFactory("besu-block-preload"));
 
   private BlockProcessingExecutors() {}
 
@@ -166,6 +171,16 @@ public final class BlockProcessingExecutors {
    */
   public static ExecutorService refreshExecutor() {
     return REFRESH_EXECUTOR;
+  }
+
+  /**
+   * Thread for the trie preloads of the results block processing takes, and the merge of their slot
+   * hashes.
+   *
+   * @return the preload executor
+   */
+  public static ExecutorService takePreloadExecutor() {
+    return TAKE_PRELOAD_EXECUTOR;
   }
 
   private static int intProperty(final String key, final int defaultValue) {

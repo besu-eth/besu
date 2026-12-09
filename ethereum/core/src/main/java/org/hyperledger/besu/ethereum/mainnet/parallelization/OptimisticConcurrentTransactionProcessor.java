@@ -1025,7 +1025,7 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
         }
       }
 
-      blockAccumulator.importStateChangesFromSource(transactionAccumulator);
+      importTaken(blockAccumulator, transactionAccumulator);
       carriedAccounts
           .get()
           .forEach(
@@ -1045,6 +1045,18 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
       // re-execute the transaction.
       return Optional.empty();
     }
+  }
+
+  /**
+   * Imports the changes of a result block processing takes into the block's accumulator.
+   *
+   * @param blockAccumulator the block's accumulator
+   * @param transactionAccumulator the result's accumulator
+   */
+  protected void importTaken(
+      final PathBasedWorldStateUpdateAccumulator blockAccumulator,
+      final PathBasedWorldStateUpdateAccumulator<?> transactionAccumulator) {
+    blockAccumulator.importStateChangesFromSource(transactionAccumulator);
   }
 
   /** Sets the post balance of an account whose balance the transaction's access list records. */

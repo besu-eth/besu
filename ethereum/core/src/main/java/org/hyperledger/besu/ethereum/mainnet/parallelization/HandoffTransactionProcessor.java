@@ -25,6 +25,7 @@ import org.hyperledger.besu.ethereum.mainnet.parallelization.BlockReadWriteSets.
 import org.hyperledger.besu.ethereum.mainnet.parallelization.BlockReadWriteSets.ReadWriteSet;
 import org.hyperledger.besu.ethereum.mainnet.parallelization.BlockReadWriteSets.Refresh;
 import org.hyperledger.besu.ethereum.processing.TransactionProcessingResult;
+import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.accumulator.PathBasedWorldStateUpdateAccumulator;
 import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.account.MutableAccount;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
@@ -62,7 +63,8 @@ import org.slf4j.LoggerFactory;
  * started, for at most half a second. It reports the writes of the transactions it executes itself,
  * which invalidates the read/write sets that read those slots at other values.
  *
- * <p>The runs of heavy transactions go to threads of their own.
+ * <p>The runs of heavy transactions go to threads of their own, and the trie preloads of a taken
+ * result to a thread of its own.
  */
 public class HandoffTransactionProcessor extends OptimisticConcurrentTransactionProcessor {
 
@@ -184,6 +186,16 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
   @Override
   protected Duration startedRunWait() {
     return STARTED_RUN_WAIT;
+  }
+
+  @Override
+  @SuppressWarnings({"unchecked", "rawtypes"})
+  protected void importTaken(
+      final PathBasedWorldStateUpdateAccumulator blockAccumulator,
+      final PathBasedWorldStateUpdateAccumulator<?> transactionAccumulator) {
+    // the preloads of what the result changed and the merge of its slot hashes only warm caches
+    blockAccumulator.importStateChangesFromSource(
+        transactionAccumulator, BlockProcessingExecutors.takePreloadExecutor());
   }
 
   @Override
