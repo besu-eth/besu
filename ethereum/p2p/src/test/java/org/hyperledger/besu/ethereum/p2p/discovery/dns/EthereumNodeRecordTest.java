@@ -18,6 +18,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.net.InetAddress;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.stream.Stream;
@@ -64,20 +65,52 @@ class EthereumNodeRecordTest {
   }
 
   @Test
-  void recordWithoutAddressIsNotAddressable() {
-    final Bytes compressedKey =
-        (Bytes) NodeRecordFactory.DEFAULT.fromEnr(ENR_WITH_ADDRESS).get(EnrField.PKEY_SECP256K1);
+  void recordWithOnlyIpv6AddressIsAddressable() throws Exception {
+    final InetAddress ipV6 = InetAddress.getByName("2001:db8::1");
     final NodeRecord nodeRecord =
-        NodeRecordFactory.DEFAULT.createFromValues(
-            UInt64.ONE,
-            List.of(
-                new EnrField(EnrField.ID, IdentitySchema.V4),
-                new EnrField(EnrField.PKEY_SECP256K1, compressedKey)));
+        nodeRecord(
+            validCompressedKey(), new EnrField(EnrField.IP_V6, Bytes.wrap(ipV6.getAddress())));
 
+    final Optional<EthereumNodeRecord> record =
+        EthereumNodeRecord.fromNodeRecordIfAddressable(nodeRecord);
+
+    assertThat(record).isPresent();
+    assertThat(record.get().ip()).isEmpty();
+    assertThat(record.get().ipV6()).contains(ipV6);
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("recordsWithoutUsableAddress")
+  void recordWithoutUsableAddressIsNotAddressable(
+      final String description, final NodeRecord nodeRecord) {
     assertThat(EthereumNodeRecord.fromNodeRecordIfAddressable(nodeRecord)).isEmpty();
     assertThatThrownBy(() -> EthereumNodeRecord.fromNodeRecord(nodeRecord))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("no IPv4 or IPv6 address");
+  }
+
+  private static Stream<Arguments> recordsWithoutUsableAddress() {
+    return Stream.of(
+        Arguments.of("no address", nodeRecord(validCompressedKey())),
+        Arguments.of(
+            "malformed IPv4 bytes",
+            nodeRecord(validCompressedKey(), new EnrField(EnrField.IP_V4, Bytes.of(10, 0, 0)))),
+        // The address is checked before the key is decoded, so a bad key is never reached.
+        Arguments.of(
+            "no address and a malformed key",
+            nodeRecord(Bytes.concatenate(Bytes.of(0x05), Bytes.random(32)))));
+  }
+
+  private static Bytes validCompressedKey() {
+    return (Bytes) NodeRecordFactory.DEFAULT.fromEnr(ENR_WITH_ADDRESS).get(EnrField.PKEY_SECP256K1);
+  }
+
+  private static NodeRecord nodeRecord(final Bytes compressedKey, final EnrField... fields) {
+    final List<EnrField> allFields = new ArrayList<>();
+    allFields.add(new EnrField(EnrField.ID, IdentitySchema.V4));
+    allFields.add(new EnrField(EnrField.PKEY_SECP256K1, compressedKey));
+    allFields.addAll(List.of(fields));
+    return NodeRecordFactory.DEFAULT.createFromValues(UInt64.ONE, allFields);
   }
 
   private static Stream<Arguments> validEnrNodes() throws Exception {

@@ -46,6 +46,8 @@ public class DiscoveryPeerFactory {
    * @param nodeRecord the node record
    * @param preferIpv6Outbound whether to prefer the IPv6 endpoint when both are present
    * @return the peer, or empty if the record has no address to dial
+   * @throws IllegalArgumentException if the record has an address but no valid peer can be built
+   *     from it, such as an out-of-range port or a malformed key
    */
   public static Optional<DiscoveryPeer> fromNodeRecordIfAddressable(
       final NodeRecord nodeRecord, final boolean preferIpv6Outbound) {

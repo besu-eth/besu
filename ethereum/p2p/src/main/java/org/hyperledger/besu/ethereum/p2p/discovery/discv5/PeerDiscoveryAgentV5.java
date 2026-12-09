@@ -326,11 +326,7 @@ public final class PeerDiscoveryAgentV5 implements PeerDiscoveryAgent {
     if (system == null) {
       return Stream.empty();
     }
-    return system
-        .streamLiveNodes()
-        .flatMap(
-            nr ->
-                DiscoveryPeerFactory.fromNodeRecordIfAddressable(nr, preferIpv6Outbound).stream());
+    return system.streamLiveNodes().flatMap(nr -> toPeer(nr).stream());
   }
 
   /**
@@ -396,9 +392,7 @@ public final class PeerDiscoveryAgentV5 implements PeerDiscoveryAgent {
     if (system == null) {
       return Optional.empty();
     }
-    return system
-        .lookupNode(peerId.getId())
-        .flatMap(nr -> DiscoveryPeerFactory.fromNodeRecordIfAddressable(nr, preferIpv6Outbound));
+    return system.lookupNode(peerId.getId()).flatMap(this::toPeer);
   }
 
   /**
@@ -578,10 +572,7 @@ public final class PeerDiscoveryAgentV5 implements PeerDiscoveryAgent {
             .distinct()
             // Defensive: exclude the local node record, in case it's ever included.
             .filter(nr -> !nr.getNodeId().equals(localNodeId))
-            .flatMap(
-                nr ->
-                    DiscoveryPeerFactory.fromNodeRecordIfAddressable(nr, preferIpv6Outbound)
-                        .stream())
+            .flatMap(nr -> toPeer(nr).stream())
             // Use isListening() instead of isReadyForConnections() because
             // DiscoveryPeerV4.isReadyForConnections() requires DiscV4 bonding status,
             // which is never set for DiscV5-discovered peers.
@@ -722,21 +713,37 @@ public final class PeerDiscoveryAgentV5 implements PeerDiscoveryAgent {
     }
   }
 
-  // Mirrors the peer-table admission filter in PeerDiscoveryAgentFactoryV5: a record without an
-  // address cannot become a DiscoveryPeer, so it is checked by node ID only.
+  // Mirrors the peer-table admission filter in PeerDiscoveryAgentFactoryV5: a record that cannot
+  // become a DiscoveryPeer is checked by node ID only, and skipped if its key cannot be decoded.
   private void dropIfNotPermitted(final Peer localNode, final NodeRecord record) {
-    final Optional<DiscoveryPeer> peer =
-        DiscoveryPeerFactory.fromNodeRecordIfAddressable(record, preferIpv6Outbound);
+    final Optional<DiscoveryPeer> peer = toPeer(record);
     if (peer.isPresent()) {
       if (!isPeerPermitted(localNode, peer.get())) {
         dropPeer(peer.get());
       }
       return;
     }
-    final PeerId peerId = new DefaultPeerId(EthereumNodeRecord.uncompressedPublicKey(record));
+    final PeerId peerId;
+    try {
+      peerId = new DefaultPeerId(EthereumNodeRecord.uncompressedPublicKey(record));
+    } catch (final RuntimeException e) {
+      LOG.trace("DiscV5: Skipping node record with a missing or malformed key: {}", record, e);
+      return;
+    }
     if (!peerPermissions.isPermitted(
         localNode, peerId, PeerPermissions.Action.DISCOVERY_ALLOW_IN_PEER_TABLE)) {
       dropPeer(peerId);
+    }
+  }
+
+  // Remote ENRs are untrusted. One that cannot become a dialable peer (no address, an out-of-range
+  // port, a malformed key) is skipped, so it cannot abort a whole sweep, round or eviction pass.
+  private Optional<DiscoveryPeer> toPeer(final NodeRecord record) {
+    try {
+      return DiscoveryPeerFactory.fromNodeRecordIfAddressable(record, preferIpv6Outbound);
+    } catch (final RuntimeException e) {
+      LOG.trace("DiscV5: Skipping node record that cannot be converted to a peer: {}", record, e);
+      return Optional.empty();
     }
   }
 }

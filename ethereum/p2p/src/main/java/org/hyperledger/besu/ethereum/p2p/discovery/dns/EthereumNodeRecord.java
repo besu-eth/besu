@@ -91,21 +91,22 @@ public record EthereumNodeRecord(
    *
    * @param nodeRecord the NodeRecord
    * @return the EthereumNodeRecord, or empty if the record has no IPv4 or IPv6 address
-   * @throws IllegalArgumentException if the secp256k1 key is missing or malformed
+   * @throws IllegalArgumentException if the record has an address but its secp256k1 key is missing
+   *     or malformed
    */
   public static Optional<EthereumNodeRecord> fromNodeRecordIfAddressable(
       final NodeRecord nodeRecord) {
     final Map<String, Object> fields = new HashMap<>();
     nodeRecord.forEachField(fields::put);
-    final Bytes publicKey = initPublicKeyBytes(fields);
     final Optional<InetAddress> ip = initIPAddr(fields);
     final Optional<InetAddress> ipV6 = initIPv6Addr(fields);
+    // Checked before decoding the key, which is an EC point decompression.
     if (ip.isEmpty() && ipV6.isEmpty()) {
       return Optional.empty();
     }
     return Optional.of(
         new EthereumNodeRecord(
-            publicKey,
+            initPublicKeyBytes(fields),
             ip,
             initTCP(fields),
             initUDP(fields),

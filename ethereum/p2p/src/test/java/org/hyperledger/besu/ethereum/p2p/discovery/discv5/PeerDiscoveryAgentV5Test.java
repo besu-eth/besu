@@ -16,6 +16,7 @@ package org.hyperledger.besu.ethereum.p2p.discovery.discv5;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.atLeastOnce;
@@ -74,6 +75,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.Mock;
 import org.mockito.Mockito;
@@ -362,98 +364,161 @@ class PeerDiscoveryAgentV5Test {
     }
   }
 
-  @Test
-  void streamDiscoveredPeersSkipsLiveNodeWithoutAddress() throws Exception {
-    final NodeRecord addressless = nodeRecordWithoutAddress();
-    final NodeRecord addressable = NodeRecordFactory.DEFAULT.fromEnr(PEER_ENR);
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("unusableNodeRecords")
+  void streamDiscoveredPeersSkipsUnusableLiveNode(
+      final String description, final NodeRecord unusable) throws Exception {
+    final NodeRecord usable = NodeRecordFactory.DEFAULT.fromEnr(PEER_ENR);
     when(mockSystem.start()).thenReturn(CompletableFuture.completedFuture(null));
-    when(mockSystem.streamLiveNodes())
-        .thenAnswer(invocation -> Stream.of(addressless, addressable));
+    when(mockSystem.streamLiveNodes()).thenAnswer(invocation -> Stream.of(unusable, usable));
 
     agent.start(1234).get();
 
     assertThat(agent.streamDiscoveredPeers().map(DiscoveryPeer::getId))
-        .containsExactly(DiscoveryPeerFactory.fromNodeRecord(addressable, false).getId());
+        .containsExactly(DiscoveryPeerFactory.fromNodeRecord(usable, false).getId());
   }
 
-  @Test
-  void discoveryTickConnectsPeersWhenAnotherNodeHasNoAddress() throws Exception {
-    final NodeRecord addressless = nodeRecordWithoutAddress();
-    final NodeRecord addressable = NodeRecordFactory.DEFAULT.fromEnr(PEER_ENR);
+  // A malformed key is left out: NodeRecord.getNodeId() decodes the key, and the discovery library
+  // needs the node ID to place a record in its table, so such a record never reaches this path.
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("unusableNodeRecordsWithValidKey")
+  void discoveryTickConnectsPeersWhenAnotherNodeIsUnusable(
+      final String description, final NodeRecord unusable) throws Exception {
+    final NodeRecord usable = NodeRecordFactory.DEFAULT.fromEnr(PEER_ENR);
+    final Bytes usableId = DiscoveryPeerFactory.fromNodeRecord(usable, false).getId();
     when(mockSystem.start()).thenReturn(CompletableFuture.completedFuture(null));
     when(mockSystem.searchForNewPeers())
-        .thenReturn(CompletableFuture.completedFuture(List.of(addressless)));
-    when(mockSystem.streamLiveNodes())
-        .thenAnswer(invocation -> Stream.of(addressless, addressable));
+        .thenReturn(CompletableFuture.completedFuture(List.of(unusable)));
+    when(mockSystem.streamLiveNodes()).thenAnswer(invocation -> Stream.of(unusable, usable));
     when(forkIdManager.peerCheck(any(ForkId.class))).thenReturn(true);
 
-    agent.start(1234);
+    agent.start(1234).get();
 
     Awaitility.await()
         .pollInterval(50, TimeUnit.MILLISECONDS)
         .atMost(3, TimeUnit.SECONDS)
         .untilAsserted(
-            () -> verify(rlpxAgent, atLeastOnce()).connect(any(), eq(ConnectSource.DISCV5)));
+            () ->
+                verify(rlpxAgent, atLeastOnce())
+                    .connect(
+                        argThat(peer -> peer.getId().equals(usableId)), eq(ConnectSource.DISCV5)));
   }
 
-  @Test
-  void getPeerReturnsEmptyForNodeWithoutAddress() throws Exception {
-    final NodeRecord addressless = nodeRecordWithoutAddress();
-    final Bytes peerId = EthereumNodeRecord.uncompressedPublicKey(addressless);
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("unusableNodeRecords")
+  void getPeerReturnsEmptyForUnusableNode(final String description, final NodeRecord unusable)
+      throws Exception {
     when(mockSystem.start()).thenReturn(CompletableFuture.completedFuture(null));
-    when(mockSystem.lookupNode(peerId)).thenReturn(Optional.of(addressless));
+    when(mockSystem.lookupNode(any())).thenReturn(Optional.of(unusable));
 
     agent.start(1234).get();
 
-    assertThat(agent.getPeer(new DefaultPeerId(peerId))).isEmpty();
+    assertThat(agent.getPeer(new DefaultPeerId(Bytes.random(64)))).isEmpty();
   }
 
-  @Test
-  void permissionsUpdateEvictsDeniedNodesWhenTableHoldsNodeWithoutAddress() throws Exception {
-    final NodeRecord addressless = nodeRecordWithoutAddress();
-    final NodeRecord addressable = NodeRecordFactory.DEFAULT.fromEnr(PEER_ENR);
-    final Bytes addresslessId = EthereumNodeRecord.uncompressedPublicKey(addressless);
-    final Bytes addressableId = DiscoveryPeerFactory.fromNodeRecord(addressable, false).getId();
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("unusableNodeRecords")
+  void permissionsUpdateEvictsDeniedNodeWhenTableHoldsUnusableNode(
+      final String description, final NodeRecord unusable) throws Exception {
+    final NodeRecord usable = NodeRecordFactory.DEFAULT.fromEnr(PEER_ENR);
+    final Bytes usableId = DiscoveryPeerFactory.fromNodeRecord(usable, false).getId();
     final PeerPermissionsDenylist denylist = PeerPermissionsDenylist.create();
     when(mockSystem.start()).thenReturn(CompletableFuture.completedFuture(null));
-    when(mockSystem.getNodeRecordBuckets()).thenReturn(List.of(List.of(addressless, addressable)));
-
-    final PeerDiscoveryAgentV5 restrictedAgent =
-        new PeerDiscoveryAgentV5(
-            config,
-            denylist,
-            forkIdManager,
-            nodeRecordManager,
-            rlpxAgent,
-            new NoOpMetricsSystem(),
-            false,
-            (nodeRecord, listener) -> mockSystem);
+    when(mockSystem.getNodeRecordBuckets()).thenReturn(List.of(List.of(unusable, usable)));
+    final PeerDiscoveryAgentV5 restrictedAgent = agentWithPermissions(denylist);
 
     try {
       restrictedAgent.start(1234).get();
 
-      denylist.add(addressableId);
-      verify(mockSystem, Mockito.timeout(5000)).deleteNodeRecord(addressableId);
-      verify(mockSystem, never()).deleteNodeRecord(addresslessId);
+      denylist.add(usableId);
 
-      // A node without an address is still checked by node ID, as when it entered the table.
+      verify(mockSystem, Mockito.timeout(5000)).deleteNodeRecord(usableId);
+      verify(mockSystem, never()).deleteNodeRecord(argThat(id -> !id.equals(usableId)));
+    } finally {
+      restrictedAgent.stop();
+    }
+  }
+
+  @Test
+  void permissionsUpdateEvictsDeniedNodeWithoutAddressByNodeId() throws Exception {
+    final NodeRecord addressless = nodeRecordWithoutAddress();
+    final Bytes addresslessId = EthereumNodeRecord.uncompressedPublicKey(addressless);
+    final PeerPermissionsDenylist denylist = PeerPermissionsDenylist.create();
+    when(mockSystem.start()).thenReturn(CompletableFuture.completedFuture(null));
+    when(mockSystem.getNodeRecordBuckets()).thenReturn(List.of(List.of(addressless)));
+    final PeerDiscoveryAgentV5 restrictedAgent = agentWithPermissions(denylist);
+
+    try {
+      restrictedAgent.start(1234).get();
+
+      // Checked by node ID, as when the record entered the table.
       denylist.add(addresslessId);
+
       verify(mockSystem, Mockito.timeout(5000)).deleteNodeRecord(addresslessId);
     } finally {
       restrictedAgent.stop();
     }
   }
 
-  // A valid ENR carrying only an identity scheme and a key: DiscV5 admits these to its table.
+  private PeerDiscoveryAgentV5 agentWithPermissions(final PeerPermissions permissions) {
+    return new PeerDiscoveryAgentV5(
+        config,
+        permissions,
+        forkIdManager,
+        nodeRecordManager,
+        rlpxAgent,
+        new NoOpMetricsSystem(),
+        false,
+        (nodeRecord, listener) -> mockSystem);
+  }
+
+  // Remote ENRs that can sit in the DiscV5 table but cannot become a dialable peer.
+  static Stream<Arguments> unusableNodeRecords() {
+    return Stream.concat(
+        unusableNodeRecordsWithValidKey(),
+        Stream.of(Arguments.of("malformed key", nodeRecordWithMalformedKey())));
+  }
+
+  static Stream<Arguments> unusableNodeRecordsWithValidKey() {
+    return Stream.of(
+        Arguments.of("no address", nodeRecordWithoutAddress()),
+        Arguments.of("out-of-range TCP port", nodeRecordWithOutOfRangeTcpPort()));
+  }
+
   private static NodeRecord nodeRecordWithoutAddress() {
-    final SignatureAlgorithm secp256k1 = new SECP256K1();
-    final Bytes compressedKey =
-        secp256k1.compressPublicKey(secp256k1.generateKeyPair().getPublicKey());
-    return NodeRecordFactory.DEFAULT.createFromValues(
-        UInt64.ONE,
+    return nodeRecord(randomCompressedKey(), List.of());
+  }
+
+  // The discovery library only uses the UDP endpoint, so a bad TCP port does not keep it out.
+  private static NodeRecord nodeRecordWithOutOfRangeTcpPort() {
+    return nodeRecord(
+        randomCompressedKey(),
         List.of(
-            new EnrField(EnrField.ID, IdentitySchema.V4),
-            new EnrField(EnrField.PKEY_SECP256K1, compressedKey)));
+            new EnrField(EnrField.IP_V4, Bytes.of(192, 0, 2, 1)),
+            new EnrField(EnrField.TCP, 70000),
+            new EnrField(EnrField.UDP, 30303)));
+  }
+
+  private static NodeRecord nodeRecordWithMalformedKey() {
+    return nodeRecord(
+        Bytes.concatenate(Bytes.of(0x05), Bytes.random(32)),
+        List.of(
+            new EnrField(EnrField.IP_V4, Bytes.of(192, 0, 2, 1)),
+            new EnrField(EnrField.TCP, 30303),
+            new EnrField(EnrField.UDP, 30303)));
+  }
+
+  private static Bytes randomCompressedKey() {
+    final SignatureAlgorithm secp256k1 = new SECP256K1();
+    return secp256k1.compressPublicKey(secp256k1.generateKeyPair().getPublicKey());
+  }
+
+  private static NodeRecord nodeRecord(final Bytes compressedKey, final List<EnrField> fields) {
+    final List<EnrField> allFields = new ArrayList<>();
+    allFields.add(new EnrField(EnrField.ID, IdentitySchema.V4));
+    allFields.add(new EnrField(EnrField.PKEY_SECP256K1, compressedKey));
+    allFields.addAll(fields);
+    return NodeRecordFactory.DEFAULT.createFromValues(UInt64.ONE, allFields);
   }
 
   static Stream<Object> malformedEthEntries() {
