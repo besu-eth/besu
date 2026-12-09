@@ -23,7 +23,10 @@ import static org.hyperledger.besu.ethereum.mainnet.OsakaTargetingGasLimitCalcul
 import static org.hyperledger.besu.ethereum.mainnet.ValidationResult.valid;
 import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason.EXCEEDS_BLOCK_GAS_LIMIT;
 import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason.EXCEEDS_MAX_TX_BYTES;
+import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason.FRAME_MEMPOOL_POLICY_VIOLATION;
+import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason.FRAME_VERIFICATION_FAILED;
 import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason.GAS_PRICE_TOO_LOW;
+import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason.INTERNAL_ERROR;
 import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason.INVALID_SIGNATURE;
 import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason.INVALID_TRANSACTION_FORMAT;
 import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason.NONCE_TOO_FAR_IN_FUTURE_FOR_SENDER;
@@ -42,12 +45,14 @@ import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 import static org.mockito.quality.Strictness.LENIENT;
 
+import org.hyperledger.besu.crypto.KeyPair;
 import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.TransactionType;
@@ -56,11 +61,16 @@ import org.hyperledger.besu.ethereum.GasLimitCalculator;
 import org.hyperledger.besu.ethereum.core.Block;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.Difficulty;
+import org.hyperledger.besu.ethereum.core.Frame;
+import org.hyperledger.besu.ethereum.core.FrameTransactionGas;
+import org.hyperledger.besu.ethereum.core.ProofFrames;
 import org.hyperledger.besu.ethereum.core.Transaction;
+import org.hyperledger.besu.ethereum.core.TransactionTestFixture;
 import org.hyperledger.besu.ethereum.eth.manager.EthPeer;
 import org.hyperledger.besu.ethereum.eth.manager.EthProtocolManagerTestUtil;
 import org.hyperledger.besu.ethereum.eth.manager.RespondingEthPeer;
 import org.hyperledger.besu.ethereum.eth.messages.EthProtocolMessages;
+import org.hyperledger.besu.ethereum.mainnet.MainnetTransactionValidator;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
 import org.hyperledger.besu.ethereum.mainnet.ScheduledProtocolSpec;
 import org.hyperledger.besu.ethereum.mainnet.TransactionValidationParams;
@@ -71,6 +81,8 @@ import org.hyperledger.besu.evm.gascalculator.AmsterdamGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.CancunGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.OsakaGasCalculator;
 import org.hyperledger.besu.plugin.services.TransactionPoolValidatorService;
+import org.hyperledger.besu.plugin.services.txvalidator.PluginTransactionPoolValidator;
+import org.hyperledger.besu.plugin.services.txvalidator.PluginTransactionPoolValidatorFactory;
 import org.hyperledger.besu.testutil.DeterministicEthScheduler;
 import org.hyperledger.besu.testutil.MockExecutorService;
 import org.hyperledger.besu.util.number.Percentage;
@@ -85,12 +97,14 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
 import org.apache.tuweni.bytes.Bytes;
+import org.apache.tuweni.bytes.Bytes32;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledIf;
 import org.junit.jupiter.api.condition.EnabledIf;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
@@ -102,6 +116,23 @@ import org.mockito.junit.jupiter.MockitoSettings;
 @ExtendWith(MockitoExtension.class)
 @MockitoSettings(strictness = LENIENT)
 public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoolTestBase {
+
+  // The frame senders are funded in txpool-test-genesis.json; the second one has code. The
+  // genesis also deploys the canonical EIP-8141 expiry verifier.
+  private static final KeyPair FRAME_SENDER_KEY_PAIR =
+      SignatureAlgorithmFactory.getInstance()
+          .createKeyPair(
+              SignatureAlgorithmFactory.getInstance()
+                  .createPrivateKey(
+                      Bytes32.fromHexString(
+                          "0x8f2a55949038a9610f50fb23b5883af3b4ecb3c3bb792cbcefbd1542c692be63")));
+  private static final Address FRAME_SENDER =
+      Address.fromHexString("0xfe3b557e8fb62b89f4916b721be55ceb828dbd73");
+  private static final Address FRAME_SENDER_WITH_CODE =
+      Address.fromHexString("0x8141000000000000000000000000000000000001");
+  private static final Wei FRAME_SENDER_BALANCE = Wei.fromEth(1_000_000);
+  private static final Wei FRAME_FEE_PER_GAS = Wei.of(5000L);
+  private static final Wei FRAME_PRIORITY_FEE = Wei.of(1000L);
 
   @Test
   public void blobCustodyColumnsStartsEmptyAndRoundTripsAfterUpdate() {
@@ -1049,6 +1080,334 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
     givenTransactionIsValid(remoteTransaction);
 
     addAndAssertRemoteTransactionsValid(remoteTransaction);
+  }
+
+  @Test
+  public void shouldRejectFrameTransactionShapeBeforeVerifyingItsProofs() {
+    // The pool admits only protocol verifiers.
+    final Frame contractVerifier =
+        new Frame(
+            Frame.MODE_PROOF,
+            0,
+            Optional.of(FRAME_SENDER_WITH_CODE),
+            ProofFrames.SECP256K1_PROOF_GAS,
+            0L,
+            Wei.ZERO,
+            ProofFrames.secp256k1(FRAME_SENDER).data());
+    final Transaction frameTransaction =
+        createFrameTransaction(
+            FRAME_SENDER,
+            0,
+            List.of(contractVerifier, selfVerifyFrame()),
+            FRAME_FEE_PER_GAS.multiply(1_000_000L),
+            FRAME_PRIORITY_FEE);
+
+    addAndAssertTransactionViaApiInvalid(frameTransaction, FRAME_MEMPOOL_POLICY_VIOLATION);
+    assertThat(addRemoteTransaction(frameTransaction).getInvalidReason())
+        .isEqualTo(FRAME_MEMPOOL_POLICY_VIOLATION);
+    verifyNoInteractions(transactionValidatorFactory.get());
+  }
+
+  @Test
+  @EnabledIf("isSequencedPool")
+  public void shouldRejectFrameTransactionInSequencedPool() {
+    transactionPool =
+        createTransactionPool(
+            b ->
+                b.minGasPrice(Wei.of(2))
+                    .txPoolImplementation(TransactionPoolConfiguration.Implementation.SEQUENCED));
+    final Transaction frameTransaction = createFrameTransaction(0);
+    givenTransactionIsValid(frameTransaction);
+
+    addAndAssertTransactionViaApiInvalid(frameTransaction, FRAME_MEMPOOL_POLICY_VIOLATION);
+  }
+
+  @Test
+  @EnabledIf("isLayeredBaseFeeMarket")
+  public void shouldAcceptLocalDirectlyEvaluableFrameTransaction() {
+    final Transaction frameTransaction = createFrameTransaction(0);
+    givenTransactionIsValid(frameTransaction);
+
+    addAndAssertTransactionViaApiValid(frameTransaction, false);
+  }
+
+  @Test
+  @EnabledIf("isLayeredBaseFeeMarket")
+  public void shouldAcceptAndGossipRemoteDirectlyEvaluableFrameTransaction() {
+    final Transaction frameTransaction = createFrameTransaction(0);
+    givenTransactionIsValid(frameTransaction);
+
+    addAndAssertRemoteTransactionsValid(frameTransaction);
+  }
+
+  @Test
+  @EnabledIf("isLayeredBaseFeeMarket")
+  public void shouldReportInternalErrorWhenPluginValidatorThrowsForLocalFrameTransaction() {
+    final TransactionPoolValidatorService throwingValidatorService =
+        new TransactionPoolValidatorService() {
+          @Override
+          public PluginTransactionPoolValidator createTransactionValidator() {
+            return (transaction, isLocal, hasPriority) -> {
+              throw new IllegalStateException(
+                  "gas price " + transaction.getGasPrice().orElseThrow());
+            };
+          }
+
+          @Override
+          public void registerPluginTransactionValidatorFactory(
+              final PluginTransactionPoolValidatorFactory pluginTransactionPoolValidatorFactory) {}
+        };
+    transactionPool =
+        createTransactionPool(b -> b.transactionPoolValidatorService(throwingValidatorService));
+    final Transaction frameTransaction = createFrameTransaction(0);
+    givenTransactionIsValid(frameTransaction);
+
+    addAndAssertTransactionViaApiInvalid(frameTransaction, INTERNAL_ERROR);
+    verify(transactionBroadcaster, never()).onTransactionsAdded(any());
+  }
+
+  static Stream<Arguments> frameTransactionsOutsideSenderPolicy() {
+    return Stream.of(
+        Arguments.of("nonce gap", createFrameTransaction(1)),
+        Arguments.of(
+            "balance below max_fee",
+            createFrameTransaction(
+                FRAME_SENDER,
+                0,
+                withSenderProof(List.of(selfVerifyFrame(), userOpFrame(50_000L, 0L))),
+                FRAME_SENDER_BALANCE.add(1),
+                FRAME_PRIORITY_FEE)));
+  }
+
+  @ParameterizedTest(name = "{index}: {0}")
+  @MethodSource("frameTransactionsOutsideSenderPolicy")
+  @EnabledIf("isLayeredBaseFeeMarket")
+  public void shouldRejectFrameTransactionOutsideSenderPolicy(
+      final String name, final Transaction frameTransaction) {
+    givenTransactionIsValid(frameTransaction);
+
+    assertThat(addRemoteTransaction(frameTransaction).getInvalidReason())
+        .isEqualTo(FRAME_MEMPOOL_POLICY_VIOLATION);
+    assertTransactionNotPending(frameTransaction);
+    verify(transactionBroadcaster, never()).onTransactionsAdded(any());
+  }
+
+  @Test
+  @EnabledIf("isLayeredBaseFeeMarket")
+  public void shouldRejectFrameTransactionWhoseClaimDoesNotHold() {
+    // A proof of the right length keeps the signature hash; r = s = 1 recovers no signer.
+    final Transaction frameTransaction =
+        ProofFrames.withProof(
+            createFrameTransaction(0),
+            0,
+            Bytes.concatenate(
+                Bytes.of(0), Bytes32.leftPad(Bytes.of(1)), Bytes32.leftPad(Bytes.of(1))));
+    givenTransactionIsValid(frameTransaction);
+
+    assertThat(addRemoteTransaction(frameTransaction).getInvalidReason())
+        .isEqualTo(FRAME_VERIFICATION_FAILED);
+    assertTransactionNotPending(frameTransaction);
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    // each dimension fits, though the summed gas limit is above the block gas limit
+    "100000, 0, true",
+    // the intrinsic gas pushes the execution reservation over the block gas limit
+    "0, 0, false",
+    "100000, -1, false"
+  })
+  @EnabledIf("isLayeredBaseFeeMarket")
+  public void shouldCheckFrameTransactionGasReservationsAgainstTheBlockGasLimit(
+      final long executionMargin, final long stateMargin, final boolean admitted) {
+    final Transaction frameTransaction =
+        createFrameTransaction(
+            FRAME_SENDER,
+            0,
+            List.of(
+                selfVerifyFrame(),
+                userOpFrame(blockGasLimit - executionMargin, blockGasLimit - stateMargin)),
+            FRAME_PRIORITY_FEE);
+    assertThat(frameTransaction.getGasLimit()).isGreaterThan(blockGasLimit);
+    givenTransactionIsValid(frameTransaction);
+
+    final ValidationResult<TransactionInvalidReason> result =
+        addRemoteTransaction(frameTransaction);
+
+    if (admitted) {
+      assertThat(result).isEqualTo(valid());
+      assertTransactionPending(frameTransaction);
+    } else {
+      assertThat(result.getInvalidReason()).isEqualTo(EXCEEDS_BLOCK_GAS_LIMIT);
+      assertTransactionNotPending(frameTransaction);
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"24, true", "23, false"})
+  @EnabledIf("isLayeredBaseFeeMarket")
+  public void shouldAdmitFrameTransactionWithExpiryVerifierOnlyIfItsDeadlineLeavesTheMargin(
+      final long secondsAfterHead, final boolean admitted) {
+    final long deadline = blockchain.getChainHeadHeader().getTimestamp() + secondsAfterHead;
+    final Transaction frameTransaction =
+        createFrameTransaction(
+            FRAME_SENDER,
+            0,
+            List.of(expiryVerifierFrame(deadline), selfVerifyFrame(), userOpFrame(50_000L, 0L)),
+            FRAME_PRIORITY_FEE);
+    givenTransactionIsValid(frameTransaction);
+
+    final ValidationResult<TransactionInvalidReason> result =
+        addRemoteTransaction(frameTransaction);
+
+    if (admitted) {
+      assertThat(result).isEqualTo(valid());
+      assertTransactionPending(frameTransaction);
+    } else {
+      assertThat(result.getInvalidReason()).isEqualTo(FRAME_MEMPOOL_POLICY_VIOLATION);
+      assertTransactionNotPending(frameTransaction);
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"110, 110, true", "200, 100, false", "100, 200, false", "109, 110, false"})
+  @EnabledIf("isLayeredBaseFeeMarket")
+  public void shouldReplaceFrameTransactionOnlyWhenBothFeesAreBumped(
+      final long maxFeePercent, final long priorityFeePercent, final boolean replaces) {
+    final Transaction frameTransaction = createFrameTransaction(0);
+    final Transaction replacement =
+        createFrameTransaction(
+            FRAME_SENDER,
+            0,
+            frameTransaction.getFrames().orElseThrow(),
+            frameTransaction.getMaxFee().orElseThrow().multiply(maxFeePercent).divide(100),
+            FRAME_PRIORITY_FEE.multiply(priorityFeePercent).divide(100));
+    givenTransactionIsValid(frameTransaction);
+    givenTransactionIsValid(replacement);
+    addAndAssertRemoteTransactionsValid(frameTransaction);
+
+    final ValidationResult<TransactionInvalidReason> result = addRemoteTransaction(replacement);
+
+    if (replaces) {
+      assertThat(result).isEqualTo(valid());
+      assertTransactionPending(replacement);
+      assertTransactionNotPending(frameTransaction);
+    } else {
+      assertThat(result.getInvalidReason()).isEqualTo(TRANSACTION_REPLACEMENT_UNDERPRICED);
+      assertTransactionPending(frameTransaction);
+      assertTransactionNotPending(replacement);
+    }
+  }
+
+  @Test
+  @EnabledIf("isLayeredBaseFeeMarket")
+  public void shouldNotReplaceFrameTransactionWithEip1559Transaction() {
+    final Transaction frameTransaction = createFrameTransaction(0);
+    final Transaction eip1559Transaction =
+        new TransactionTestFixture()
+            .type(TransactionType.EIP1559)
+            .chainId(Optional.of(BigInteger.ONE))
+            .nonce(0)
+            .gasLimit(21_000L)
+            .maxFeePerGas(Optional.of(FRAME_FEE_PER_GAS.multiply(10)))
+            .maxPriorityFeePerGas(Optional.of(FRAME_PRIORITY_FEE.multiply(10)))
+            .createTransaction(FRAME_SENDER_KEY_PAIR);
+    assertThat(eip1559Transaction.getSender()).isEqualTo(FRAME_SENDER);
+    givenTransactionIsValid(frameTransaction);
+    givenTransactionIsValid(eip1559Transaction);
+    addAndAssertRemoteTransactionsValid(frameTransaction);
+
+    assertThat(addRemoteTransaction(eip1559Transaction).getInvalidReason())
+        .isEqualTo(TRANSACTION_REPLACEMENT_UNDERPRICED);
+    assertTransactionPending(frameTransaction);
+    assertTransactionNotPending(eip1559Transaction);
+  }
+
+  private ValidationResult<TransactionInvalidReason> addRemoteTransaction(
+      final Transaction transaction) {
+    return transactionPool.addRemoteTransactions(List.of(transaction)).get(transaction.getHash());
+  }
+
+  /** {@code [proof, self_verify, user_op]} from the funded, codeless frame sender. */
+  private static Transaction createFrameTransaction(final long nonce) {
+    return createFrameTransaction(
+        FRAME_SENDER,
+        nonce,
+        List.of(selfVerifyFrame(), userOpFrame(50_000L, 0L)),
+        FRAME_PRIORITY_FEE);
+  }
+
+  /**
+   * A frame transaction whose max fee pays {@link #FRAME_FEE_PER_GAS} on all of its gas, its frames
+   * after a proof frame with the frame sender's secp256k1 signature.
+   */
+  private static Transaction createFrameTransaction(
+      final Address sender,
+      final long nonce,
+      final List<Frame> frames,
+      final Wei maxPriorityFeePerGas) {
+    final List<Frame> withProof = withSenderProof(frames);
+    final long gasLimit = FrameTransactionGas.maxGas(withProof, sender);
+    return createFrameTransaction(
+        sender, nonce, withProof, FRAME_FEE_PER_GAS.multiply(gasLimit), maxPriorityFeePerGas);
+  }
+
+  /** The frames as given, with the proof frame at index 0 signed by the frame sender. */
+  private static Transaction createFrameTransaction(
+      final Address sender,
+      final long nonce,
+      final List<Frame> frames,
+      final Wei maxFee,
+      final Wei maxPriorityFeePerGas) {
+    final Transaction unsigned =
+        Transaction.builder()
+            .type(TransactionType.FRAME)
+            .chainId(BigInteger.ONE)
+            .nonce(nonce)
+            .sender(sender)
+            .frames(frames)
+            .maxPriorityFeePerGas(maxPriorityFeePerGas)
+            .maxFee(maxFee)
+            .build();
+    return ProofFrames.sign(unsigned, 0, FRAME_SENDER_KEY_PAIR);
+  }
+
+  private static List<Frame> withSenderProof(final List<Frame> frames) {
+    return Stream.concat(Stream.of(ProofFrames.secp256k1(FRAME_SENDER)), frames.stream()).toList();
+  }
+
+  /** A self_verify frame whose default code tests the sender's secp256k1 claim. */
+  private static Frame selfVerifyFrame() {
+    return new Frame(
+        Frame.MODE_VERIFY,
+        Frame.APPROVE_SCOPE_MASK,
+        Optional.empty(),
+        5_000L,
+        0L,
+        Wei.ZERO,
+        Bytes.EMPTY);
+  }
+
+  private static Frame expiryVerifierFrame(final long deadline) {
+    return new Frame(
+        Frame.MODE_VERIFY,
+        0,
+        Optional.of(MainnetTransactionValidator.EXPIRY_VERIFIER),
+        5_000L,
+        0L,
+        Wei.ZERO,
+        Bytes.ofUnsignedLong(deadline));
+  }
+
+  private static Frame userOpFrame(final long executionGasLimit, final long stateGasLimit) {
+    return new Frame(
+        Frame.MODE_SENDER,
+        0,
+        Optional.of(Address.fromHexString("0x2000000000000000000000000000000000000002")),
+        executionGasLimit,
+        stateGasLimit,
+        Wei.ZERO,
+        Bytes.EMPTY);
   }
 
   @Test
