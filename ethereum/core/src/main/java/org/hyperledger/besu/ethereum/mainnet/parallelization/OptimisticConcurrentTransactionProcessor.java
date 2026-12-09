@@ -616,9 +616,10 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
   }
 
   /**
-   * Runs a transaction on the parent state with the given slots set first, as the transactions
-   * before it are expected to leave them. Only the seeds of accounts the parent state has, and of
-   * slots whose key is known, are set; the result holds the ones that were.
+   * Runs a transaction on the parent state with each slot it loads started from its seed, the value
+   * the transactions before it are expected to leave there, as their original value. A slot it
+   * reads beyond them starts from {@link #moreSeeds} when that gives one. The result holds the
+   * values it started slots from that way.
    *
    * @param seeds the slot values to start from, by account
    * @return the run's result, or null if it could not run
@@ -646,6 +647,17 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
         maybeParentHeader,
         null,
         seeds);
+  }
+
+  /**
+   * What the slots a refresh of the transaction reads beyond its seeds start from. By default they
+   * start from the parent's values.
+   *
+   * @param transactionLocation the transaction's index in the block
+   * @return the seeds of those slots
+   */
+  protected RefreshAccumulator.Seeds moreSeeds(final int transactionLocation) {
+    return RefreshAccumulator.Seeds.NONE;
   }
 
   /**
@@ -683,6 +695,10 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
 
     try {
       ws.disableCacheMerkleTrieLoader();
+      if (seeds != null) {
+        ws.setAccumulator(new RefreshAccumulator(ws, seeds, moreSeeds(transactionLocation)));
+      }
+
       final ParallelizedTransactionContext.Builder contextBuilder =
           new ParallelizedTransactionContext.Builder();
       final PathBasedWorldStateUpdateAccumulator<?> roundWorldStateUpdater =
@@ -694,10 +710,6 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
       } else {
         // a chained result carries nothing over, so only a run alone needs them
         roundWorldStateUpdater.recordBalanceObservations();
-      }
-
-      if (seeds != null) {
-        contextBuilder.seeds(applySeeds(roundWorldStateUpdater, seeds));
       }
 
       final WorldUpdater transactionUpdater = roundWorldStateUpdater.updater();
@@ -753,6 +765,9 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
       contextBuilder
           .transactionAccumulator(ws.getAccumulator())
           .transactionProcessingResult(result);
+      if (roundWorldStateUpdater instanceof RefreshAccumulator refresh) {
+        contextBuilder.seeds(refresh.startedFrom());
+      }
 
       final ParallelizedTransactionContext parallelizedTransactionContext = contextBuilder.build();
       if (!parallelizedTransactionContext.isMiningBeneficiaryTouchedPreRewardByTransaction()) {
@@ -780,43 +795,6 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
     } finally {
       if (ws != null) ws.close();
     }
-  }
-
-  /**
-   * Sets the seeded slots on the run's state and commits them, so that the transaction reads them
-   * and, as the next transaction of a block would, starts from them as their original values.
-   *
-   * @return the seeds that were set
-   */
-  private static Map<Address, Map<StorageSlotKey, UInt256>> applySeeds(
-      final PathBasedWorldStateUpdateAccumulator<?> accumulator,
-      final Map<Address, Map<StorageSlotKey, UInt256>> seeds) {
-    final Map<Address, Map<StorageSlotKey, UInt256>> applied = new HashMap<>();
-
-    for (final Map.Entry<Address, Map<StorageSlotKey, UInt256>> account : seeds.entrySet()) {
-      final MutableAccount mutable = accumulator.getAccount(account.getKey());
-      // a seed of an account the parent state lacks has nothing to belong to
-      if (mutable == null) {
-        continue;
-      }
-
-      final Map<StorageSlotKey, UInt256> set = new HashMap<>();
-      for (final Map.Entry<StorageSlotKey, UInt256> slot : account.getValue().entrySet()) {
-        final Optional<UInt256> key = slot.getKey().getSlotKey();
-        if (key.isPresent()) {
-          mutable.setStorageValue(key.get(), slot.getValue());
-          set.put(slot.getKey(), slot.getValue());
-        }
-      }
-
-      if (!set.isEmpty()) {
-        applied.put(account.getKey(), set);
-      }
-    }
-
-    accumulator.commit();
-    accumulator.markTransactionBoundary();
-    return applied;
   }
 
   /**
