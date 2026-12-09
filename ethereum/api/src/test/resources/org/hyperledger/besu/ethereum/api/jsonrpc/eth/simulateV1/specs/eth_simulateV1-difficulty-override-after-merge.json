@@ -8,7 +8,7 @@
         "blockStateCalls": [
           {
             "blockOverrides": {
-              "difficulty": "1"
+              "difficulty": "0x1"
             },
             "calls": [
               {

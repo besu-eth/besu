@@ -152,12 +152,21 @@ public class SystemCallProcessor {
     WorldUpdater systemCallUpdater = blockUpdater.updater();
     // EIP-7928: the account is read before we can know whether there is code to run, so an absent
     // system contract still belongs in the access list.
-    accessLocationTracker.ifPresent(tracker -> tracker.addTouchedAccount(callAddress));
+    if (accessLocationTracker.isPresent()) {
+      accessLocationTracker.get().addTouchedAccount(callAddress);
+    }
+
     final Account maybeContract = systemCallUpdater.get(callAddress);
     if (maybeContract == null || maybeContract.getCode().isEmpty()) {
       applyAccessLocationTracker(accessLocationTracker, context, systemCallUpdater);
       return Optional.empty();
     }
+
+    final OperationTracer tracer =
+        context.getOperationTracer() instanceof BlockAwareOperationTracer blockAwareTracer
+                && blockAwareTracer.isSystemCallTracingEnabled()
+            ? blockAwareTracer
+            : OperationTracer.NO_TRACING;
 
     // The frame runs in a child updater, committed into systemCallUpdater on success, so the
     // accounts systemCallUpdater wraps still hold the pre-call state the access list diffs against.
@@ -168,20 +177,13 @@ public class SystemCallProcessor {
             context.getBlockHeader(),
             context.getBlockHashLookup(),
             inputData,
-            accessLocationTracker);
+            accessLocationTracker,
+            tracer);
 
-    // System calls are untraced by default. A tracer is only passed when it is block-aware,
-    // enabled, and opts into system-call tracing. Otherwise, OperationTracer.NO_TRACING is used.
-    final OperationTracer tracer =
-        context.getOperationTracer() instanceof BlockAwareOperationTracer blockAwareTracer
-                && blockAwareTracer.isEnabled()
-                && blockAwareTracer.isSystemCallTracingEnabled()
-            ? blockAwareTracer
-            : OperationTracer.NO_TRACING;
     Deque<MessageFrame> stack = frame.getMessageFrameStack();
     while (!stack.isEmpty()) {
       final MessageFrame current = stack.peekFirst();
-      mainnetTransactionProcessor.getMessageProcessor(current.getType()).process(current, tracer);
+      mainnetTransactionProcessor.getMessageProcessor(current.getType()).process(current);
     }
 
     applyAccessLocationTracker(accessLocationTracker, context, systemCallUpdater);
@@ -210,7 +212,8 @@ public class SystemCallProcessor {
       final ProcessableBlockHeader blockHeader,
       final BlockHashLookup blockHashLookup,
       final Bytes inputData,
-      final Optional<AccessLocationTracker> maybeAccessLocationTracker) {
+      final Optional<AccessLocationTracker> maybeAccessLocationTracker,
+      final OperationTracer operationTracer) {
 
     final AbstractMessageProcessor processor =
         mainnetTransactionProcessor.getMessageProcessor(MessageFrame.Type.MESSAGE_CALL);
@@ -249,7 +252,8 @@ public class SystemCallProcessor {
             .code(
                 delegationTarget
                     .map(CodeDelegationHelper.Target::code)
-                    .orElseGet(() -> getCode(contract, processor)));
+                    .orElseGet(() -> getCode(contract, processor)))
+            .operationTracer(operationTracer);
 
     // From Amsterdam the system call runs as a top-level transaction, and execution-specs
     // create_evm warms the block's coinbase for it. Before that the coinbase stays cold.
@@ -257,11 +261,10 @@ public class SystemCallProcessor {
       builder.eip2930AccessListWarmAddresses(Set.of(blockHeader.getCoinbase()));
     }
 
-    maybeAccessLocationTracker.ifPresent(
-        tracker -> {
-          builder.eip7928AccessList(tracker);
-          tracker.addTouchedAccount(callAddress);
-        });
+    if (maybeAccessLocationTracker.isPresent()) {
+      builder.eip7928AccessList(maybeAccessLocationTracker.get());
+      maybeAccessLocationTracker.get().addTouchedAccount(callAddress);
+    }
 
     final MessageFrame frame = builder.build();
     delegationTarget.ifPresent(
