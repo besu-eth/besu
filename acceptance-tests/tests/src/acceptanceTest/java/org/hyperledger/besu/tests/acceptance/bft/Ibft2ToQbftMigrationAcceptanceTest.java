@@ -1,5 +1,5 @@
 /*
- * Copyright contributors to Hyperledger Besu.
+ * Copyright contributors to Besu.
  *
  * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except in compliance with
  * the License. You may obtain a copy of the License at
@@ -16,6 +16,8 @@ package org.hyperledger.besu.tests.acceptance.bft;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.hyperledger.besu.tests.acceptance.dsl.transaction.bft.BftTransactions.LATEST;
+import static org.hyperledger.besu.tests.acceptance.dsl.transaction.bft.ConsensusType.QBFT;
 
 import org.hyperledger.besu.consensus.common.bft.BftExtraData;
 import org.hyperledger.besu.consensus.common.bft.BftExtraDataCodec;
@@ -73,6 +75,11 @@ public class Ibft2ToQbftMigrationAcceptanceTest extends AcceptanceTestBase {
 
     // The ibft_ RPCs are still served after the transition
     cluster.verify(bft.validatorsEqual(validators));
+
+    // Operators of a migrated network move to the qbft_ RPCs, including for IBFT2 history
+    cluster.verify(bft.validatorsEqual(QBFT, LATEST, validators));
+    cluster.verify(
+        bft.validatorsEqual(QBFT, "0x" + Long.toHexString(QBFT_START_BLOCK - 1), validators));
 
     final Account sender = accounts.createAccount("account1");
     final Account receiver = accounts.createAccount("account2");
