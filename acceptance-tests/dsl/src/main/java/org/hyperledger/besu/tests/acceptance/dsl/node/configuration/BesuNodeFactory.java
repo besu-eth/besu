@@ -537,6 +537,27 @@ public class BesuNodeFactory {
             .build());
   }
 
+  public BesuNode createIbft2ToQbftMigrationNode(
+      final String name, final DataStorageFormat storageFormat) throws IOException {
+    final JsonRpcConfiguration rpcConfig =
+        node.createJsonRpcWithRpcApiEnabledConfig(IBFT.name(), QBFT.name());
+
+    return create(
+        new BesuNodeConfigurationBuilder()
+            .name(name)
+            .miningEnabled()
+            .jsonRpcConfiguration(rpcConfig)
+            .webSocketConfiguration(node.createWebSocketEnabledConfig())
+            .devMode(false)
+            .dataStorageConfiguration(
+                storageFormat == DataStorageFormat.FOREST
+                    ? DataStorageConfiguration.DEFAULT_FOREST_CONFIG
+                    : DataStorageConfiguration.DEFAULT_BONSAI_CONFIG)
+            .genesisConfigProvider(
+                GenesisConfigurationFactory::createIbft2ToQbftMigrationGenesisConfig)
+            .build());
+  }
+
   public BesuNode createCustomGenesisNode(
       final String name, final String genesisPath, final boolean canBeBootnode) throws IOException {
     return createCustomGenesisNode(name, genesisPath, canBeBootnode, false);
