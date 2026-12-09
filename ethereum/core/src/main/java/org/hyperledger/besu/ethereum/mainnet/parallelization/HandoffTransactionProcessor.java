@@ -32,6 +32,7 @@ import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 import org.hyperledger.besu.plugin.services.metrics.Counter;
 import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -57,8 +58,11 @@ import org.slf4j.LoggerFactory;
  * again, nearest to block processing first, with the slots they read seeded with the values the
  * transactions before them leave. Block processing takes a refreshed result when the block holds
  * every value the refresh read, and otherwise checks the transaction's run as the optimistic
- * processor does. It never waits for a refresh. It reports the writes of the transactions it
- * executes itself, which invalidates the read/write sets that read those slots at other values.
+ * processor does. It never waits for a refresh, but it waits for a transaction's run alone that has
+ * started, for at most half a second. It reports the writes of the transactions it executes itself,
+ * which invalidates the read/write sets that read those slots at other values.
+ *
+ * <p>The runs of heavy transactions go to threads of their own.
  */
 public class HandoffTransactionProcessor extends OptimisticConcurrentTransactionProcessor {
 
@@ -71,6 +75,9 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
   // A run of a transaction with this gas limit or more can take longer than the rest of the block,
   // so it goes to a thread of its own as soon as the block starts.
   @VisibleForTesting static final long HEAVY_RUN_GAS_LIMIT = 2_000_000L;
+
+  // Bounds the wait for a run that started but runs on, such as one stuck on a slow read.
+  @VisibleForTesting static final Duration STARTED_RUN_WAIT = Duration.ofMillis(500);
 
   private record BlockRun(
       ProtocolContext protocolContext,
@@ -172,6 +179,11 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
     return heavyRunExecutor.isPresent() && transaction.getGasLimit() >= HEAVY_RUN_GAS_LIMIT
         ? heavyRunExecutor.get()
         : executor;
+  }
+
+  @Override
+  protected Duration startedRunWait() {
+    return STARTED_RUN_WAIT;
   }
 
   @Override

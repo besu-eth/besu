@@ -71,6 +71,7 @@ import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 import org.hyperledger.besu.plugin.services.exception.StorageException;
 
 import java.math.BigInteger;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -1724,6 +1725,129 @@ class OptimisticTransactionProcessorUnitTest {
       assertThat(heavyRuns).hasValue(1);
       assertThat(handoff.runReadWriteSets.get(0)).isNotNull();
       assertThat(handoff.runReadWriteSets.get(1)).isNotNull();
+    }
+  }
+
+  @Nested
+  @DisplayName("Waiting for a run that has started")
+  // a run that never starts uses none of the environment's stubs
+  @MockitoSettings(strictness = Strictness.LENIENT)
+  class StartedRunWaitTests {
+    private HandoffTransactionProcessor handoff;
+
+    @BeforeEach
+    void setUpHandoff() {
+      handoff =
+          new HandoffTransactionProcessor(
+              transactionProcessor,
+              Optional.empty(),
+              Optional.empty(),
+              Optional.empty(),
+              Optional.empty());
+    }
+
+    private Optional<TransactionProcessingResult> reach(final Transaction transaction) {
+      return handoff.getProcessingResult(
+          env.worldState(), MINING_BENEFICIARY, transaction, 0, Optional.empty(), Optional.empty());
+    }
+
+    private void runBlock(final Transaction transaction, final Executor executor) {
+      handoff.runAsyncBlock(
+          env.protocolContext(),
+          env.blockHeader(),
+          List.of(transaction),
+          MINING_BENEFICIARY,
+          EMPTY_BLOCK_HASH_LOOKUP,
+          BLOB_GAS_PRICE,
+          executor,
+          Optional.empty(),
+          env.maybeParentHeader());
+    }
+
+    private void stubRunUntilReleased(final CountDownLatch running, final CountDownLatch release) {
+      when(transactionProcessor.processTransaction(
+              any(), any(), any(), any(), any(), any(), any(), any(), any()))
+          .thenAnswer(
+              invocation -> {
+                running.countDown();
+                release.await();
+                return TransactionProcessingResult.successful(
+                    Collections.emptyList(),
+                    0,
+                    0,
+                    Bytes.EMPTY,
+                    Optional.empty(),
+                    ValidationResult.valid());
+              });
+    }
+
+    @Test
+    @DisplayName("Block processing takes the result of a run that ends while it waits")
+    void takesTheResultOfARunThatEndsWhileItWaits() throws InterruptedException {
+      final Transaction transaction = mockTransaction();
+      final CountDownLatch running = new CountDownLatch(1);
+      final CountDownLatch release = new CountDownLatch(1);
+      stubRunUntilReleased(running, release);
+      final Thread blockProcessing = Thread.currentThread();
+      // released only once block processing waits for the run
+      final Thread releaser =
+          new Thread(
+              () -> {
+                while (release.getCount() > 0
+                    && blockProcessing.getState() != Thread.State.TIMED_WAITING) {
+                  Thread.onSpinWait();
+                }
+                release.countDown();
+              });
+
+      final ExecutorService runner = Executors.newSingleThreadExecutor();
+      try {
+        runBlock(transaction, runner);
+        assertTrue(running.await(10, TimeUnit.SECONDS));
+        releaser.start();
+
+        assertThat(reach(transaction)).isPresent();
+      } finally {
+        release.countDown();
+        releaser.join();
+        runner.shutdownNow();
+      }
+    }
+
+    @Test
+    @DisplayName("Block processing does not wait for a run that has not started")
+    void doesNotWaitForARunThatHasNotStarted() {
+      final Transaction transaction = mockTransaction();
+      final List<Runnable> queued = new ArrayList<>();
+      runBlock(transaction, queued::add);
+
+      final long start = System.nanoTime();
+      assertThat(reach(transaction)).isEmpty();
+      assertThat(Duration.ofNanos(System.nanoTime() - start))
+          .isLessThan(HandoffTransactionProcessor.STARTED_RUN_WAIT);
+    }
+
+    @Test
+    @DisplayName("Block processing stops waiting for a run that runs on")
+    void stopsWaitingForARunThatRunsOn() throws InterruptedException {
+      final Transaction transaction = mockTransaction();
+      final CountDownLatch running = new CountDownLatch(1);
+      final CountDownLatch release = new CountDownLatch(1);
+      stubRunUntilReleased(running, release);
+
+      final ExecutorService runner = Executors.newSingleThreadExecutor();
+      try {
+        runBlock(transaction, runner);
+        assertTrue(running.await(10, TimeUnit.SECONDS));
+
+        final long start = System.nanoTime();
+        assertThat(reach(transaction)).isEmpty();
+        assertThat(Duration.ofNanos(System.nanoTime() - start))
+            .isGreaterThanOrEqualTo(HandoffTransactionProcessor.STARTED_RUN_WAIT);
+      } finally {
+        release.countDown();
+        runner.shutdownNow();
+      }
     }
   }
 
