@@ -14,6 +14,7 @@
  */
 package org.hyperledger.besu.ethereum;
 
+import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 
 /** The GasLimitCalculator interface defines methods for calculating the gas limit. */
@@ -72,7 +73,7 @@ public interface GasLimitCalculator {
    * @return the new excess blob gas value
    */
   default long computeExcessBlobGas(
-      final long parentExcessBlobGas, final long blobGasUsed, final long parentBaseFeePerGas) {
+      final long parentExcessBlobGas, final long blobGasUsed, final Wei parentBaseFeePerGas) {
     return 0L;
   }
 

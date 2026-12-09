@@ -23,6 +23,7 @@ import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.TransactionTestFixture;
 
+import java.math.BigInteger;
 import java.util.Optional;
 
 import org.junit.jupiter.api.Test;
@@ -70,5 +71,21 @@ public class LondonFeeMarketTest {
 
     final BaseFeeMarket londonFeeMarket = FeeMarket.london(0, Optional.of(Wei.ZERO));
     assertThat(londonFeeMarket.satisfiesFloorTxFee(transaction)).isTrue();
+  }
+
+  @Test
+  public void computeBaseFeeDoesNotWrapWhenTheParentBaseFeeIsLarge() {
+    final BaseFeeMarket londonFeeMarket = FeeMarket.london(0);
+    // 2^240 + 7, as an eth_simulateV1 block override can set it
+    final Wei parentBaseFee = Wei.of(BigInteger.TWO.pow(240).add(BigInteger.valueOf(7)));
+
+    // an empty parent lowers the base fee by 1/8
+    assertThat(londonFeeMarket.computeBaseFee(1, parentBaseFee, 0, 15_000_000))
+        .isEqualTo(
+            Wei.fromHexString("0xe00000000000000000000000000000000000000000000000000000000007"));
+    // a full parent raises it by 1/8
+    assertThat(londonFeeMarket.computeBaseFee(1, parentBaseFee, 30_000_000, 15_000_000))
+        .isEqualTo(
+            Wei.fromHexString("0x1200000000000000000000000000000000000000000000000000000000007"));
   }
 }

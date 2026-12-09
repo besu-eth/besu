@@ -17,6 +17,7 @@ package org.hyperledger.besu.ethereum.mainnet.headervalidationrules;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import org.hyperledger.besu.datatypes.BlobGas;
+import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.BlockHeaderTestFixture;
 import org.hyperledger.besu.ethereum.mainnet.CancunTargetingGasLimitCalculator;
@@ -24,6 +25,7 @@ import org.hyperledger.besu.ethereum.mainnet.feemarket.FeeMarket;
 import org.hyperledger.besu.evm.gascalculator.CancunGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.PragueGasCalculator;
 
+import java.math.BigInteger;
 import java.util.Optional;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -208,5 +210,24 @@ public class BlobGasValidationRuleTest {
 
     assertThat(cancunBlobGasValidationRule.validate(headerMissingBlobGasUsed, parentHeader))
         .isFalse();
+  }
+
+  /** The parent base fee is a 256-bit value and may not fit in a long. */
+  @Test
+  public void validateHeader_ParentBaseFeeAboveLongRange_SuccessValidation() {
+    long target = cancunTargetingGasLimitCalculator.getTargetBlobGasPerBlock();
+
+    final BlockHeaderTestFixture parentBuilder = new BlockHeaderTestFixture();
+    parentBuilder.excessBlobGas(BlobGas.of(1L));
+    parentBuilder.blobGasUsed(target);
+    parentBuilder.baseFeePerGas(Wei.of(BigInteger.TWO.pow(63)));
+    final BlockHeader parentHeader = parentBuilder.buildHeader();
+
+    final BlockHeaderTestFixture headerBuilder = new BlockHeaderTestFixture();
+    headerBuilder.excessBlobGas(BlobGas.of(1L));
+    headerBuilder.blobGasUsed(0L);
+    final BlockHeader header = headerBuilder.buildHeader();
+
+    assertThat(cancunBlobGasValidationRule.validate(header, parentHeader)).isTrue();
   }
 }
