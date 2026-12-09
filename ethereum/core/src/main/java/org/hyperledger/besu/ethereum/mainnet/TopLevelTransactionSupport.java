@@ -25,6 +25,7 @@ import org.hyperledger.besu.ethereum.mainnet.block.access.list.AccessLocationTra
 import org.hyperledger.besu.evm.Code;
 import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.account.MutableAccount;
+import org.hyperledger.besu.evm.frame.Eip7928AccessList;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 import org.hyperledger.besu.evm.processor.MessageCallProcessor;
@@ -47,14 +48,19 @@ final class TopLevelTransactionSupport {
   private final GasCalculator gasCalculator;
   private final MessageCallProcessor messageCallProcessor;
   private final CoinbaseFeePriceCalculator coinbaseFeePriceCalculator;
+  // False before Prague (EIP-7702): a delegation designator is then ordinary code, which halts on
+  // the undefined opcode 0xef.
+  private final boolean followsCodeDelegation;
 
   TopLevelTransactionSupport(
       final GasCalculator gasCalculator,
       final MessageCallProcessor messageCallProcessor,
-      final CoinbaseFeePriceCalculator coinbaseFeePriceCalculator) {
+      final CoinbaseFeePriceCalculator coinbaseFeePriceCalculator,
+      final boolean followsCodeDelegation) {
     this.gasCalculator = gasCalculator;
     this.messageCallProcessor = messageCallProcessor;
     this.coinbaseFeePriceCalculator = coinbaseFeePriceCalculator;
+    this.followsCodeDelegation = followsCodeDelegation;
   }
 
   /**
@@ -75,7 +81,7 @@ final class TopLevelTransactionSupport {
       return Code.EMPTY_CODE;
     }
 
-    if (hasCodeDelegation(account.getCode())) {
+    if (followsCodeDelegation && hasCodeDelegation(account.getCode())) {
       return delegatedCode.apply(account);
     }
 
@@ -125,14 +131,17 @@ final class TopLevelTransactionSupport {
       return false;
     }
     // EIP-2780: the top-level access to a delegated recipient's target is warm/cold aware.
-    if (recipient != null && hasCodeDelegation(recipient.getCode())) {
+    if (followsCodeDelegation && recipient != null && hasCodeDelegation(recipient.getCode())) {
       final Address target = CodeDelegationHelper.getTargetAddress(recipient.getCode());
       if (!chargeAccountAccess(frame, target)) {
         return false;
       }
       // EIP-7928: the target is loaded only once its access is paid for, so an access charge that
       // runs out of gas has to leave it out of the list entirely.
-      frame.getEip7928AccessList().ifPresent(bal -> bal.addTouchedAccount(target));
+      final Optional<Eip7928AccessList> accessList = frame.getEip7928AccessList();
+      if (accessList.isPresent()) {
+        accessList.get().addTouchedAccount(target);
+      }
     }
     return true;
   }
@@ -169,7 +178,10 @@ final class TopLevelTransactionSupport {
       final Wei coinbaseWeiDelta,
       final Optional<AccessLocationTracker> accessLocationTracker) {
     final MutableAccount coinbase = worldUpdater.getOrCreate(miningBeneficiary);
-    accessLocationTracker.ifPresent(t -> t.addTouchedAccount(miningBeneficiary));
+    if (accessLocationTracker.isPresent()) {
+      accessLocationTracker.get().addTouchedAccount(miningBeneficiary);
+    }
+
     if (!coinbaseWeiDelta.isZero()) {
       coinbase.incrementBalance(coinbaseWeiDelta);
     }

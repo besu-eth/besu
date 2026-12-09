@@ -26,6 +26,8 @@ import static org.mockito.Mockito.when;
 
 import org.hyperledger.besu.datatypes.AccessListEntry;
 import org.hyperledger.besu.datatypes.Address;
+import org.hyperledger.besu.datatypes.StateOverride;
+import org.hyperledger.besu.datatypes.StateOverrideMap;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.JsonRpcRequest;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.JsonRpcRequestContext;
@@ -110,6 +112,117 @@ public class EthCreateAccessListTest {
     when(worldStateArchive.isWorldStateAvailable(any(), any())).thenReturn(true);
 
     method = new EthCreateAccessList(blockchainQueries, transactionSimulator);
+  }
+
+  @Test
+  public void shouldCreateAccessListForSenderFundedOnlyByBalanceOverride() {
+    when(blockchainQueries.accountBalance(any(), any())).thenReturn(Optional.of(Wei.ZERO));
+    mockSimulationWithAnyOverrides();
+
+    final JsonRpcResponse response =
+        method.response(
+            ethCreateAccessListRequestWithOverrides(
+                legacyTransactionCallParameter(Wei.of(10)), balanceOverride(Wei.of(1_000_000))));
+
+    assertThat(response)
+        .usingRecursiveComparison()
+        .isEqualTo(
+            new JsonRpcSuccessResponse(
+                null, new CreateAccessListResult(List.of(), MIN_TX_GAS_COST, Optional.empty())));
+  }
+
+  @Test
+  public void shouldRejectAccessListWhenBalanceOverrideCannotPayForMinimumGas() {
+    mockSimulationWithAnyOverrides();
+
+    final JsonRpcResponse response =
+        method.response(
+            ethCreateAccessListRequestWithOverrides(
+                legacyTransactionCallParameter(Wei.of(10)), balanceOverride(Wei.of(100))));
+
+    assertThat(response)
+        .usingRecursiveComparison()
+        .isEqualTo(
+            new JsonRpcErrorResponse(
+                null, RpcErrorType.TRANSACTION_UPFRONT_GAS_COST_EXCEEDS_BALANCE));
+  }
+
+  @Test
+  public void shouldCreateAccessListAtLatestForSenderFundedOnlyByBalanceOverride() {
+    when(blockchainQueries.accountBalance(any(), any())).thenReturn(Optional.of(Wei.ZERO));
+    mockSimulationWithAnyOverrides();
+    final TransactionProcessingResult processingResult = mock(TransactionProcessingResult.class);
+    when(processingResult.getRevertReason()).thenReturn(Optional.empty());
+    final TransactionSimulatorResult simulatorResult = mock(TransactionSimulatorResult.class);
+    when(simulatorResult.result()).thenReturn(processingResult);
+    when(simulatorResult.isSuccessful()).thenReturn(true);
+    when(simulatorResult.getGasEstimate()).thenReturn(MIN_TX_GAS_COST);
+    when(transactionSimulator.process(
+            any(), any(), any(TransactionValidationParams.class), any(), eq(latestBlockHeader)))
+        .thenReturn(Optional.of(simulatorResult));
+
+    final JsonRpcResponse response =
+        method.response(
+            new JsonRpcRequestContext(
+                new JsonRpcRequest(
+                    "2.0",
+                    METHOD,
+                    new Object[] {
+                      legacyTransactionCallParameter(Wei.of(10)),
+                      "latest",
+                      balanceOverride(Wei.of(1_000_000))
+                    })));
+
+    assertThat(response)
+        .usingRecursiveComparison()
+        .isEqualTo(
+            new JsonRpcSuccessResponse(
+                null, new CreateAccessListResult(List.of(), MIN_TX_GAS_COST, Optional.empty())));
+  }
+
+  @Test
+  public void shouldRejectAccessListWhenBalanceOverrideIsForAnotherAddress() {
+    when(blockchainQueries.accountBalance(any(), any())).thenReturn(Optional.of(Wei.ZERO));
+    mockSimulationWithAnyOverrides();
+    final StateOverrideMap overrides = new StateOverrideMap();
+    overrides.put(
+        Address.fromHexString("0x1"),
+        new StateOverride.Builder().withBalance(Wei.of(1_000_000)).build());
+
+    final JsonRpcResponse response =
+        method.response(
+            ethCreateAccessListRequestWithOverrides(
+                legacyTransactionCallParameter(Wei.of(10)), overrides));
+
+    assertThat(response)
+        .usingRecursiveComparison()
+        .isEqualTo(
+            new JsonRpcErrorResponse(
+                null, RpcErrorType.TRANSACTION_UPFRONT_GAS_COST_EXCEEDS_BALANCE));
+  }
+
+  private JsonRpcRequestContext ethCreateAccessListRequestWithOverrides(
+      final CallParameter callParameter, final StateOverrideMap overrides) {
+    return new JsonRpcRequestContext(
+        new JsonRpcRequest("2.0", METHOD, new Object[] {callParameter, "pending", overrides}));
+  }
+
+  private StateOverrideMap balanceOverride(final Wei balance) {
+    final StateOverrideMap overrides = new StateOverrideMap();
+    overrides.put(
+        Address.fromHexString("0x0"), new StateOverride.Builder().withBalance(balance).build());
+    return overrides;
+  }
+
+  private void mockSimulationWithAnyOverrides() {
+    final TransactionProcessingResult processingResult = mock(TransactionProcessingResult.class);
+    when(processingResult.getRevertReason()).thenReturn(Optional.empty());
+    final TransactionSimulatorResult simulatorResult = mock(TransactionSimulatorResult.class);
+    when(simulatorResult.result()).thenReturn(processingResult);
+    when(simulatorResult.isSuccessful()).thenReturn(true);
+    when(simulatorResult.getGasEstimate()).thenReturn(MIN_TX_GAS_COST);
+    when(transactionSimulator.processOnPending(any(), any(), any(), any(), eq(pendingBlockHeader)))
+        .thenReturn(Optional.of(simulatorResult));
   }
 
   @Test

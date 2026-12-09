@@ -26,6 +26,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import org.hyperledger.besu.consensus.merge.blockcreation.MergeCoordinator;
+import org.hyperledger.besu.datatypes.BlobGas;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.GasLimitCalculator;
@@ -49,6 +50,7 @@ import org.hyperledger.besu.ethereum.core.Block;
 import org.hyperledger.besu.ethereum.core.BlockBody;
 import org.hyperledger.besu.ethereum.core.BlockDataGenerator;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
+import org.hyperledger.besu.ethereum.core.BlockHeaderTestFixture;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.TransactionReceipt;
 import org.hyperledger.besu.ethereum.mainnet.CancunTargetingGasLimitCalculator;
@@ -72,6 +74,8 @@ import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 public class EthFeeHistoryTest {
   final BlockDataGenerator gen = new BlockDataGenerator();
@@ -407,6 +411,33 @@ public class EthFeeHistoryTest {
         .isEqualTo(RpcErrorType.INVALID_BLOCK_NUMBER_PARAMS);
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {"finalized", "safe"})
+  public void resolvesFinalizedAndSafeToTheirBlock(final String tag) {
+    stubHeader(tag, blockchain.getBlockHeader(5));
+    final FeeHistory.FeeHistoryResult result =
+        (ImmutableFeeHistoryResult)
+            ((JsonRpcSuccessResponse) feeHistoryRequest("0x1", tag)).getResult();
+    assertThat(Long.decode(result.getOldestBlock())).isEqualTo(5);
+    assertThat(result.getGasUsedRatio()).hasSize(1);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"finalized", "safe"})
+  public void unknownBlockWhenFinalizedOrSafeBlockIsNotKnown(final String tag) {
+    stubHeader(tag, Optional.empty());
+    assertThat(((JsonRpcErrorResponse) feeHistoryRequest("0x1", tag)).getErrorType())
+        .isEqualTo(RpcErrorType.UNKNOWN_BLOCK);
+  }
+
+  private void stubHeader(final String tag, final Optional<BlockHeader> header) {
+    if ("finalized".equals(tag)) {
+      when(blockchainQueries.finalizedBlockHeader()).thenReturn(header);
+    } else {
+      when(blockchainQueries.safeBlockHeader()).thenReturn(header);
+    }
+  }
+
   @Test
   public void blockCountBounds() {
     assertThat(
@@ -557,6 +588,32 @@ public class EthFeeHistoryTest {
   public void shouldCalculateBlobFeeCorrectly_transitionFork() {
     mockTransitionBlobFork();
     assertBlobBaseFee(List.of(Wei.ZERO, Wei.ONE));
+  }
+
+  @Test
+  public void shouldCalculateBlobFeeCorrectly_genesisWithExcessBlobGas() {
+    mockPostBlobFork();
+    final BlockHeader genesisHeader =
+        new BlockHeaderTestFixture()
+            .number(BlockHeader.GENESIS_BLOCK_NUMBER)
+            .baseFeePerGas(Wei.of(7))
+            .withdrawalsRoot(Hash.EMPTY_TRIE_HASH)
+            .excessBlobGas(BlobGas.of(10_000_000L))
+            .blobGasUsed(0L)
+            .buildHeader();
+    final Blockchain genesisOnly =
+        createInMemoryBlockchain(new Block(genesisHeader, BlockBody.empty()));
+    method =
+        new EthFeeHistory(
+            protocolSchedule,
+            mockBlockchainQueries(genesisOnly, Wei.of(7)),
+            miningCoordinator,
+            ImmutableApiConfiguration.builder().build());
+    final Object result = ((JsonRpcSuccessResponse) feeHistoryRequest("0x1", "0x0")).getResult();
+    // The genesis entry is priced from the genesis block's own excess blob gas of 10,000,000;
+    // the next-block entry uses the mocked gas limit calculator, which gives an excess of 0.
+    assertThat(((FeeHistory.FeeHistoryResult) result).getBaseFeePerBlobGas())
+        .containsExactly("0x13", "0x1");
   }
 
   @Test
