@@ -19,6 +19,7 @@ import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.evm.EVM;
 import org.hyperledger.besu.evm.ModificationNotAllowedException;
 import org.hyperledger.besu.evm.account.MutableAccount;
+import org.hyperledger.besu.evm.frame.Eip7928AccessList;
 import org.hyperledger.besu.evm.frame.ExceptionalHaltReason;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.log.TransferLogEmitter;
@@ -163,10 +164,11 @@ public class MessageCallProcessor extends AbstractMessageProcessor {
       LOG.trace("Message call of {} to itself: no fund transferred", frame.getSenderAddress());
     } else {
       final MutableAccount senderAccount = frame.getWorldUpdater().getSenderAccount(frame);
-      frame.getEip7928AccessList().ifPresent(t -> t.addTouchedAccount(senderAccount.getAddress()));
-      frame
-          .getEip7928AccessList()
-          .ifPresent(t -> t.addTouchedAccount(recipientAccount.getAddress()));
+      final Optional<Eip7928AccessList> accessList = frame.getEip7928AccessList();
+      if (accessList.isPresent()) {
+        accessList.get().addTouchedAccount(senderAccount.getAddress());
+        accessList.get().addTouchedAccount(recipientAccount.getAddress());
+      }
 
       final Wei prevSenderBalance = senderAccount.decrementBalance(frame.getValue());
       final Wei prevRecipientBalance = recipientAccount.incrementBalance(frame.getValue());
