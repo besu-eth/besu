@@ -26,7 +26,6 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.EnginePaylo
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.ExecutionPayloadV3;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.ExecutionPayloadV4;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.JsonRpcParameter.JsonRpcParameterException;
-import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.WithdrawalParameter;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcError;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcErrorResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcResponse;
@@ -59,7 +58,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.stream.Collectors;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
@@ -200,11 +198,7 @@ public class TestingBuildBlockV1 implements JsonRpcMethod {
         useTransactionsFromTxPool ? Optional.empty() : Optional.of(transactions);
 
     final List<Withdrawal> withdrawals =
-        payloadAttributes.getWithdrawals() != null
-            ? payloadAttributes.getWithdrawals().stream()
-                .map(WithdrawalParameter::toWithdrawal)
-                .collect(Collectors.toList())
-            : List.of();
+        Objects.requireNonNullElse(payloadAttributes.getWithdrawals(), List.of());
 
     final Bytes32 prevRandao = payloadAttributes.getPrevRandao();
     final Bytes32 parentBeaconBlockRoot = payloadAttributes.getParentBeaconBlockRoot();

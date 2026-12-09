@@ -35,7 +35,6 @@ import org.hyperledger.besu.evm.precompile.PrecompiledContract;
 import org.hyperledger.besu.evm.processor.MessageCallProcessor;
 import org.hyperledger.besu.evm.testutils.FakeBlockValues;
 import org.hyperledger.besu.evm.testutils.TestEvmConfigurations;
-import org.hyperledger.besu.evm.tracing.OperationTracer;
 import org.hyperledger.besu.evm.worldstate.CodeDelegationHelper;
 
 import java.math.BigInteger;
@@ -91,7 +90,7 @@ class AbstractCallOperationTest {
     assertThat(childFrame.getValue()).isEqualTo(Wei.ONE);
     assertThat(childFrame.getApparentValue()).isEqualTo(Wei.ONE);
 
-    failingPrecompileProcessor().process(childFrame, OperationTracer.NO_TRACING);
+    failingPrecompileProcessor().process(childFrame);
 
     assertThat(childFrame.getState()).isEqualTo(MessageFrame.State.COMPLETED_FAILED);
     assertThat(parentFrame.getStateGasReservoir()).isEqualTo(initialStateGasReservoir);
@@ -118,7 +117,7 @@ class AbstractCallOperationTest {
     assertThat(childFrame.getRecipientAddress()).isEqualTo(CODE_ADDRESS);
     assertThat(childFrame.getContractAddress()).isEqualTo(CODE_ADDRESS);
 
-    failingPrecompileProcessor().process(childFrame, OperationTracer.NO_TRACING);
+    failingPrecompileProcessor().process(childFrame);
 
     assertThat(childFrame.getState()).isEqualTo(MessageFrame.State.COMPLETED_FAILED);
     assertThat(parentFrame.getStateGasReservoir()).isEqualTo(initialStateGasReservoir);
@@ -135,8 +134,7 @@ class AbstractCallOperationTest {
         callDelegatedAccount(cancun, new CallOperation(cancunGasCalculator));
 
     assertThat(childFrame.getCode().getBytes()).isEqualTo(DELEGATION_CODE);
-    new MessageCallProcessor(cancun, new PrecompileContractRegistry())
-        .process(childFrame, OperationTracer.NO_TRACING);
+    new MessageCallProcessor(cancun, new PrecompileContractRegistry()).process(childFrame);
     assertThat(childFrame.getState()).isEqualTo(MessageFrame.State.COMPLETED_FAILED);
     assertThat(childFrame.getExceptionalHaltReason().map(ExceptionalHaltReason::name))
         .contains(ExceptionalHaltReason.INVALID_OPERATION.name());
@@ -153,8 +151,7 @@ class AbstractCallOperationTest {
         callDelegatedAccount(prague, new CallOperation(pragueGasCalculator));
 
     assertThat(childFrame.getCode().getBytes()).isEqualTo(TARGET_CODE);
-    new MessageCallProcessor(prague, new PrecompileContractRegistry())
-        .process(childFrame, OperationTracer.NO_TRACING);
+    new MessageCallProcessor(prague, new PrecompileContractRegistry()).process(childFrame);
     assertThat(childFrame.getState()).isEqualTo(MessageFrame.State.COMPLETED_SUCCESS);
     assertThat(childFrame.getOutputData()).isEqualTo(Bytes32.leftPad(DELEGATED.getBytes()));
   }

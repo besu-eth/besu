@@ -252,16 +252,16 @@ public abstract class FlatDbStrategy {
   protected abstract Stream<Pair<Bytes32, Bytes>> accountsToPairStream(
       final SegmentedKeyValueStorage storage, final Bytes startKeyHash);
 
+  // closes the stream, and so the iterator it reads, even when the read throws
   private NavigableMap<Bytes32, Bytes> toNavigableMap(
       final Stream<Pair<Bytes32, Bytes>> pairStream) {
-    final TreeMap<Bytes32, Bytes> collected =
-        pairStream.collect(
-            Collectors.toMap(
-                Pair::getFirst,
-                Pair::getSecond,
-                (v1, v2) -> v1,
-                () -> new TreeMap<>(Bytes::compareTo)));
-    pairStream.close();
-    return collected;
+    try (pairStream) {
+      return pairStream.collect(
+          Collectors.toMap(
+              Pair::getFirst,
+              Pair::getSecond,
+              (v1, v2) -> v1,
+              () -> new TreeMap<>(Bytes::compareTo)));
+    }
   }
 }

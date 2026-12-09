@@ -106,7 +106,7 @@ dependencies {
 
     api 'com.google.protobuf:protobuf-java:3.25.5'
 
-    api 'com.graphql-java:graphql-java:22.3'
+    api 'com.graphql-java:graphql-java:24.5'
 
     api 'com.splunk.logging:splunk-library-javalogging:1.11.8'
 
@@ -226,7 +226,7 @@ publishing {
       from components.javaPlatform
       groupId = "org.hyperledger.besu"
       artifactId = 'bom'
-      version = calculateVersion()
+      version = rootProject.calculateVersion()
 
       pom {
         name = "Besu BOM"
@@ -248,7 +248,7 @@ publishing {
 
           Node pomNode = asNode()
           Node dependencies = pomNode.dependencyManagement.dependencies.get(0)
-          addDependency(dependencies, "org.hyperledger.besu.internal", "besu-ethereum-core", "test-support", calculateVersion())
+          addDependency(dependencies, "org.hyperledger.besu.internal", "besu-ethereum-core", "test-support", rootProject.calculateVersion())
         }
       }
     }
