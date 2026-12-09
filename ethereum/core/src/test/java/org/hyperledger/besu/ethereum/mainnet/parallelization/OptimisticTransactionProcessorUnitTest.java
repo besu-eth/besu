@@ -35,6 +35,7 @@ import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.CodeDelegation;
 import org.hyperledger.besu.datatypes.Hash;
+import org.hyperledger.besu.datatypes.StorageSlotKey;
 import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.ProtocolContext;
@@ -53,11 +54,14 @@ import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.code.BonsaiCodeCache;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiWorldStateKeyValueStorage;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.trielog.NoOpTrieLogManager;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.BonsaiWorldState;
+import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.accumulator.BonsaiWorldStateUpdateAccumulator;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.accumulator.preload.NoOpBonsaiCachedMerkleTrieLoader;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.cache.NoOpBonsaiWorldStateCacheManager;
 import org.hyperledger.besu.ethereum.worldstate.DataStorageConfiguration;
 import org.hyperledger.besu.ethereum.worldstate.WorldStateArchive;
 import org.hyperledger.besu.ethereum.worldstate.WorldStateQueryParams;
+import org.hyperledger.besu.evm.account.Account;
+import org.hyperledger.besu.evm.account.MutableAccount;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
@@ -78,8 +82,10 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.apache.tuweni.bytes.Bytes;
+import org.apache.tuweni.units.bigints.UInt256;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -1723,6 +1729,102 @@ class OptimisticTransactionProcessorUnitTest {
       assertThat(future1).isCancelled();
 
       processor.abort();
+    }
+  }
+
+  @Nested
+  @DisplayName("Refreshed runs")
+  class RefreshedRunTests {
+    private final Address contract = Address.fromHexString("0xc0");
+    private final StorageSlotKey seededSlot = new StorageSlotKey(UInt256.ONE);
+    private final StorageSlotKey predictedSlot = new StorageSlotKey(UInt256.valueOf(2));
+
+    @Test
+    @DisplayName("A refresh starts the slots it loads from their seeds, then from more seeds")
+    void aRefreshStartsTheSlotsItLoadsFromTheirSeedsThenFromMoreSeeds() {
+      final BonsaiWorldStateUpdateAccumulator parent =
+          (BonsaiWorldStateUpdateAccumulator) env.worldState().updater();
+      final MutableAccount account = parent.createAccount(contract, 1, Wei.ZERO);
+      account.setStorageValue(UInt256.ONE, UInt256.valueOf(10));
+      account.setStorageValue(UInt256.valueOf(2), UInt256.valueOf(20));
+      parent.commit();
+      env.worldState().persist(null);
+
+      final OptimisticConcurrentTransactionProcessor withMoreSeeds =
+          new OptimisticConcurrentTransactionProcessor(transactionProcessor, collisionDetector) {
+            @Override
+            protected RefreshAccumulator.Seeds moreSeeds(final int transactionLocation) {
+              return (address, slotKey) -> {
+                if (!address.equals(contract)) {
+                  return null;
+                }
+
+                if (slotKey.equals(seededSlot)) {
+                  return UInt256.valueOf(15);
+                }
+
+                return slotKey.equals(predictedSlot) ? UInt256.valueOf(21) : null;
+              };
+            }
+          };
+      final AtomicReference<UInt256> seededRead = new AtomicReference<>();
+      final AtomicReference<UInt256> seededOriginal = new AtomicReference<>();
+      final AtomicReference<UInt256> predictedRead = new AtomicReference<>();
+      when(transactionProcessor.processTransaction(
+              any(), any(), any(), any(), any(), any(), any(), any(), any()))
+          .thenAnswer(
+              invocation -> {
+                final WorldUpdater updater = invocation.getArgument(0);
+                final Account seededAccount = updater.get(contract);
+                seededRead.set(seededAccount.getStorageValue(UInt256.ONE));
+                seededOriginal.set(seededAccount.getOriginalStorageValue(UInt256.ONE));
+                predictedRead.set(seededAccount.getStorageValue(UInt256.valueOf(2)));
+                return TransactionProcessingResult.successful(
+                    Collections.emptyList(),
+                    0,
+                    0,
+                    Bytes.EMPTY,
+                    Optional.empty(),
+                    ValidationResult.valid());
+              });
+
+      final ParallelizedTransactionContext context =
+          withMoreSeeds.runSeeded(
+              env.protocolContext(),
+              env.blockHeader(),
+              0,
+              mockTransaction(),
+              MINING_BENEFICIARY,
+              EMPTY_BLOCK_HASH_LOOKUP,
+              BLOB_GAS_PRICE,
+              Optional.empty(),
+              env.maybeParentHeader(),
+              Map.of(
+                  contract,
+                  Map.of(
+                      seededSlot,
+                      UInt256.valueOf(11),
+                      new StorageSlotKey(UInt256.valueOf(3)),
+                      UInt256.valueOf(30))));
+
+      assertThat(seededRead.get()).isEqualTo(UInt256.valueOf(11));
+      assertThat(seededOriginal.get()).isEqualTo(UInt256.valueOf(11));
+      assertThat(predictedRead.get()).isEqualTo(UInt256.valueOf(21));
+      // the seed of slot 3, which it didn't load, is no value it started from
+      assertThat(context.seeds())
+          .containsExactly(
+              Map.entry(
+                  contract,
+                  Map.of(seededSlot, UInt256.valueOf(11), predictedSlot, UInt256.valueOf(21))));
+      assertThat(
+              context
+                  .transactionAccumulator()
+                  .getStorageToUpdate()
+                  .get(contract)
+                  .get(seededSlot)
+                  .getPrior())
+          .as("the parent's value")
+          .isEqualTo(UInt256.valueOf(10));
     }
   }
 }
