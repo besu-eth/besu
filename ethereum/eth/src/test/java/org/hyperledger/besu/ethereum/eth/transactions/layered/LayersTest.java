@@ -1052,7 +1052,23 @@ public class LayersTest extends BaseTransactionPoolTest {
                 .expectedPrioritizedForSenders()
                 .expectedReadyForSenders()
                 .expectedSparseForSenders()
-                .expectedSelectedTransactions()));
+                .expectedSelectedTransactions()),
+        Arguments.of(
+            new Scenario("frame transaction added, promoted, selected, replaced and confirmed")
+                .addForSender(S2, 0, 1, 2)
+                .addForSender(S1, FRAME, 0)
+                .expectedPrioritizedForSender(S2, 0, 1, 2)
+                .expectedReadyForSender(S1, 0)
+                .confirmedForSenders(S2, 0)
+                .expectedPrioritizedForSenders(S2, 1, S2, 2, S1, 0)
+                .expectedReadyForSenders()
+                .expectedSelectedTransactions(S2, 1, S2, 2, S1, 0)
+                // the replacement's fees tie with S2's, and the lower nonce goes first
+                .replaceForSender(S1, 0)
+                .expectedPrioritizedForSenders(S1, 0, S2, 1, S2, 2)
+                .confirmedForSenders(S1, 0)
+                .expectedPrioritizedForSender(S2, 1, 2)
+                .expectedSelectedTransactions(S2, 1, S2, 2)));
   }
 
   static Stream<Arguments> providerReorg() {

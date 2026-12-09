@@ -35,6 +35,7 @@ import static org.mockito.quality.Strictness.LENIENT;
 import org.hyperledger.besu.config.GenesisConfig;
 import org.hyperledger.besu.crypto.KeyPair;
 import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
+import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.GasLimitCalculator;
@@ -62,7 +63,9 @@ import org.hyperledger.besu.ethereum.eth.manager.EthScheduler;
 import org.hyperledger.besu.ethereum.eth.transactions.layered.LayeredTransactionPoolBaseFeeTest;
 import org.hyperledger.besu.ethereum.eth.transactions.layered.SenderBalanceChecker;
 import org.hyperledger.besu.ethereum.eth.transactions.sorter.LegacyTransactionPoolBaseFeeTest;
+import org.hyperledger.besu.ethereum.eth.transactions.sorter.LegacyTransactionPoolGasPriceTest;
 import org.hyperledger.besu.ethereum.mainnet.BalConfiguration;
+import org.hyperledger.besu.ethereum.mainnet.BlockGasAccountingStrategy;
 import org.hyperledger.besu.ethereum.mainnet.MainnetBlockHeaderFunctions;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolScheduleBuilder;
@@ -75,8 +78,10 @@ import org.hyperledger.besu.ethereum.mainnet.feemarket.FeeMarket;
 import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 import org.hyperledger.besu.ethereum.util.TrustedSetupClassLoaderExtension;
 import org.hyperledger.besu.evm.account.Account;
-import org.hyperledger.besu.evm.gascalculator.CancunGasCalculator;
+import org.hyperledger.besu.evm.gascalculator.AmsterdamGasCalculator;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
+import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
+import org.hyperledger.besu.evm.precompile.Secp256k1ProtocolVerifier;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 import org.hyperledger.besu.plugin.services.MetricsSystem;
 import org.hyperledger.besu.plugin.services.TransactionPoolValidatorService;
@@ -214,6 +219,12 @@ public abstract class AbstractTransactionPoolTestBase extends TrustedSetupClassL
                         .getGasLimit())
                 .difficulty(Difficulty.ONE)
                 .baseFeePerGas(Wei.of(10L))
+                .stateRoot(
+                    executionContextTestFixture
+                        .getBlockchain()
+                        .getChainHeadBlock()
+                        .getHeader()
+                        .getStateRoot())
                 .parentHash(executionContextTestFixture.getBlockchain().getChainHeadHash())
                 .number(executionContextTestFixture.getBlockchain().getChainHeadBlockNumber() + 1)
                 .buildHeader(),
@@ -236,8 +247,15 @@ public abstract class AbstractTransactionPoolTestBase extends TrustedSetupClassL
     blockchain = executionContext.getBlockchain();
     when(protocolSpec.getTransactionValidatorFactory()).thenReturn(transactionValidatorFactory);
     when(protocolSpec.getFeeMarket()).thenReturn(getFeeMarket());
-    when(protocolSpec.getGasCalculator()).thenReturn(new CancunGasCalculator());
+    when(protocolSpec.getGasCalculator()).thenReturn(new AmsterdamGasCalculator());
     when(protocolSpec.getGasLimitCalculator()).thenReturn(GasLimitCalculator.constant());
+    // EIP-8141: the pool verifies secp256k1 proof frames with the protocol verifier.
+    final PrecompileContractRegistry precompiles = new PrecompileContractRegistry();
+    precompiles.put(
+        Address.SECP256K1_VERIFIER, new Secp256k1ProtocolVerifier(new AmsterdamGasCalculator()));
+    when(protocolSpec.getPrecompileContractRegistry()).thenReturn(precompiles);
+    when(protocolSpec.getBlockGasAccountingStrategy())
+        .thenReturn(BlockGasAccountingStrategy.AMSTERDAM);
     protocolSchedule = spy(executionContext.getProtocolSchedule());
     doReturn(protocolSpec).when(protocolSchedule).getByBlockHeader(any());
     blockGasLimit = blockchain.getChainHeadBlock().getHeader().getGasLimit();
@@ -328,6 +346,19 @@ public abstract class AbstractTransactionPoolTestBase extends TrustedSetupClassL
     return cz.equals(LegacyTransactionPoolBaseFeeTest.class)
         || cz.equals(LayeredTransactionPoolBaseFeeTest.class)
         || cz.equals(BlobV1TransactionPoolTest.class);
+  }
+
+  @SuppressWarnings("unused")
+  private static boolean isLayeredBaseFeeMarket(final ExtensionContext extensionContext) {
+    return extensionContext.getTestClass().get().equals(LayeredTransactionPoolBaseFeeTest.class);
+  }
+
+  @SuppressWarnings("unused")
+  private static boolean isSequencedPool(final ExtensionContext extensionContext) {
+    final Class<?> cz = extensionContext.getTestClass().get();
+
+    return cz.equals(LegacyTransactionPoolBaseFeeTest.class)
+        || cz.equals(LegacyTransactionPoolGasPriceTest.class);
   }
 
   protected void assertTransactionNotPending(final Transaction transaction) {

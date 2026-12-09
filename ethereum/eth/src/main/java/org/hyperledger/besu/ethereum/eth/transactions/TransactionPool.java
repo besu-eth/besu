@@ -60,6 +60,7 @@ import org.hyperledger.besu.ethereum.trie.MerkleTrieException;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.BonsaiWorldState;
 import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.plugin.data.AddedBlockContext.EventType;
+import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
 
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
@@ -172,7 +173,21 @@ public class TransactionPool implements BlockAddedObserver {
       final Transaction transaction) {
 
     final boolean hasPriority = isPriorityTransaction(transaction, true);
-    final var outcome = addTransaction(transaction, true, hasPriority, MAX_SCORE);
+    final AdditionOutcome outcome;
+    try {
+      outcome = addTransaction(transaction, true, hasPriority, MAX_SCORE);
+    } catch (final RuntimeException e) {
+      LOG.warn(
+          "Unexpected error validating transaction {}, treating as invalid",
+          transaction.getHash(),
+          e);
+      final ValidationResult<TransactionInvalidReason> result =
+          ValidationResult.invalid(
+              INTERNAL_ERROR, "unexpected error during validation: " + e.getMessage());
+      metrics.incrementRejected(true, hasPriority, result.getInvalidReason(), "txpool");
+      logInvalid(transaction, result, true, hasPriority);
+      return result;
+    }
     final var result = outcome.result();
     if (result.isValid()) {
       localSenders.add(transaction.getSender());
@@ -348,14 +363,8 @@ public class TransactionPool implements BlockAddedObserver {
     return new AdditionOutcome(validationResult.result, transaction);
   }
 
-  private Optional<Wei> getMaxGasPrice(final Transaction transaction) {
-    return transaction.getGasPrice().map(Optional::of).orElse(transaction.getMaxFeePerGas());
-  }
-
   private boolean isMaxGasPriceBelowConfiguredMinGasPrice(final Transaction transaction) {
-    return getMaxGasPrice(transaction)
-        .map(g -> g.lessThan(configuration.getMinGasPrice()))
-        .orElse(true);
+    return transaction.getMaxGasPrice().lessThan(configuration.getMinGasPrice());
   }
 
   private Stream<Transaction> sortedBySenderAndNonce(final Stream<Transaction> transactions) {
@@ -561,8 +570,21 @@ public class TransactionPool implements BlockAddedObserver {
       return ValidationResultAndAccount.invalid(EXCEEDS_MAX_TX_BYTES);
     }
 
-    final FeeMarket feeMarket =
-        protocolSchedule.getByBlockHeader(chainHeadBlockHeader).getFeeMarket();
+    final ProtocolSpec chainHeadSpec = protocolSchedule.getByBlockHeader(chainHeadBlockHeader);
+    final boolean isFrameTransaction = transaction.getType().supportsFrames();
+    if (isFrameTransaction) {
+      final ValidationResult<TransactionInvalidReason> policyResult =
+          FrameTransactionPoolPolicy.checkStatic(
+              transaction,
+              configuration.getTxPoolImplementation(),
+              chainHeadSpec.getGasCalculator(),
+              chainHeadBlockHeader.getTimestamp());
+      if (!policyResult.isValid()) {
+        return new ValidationResultAndAccount(policyResult);
+      }
+    }
+
+    final FeeMarket feeMarket = chainHeadSpec.getFeeMarket();
     final TransactionInvalidReason priceInvalidReason =
         validatePrice(transaction, isLocal, hasPriority, feeMarket);
     if (priceInvalidReason != null) {
@@ -598,7 +620,27 @@ public class TransactionPool implements BlockAddedObserver {
       return ValidationResultAndAccount.invalid(
           TransactionInvalidReason.REPLAY_PROTECTED_SIGNATURE_REQUIRED);
     }
-    if (transaction.getGasLimit() > chainHeadBlockHeader.getGasLimit()) {
+    if (isFrameTransaction) {
+      // A frame transaction's gas limit sums its execution and state budgets, which a block
+      // bounds separately.
+      if (!chainHeadSpec
+          .getBlockGasAccountingStrategy()
+          .hasBlockCapacity(
+              transaction,
+              chainHeadSpec
+                  .getGasCalculator()
+                  .stateGasCostCalculator()
+                  .transactionExecutionGasLimit(),
+              0L,
+              0L,
+              chainHeadBlockHeader.getGasLimit())) {
+        return ValidationResultAndAccount.invalid(
+            TransactionInvalidReason.EXCEEDS_BLOCK_GAS_LIMIT,
+            String.format(
+                "Frame transaction execution or state gas reservation exceeds block gas limit of %s",
+                chainHeadBlockHeader.getGasLimit()));
+      }
+    } else if (transaction.getGasLimit() > chainHeadBlockHeader.getGasLimit()) {
       return ValidationResultAndAccount.invalid(
           TransactionInvalidReason.EXCEEDS_BLOCK_GAS_LIMIT,
           String.format(
@@ -613,6 +655,16 @@ public class TransactionPool implements BlockAddedObserver {
         && transaction.getBlobsWithCommitments().isEmpty()) {
       return ValidationResultAndAccount.invalid(
           TransactionInvalidReason.INVALID_BLOBS, "Blob transaction must have at least one blob");
+    }
+
+    // EIP-8141: claims are verified before any state is read.
+    if (isFrameTransaction) {
+      final ValidationResult<TransactionInvalidReason> claimsResult =
+          FrameTransactionPoolPolicy.checkClaims(
+              transaction, chainHeadSpec.getPrecompileContractRegistry());
+      if (!claimsResult.isValid()) {
+        return new ValidationResultAndAccount(claimsResult);
+      }
     }
 
     // Call the transaction validator plugin
@@ -635,12 +687,19 @@ public class TransactionPool implements BlockAddedObserver {
         bonsaiWorldState.disableCacheMerkleTrieLoader();
       }
       final Account senderAccount = worldState.get(transaction.getSender());
-      return new ValidationResultAndAccount(
-          senderAccount,
-          chainHeadBlockHeader.getHash(),
+      final ValidationResult<TransactionInvalidReason> senderResult =
           getTransactionValidator()
               .validateForSender(
-                  transaction, senderAccount, TransactionValidationParams.transactionPool()));
+                  transaction, senderAccount, TransactionValidationParams.transactionPool());
+      if (isFrameTransaction && senderResult.isValid()) {
+        return new ValidationResultAndAccount(
+            senderAccount,
+            chainHeadBlockHeader.getHash(),
+            checkFramePolicyAtHead(
+                transaction, senderAccount, chainHeadSpec, worldState, chainHeadBlockHeader));
+      }
+      return new ValidationResultAndAccount(
+          senderAccount, chainHeadBlockHeader.getHash(), senderResult);
     } catch (MerkleTrieException ex) {
       LOG.debug(
           "MerkleTrieException while validating transaction for sender {}",
@@ -667,6 +726,33 @@ public class TransactionPool implements BlockAddedObserver {
         : null;
   }
 
+  // EIP-8141 mempool checks that read the chain head state.
+  private static ValidationResult<TransactionInvalidReason> checkFramePolicyAtHead(
+      final Transaction transaction,
+      final Account senderAccount,
+      final ProtocolSpec chainHeadSpec,
+      final MutableWorldState worldState,
+      final BlockHeader chainHeadBlockHeader) {
+    final ValidationResult<TransactionInvalidReason> senderResult =
+        FrameTransactionPoolPolicy.checkSender(
+            transaction, senderAccount, chainHeadSpec.getGasCalculator());
+    if (!senderResult.isValid()) {
+      return senderResult;
+    }
+    final ValidationResult<TransactionInvalidReason> expiryResult =
+        FrameTransactionPoolPolicy.checkExpiryVerifier(transaction, worldState);
+    if (!expiryResult.isValid()) {
+      return expiryResult;
+    }
+    return FrameTransactionPoolPolicy.checkValidationPrefix(
+        transaction,
+        senderAccount,
+        chainHeadSpec.getTransactionProcessor(),
+        chainHeadSpec.getGasCalculator(),
+        worldState.updater(),
+        chainHeadBlockHeader);
+  }
+
   private TransactionInvalidReason validatePrice(
       final Transaction transaction,
       final boolean isLocal,
@@ -675,12 +761,12 @@ public class TransactionPool implements BlockAddedObserver {
 
     if (isLocal) {
       // Local (RPC) fee cap
-      if (getMaxGasPrice(transaction).get().greaterThan(configuration.getTxFeeCap())) {
+      if (transaction.getMaxGasPrice().greaterThan(configuration.getTxFeeCap())) {
         return TransactionInvalidReason.TX_FEECAP_EXCEEDED;
       }
     } else {
       // Remote (P2P) fee cap
-      if (getMaxGasPrice(transaction).get().greaterThan(configuration.getP2pTxFeeCap())) {
+      if (transaction.getMaxGasPrice().greaterThan(configuration.getP2pTxFeeCap())) {
         return TransactionInvalidReason.TX_FEECAP_EXCEEDED;
       }
     }
