@@ -18,7 +18,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.hyperledger.besu.ethereum.core.InMemoryKeyValueStorageProvider.createBonsaiInMemoryWorldStateArchive;
 import static org.hyperledger.besu.ethereum.core.InMemoryKeyValueStorageProvider.createInMemoryBlockchain;
 import static org.hyperledger.besu.ethereum.worldstate.WorldStateQueryParams.withBlockHeaderAndUpdateNodeHead;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
+import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -50,12 +53,16 @@ import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.code.BonsaiCodeCache;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.provider.BonsaiWorldStateProvider;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.PathBasedWorldState;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicReference;
 
+import com.google.common.util.concurrent.Uninterruptibles;
+import org.apache.tuweni.bytes.Bytes;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -76,6 +83,8 @@ public class MergeCoordinatorBatchedHeadRollTest implements MergeGenesisConfigHe
 
   // blocks moved, in the world state or in the chain, within a fork choice
   private static final int BLOCKS_PER_FORK_CHOICE = 2;
+  // an engine call that does not wait for the move answers far sooner
+  private static final Duration ENGINE_CALL_TIMEOUT = Duration.ofSeconds(10);
 
   @Mock private SyncState syncState;
   @Mock private EthScheduler ethScheduler;
@@ -87,10 +96,13 @@ public class MergeCoordinatorBatchedHeadRollTest implements MergeGenesisConfigHe
   private ProtocolSchedule protocolSchedule;
   private GenesisState genesisState;
   private BaseFeeMarket feeMarket;
+  private MutableBlockchain defaultBlockchain;
   private MutableBlockchain blockchain;
   private BonsaiWorldStateProvider worldStateArchive;
   private MergeCoordinator coordinator;
 
+  private final List<Block> commonChain = new ArrayList<>();
+  private final List<Block> longBranch = new ArrayList<>();
   private Block shortBranchTip;
   private Block longBranchTip;
 
@@ -103,7 +115,9 @@ public class MergeCoordinatorBatchedHeadRollTest implements MergeGenesisConfigHe
     feeMarket = FeeMarket.london(0, genesisState.getBlock().getHeader().getBaseFee());
     MergeConfiguration.setMergeEnabled(true);
 
-    blockchain = createInMemoryBlockchain(genesisState.getBlock());
+    defaultBlockchain = createInMemoryBlockchain(genesisState.getBlock());
+    // lets a test fail a chain head move
+    blockchain = mock(MutableBlockchain.class, delegatesTo(defaultBlockchain));
     worldStateArchive = createBonsaiInMemoryWorldStateArchive(blockchain);
     worldStateArchive.setTrieLogsPerRollBatch(BLOCKS_PER_FORK_CHOICE);
 
@@ -152,18 +166,19 @@ public class MergeCoordinatorBatchedHeadRollTest implements MergeGenesisConfigHe
 
     // a common chain, then a one block branch that becomes the head and a four block branch that
     // is only imported, so either tip is five trie logs from the other
-    BlockHeader parent = genesisState.getBlock().getHeader();
+    Block parent = genesisState.getBlock();
     for (int i = 0; i < 3; i++) {
-      parent = importAndMakeHead(nextEmptyBlock(parent)).getHeader();
+      parent = importAndMakeHead(nextEmptyBlock(parent.getHeader()));
+      commonChain.add(parent);
     }
-    final BlockHeader forkPoint = parent;
-    shortBranchTip = importAndMakeHead(nextEmptyBlock(forkPoint));
-    parent = forkPoint;
+    shortBranchTip = importAndMakeHead(nextEmptyBlock(parent.getHeader()));
     for (int i = 0; i < 4; i++) {
-      longBranchTip = nextEmptyBlock(parent);
-      assertThat(coordinator.rememberBlock(longBranchTip).isSuccessful()).isTrue();
-      parent = longBranchTip.getHeader();
+      // its own extra data, or its first block would be the short branch tip
+      parent = nextEmptyBlock(parent.getHeader(), Bytes.of(1));
+      assertThat(coordinator.rememberBlock(parent).isSuccessful()).isTrue();
+      longBranch.add(parent);
     }
+    longBranchTip = longBranch.getLast();
   }
 
   @AfterEach
@@ -234,6 +249,155 @@ public class MergeCoordinatorBatchedHeadRollTest implements MergeGenesisConfigHe
     assertThat(blockchain.getChainHeadHash()).isEqualTo(shortBranchTip.getHash());
   }
 
+  @Test
+  void engineCallsDoNotWaitForWorldStateMoveInBackground() throws InterruptedException {
+    final Block child = nextEmptyBlock(longBranchTip.getHeader());
+    assertThat(forkChoice(longBranchTip).getStatus()).isEqualTo(ForkchoiceResult.Status.SYNCING);
+    // a long roll holds the head world state lock, so the move stays in its world state phase
+    final CountDownLatch lockHeld = new CountDownLatch(1);
+    final CountDownLatch release = new CountDownLatch(1);
+    final Thread roll =
+        new Thread(
+            () ->
+                worldStateArchive.withHeadWorldStateLock(
+                    () -> {
+                      lockHeld.countDown();
+                      Uninterruptibles.awaitUninterruptibly(release);
+                      return null;
+                    }));
+    roll.start();
+    lockHeld.await();
+    final Thread move = new Thread(serviceTasks.getFirst());
+    move.start();
+
+    try {
+      assertEngineCallsAnswerSyncingWithoutWaiting(child);
+    } finally {
+      release.countDown();
+      roll.join();
+      move.join();
+    }
+
+    assertBackgroundMoveCompleted(longBranchTip);
+    assertThat(coordinator.rememberBlock(child).isSuccessful()).isTrue();
+  }
+
+  @Test
+  void engineCallsDoNotWaitForChainHeadMoveInBackground() throws InterruptedException {
+    final Block child = nextEmptyBlock(longBranchTip.getHeader());
+    assertThat(forkChoice(longBranchTip).getStatus()).isEqualTo(ForkchoiceResult.Status.SYNCING);
+    final Thread move = new Thread(serviceTasks.getFirst());
+    final CountDownLatch inChainHeadMove = new CountDownLatch(1);
+    final CountDownLatch release = new CountDownLatch(1);
+    // notified within the chain head move, which holds the blockchain until it returns
+    blockchain.observeBlockAdded(
+        event -> {
+          if (Thread.currentThread() == move) {
+            inChainHeadMove.countDown();
+            Uninterruptibles.awaitUninterruptibly(release);
+          }
+        });
+    move.start();
+    inChainHeadMove.await();
+
+    try {
+      assertEngineCallsAnswerSyncingWithoutWaiting(child);
+    } finally {
+      release.countDown();
+      move.join();
+    }
+
+    assertBackgroundMoveCompleted(longBranchTip);
+    assertThat(coordinator.rememberBlock(child).isSuccessful()).isTrue();
+  }
+
+  @Test
+  void failedChainHeadMoveInBackgroundIsReportedOnceThenRetried() {
+    doThrow(new IllegalStateException("Blockchain is missing data that should be present."))
+        .doAnswer(delegatesTo(defaultBlockchain))
+        .when(blockchain)
+        .rewindToBlock(longBranchTip.getHash());
+
+    assertThat(forkChoice(longBranchTip).getStatus()).isEqualTo(ForkchoiceResult.Status.SYNCING);
+    serviceTasks.getFirst().run();
+    assertThat(headWorldStateBlockHash()).isEqualTo(longBranchTip.getHash());
+    assertThat(blockchain.getChainHeadHash()).isEqualTo(shortBranchTip.getHash());
+
+    assertThat(forkChoice(longBranchTip).getStatus())
+        .isEqualTo(ForkchoiceResult.Status.INTERNAL_ERROR);
+    assertDeepForkChoiceCompletesAfterBackgroundMove(longBranchTip, shortBranchTip);
+  }
+
+  @Test
+  void forkChoiceFinishesHeadMoveInterruptedByRestart() {
+    // a roll persists after every batch, so a restart can leave the head world state at any block
+    // between the two heads, before the chain head is moved
+    final List<Block> interruptedAt = new ArrayList<>();
+    interruptedAt.add(commonChain.getLast());
+    interruptedAt.addAll(longBranch.subList(0, longBranch.size() - 1));
+
+    for (final Block block : interruptedAt) {
+      moveChainHeadTo(shortBranchTip);
+      worldStateArchive.getWorldState(withBlockHeaderAndUpdateNodeHead(block.getHeader()));
+
+      assertDeepForkChoiceCompletesAfterBackgroundMove(longBranchTip, shortBranchTip);
+    }
+  }
+
+  @Test
+  void onlyChainHeadMovesBeyondLimitGoToBackground() {
+    // taking 2 blocks off the chain, then 3
+    assertChainHeadMoveFromShortBranchTip(commonChain.get(1), false);
+    assertChainHeadMoveFromShortBranchTip(commonChain.get(0), true);
+    // taking 1 block off and putting 1 on, then 2
+    assertChainHeadMoveFromShortBranchTip(longBranch.get(0), false);
+    assertChainHeadMoveFromShortBranchTip(longBranch.get(1), true);
+  }
+
+  private void assertChainHeadMoveFromShortBranchTip(
+      final Block newHead, final boolean inBackground) {
+    moveChainHeadTo(shortBranchTip);
+    // only the chain head is left to move
+    worldStateArchive.getWorldState(withBlockHeaderAndUpdateNodeHead(newHead.getHeader()));
+    serviceTasks.clear();
+
+    if (inBackground) {
+      assertThat(forkChoice(newHead).getStatus()).isEqualTo(ForkchoiceResult.Status.SYNCING);
+      serviceTasks.getFirst().run();
+    } else {
+      assertThat(forkChoice(newHead).getStatus()).isEqualTo(ForkchoiceResult.Status.VALID);
+      assertThat(serviceTasks).isEmpty();
+    }
+
+    assertThat(blockchain.getChainHeadHash()).isEqualTo(newHead.getHash());
+  }
+
+  /** A fork choice to any head, and a newPayload, answer SYNCING without waiting for the move. */
+  private void assertEngineCallsAnswerSyncingWithoutWaiting(final Block payload) {
+    assertTimeoutPreemptively(
+        ENGINE_CALL_TIMEOUT,
+        () -> {
+          assertThat(forkChoice(longBranchTip).getStatus())
+              .isEqualTo(ForkchoiceResult.Status.SYNCING);
+          assertThat(forkChoice(shortBranchTip).getStatus())
+              .isEqualTo(ForkchoiceResult.Status.SYNCING);
+          assertThat(coordinator.rememberBlock(payload).isWorldStateUnavailable()).isTrue();
+        });
+    assertThat(serviceTasks).hasSize(1);
+  }
+
+  private void assertBackgroundMoveCompleted(final Block newHead) {
+    assertThat(headWorldStateBlockHash()).isEqualTo(newHead.getHash());
+    assertThat(blockchain.getChainHeadHash()).isEqualTo(newHead.getHash());
+    assertThat(forkChoice(newHead).getStatus()).isEqualTo(ForkchoiceResult.Status.VALID);
+  }
+
+  private void moveChainHeadTo(final Block block) {
+    if (!blockchain.getChainHeadHash().equals(block.getHash())) {
+      blockchain.rewindToBlock(block.getHash());
+    }
+  }
+
   private void assertDeepForkChoiceCompletesAfterBackgroundMove(
       final Block newHead, final Block oldHead) {
     serviceTasks.clear();
@@ -269,9 +433,14 @@ public class MergeCoordinatorBatchedHeadRollTest implements MergeGenesisConfigHe
   }
 
   private Block nextEmptyBlock(final BlockHeader parent) {
+    return nextEmptyBlock(parent, Bytes.EMPTY);
+  }
+
+  private Block nextEmptyBlock(final BlockHeader parent, final Bytes extraData) {
     final BlockHeader header =
         headerGenerator
             .difficulty(Difficulty.ZERO)
+            .extraData(extraData)
             .parentHash(parent.getHash())
             .number(parent.getNumber() + 1)
             .gasLimit(parent.getGasLimit())

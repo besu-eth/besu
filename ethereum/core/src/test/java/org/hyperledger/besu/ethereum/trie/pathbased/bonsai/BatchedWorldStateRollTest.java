@@ -17,8 +17,10 @@ package org.hyperledger.besu.ethereum.trie.pathbased.bonsai;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.hyperledger.besu.ethereum.worldstate.WorldStateQueryParams.withBlockHeaderAndUpdateNodeHead;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 import org.hyperledger.besu.datatypes.Address;
+import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.ethereum.BlockProcessingResult;
 import org.hyperledger.besu.ethereum.core.Block;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
@@ -26,10 +28,17 @@ import org.hyperledger.besu.ethereum.mainnet.BlockExecutionContext;
 import org.hyperledger.besu.ethereum.trie.MerkleTrieException;
 import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
 
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 
+import com.google.common.util.concurrent.Uninterruptibles;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -38,6 +47,7 @@ public class BatchedWorldStateRollTest extends AbstractIsolationTests {
 
   private static final int TRIE_LOGS_PER_BATCH = 3;
 
+  private final Map<Hash, Address> recipientByBlock = new HashMap<>();
   private long nextNonce = 0;
   private int nextRecipient = 1;
 
@@ -81,6 +91,83 @@ public class BatchedWorldStateRollTest extends AbstractIsolationTests {
   }
 
   @Test
+  void rollsBetweenAnyTwoBlocksAcrossForks() {
+    final List<Block> canonical = extendCanonicalChain(8);
+    moveHeadTo(canonical.get(2));
+    final List<Block> fork = extendForkOnHead(canonical.get(2), 5);
+    final List<Block> blocks = new ArrayList<>();
+    blocks.add(blockchain.getGenesisBlock());
+    blocks.addAll(canonical);
+    blocks.addAll(fork);
+
+    // up to 10 trie logs, so rolls of one batch, of several, and with a partial last batch
+    for (final Block from : blocks) {
+      for (final Block to : blocks) {
+        moveHeadTo(from);
+        assertThat(archive.requiresBatchedHeadRoll(to.getHeader()))
+            .as("batched roll from %s to %s", from.toLogString(), to.toLogString())
+            .isEqualTo(trieLogsBetween(from, to) > TRIE_LOGS_PER_BATCH);
+
+        assertHeadWorldStateAt(moveHeadTo(to), to);
+        assertAccountsAt(to);
+      }
+    }
+  }
+
+  @Test
+  void restartedArchiveFinishesAnInterruptedRoll() {
+    final List<Block> chain = extendCanonicalChain(10);
+    final Hash missingTrieLog = chain.get(2).getHash();
+    final byte[] trieLog =
+        archive.getWorldStateKeyValueStorage().getTrieLog(missingTrieLog).orElseThrow();
+    archive.getWorldStateKeyValueStorage().pruneTrieLog(missingTrieLog);
+    assertThatThrownBy(() -> moveHeadTo(chain.getFirst())).isInstanceOf(MerkleTrieException.class);
+
+    final var updater = archive.getWorldStateKeyValueStorage().updater();
+    updater.getTrieLogStorageTransaction().put(missingTrieLog.getBytes().toArrayUnsafe(), trieLog);
+    updater.commit();
+    // a restart opens the head world state at the last persisted batch
+    archive = createArchive();
+    archive.setTrieLogsPerRollBatch(TRIE_LOGS_PER_BATCH);
+    assertHeadWorldStateAt(Optional.of(archive.getWorldState()), chain.get(3));
+
+    assertHeadWorldStateAt(moveHeadTo(chain.getFirst()), chain.getFirst());
+    assertAccountsAt(chain.getFirst());
+    assertHeadWorldStateAt(moveHeadTo(chain.getLast()), chain.getLast());
+    assertAccountsAt(chain.getLast());
+  }
+
+  @Test
+  void batchedHeadRollCheckDoesNotWaitForAHeadWorldStateMove() throws InterruptedException {
+    final List<Block> chain = extendCanonicalChain(10);
+    final CountDownLatch lockHeld = new CountDownLatch(1);
+    final CountDownLatch release = new CountDownLatch(1);
+    final Thread headMove =
+        new Thread(
+            () ->
+                archive.withHeadWorldStateLock(
+                    () -> {
+                      lockHeld.countDown();
+                      Uninterruptibles.awaitUninterruptibly(release);
+                      return null;
+                    }));
+    headMove.start();
+
+    try {
+      lockHeld.await();
+      assertTimeoutPreemptively(
+          Duration.ofSeconds(10),
+          () -> {
+            assertThat(archive.requiresBatchedHeadRoll(chain.get(6).getHeader())).isFalse();
+            assertThat(archive.requiresBatchedHeadRoll(chain.get(5).getHeader())).isTrue();
+          });
+    } finally {
+      release.countDown();
+      headMove.join();
+    }
+  }
+
+  @Test
   void headRollIsBatchedOnlyBeyondOneBatch() {
     final List<Block> chain = extendCanonicalChain(10);
 
@@ -99,6 +186,46 @@ public class BatchedWorldStateRollTest extends AbstractIsolationTests {
     assertThat(archive.getWorldState().rootHash()).isEqualTo(block.getHeader().getStateRoot());
     assertThat(archive.getWorldStateKeyValueStorage().getWorldStateBlockHash())
         .contains(block.getHash());
+  }
+
+  /**
+   * Checks the accounts read through the head world state: the accounts created by the block and
+   * its ancestors exist, those created by other blocks don't, and the sender's nonce counts the
+   * transactions up to the block.
+   */
+  private void assertAccountsAt(final Block block) {
+    final Set<Hash> ancestors = new HashSet<>();
+    BlockHeader header = block.getHeader();
+    ancestors.add(header.getHash());
+    while (header.getNumber() > 0) {
+      header = blockchain.getBlockHeader(header.getParentHash()).orElseThrow();
+      ancestors.add(header.getHash());
+    }
+
+    final MutableWorldState worldState = archive.getWorldState();
+    recipientByBlock.forEach(
+        (blockHash, recipient) ->
+            assertThat(worldState.get(recipient) != null)
+                .as("account %s at block %s", recipient, block.toLogString())
+                .isEqualTo(ancestors.contains(blockHash)));
+    assertThat(worldState.get(accounts.getFirst().address()).getNonce())
+        .isEqualTo(block.getHeader().getNumber());
+  }
+
+  /** The trie logs between two blocks: down to their common ancestor, then up. */
+  private long trieLogsBetween(final Block from, final Block to) {
+    BlockHeader fromHeader = from.getHeader();
+    BlockHeader toHeader = to.getHeader();
+    long trieLogs = 0;
+    while (!fromHeader.getHash().equals(toHeader.getHash())) {
+      if (fromHeader.getNumber() >= toHeader.getNumber()) {
+        fromHeader = blockchain.getBlockHeader(fromHeader.getParentHash()).orElseThrow();
+      } else {
+        toHeader = blockchain.getBlockHeader(toHeader.getParentHash()).orElseThrow();
+      }
+      trieLogs++;
+    }
+    return trieLogs;
   }
 
   /** Appends blocks to the chain head, each sending to a new account. */
@@ -139,7 +266,11 @@ public class BatchedWorldStateRollTest extends AbstractIsolationTests {
   }
 
   private Block nextBlock(final BlockHeader parent) {
-    final Address recipient = Address.fromHexString(String.format("0x%040x", nextRecipient++));
-    return forTransactions(List.of(burnTransaction(sender1, nextNonce++, recipient)), parent);
+    // past the precompiles, which a transfer with no gas to spare cannot call
+    final Address recipient = Address.fromHexString(String.format("0xbeef%036x", nextRecipient++));
+    final Block block =
+        forTransactions(List.of(burnTransaction(sender1, nextNonce++, recipient)), parent);
+    recipientByBlock.put(block.getHash(), recipient);
+    return block;
   }
 }
