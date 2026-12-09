@@ -422,14 +422,21 @@ public class EnodeURLImpl implements EnodeURL, NodeIdentifier {
           if (enodeDnsConfiguration.updateEnabled()) {
             if (this.ip.isLoopbackAddress()) {
               this.ip = InetAddress.getLocalHost();
+              this.maybeHostname = Optional.of(this.ip.getHostName());
+            } else if (!isIpLiteral(hostField)) {
+              // Track a name exactly as supplied; an IP literal stays a literal.
+              this.maybeHostname = Optional.of(hostField);
             }
-            this.maybeHostname = Optional.of(this.ip.getHostName());
           }
         } catch (final UnknownHostException e) {
           if (!enodeDnsConfiguration.updateEnabled()) {
             throw new IllegalArgumentException("Invalid ip address or hostname.");
           } else {
+            // Keep the name so getIp() can resolve it once DNS answers. With only the
+            // loopback placeholder the entry renders as 127.0.0.1, and parsed again the
+            // loopback branch above turns it into this node's own hostname.
             this.ip = InetAddresses.forString("127.0.0.1");
+            this.maybeHostname = Optional.of(hostField);
           }
         }
       } else if (InetAddresses.isUriInetAddress(hostField)) {
@@ -440,6 +447,10 @@ public class EnodeURLImpl implements EnodeURL, NodeIdentifier {
         throw new IllegalArgumentException("Invalid ip address.");
       }
       return this;
+    }
+
+    private static boolean isIpLiteral(final String hostField) {
+      return InetAddresses.isUriInetAddress(hostField) || InetAddresses.isInetAddress(hostField);
     }
 
     public Builder discoveryAndListeningPorts(final int listeningAndDiscoveryPorts) {

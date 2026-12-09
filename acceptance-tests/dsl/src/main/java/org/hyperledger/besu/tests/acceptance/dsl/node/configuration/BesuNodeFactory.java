@@ -537,6 +537,27 @@ public class BesuNodeFactory {
             .build());
   }
 
+  public BesuNode createIbft2ToQbftMigrationNode(
+      final String name, final DataStorageFormat storageFormat) throws IOException {
+    final JsonRpcConfiguration rpcConfig =
+        node.createJsonRpcWithRpcApiEnabledConfig(IBFT.name(), QBFT.name());
+
+    return create(
+        new BesuNodeConfigurationBuilder()
+            .name(name)
+            .miningEnabled()
+            .jsonRpcConfiguration(rpcConfig)
+            .webSocketConfiguration(node.createWebSocketEnabledConfig())
+            .devMode(false)
+            .dataStorageConfiguration(
+                storageFormat == DataStorageFormat.FOREST
+                    ? DataStorageConfiguration.DEFAULT_FOREST_CONFIG
+                    : DataStorageConfiguration.DEFAULT_BONSAI_CONFIG)
+            .genesisConfigProvider(
+                GenesisConfigurationFactory::createIbft2ToQbftMigrationGenesisConfig)
+            .build());
+  }
+
   public BesuNode createCustomGenesisNode(
       final String name, final String genesisPath, final boolean canBeBootnode) throws IOException {
     return createCustomGenesisNode(name, genesisPath, canBeBootnode, false);
@@ -572,6 +593,15 @@ public class BesuNodeFactory {
 
   public BesuNode createExecutionEngineGenesisNode(
       final String name, final String genesisPath, final boolean p2pEnabled) throws IOException {
+    return createExecutionEngineGenesisNode(name, genesisPath, p2pEnabled, List.of());
+  }
+
+  public BesuNode createExecutionEngineGenesisNode(
+      final String name,
+      final String genesisPath,
+      final boolean p2pEnabled,
+      final List<String> extraCLIOptions)
+      throws IOException {
     final String genesisFile = GenesisConfigurationFactory.readGenesisFile(genesisPath);
 
     return create(
@@ -592,6 +622,7 @@ public class BesuNodeFactory {
             .engineRpcEnabled(true)
             .jsonRpcDebug()
             .dataStorageConfiguration(DataStorageConfiguration.DEFAULT_BONSAI_CONFIG)
+            .extraCLIOptions(extraCLIOptions)
             .build());
   }
 

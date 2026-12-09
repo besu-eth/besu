@@ -19,17 +19,18 @@ import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.evm.EVM;
 import org.hyperledger.besu.evm.ModificationNotAllowedException;
 import org.hyperledger.besu.evm.account.MutableAccount;
+import org.hyperledger.besu.evm.frame.Eip7928AccessList;
 import org.hyperledger.besu.evm.frame.ExceptionalHaltReason;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.log.TransferLogEmitter;
 import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
 import org.hyperledger.besu.evm.precompile.PrecompiledContract;
-import org.hyperledger.besu.evm.tracing.OperationTracer;
 
 import java.util.Collections;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 
 import com.google.common.annotations.VisibleForTesting;
 import org.apache.tuweni.bytes.Bytes;
@@ -88,8 +89,28 @@ public class MessageCallProcessor extends AbstractMessageProcessor {
     this.transferLogEmitter = transferLogEmitter;
   }
 
+  /**
+   * Returns a message call processor that differs from this one only in its precompile registry, as
+   * a simulation needs when a state override moves a precompile. The accounts to force delete when
+   * empty and the transfer log emitter are kept, so a call deletes the same touched empty accounts
+   * and emits the same transfer logs as it would with this processor.
+   *
+   * @param precompileContractRegistryAdapter maps this processor's precompile registry to the one
+   *     the returned processor uses
+   * @return the message call processor
+   */
+  public MessageCallProcessor withPrecompiles(
+      final Function<PrecompileContractRegistry, PrecompileContractRegistry>
+          precompileContractRegistryAdapter) {
+    return new MessageCallProcessor(
+        evm,
+        precompileContractRegistryAdapter.apply(precompiles),
+        forceDeleteAccountsWhenEmpty,
+        transferLogEmitter);
+  }
+
   @Override
-  public void start(final MessageFrame frame, final OperationTracer operationTracer) {
+  public void start(final MessageFrame frame) {
     LOG.trace("Executing message-call");
     try {
       transferValue(frame);
@@ -97,7 +118,7 @@ public class MessageCallProcessor extends AbstractMessageProcessor {
       // Check first if the message call is to a pre-compile contract
       final PrecompiledContract precompile = precompiles.get(frame.getContractAddress());
       if (precompile != null) {
-        executePrecompile(precompile, frame, operationTracer);
+        executePrecompile(precompile, frame);
       } else {
         frame.setState(MessageFrame.State.CODE_EXECUTING);
       }
@@ -109,7 +130,7 @@ public class MessageCallProcessor extends AbstractMessageProcessor {
   }
 
   @Override
-  protected void codeSuccess(final MessageFrame frame, final OperationTracer operationTracer) {
+  protected void codeSuccess(final MessageFrame frame) {
     LOG.trace(
         "Successful message call of {} to {} (Gas remaining: {})",
         frame.getSenderAddress(),
@@ -125,19 +146,13 @@ public class MessageCallProcessor extends AbstractMessageProcessor {
    * of the world state of this executor.
    */
   private void transferValue(final MessageFrame frame) {
-    final MutableAccount senderAccount = frame.getWorldUpdater().getSenderAccount(frame);
-
     // The yellow paper explicitly states that if the recipient account doesn't exist at this
     // point, it is created. Even if the value is zero we are still creating an account with 0x!
     final MutableAccount recipientAccount =
         frame.getWorldUpdater().getOrCreate(frame.getRecipientAddress());
 
     if (Objects.equals(frame.getValue(), Wei.ZERO)) {
-      // This is only here for situations where you are calling a public address from a private
-      // address. Without this guard clause we would attempt to get a mutable public address
-      // which isn't possible from a private address and an error would be thrown.
-      // If you are attempting to transfer value from a private address
-      // to public address an error will be thrown.
+      // nothing moves, so the sender is not looked up and stays untouched
       LOG.trace(
           "Message call from {} to {} has zero value: no fund transferred",
           frame.getSenderAddress(),
@@ -148,10 +163,12 @@ public class MessageCallProcessor extends AbstractMessageProcessor {
     if (frame.getRecipientAddress().equals(frame.getSenderAddress())) {
       LOG.trace("Message call of {} to itself: no fund transferred", frame.getSenderAddress());
     } else {
-      frame.getEip7928AccessList().ifPresent(t -> t.addTouchedAccount(senderAccount.getAddress()));
-      frame
-          .getEip7928AccessList()
-          .ifPresent(t -> t.addTouchedAccount(recipientAccount.getAddress()));
+      final MutableAccount senderAccount = frame.getWorldUpdater().getSenderAccount(frame);
+      final Optional<Eip7928AccessList> accessList = frame.getEip7928AccessList();
+      if (accessList.isPresent()) {
+        accessList.get().addTouchedAccount(senderAccount.getAddress());
+        accessList.get().addTouchedAccount(recipientAccount.getAddress());
+      }
 
       final Wei prevSenderBalance = senderAccount.decrementBalance(frame.getValue());
       final Wei prevRecipientBalance = recipientAccount.incrementBalance(frame.getValue());
@@ -177,10 +194,7 @@ public class MessageCallProcessor extends AbstractMessageProcessor {
    *
    * @param contract The contract this is a message call to.
    */
-  private void executePrecompile(
-      final PrecompiledContract contract,
-      final MessageFrame frame,
-      final OperationTracer operationTracer) {
+  private void executePrecompile(final PrecompiledContract contract, final MessageFrame frame) {
     final long gasRequirement = contract.gasRequirement(frame.getInputData());
     final Bytes output;
     if (frame.getRemainingGas() < gasRequirement) {
@@ -203,7 +217,9 @@ public class MessageCallProcessor extends AbstractMessageProcessor {
       frame.setState(result.state());
       frame.setExceptionalHaltReason(result.haltReason());
     }
-    operationTracer.tracePrecompileCall(frame, gasRequirement, output);
+    if (frame.isTracingEnabled()) {
+      frame.getOperationTracer().tracePrecompileCall(frame, gasRequirement, output);
+    }
   }
 
   /**
@@ -214,5 +230,15 @@ public class MessageCallProcessor extends AbstractMessageProcessor {
   @VisibleForTesting
   public Set<Address> getPrecompileAddresses() {
     return precompiles.getPrecompileAddresses();
+  }
+
+  /**
+   * Gets the precompiles.
+   *
+   * @return the precompile contract registry
+   */
+  @VisibleForTesting
+  public PrecompileContractRegistry getPrecompiles() {
+    return precompiles;
   }
 }

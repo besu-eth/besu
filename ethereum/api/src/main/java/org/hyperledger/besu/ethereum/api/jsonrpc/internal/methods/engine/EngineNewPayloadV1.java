@@ -51,6 +51,7 @@ import org.hyperledger.besu.ethereum.eth.manager.EthPeers;
 import org.hyperledger.besu.ethereum.mainnet.MainnetBlockHeaderFunctions;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
 import org.hyperledger.besu.ethereum.mainnet.ValidationResult;
+import org.hyperledger.besu.ethereum.mainnet.parallelization.MainnetParallelBlockProcessor;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -67,10 +68,9 @@ import org.slf4j.LoggerFactory;
 
 /**
  * Extends {@link OrderedExecutionJsonRpcMethod} so that {@code engine_newPayload} calls (and those
- * of the whole sealed V1-V5 hierarchy) are processed in the order they have been received,
- * consistent with {@code engine_forkchoiceUpdated}: both affect canonical chain state and a
- * newPayload racing ahead of (or behind) an FCU for the same or a related block could otherwise be
- * observed out of order.
+ * of the whole sealed V1-V5 hierarchy) are processed in the order they have been received, and
+ * after the {@code engine_forkchoiceUpdated} calls received before them: a newPayload racing ahead
+ * of an FCU for the same or a related block could otherwise be observed out of order.
  */
 public sealed class EngineNewPayloadV1<
         EP extends ExecutionPayloadV1, NPRP extends NewPayloadRequestParametersV1<? extends EP>>
@@ -93,7 +93,11 @@ public sealed class EngineNewPayloadV1<
       final ConstructorArguments constructorArguments,
       final HardforkId minSupportedFork,
       final HardforkId firstUnsupportedFork) {
-    super(constructorArguments, minSupportedFork, firstUnsupportedFork);
+    super(
+        constructorArguments,
+        minSupportedFork,
+        firstUnsupportedFork,
+        EngineOrderPrecedence.NEW_PAYLOAD);
     this.mergeCoordinator =
         checkNotNull(constructorArguments.mergeCoordinator(), "mergeCoordinator must not be null");
     this.ethPeers = constructorArguments.ethPeers();
@@ -227,10 +231,17 @@ public sealed class EngineNewPayloadV1<
     final ValidationResult<RpcErrorType> versionSpecificBlockValidationResult =
         validateNewBlock(unvalidatedBlock, protocolSpec, maybeParentHeader, requestParameters);
     if (!versionSpecificBlockValidationResult.isValid()) {
+      // engine_newPayloadV3, step 3.2: a mismatch of the blob versioned hashes is answered with
+      // {status: INVALID, latestValidHash: null, validationError: errorMessage | null}
+      final Hash latestValidHash =
+          versionSpecificBlockValidationResult.getInvalidReason()
+                  == RpcErrorType.INVALID_VERSIONED_HASH_PARAMS
+              ? null
+              : mergeCoordinator.getLatestValidAncestor(blockParam.getParentHash()).orElse(null);
       return respondWithInvalid(
           reqId,
           blockParam,
-          mergeCoordinator.getLatestValidAncestor(blockParam.getParentHash()).orElse(null),
+          latestValidHash,
           INVALID,
           versionSpecificBlockValidationResult.getErrorMessage());
     }
@@ -274,7 +285,9 @@ public sealed class EngineNewPayloadV1<
     // yet, so the recovery is stopped as soon as execution ends, whatever its outcome
     final SignatureRecoveryPrecomputation signatureRecovery =
         SignatureRecoveryPrecomputation.start(
-            mergeCoordinator.getEthScheduler(), blockParam.getTransactions());
+            mergeCoordinator.getEthScheduler(),
+            blockParam.getTransactions(),
+            protocolSpec.getBlockProcessor() instanceof MainnetParallelBlockProcessor);
 
     // execute block and return result response
     final long startTimeNs = System.nanoTime();
@@ -539,7 +552,7 @@ public sealed class EngineNewPayloadV1<
    */
   protected Executor writeAfterReply(final Block block) {
     return writes ->
-        queueOnOrderedThread(
+        queueAfterReply(
             () -> {
               try {
                 writes.run();

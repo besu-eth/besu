@@ -251,7 +251,7 @@ public abstract class AbstractCallOperation extends AbstractOperation {
     // checks ensures OOG calls don't add the delegation target to the BAL.
     if (contract != null) {
       final Bytes contractCode = contract.getCode();
-      if (hasCodeDelegation(contractCode)) {
+      if (hasCodeDelegation(contractCode) && evm.followsCodeDelegation()) {
         frame
             .getEip7928AccessList()
             .ifPresent(t -> t.addTouchedAccount(getTargetAddress(contractCode)));
@@ -263,11 +263,14 @@ public abstract class AbstractCallOperation extends AbstractOperation {
     final Account account = getAccount(frame.getRecipientAddress(), frame);
 
     final Wei balance = account == null ? Wei.ZERO : account.getBalance();
+    if (!transferValue.isZero()) {
+      frame.getWorldUpdater().observeSpending(frame.getRecipientAddress(), balance, transferValue);
+    }
 
     // If the call is sending more value than the account has or the message frame is too deep
     // return a failed call
     final boolean insufficientBalance = transferValue.compareTo(balance) > 0;
-    final boolean isFrameDepthTooDeep = frame.getDepth() >= 1024;
+    final boolean isFrameDepthTooDeep = frame.getDepth() >= MessageFrame.MAX_CALL_DEPTH;
     if (insufficientBalance || isFrameDepthTooDeep) {
       // EIP-8037: no child frame runs, so no account is created — undo the charge above.
       refundCallNewAccountStateGas(frame, recipientAddress, transferValue);
@@ -426,7 +429,7 @@ public abstract class AbstractCallOperation extends AbstractOperation {
       code = evm.getOrCreateCachedJumpDest(codeHash, account.getCode());
     }
 
-    if (!hasCodeDelegation(code.getBytes())) {
+    if (!hasCodeDelegation(code.getBytes()) || !evm.followsCodeDelegation()) {
       return code;
     }
 

@@ -36,14 +36,14 @@ tasks.named('compileTestJava', JavaCompile).configure {
 }
 
 jar {
-  archiveBaseName = calculateArtifactId(project)
+  archiveBaseName = rootProject.calculateArtifactId(project)
   manifest {
     attributes(
       'Specification-Title': archiveBaseName,
       'Specification-Version': project.version,
       'Implementation-Title': archiveBaseName,
-      'Implementation-Version': calculateVersion(),
-      'Commit-Hash': getGitCommitDetails(40).hash
+      'Implementation-Version': rootProject.calculateVersion(),
+      'Commit-Hash': rootProject.getGitCommitDetails(40).hash
       )
   }
 }
@@ -186,7 +186,7 @@ def registerHiveEquivalentTask(project, String taskName, String subcommand, Stri
       if (!fixturesDir.exists()) {
         throw new GradleException(
         "Fixtures not found at ${fixturesDir}.\n" +
-        "Run ./gradlew :ethereum:referencetests:${extractTask}, or check the " +
+        "Run ${rootProject.gradleWrapperCommand} :ethereum:referencetests:${extractTask}, or check the " +
         "${versionDecl} version in ethereum/referencetests/build.gradle.")
       }
       def runDir = subPath ? new File(fixturesDir, subPath) : fixturesDir
@@ -238,7 +238,7 @@ registerHiveEquivalentTask(project, 'stateTestsDevnet', 'state-test', 'state_tes
   ['--summary-only'])
 
 
-// rename the top level dir from besu-<version> to besu and this makes it really
+// rename the top level dir from evmtool-<version> to besu-evmtool and this makes it really
 // simple for use in docker
 tasks.register("dockerDistUntar") {
   dependsOn distTar
@@ -248,12 +248,16 @@ tasks.register("dockerDistUntar") {
   def distTarFileName = distTar.outputs.files.singleFile.name.replace(".tar", "")
 
   doFirst {
-    new File(dockerBuildDir).mkdir()
+    // Start from an empty directory, so the rename below doesn't collide with an existing besu-evmtool
+    project.delete(dockerBuildDir)
+    new File(dockerBuildDir).mkdirs()
     copy {
       from tarTree(distTarFile)
       into(dockerBuildDir)
     }
-    file("${dockerBuildDir}/${distTarFileName}").renameTo("${dockerBuildDir}/besu-evmtool")
+    if (!file("${dockerBuildDir}/${distTarFileName}").renameTo("${dockerBuildDir}/besu-evmtool")) {
+      throw new GradleException("Could not rename ${distTarFileName} to besu-evmtool in ${dockerBuildDir}")
+    }
   }
 }
 
@@ -275,9 +279,9 @@ tasks.register('distDocker', Exec) {
     }
   }
 
-  def gitDetails = getGitCommitDetails(10)
+  def gitDetails = rootProject.getGitCommitDetails(10)
   executable "sh"
-  args "-c", "docker build --build-arg BUILD_DATE=${buildTime()} --build-arg VERSION=${dockerBuildVersion} --build-arg VCS_REF=${gitDetails.hash} -t ${image} ."
+  args "-c", "docker build --build-arg BUILD_DATE=${rootProject.buildTime()} --build-arg VERSION=${dockerBuildVersion} --build-arg VCS_REF=${gitDetails.hash} -t ${image} ."
 }
 
 tasks.register('dockerUpload', Exec) {
