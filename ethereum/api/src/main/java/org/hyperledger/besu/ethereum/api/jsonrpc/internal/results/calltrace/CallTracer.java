@@ -410,7 +410,11 @@ public class CallTracer implements OperationTracer {
     rootBuilder.error(errorMessage);
     if (tx.isContractCreation()) {
       rootBuilder.to(null);
-      result.getRevertReason().ifPresent(rootBuilder::revertReason);
+      result
+          .getRevertReason()
+          .filter(revertBytes -> !revertBytes.isEmpty())
+          .flatMap(JsonRpcErrorResponse::decodeRevertReason)
+          .ifPresent(rootBuilder::revertReasonDecoded);
     } else if (result.getExceptionalHaltReason().isEmpty()) {
       // Geth omits "output" when the revert carries no return data.
       result
