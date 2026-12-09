@@ -418,11 +418,6 @@ public abstract class AbstractBlockProcessor implements BlockProcessor {
         return new BlockProcessingResult(Optional.empty(), e);
       }
 
-      applyAccessLocationTracker(
-          postExecutionAccessLocationTracker,
-          blockAccessListBuilder,
-          worldState.updater().updater());
-
       final var optionalRequestsHash = blockHeader.getRequestsHash();
       if (maybeRequests.isPresent()) {
         if (optionalRequestsHash.isEmpty()) {
@@ -449,11 +444,22 @@ public abstract class AbstractBlockProcessor implements BlockProcessor {
 
       if (!protocolSpec
           .getBlockRewardProcessor()
-          .rewardBeneficiaries(worldState, blockHeader, ommers, miningBeneficiary)) {
+          .rewardBeneficiaries(
+              worldState,
+              blockHeader,
+              ommers,
+              miningBeneficiary,
+              postExecutionAccessLocationTracker,
+              blockAccessListBuilder)) {
         // no need to log, rewardBeneficiaries logs the error.
         resetWorldStateOnFailure(worldState);
         return new BlockProcessingResult(Optional.empty(), "ommer too old");
       }
+
+      applyAccessLocationTracker(
+          postExecutionAccessLocationTracker,
+          blockAccessListBuilder,
+          worldState.updater().updater());
 
       final Optional<BlockAccessList> maybeBlockAccessList;
       try {

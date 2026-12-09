@@ -15,17 +15,23 @@
 package org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import org.hyperledger.besu.datatypes.Address;
+import org.hyperledger.besu.datatypes.GWei;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.Wei;
+import org.hyperledger.besu.ethereum.core.Withdrawal;
 import org.hyperledger.besu.ethereum.core.json.BesuJsonModule;
 
 import java.math.BigInteger;
+import java.util.List;
 
+import com.fasterxml.jackson.databind.JsonMappingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jdk8.Jdk8Module;
 import org.apache.tuweni.bytes.Bytes32;
+import org.apache.tuweni.units.bigints.UInt64;
 import org.junit.jupiter.api.Test;
 
 public class BlockOverridesParameterTest {
@@ -46,7 +52,7 @@ public class BlockOverridesParameterTest {
           "baseFeePerGas": "0xecd579a",
           "blobBaseFee": "0x4a817c800",
           "stateRoot": "0xce92856dbb957e101d5393e9c68dbeef1ac0d63853a98f146112d614dd6748f0",
-          "difficulty": "1000000000000",
+          "difficulty": "0xe8d4a51000",
           "mixHash": "0xd9b793d34b9e642d2ee44b5a517c45dc39bae4fe14bfe41e3970645de8775471",
           "parentBeaconBlockRoot": "0x0000000000000000000000000000000000000000000000000000000000000001"
         }
@@ -83,5 +89,52 @@ public class BlockOverridesParameterTest {
                 Hash.fromHexString(
                         "0x0000000000000000000000000000000000000000000000000000000000000001")
                     .getBytes()));
+  }
+
+  @Test
+  public void shouldDeserializeDifficultyAsHexQuantity() throws Exception {
+    final BlockOverridesParameter param =
+        mapper.readValue("{\"difficulty\": \"0x1\"}", BlockOverridesParameter.class);
+
+    assertThat(param.getDifficulty()).contains(BigInteger.ONE);
+  }
+
+  @Test
+  public void shouldDeserializeWithdrawals() throws Exception {
+    final String json =
+        """
+        {
+          "withdrawals": [
+            {
+              "index": "0x1",
+              "validatorIndex": "0x10000",
+              "address": "0x0100000000000000000000000000000000000000",
+              "amount": "0x3b9aca00"
+            }
+          ]
+        }
+        """;
+
+    final BlockOverridesParameter param = mapper.readValue(json, BlockOverridesParameter.class);
+
+    assertThat(param.getWithdrawals())
+        .contains(
+            List.of(
+                new Withdrawal(
+                    UInt64.ONE,
+                    UInt64.valueOf(0x10000),
+                    Address.fromHexString("0x0100000000000000000000000000000000000000"),
+                    GWei.of(1_000_000_000L))));
+  }
+
+  @Test
+  public void shouldRejectMalformedWithdrawal() {
+    final String json =
+        """
+        {"withdrawals": [{"index": "0x1", "validatorIndex": "0x1", "address": "0x0100000000000000000000000000000000000000", "amount": "0xzz"}]}
+        """;
+
+    assertThatThrownBy(() -> mapper.readValue(json, BlockOverridesParameter.class))
+        .isInstanceOf(JsonMappingException.class);
   }
 }
