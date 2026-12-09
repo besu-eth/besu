@@ -37,6 +37,7 @@ import java.util.NavigableMap;
 import java.util.Random;
 import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.stream.LongStream;
 import java.util.stream.Stream;
@@ -180,6 +181,101 @@ class StateSyncHealTest {
     assertThat(build(storages).root()).isEqualTo(next.root());
     assertFlatStateIs(storages.sync(), next);
     next.assertStoredIn(storages);
+  }
+
+  // nothing moves the pivot while a heal after the completion waits for its downloads, so peers
+  // that
+  // stop serving it end the heal, and a heal to a newer pivot downloads what it left
+  @ParameterizedTest
+  @EnumSource(Format.class)
+  void healsAgainWhenThePivotGoesStaleAfterTheCompletion(final Format format) {
+    final Random random = new Random(31);
+    final TestWorld world = TestWorld.random(random, 500, 3, 400);
+    network.serve(world);
+    final Storages storages = SyncStorageFixture.create(format);
+    final CompletableFuture<Void> completion = start(storages.sync(), header(1, world.root()));
+    runToEnd();
+    assertThat(completion).isCompleted();
+    final TestWorld next = world.copy();
+    next.mutate(random, 60);
+    network.serve(next);
+    final CompletableFuture<StateSync.HealOutcome> stale = stateSync.healTo(header(2, next.root()));
+    runUntil(() -> stateSync.pivot().header().getNumber() == 2);
+    assertThat(stateSync.pendingStorageCount()).isPositive();
+
+    network.forget(next.root());
+    runUntil(stale::isDone);
+
+    assertThat(stale).isCompletedExceptionally();
+    assertThatThrownBy(stale::join).hasRootCauseInstanceOf(HealAbortedException.class);
+    assertThat(stateSync.isPivotStale()).isTrue();
+    final TestWorld last = heal(next, random, 3, 1, 10);
+    assertThat(stateSync.pendingStorageCount()).isZero();
+    assertThat(build(storages).root()).isEqualTo(last.root());
+    assertFlatStateIs(storages.sync(), last);
+    last.assertStoredIn(storages);
+  }
+
+  // the completion is over, so the failure goes to the heal that waits for its downloads
+  @ParameterizedTest
+  @EnumSource(Format.class)
+  void failsAHealWhoseDownloadsFailAfterTheCompletion(final Format format) {
+    final Random random = new Random(31);
+    final TestWorld world = TestWorld.random(random, 500, 3, 400);
+    network.serve(world);
+    final Storages storages = SyncStorageFixture.create(format);
+    final CompletableFuture<Void> completion = start(storages.sync(), header(1, world.root()));
+    runToEnd();
+    assertThat(completion).isCompleted();
+    final TestWorld next = world.copy();
+    next.mutate(random, 60);
+    network.serve(next);
+    final CompletableFuture<StateSync.HealOutcome> healed =
+        stateSync.healTo(header(2, next.root()));
+    runUntil(() -> stateSync.pivot().header().getNumber() == 2);
+    assertThat(stateSync.pendingStorageCount()).isPositive();
+
+    // every slot its own answer, so that more requests follow, which fail as no peer would serve
+    network.maxResponseBytes(1);
+    network.failEveryRequest(new IllegalStateException("cannot encode the request"));
+    runUntil(healed::isDone);
+
+    assertThat(healed).isCompletedExceptionally();
+    assertThatThrownBy(healed::join).hasRootCauseInstanceOf(IllegalStateException.class);
+  }
+
+  // a storage whose trie was left to the final build gets one once a heal downloads it again
+  @ParameterizedTest
+  @EnumSource(Format.class)
+  void aStorageDownloadedAgainGetsItsTrie(final Format format) {
+    final Random random = new Random(43);
+    // two storages of 60 slots in one request: the answer completes the first and cuts the second
+    final TestWorld world = TestWorld.random(random, 2, 2, 60);
+    network.serve(world);
+    final Storages storages = SyncStorageFixture.create(format);
+    final AtomicBoolean failed = new AtomicBoolean();
+    // the first commit holding a storage root node fails
+    final SyncStateStorage storage =
+        FailingTrieWriter.failingOnce(storages.sync(), Bytes::isEmpty, failed);
+    final CompletableFuture<Void> completion = start(storage, header(1, world.root()));
+    runToEnd();
+    assertThat(completion).isCompleted();
+    assertThat(failed).isTrue();
+    assertThat(stateSync.storageTriesLeft()).isOne();
+
+    final TestWorld next = world.copy();
+    next.changeEveryStorage(random);
+    network.serve(next);
+    final CompletableFuture<StateSync.HealOutcome> healed =
+        stateSync.healTo(header(2, next.root()));
+    runUntil(healed::isDone);
+
+    assertThat(healed).isCompleted();
+    assertThat(healed.join().newStorages()).isOne();
+    assertThat(stateSync.storageTriesLeft()).isZero();
+    final WorldStateTrieBuilder.Result built = build(storages);
+    assertThat(built.root()).isEqualTo(next.root());
+    assertThat(built.keptStorageTries()).isEqualTo(2);
   }
 
   @ParameterizedTest

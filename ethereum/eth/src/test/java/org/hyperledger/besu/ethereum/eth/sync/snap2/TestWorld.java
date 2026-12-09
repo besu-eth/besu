@@ -194,6 +194,15 @@ public final class TestWorld {
     return new BlockAccessList(sortedChanges);
   }
 
+  /** Writes a new slot into every storage, which no block access list tells. */
+  public void changeEveryStorage(final Random random) {
+    accounts.values().stream()
+        .filter(account -> !account.storage.isEmpty())
+        .forEach(
+            account ->
+                account.storage.put(randomSlot(random), UInt256.valueOf(1 + random.nextInt(1000))));
+  }
+
   /**
    * Removes contracts with their storage, as SELFDESTRUCT did, and puts new contracts at the
    * address of others, with other code and slots; no block access list tells these changes.

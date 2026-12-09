@@ -262,29 +262,25 @@ final class PivotMoves {
   }
 
   // one heal to the last block, whatever the number of blocks passed; their headers are stored
-  // once the state follows
+  // first, as the pivot may move even when the heal ends early, and a later move starts above it
   private CompletableFuture<Void> heal(final List<BlockHeader> headers) {
+    if (!storeHeaders(headers)) {
+      return stoppedFuture();
+    }
     final BlockHeader target = headers.getLast();
     return stateSync
         .healTo(target)
         .exceptionallyCompose(
             error -> {
               if (stopped || HealAbortedException.in(error).isPresent()) {
-                // the state is still at the pivot: a later move heals to a newer one
+                // a later move heals on from the pivot the state is at
                 return CompletableFuture.failedFuture(error);
               }
               return restart(
                   new RestartException(
                       "the heal to block " + target.getNumber() + " failed", error));
             })
-        .thenCompose(
-            outcome -> {
-              if (!storeHeaders(headers)) {
-                return stoppedFuture();
-              }
-              healed(target, outcome);
-              return CompletableFuture.completedFuture(null);
-            });
+        .thenAccept(outcome -> healed(target, outcome));
   }
 
   private void healed(final BlockHeader target, final StateSync.HealOutcome outcome) {

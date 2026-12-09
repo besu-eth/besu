@@ -273,6 +273,11 @@ final class StateWriter {
     return storageTriesLeft.contains(accountHash);
   }
 
+  /** Forgets that the trie of a storage was left, as a storage dropped to download it again. */
+  void forgetTrieLeft(final Bytes32 accountHash) {
+    storageTriesLeft.remove(accountHash);
+  }
+
   private record Covered(StorageTask task, Bytes32 end, int slots) {}
 
   // slots of one storage for the sorted files

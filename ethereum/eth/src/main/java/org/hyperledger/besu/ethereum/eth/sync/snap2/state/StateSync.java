@@ -146,6 +146,8 @@ public final class StateSync {
   // the epoch of the pivot that peers stopped serving, so that a move leaves its successor fresh
   private volatile int staleEpoch = NO_EPOCH;
   private volatile boolean stopped;
+  // why the download failed, which also ends the download a heal asked for after the completion
+  private volatile Throwable failure;
   private volatile boolean paused;
   // set while a heal walks the state, which nothing may change meanwhile
   private volatile boolean healing;
@@ -302,8 +304,10 @@ public final class StateSync {
   /**
    * Moves the download to a newer pivot without block access lists: the persisted state is healed
    * to it from the trie nodes peers serve. While the heal walks the state no state is asked or
-   * written; bytecodes go on. Fails with a {@link HealAbortedException}, the state left at the
-   * current pivot, when peers do not serve the nodes; any other failure stops the download.
+   * written; bytecodes go on. Fails with a {@link HealAbortedException} when peers do not serve the
+   * nodes, the state left at the current pivot, or, after the download completed, when they stop
+   * serving the state of the new pivot before what the heal left to download is downloaded; a later
+   * heal moves on from there. Any other failure stops the download.
    */
   public CompletableFuture<HealOutcome> healTo(final BlockHeader target) {
     checkState(pivot != null, "the state download moves once started");
@@ -547,10 +551,14 @@ public final class StateSync {
             if (completion.isDone() && !completion.isCompletedExceptionally()) {
               sorted.flush();
             }
+          } catch (final RuntimeException e) {
+            // the stop goes on; the root check of the final build finds the state incomplete
+            LOG.warn("Failed to store the sorted state files of the download", e);
           } finally {
             sorted.close();
           }
         });
+    healCache.clear();
     synchronized (drainLock) {
       if (drained != null) {
         drained.completeExceptionally(cause);
@@ -586,7 +594,21 @@ public final class StateSync {
     try {
       task.run();
     } catch (final Throwable e) {
-      completion.completeExceptionally(e);
+      fail(e);
+    }
+  }
+
+  // fails the download, and after its completion the wait of a heal for what it asked for
+  private void fail(final Throwable error) {
+    if (failure == null) {
+      failure = error;
+    }
+    completion.completeExceptionally(error);
+    synchronized (drainLock) {
+      if (drained != null) {
+        drained.completeExceptionally(error);
+        drained = null;
+      }
     }
   }
 
@@ -597,7 +619,7 @@ public final class StateSync {
   private void dispatch() {
     // a heal after the completion may leave storages and bytecodes to fetch, but a failed
     // download asks nothing more
-    if (stopped || completion.isCompletedExceptionally()) {
+    if (stopped || failure != null) {
       return;
     }
     if (!waitingForPeers) {
@@ -613,16 +635,27 @@ public final class StateSync {
     }
     // after the sends, which may find every queued bytecode stored; outside the lock, as a
     // completion callback may stop the download
-    if (isDownloaded()) {
-      if (!completion.isDone()) {
-        complete();
+    final boolean downloaded = isDownloaded();
+    if (downloaded && !completion.isDone()) {
+      complete();
+    }
+    synchronized (drainLock) {
+      if (drained == null) {
+        return;
       }
-      synchronized (drainLock) {
-        if (drained != null) {
-          drained.complete(null);
-          drained = null;
-        }
+      if (downloaded) {
+        drained.complete(null);
+      } else if (isPivotStale()) {
+        // nothing moves the pivot while the heal waits, so it ends for a heal to a newer one
+        drained.completeExceptionally(
+            new HealAbortedException(
+                "peers stopped serving the state of block "
+                    + pivot.header().getNumber()
+                    + " before the heal's downloads finished"));
+      } else {
+        return;
       }
+      drained = null;
     }
   }
 
@@ -948,7 +981,7 @@ public final class StateSync {
         LOG.debug("Failed to persist {}, asking it again: {}", request.name(), e.getMessage());
       } else {
         // it would come back with every answer
-        completion.completeExceptionally(e);
+        fail(e);
       }
       return null;
     }
@@ -965,14 +998,14 @@ public final class StateSync {
     final Optional<RequestFailedException> failure = RequestFailedException.from(error);
     if (failure.isEmpty()) {
       // the code of the request failed, it would on any peer
-      completion.completeExceptionally(error);
+      fail(error);
       return;
     }
     LOG.trace("State request failed: {}", failure.get().getMessage());
     final RequestFailedException.Reason reason = failure.get().reason();
     if (reason == RequestFailedException.Reason.STOPPED) {
       // no request goes out any more
-      completion.completeExceptionally(failure.get());
+      fail(failure.get());
     } else if (reason == RequestFailedException.Reason.NO_PEER) {
       // the next requests would fail too: they wait for the periodic dispatch
       if (epoch == NO_EPOCH) {
@@ -1048,6 +1081,8 @@ public final class StateSync {
             HealApplier.apply(healed, storage);
             for (final Bytes32 account : healed.droppedStorages) {
               coverage.removeStorageTask(account);
+              // downloaded again, it gets its trie like any other storage
+              writer.forgetTrieLeft(account);
             }
             healed.rebases.forEach(
                 (account, rebase) -> {
@@ -1092,9 +1127,10 @@ public final class StateSync {
     }
   }
 
-  // once applied after the completion, the heal ends when what it asked for is downloaded too
+  // once applied after the completion, the heal ends when the state is downloaded again: what it
+  // asked for, and what an earlier heal that ended before it was downloaded left
   private CompletableFuture<HealOutcome> afterHeal(final HealOutcome outcome) {
-    if (!completion.isDone() || (outcome.newStorages() == 0 && outcome.codes() == 0)) {
+    if (!completion.isDone()) {
       return CompletableFuture.completedFuture(outcome);
     }
     final CompletableFuture<Void> waiting = new CompletableFuture<>();
@@ -1103,6 +1139,10 @@ public final class StateSync {
           synchronized (drainLock) {
             if (stopped) {
               waiting.completeExceptionally(new CancellationException("state download stopped"));
+              return;
+            }
+            if (failure != null) {
+              waiting.completeExceptionally(failure);
               return;
             }
             drained = waiting;

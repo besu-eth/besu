@@ -25,6 +25,7 @@ import org.hyperledger.besu.plugin.services.exception.StorageException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
+import java.util.function.Consumer;
 
 import org.apache.tuweni.bytes.Bytes32;
 import org.junit.jupiter.api.AfterEach;
@@ -79,16 +80,19 @@ class PivotMovesHealTest {
     moves.maybeMove();
     node.runUntil(() -> !node.network.hasUnanswered(), node::stateRound);
 
-    // the state stays at the pivot, nothing stored, the attempt goes on
+    // the state stays at the pivot, the attempt goes on; the headers were stored before the heal
     assertThat(pivot()).isEqualTo(2);
-    assertThat(storedHeaders).isEmpty();
+    assertThat(storedHeaders).isEqualTo(node.chain.headers(3, 4));
     assertThat(restarts).isEmpty();
 
     node.network.serve(node.chain.world(4));
     moves.maybeMove();
     node.runUntil(() -> pivot() == 4, node::stateRound);
 
-    assertThat(storedHeaders).isEqualTo(node.chain.headers(3, 4));
+    // the next move stores them again
+    final List<BlockHeader> twice = new ArrayList<>(node.chain.headers(3, 4));
+    twice.addAll(node.chain.headers(3, 4));
+    assertThat(storedHeaders).isEqualTo(twice);
     assertThat(builtRoot()).isEqualTo(node.chain.world(4).root());
   }
 
@@ -104,17 +108,42 @@ class PivotMovesHealTest {
 
     assertThat(restarts).singleElement().extracting(Throwable::getCause).isNotNull();
     assertThat(moves.moves()).isZero();
-    assertThat(storedHeaders).isEmpty();
+  }
+
+  // the headers go first, so that a failure to store them leaves the state at the pivot
+  @Test
+  void keepsThePivotWhenTheHeadersFailToStore() {
+    node.chain.extend(8);
+    final PivotMoves moves =
+        moves(
+            2,
+            headers -> {
+              throw new StorageException("disk failure");
+            });
+    node.stateRound();
+    node.stateRound();
+
+    moves.maybeMove();
+    node.runUntil(() -> !node.network.hasUnanswered(), node::stateRound);
+
+    assertThat(pivot()).isEqualTo(2);
+    assertThat(node.network.trieNodeRequestCount()).isZero();
+    assertThat(moves.moves()).isZero();
+    assertThat(restarts).isEmpty();
   }
 
   // the moves of a download started at the pivot
   private PivotMoves moves(final long pivot) {
+    return moves(pivot, storedHeaders::addAll);
+  }
+
+  private PivotMoves moves(final long pivot, final Consumer<List<BlockHeader>> storeHeaders) {
     stateSync = node.stateSync();
     stateSync.start(node.chain.header(pivot));
     node.tasks.runAll();
     return new PivotMoves(
         stateSync,
-        storedHeaders::addAll,
+        storeHeaders,
         node.blockchain,
         node.chain,
         node.fetcher,

@@ -52,4 +52,9 @@ final class TrieNodeCache {
       eldest.remove();
     }
   }
+
+  synchronized void clear() {
+    nodes.clear();
+    bytes = 0;
+  }
 }
