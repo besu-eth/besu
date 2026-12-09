@@ -523,6 +523,25 @@ public class BonsaiWorldStateKeyValueStorage implements WorldStateKeyValueStorag
         trieNodeStrategy);
   }
 
+  /**
+   * Returns an updater whose writes are committed as write batches, without the conflict checks of
+   * a transaction. Nothing reads through an updater's transactions, so those checks never guard a
+   * read-modify-write: they only fail a commit when another commit wrote one of its keys in the
+   * meantime. Skipping them saves tracking and indexing each write, and looking each key up in the
+   * memtables again on commit. Use it for writers that are serialized otherwise, as the head world
+   * state is by its lock.
+   *
+   * @return the updater
+   */
+  public Updater batchUpdater() {
+    return new CachedUpdater(
+        composedWorldStateStorage.startBatchTransaction(),
+        trieLogStorage.startBatchTransaction(),
+        getFlatDbStrategy(),
+        composedWorldStateStorage,
+        trieNodeStrategy);
+  }
+
   public long getCacheSize(final SegmentIdentifier segment) {
     return cacheManager.getCacheSize(segment);
   }
