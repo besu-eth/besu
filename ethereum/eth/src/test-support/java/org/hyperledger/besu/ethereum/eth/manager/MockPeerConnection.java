@@ -144,6 +144,11 @@ public class MockPeerConnection implements PeerConnection {
   }
 
   @Override
+  public boolean getStatusReceived() {
+    return statusReceived;
+  }
+
+  @Override
   public boolean getStatusExchanged() {
     return statusSent && statusReceived;
   }

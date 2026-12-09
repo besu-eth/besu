@@ -57,8 +57,8 @@ public abstract class AbstractPeerConnection implements PeerConnection {
   private final LabelledMetric<Counter> outboundBytesCounter;
   private final long initiatedAt;
   private final boolean inboundInitiated;
-  private boolean statusSent;
-  private boolean statusReceived;
+  private volatile boolean statusSent;
+  private volatile boolean statusReceived;
 
   protected AbstractPeerConnection(
       final Peer peer,
@@ -268,6 +268,11 @@ public abstract class AbstractPeerConnection implements PeerConnection {
   @Override
   public void setStatusReceived() {
     this.statusReceived = true;
+  }
+
+  @Override
+  public boolean getStatusReceived() {
+    return statusReceived;
   }
 
   @Override

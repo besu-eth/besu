@@ -86,7 +86,6 @@ public class EthPeer implements Comparable<EthPeer> {
   private final List<NodeMessagePermissioningProvider> permissioningProviders;
   private final ChainState chainHeadState = new ChainState();
   private final AtomicBoolean readyForRequests = new AtomicBoolean(false);
-  private final AtomicBoolean statusHasBeenReceivedFromPeer = new AtomicBoolean(false);
   private final AtomicBoolean fullyValidated = new AtomicBoolean(false);
   private final AtomicInteger lastProtocolVersion = new AtomicInteger(0);
 
@@ -242,13 +241,15 @@ public class EthPeer implements Comparable<EthPeer> {
   }
 
   /**
-   * This method is only used for sending the status message, as it is possible that we have
-   * multiple connections to the same peer at that time.
+   * Sends {@code messageData} on {@code connectionToUse}, not this peer's selected connection. Use
+   * this when a request arrived on a duplicate RLPx connection so the reply (or a STATUS handshake)
+   * must go out on that same wire. The two-argument {@link #send(MessageData, String)} uses the
+   * selected connection.
    *
    * @param messageData the data to send
    * @param protocolName the protocol to use for sending
-   * @param connectionToUse the connection to use for sending
-   * @return the response stream from the peer
+   * @param connectionToUse the connection that should carry this message
+   * @return the response stream from the peer, or null if the protocol is unavailable
    * @throws PeerNotConnected if the peer is not connected
    */
   public RequestManager.ResponseStream send(
@@ -502,7 +503,6 @@ public class EthPeer implements Comparable<EthPeer> {
       final StatusMessage statusMessage, final PeerConnection connection) {
     chainHeadState.statusReceived(statusMessage);
     lastProtocolVersion.set(statusMessage.protocolVersion());
-    statusHasBeenReceivedFromPeer.set(true);
     synchronized (this) {
       connection.setStatusReceived();
       maybeExecuteStatusesExchangedCallback(connection);
@@ -546,12 +546,13 @@ public class EthPeer implements Comparable<EthPeer> {
   }
 
   /**
-   * True if the peer has sent its initial status message to us.
+   * True if this connection has sent its initial status message to us.
    *
-   * @return true if the peer has sent its initial status message to us.
+   * @param connection the connection to check
+   * @return true if this connection has sent its initial status message to us.
    */
-  boolean statusHasBeenReceived() {
-    return statusHasBeenReceivedFromPeer.get();
+  public boolean statusHasBeenReceived(final PeerConnection connection) {
+    return connection.getStatusReceived();
   }
 
   public boolean hasSeenBlock(final Hash hash) {
