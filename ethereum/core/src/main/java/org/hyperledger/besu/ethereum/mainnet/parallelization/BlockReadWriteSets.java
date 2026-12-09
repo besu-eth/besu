@@ -201,6 +201,9 @@ final class BlockReadWriteSets {
   /** A slot write of a transaction block processing executed, by the slot's key. */
   record RawWrite(Address address, UInt256 key, UInt256 value) {}
 
+  /** A refresh {@link #takeInvalidated} hands out: the position and the values it starts from. */
+  record Refresh(int position, Map<Address, Map<StorageSlotKey, UInt256>> seeds) {}
+
   /** The writers and readers of one slot, by position. */
   private static final class SlotHistory {
     final TreeMap<Integer, UInt256> writers = new TreeMap<>();
@@ -316,7 +319,7 @@ final class BlockReadWriteSets {
   }
 
   /** The changes so far, which {@link #waitForWork} waits to move on from. */
-  long changes() {
+  long changeCount() {
     synchronized (changeMonitor) {
       return changeCount;
     }
@@ -328,7 +331,7 @@ final class BlockReadWriteSets {
    * wakes. Block processing does not wake the workers when it takes a result, so the timeout bounds
    * how long such a report waits.
    *
-   * @param seen the {@link #changes} the worker read before it last looked for work
+   * @param seen the {@link #changeCount} the worker read before it last looked for work
    */
   void waitForWork(final long seen) throws InterruptedException {
     synchronized (changeMonitor) {
@@ -383,127 +386,96 @@ final class BlockReadWriteSets {
   }
 
   /**
-   * Takes the first invalidated position after {@code after} that a refresh can help now, while the
-   * block has refreshes left. The position counts as refreshing until {@link #refreshEnds}. One
-   * invalidated again during its refresh is taken again after it.
+   * Takes the first invalidated position after the one block processing reaches next that a refresh
+   * can help now, with its seeds, and counts its refresh against the block's refreshes. The
+   * position counts as refreshing until {@link #refreshEnds}. One invalidated again during its
+   * refresh is taken again after it.
    *
-   * @return the position, or -1 if none
+   * @return the refresh, or null if there is none
    */
-  int takeInvalidated(final int after) {
+  @Nullable Refresh takeInvalidated() {
     synchronized (lock) {
       if (refreshesStarted >= MAX_REFRESHES_PER_BLOCK) {
-        return -1;
+        return null;
       }
 
       // the ones up to it stay invalidated, which keeps their readers waiting for their reports
-      int position = invalidated.nextSetBit(after + 1);
-      while (position >= 0 && !canRefresh(position)) {
-        position = invalidated.nextSetBit(position + 1);
-      }
-
-      if (position < 0) {
-        return -1;
-      }
-
-      invalidated.clear(position);
-      refreshing.set(position);
-      return position;
-    }
-  }
-
-  /**
-   * Counts a refresh of the position against the block's refreshes, once it is about to run. It
-   * does not run when block processing reached the position first or the block has no refreshes
-   * left. The position is then invalidated again, so that its readers keep waiting for block
-   * processing's report, and the take does not return it again.
-   *
-   * @return whether the refresh runs
-   */
-  boolean refreshStarts(final int position) {
-    synchronized (lock) {
-      if (blockProcessingAt >= position || refreshesStarted >= MAX_REFRESHES_PER_BLOCK) {
-        if (!executed[position]) {
-          invalidated.set(position);
+      for (int position = invalidated.nextSetBit(blockProcessingAt + 2);
+          position >= 0;
+          position = invalidated.nextSetBit(position + 1)) {
+        final Refresh refresh = refreshOf(position);
+        if (refresh != null) {
+          invalidated.clear(position);
+          refreshing.set(position);
+          refreshesStarted++;
+          return refresh;
         }
-
-        return false;
       }
 
-      refreshesStarted++;
-      return true;
+      return null;
     }
   }
 
-  // Called under the lock. Whether a refresh can run now and start from values that won't change.
-  private boolean canRefresh(final int position) {
+  // Called under the lock. The refresh of the position, or null if a refresh can't help it now:
+  // one starts from the values the writers before it leave, and only once those can't change. A
+  // position whose reads all hold again is no longer invalidated.
+  private @Nullable Refresh refreshOf(final int position) {
     final ReadWriteSet readWriteSet = latest.get(position);
     if (refreshing.get(position) || readWriteSet == null || !readWriteSet.refreshable) {
-      return false;
+      return null;
     }
+
+    final Map<Address, Map<StorageSlotKey, UInt256>> seeds = new HashMap<>();
+    boolean moved = false;
 
     for (final Read read : readWriteSet.reads) {
-      final SlotHistory slot = knownSlot(read.cell());
+      final SlotHistory slot = existingSlot(read.cell());
       // a slot no longer tracked gets no seed
       if (slot == null) {
-        return false;
+        return null;
       }
 
-      final Integer writer = slot.writers.lowerKey(position);
-      if (writer != null && isUnsettled(writer)) {
-        return false;
+      final Map.Entry<Integer, UInt256> writer = slot.writers.lowerEntry(position);
+      if (writer == null) {
+        moved |= !read.parent().equals(read.value());
+        continue;
       }
+
+      if (writesMayChange(writer.getKey())) {
+        return null;
+      }
+
+      seeds
+          .computeIfAbsent(read.cell().address(), a -> new HashMap<>())
+          .put(read.cell().slot(), writer.getValue());
+      moved |= !writer.getValue().equals(read.value());
     }
 
-    return true;
+    if (!moved) {
+      invalidated.clear(position);
+      // the readers of what it writes may be settled now
+      signalChange();
+      return null;
+    }
+
+    return new Refresh(position, seeds);
   }
 
-  private boolean isUnsettled(final int position) {
+  private boolean writesMayChange(final int position) {
     return !executed[position] && (invalidated.get(position) || refreshing.get(position));
   }
 
   /**
-   * The value the read/write sets and writes before the position leave in the slot.
+   * The seed of a slot for a refresh of the position: the value the read/write sets and writes
+   * before it leave there.
    *
    * @return the value, or null if none of them writes it or it is not tracked
    */
-  @Nullable UInt256 predicted(
+  @Nullable UInt256 seedFor(
       final int position, final Address address, final StorageSlotKey slotKey) {
     synchronized (lock) {
-      final SlotHistory slot = knownSlot(new Cell(address, slotKey));
+      final SlotHistory slot = existingSlot(new Cell(address, slotKey));
       return slot == null ? null : valueBefore(slot, position);
-    }
-  }
-
-  /**
-   * The seeds of a refresh of the read/write set stored for the position: for each slot it read,
-   * the value the read/write sets and writes before it now leave there.
-   *
-   * @return the seeds by account, or null if no slot it read moved or one of them is not tracked
-   */
-  @Nullable Map<Address, Map<StorageSlotKey, UInt256>> seedsFor(
-      final int position, final ReadWriteSet readWriteSet) {
-    synchronized (lock) {
-      final Map<Address, Map<StorageSlotKey, UInt256>> seeds = new HashMap<>();
-      boolean moved = false;
-
-      for (final Read read : readWriteSet.reads) {
-        final SlotHistory slot = trackedSlot(read.cell());
-        if (slot == null) {
-          return null;
-        }
-
-        final UInt256 before = valueBefore(slot, position);
-        if (before != null) {
-          seeds
-              .computeIfAbsent(read.cell().address(), a -> new HashMap<>())
-              .put(read.cell().slot(), before);
-          moved |= !before.equals(read.value());
-        } else {
-          moved |= !read.parent().equals(read.value());
-        }
-      }
-
-      return moved ? seeds : null;
     }
   }
 
@@ -627,7 +599,7 @@ final class BlockReadWriteSets {
 
   // The slot's history without creating one, or null if none has been created or the slot or its
   // account is no longer tracked. A slot without one has no writers.
-  private @Nullable SlotHistory knownSlot(final Cell cell) {
+  private @Nullable SlotHistory existingSlot(final Cell cell) {
     if (untrackedAccounts.contains(cell.address())) {
       return null;
     }

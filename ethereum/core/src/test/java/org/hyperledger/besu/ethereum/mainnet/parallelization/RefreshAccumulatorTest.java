@@ -21,6 +21,7 @@ import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.StorageSlotKey;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.core.InMemoryKeyValueStorageProvider;
+import org.hyperledger.besu.ethereum.mainnet.parallelization.RefreshAccumulator.Seeds;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.code.BonsaiCodeCache;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiWorldStateKeyValueStorage;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.trielog.NoOpTrieLogManager;
@@ -32,6 +33,8 @@ import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.cache.NoOpB
 import org.hyperledger.besu.ethereum.worldstate.DataStorageConfiguration;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
+
+import java.util.Map;
 
 import org.apache.tuweni.units.bigints.UInt256;
 import org.junit.jupiter.api.Test;
@@ -46,18 +49,17 @@ class RefreshAccumulatorTest {
   private static final UInt256 V2 = UInt256.valueOf(300);
 
   @Test
-  void aPredictedSlotStartsFromThePredictionAndKeepsTheParentValueAsPriorAfterTheRunCloses() {
+  void aSeededSlotStartsFromItsSeedAndKeepsTheParentValueAsPriorAfterTheRunCloses() {
     try (BonsaiWorldState worldState = newWorldState()) {
       persistAccountWithSlot(worldState);
       final RefreshAccumulator accumulator;
       try (BonsaiWorldState run = newWorldStateOnTheSameStorage(worldState)) {
-        accumulator = new RefreshAccumulator(run);
+        accumulator = new RefreshAccumulator(run, seed(V1), Seeds.NONE);
         run.setAccumulator(accumulator);
-        accumulator.startFrom(
-            (address, slotKey) -> address.equals(ACCOUNT) && slotKey.equals(SLOT) ? V1 : null);
 
         assertThat(accumulator.getStorageValueByStorageSlotKey(ACCOUNT, SLOT)).contains(V1);
         assertThat(accumulator.getPriorStorageValue(ACCOUNT, SLOT.getSlotKey().orElseThrow()))
+            .as("the transaction's original value")
             .isEqualTo(V1);
       }
 
@@ -71,37 +73,72 @@ class RefreshAccumulatorTest {
       final BonsaiValue<UInt256> loaded = accumulator.getStorageToUpdate().get(ACCOUNT).get(SLOT);
       assertThat(loaded.getPrior()).isEqualTo(V0);
       assertThat(loaded.getUpdated()).isEqualTo(V1);
+      assertThat(accumulator.startedFrom()).isEqualTo(seed(V1));
     }
   }
 
   @Test
-  void aSlotWithoutPredictionStartsFromTheParentValue() {
+  void aSlotBeyondTheSeedsStartsFromMoreSeeds() {
     try (BonsaiWorldState worldState = newWorldState()) {
       persistAccountWithSlot(worldState);
       try (BonsaiWorldState run = newWorldStateOnTheSameStorage(worldState)) {
-        final RefreshAccumulator accumulator = new RefreshAccumulator(run);
+        final RefreshAccumulator accumulator =
+            new RefreshAccumulator(
+                run,
+                Map.of(),
+                (address, slotKey) -> address.equals(ACCOUNT) && slotKey.equals(SLOT) ? V1 : null);
         run.setAccumulator(accumulator);
-        accumulator.startFrom((address, slotKey) -> null);
 
-        assertThat(accumulator.getStorageValueByStorageSlotKey(ACCOUNT, SLOT)).contains(V0);
+        assertThat(accumulator.getStorageValueByStorageSlotKey(ACCOUNT, SLOT)).contains(V1);
+        assertThat(accumulator.startedFrom()).isEqualTo(seed(V1));
       }
     }
   }
 
   @Test
-  void aSlotLoadedBeforeTheStartKeepsTheParentValue() {
+  void aSeedWinsOverMoreSeeds() {
     try (BonsaiWorldState worldState = newWorldState()) {
       persistAccountWithSlot(worldState);
       try (BonsaiWorldState run = newWorldStateOnTheSameStorage(worldState)) {
-        final RefreshAccumulator accumulator = new RefreshAccumulator(run);
+        final RefreshAccumulator accumulator =
+            new RefreshAccumulator(run, seed(V1), (address, slotKey) -> V2);
         run.setAccumulator(accumulator);
-        assertThat(accumulator.getStorageValueByStorageSlotKey(ACCOUNT, SLOT)).contains(V0);
 
-        accumulator.startFrom((address, slotKey) -> V1);
-
-        assertThat(accumulator.getStorageValueByStorageSlotKey(ACCOUNT, SLOT)).contains(V0);
+        assertThat(accumulator.getStorageValueByStorageSlotKey(ACCOUNT, SLOT)).contains(V1);
       }
     }
+  }
+
+  @Test
+  void aSlotWithoutSeedStartsFromTheParentValue() {
+    try (BonsaiWorldState worldState = newWorldState()) {
+      persistAccountWithSlot(worldState);
+      try (BonsaiWorldState run = newWorldStateOnTheSameStorage(worldState)) {
+        final RefreshAccumulator accumulator = new RefreshAccumulator(run, Map.of(), Seeds.NONE);
+        run.setAccumulator(accumulator);
+
+        assertThat(accumulator.getStorageValueByStorageSlotKey(ACCOUNT, SLOT)).contains(V0);
+        assertThat(accumulator.startedFrom()).isEmpty();
+      }
+    }
+  }
+
+  @Test
+  void aSeedOfASlotItDoesNotLoadIsNotRecorded() {
+    try (BonsaiWorldState worldState = newWorldState()) {
+      persistAccountWithSlot(worldState);
+      try (BonsaiWorldState run = newWorldStateOnTheSameStorage(worldState)) {
+        final RefreshAccumulator accumulator = new RefreshAccumulator(run, seed(V1), Seeds.NONE);
+        run.setAccumulator(accumulator);
+
+        assertThat(accumulator.startedFrom()).isEmpty();
+        assertThat(accumulator.getStorageToUpdate()).isEmpty();
+      }
+    }
+  }
+
+  private static Map<Address, Map<StorageSlotKey, UInt256>> seed(final UInt256 value) {
+    return Map.of(ACCOUNT, Map.of(SLOT, value));
   }
 
   private static void persistAccountWithSlot(final BonsaiWorldState worldState) {

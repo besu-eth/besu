@@ -60,6 +60,7 @@ import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.cache.NoOpB
 import org.hyperledger.besu.ethereum.worldstate.DataStorageConfiguration;
 import org.hyperledger.besu.ethereum.worldstate.WorldStateArchive;
 import org.hyperledger.besu.ethereum.worldstate.WorldStateQueryParams;
+import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.account.MutableAccount;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
 import org.hyperledger.besu.evm.frame.MessageFrame;
@@ -1739,8 +1740,8 @@ class OptimisticTransactionProcessorUnitTest {
     private final StorageSlotKey predictedSlot = new StorageSlotKey(UInt256.valueOf(2));
 
     @Test
-    @DisplayName("A slot a refresh reads beyond its seeds starts from its prediction, as a seed")
-    void slotReadBeyondTheSeedsStartsFromThePredictionAsASeed() {
+    @DisplayName("A refresh starts the slots it loads from their seeds, then from more seeds")
+    void aRefreshStartsTheSlotsItLoadsFromTheirSeedsThenFromMoreSeeds() {
       final BonsaiWorldStateUpdateAccumulator parent =
           (BonsaiWorldStateUpdateAccumulator) env.worldState().updater();
       final MutableAccount account = parent.createAccount(contract, 1, Wei.ZERO);
@@ -1749,24 +1750,35 @@ class OptimisticTransactionProcessorUnitTest {
       parent.commit();
       env.worldState().persist(null);
 
-      final OptimisticConcurrentTransactionProcessor predicting =
+      final OptimisticConcurrentTransactionProcessor withMoreSeeds =
           new OptimisticConcurrentTransactionProcessor(transactionProcessor, collisionDetector) {
             @Override
-            protected RefreshAccumulator.PredictedValues predictedValues(
-                final int transactionLocation) {
-              return (address, slotKey) ->
-                  address.equals(contract) && slotKey.equals(predictedSlot)
-                      ? UInt256.valueOf(21)
-                      : null;
+            protected RefreshAccumulator.Seeds moreSeeds(final int transactionLocation) {
+              return (address, slotKey) -> {
+                if (!address.equals(contract)) {
+                  return null;
+                }
+
+                if (slotKey.equals(seededSlot)) {
+                  return UInt256.valueOf(15);
+                }
+
+                return slotKey.equals(predictedSlot) ? UInt256.valueOf(21) : null;
+              };
             }
           };
-      final AtomicReference<UInt256> read = new AtomicReference<>();
+      final AtomicReference<UInt256> seededRead = new AtomicReference<>();
+      final AtomicReference<UInt256> seededOriginal = new AtomicReference<>();
+      final AtomicReference<UInt256> predictedRead = new AtomicReference<>();
       when(transactionProcessor.processTransaction(
               any(), any(), any(), any(), any(), any(), any(), any(), any()))
           .thenAnswer(
               invocation -> {
                 final WorldUpdater updater = invocation.getArgument(0);
-                read.set(updater.get(contract).getStorageValue(UInt256.valueOf(2)));
+                final Account seededAccount = updater.get(contract);
+                seededRead.set(seededAccount.getStorageValue(UInt256.ONE));
+                seededOriginal.set(seededAccount.getOriginalStorageValue(UInt256.ONE));
+                predictedRead.set(seededAccount.getStorageValue(UInt256.valueOf(2)));
                 return TransactionProcessingResult.successful(
                     Collections.emptyList(),
                     0,
@@ -1777,7 +1789,7 @@ class OptimisticTransactionProcessorUnitTest {
               });
 
       final ParallelizedTransactionContext context =
-          predicting.runSeeded(
+          withMoreSeeds.runSeeded(
               env.protocolContext(),
               env.blockHeader(),
               0,
@@ -1787,13 +1799,32 @@ class OptimisticTransactionProcessorUnitTest {
               BLOB_GAS_PRICE,
               Optional.empty(),
               env.maybeParentHeader(),
-              Map.of(contract, Map.of(seededSlot, UInt256.valueOf(11))));
+              Map.of(
+                  contract,
+                  Map.of(
+                      seededSlot,
+                      UInt256.valueOf(11),
+                      new StorageSlotKey(UInt256.valueOf(3)),
+                      UInt256.valueOf(30))));
 
-      assertThat(read.get()).isEqualTo(UInt256.valueOf(21));
+      assertThat(seededRead.get()).isEqualTo(UInt256.valueOf(11));
+      assertThat(seededOriginal.get()).isEqualTo(UInt256.valueOf(11));
+      assertThat(predictedRead.get()).isEqualTo(UInt256.valueOf(21));
+      // the seed of slot 3, which it didn't load, is no value it started from
       assertThat(context.seeds())
-          .containsEntry(
-              contract,
-              Map.of(seededSlot, UInt256.valueOf(11), predictedSlot, UInt256.valueOf(21)));
+          .containsExactly(
+              Map.entry(
+                  contract,
+                  Map.of(seededSlot, UInt256.valueOf(11), predictedSlot, UInt256.valueOf(21))));
+      assertThat(
+              context
+                  .transactionAccumulator()
+                  .getStorageToUpdate()
+                  .get(contract)
+                  .get(seededSlot)
+                  .getPrior())
+          .as("the parent's value")
+          .isEqualTo(UInt256.valueOf(10));
     }
   }
 }

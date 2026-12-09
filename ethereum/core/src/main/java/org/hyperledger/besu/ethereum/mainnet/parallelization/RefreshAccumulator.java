@@ -20,47 +20,63 @@ import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.BonsaiWorld
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.accumulator.BonsaiValue;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.accumulator.BonsaiWorldStateUpdateAccumulator;
 
+import java.util.HashMap;
+import java.util.Map;
+
 import org.apache.tuweni.units.bigints.UInt256;
 import org.jspecify.annotations.Nullable;
 
 /**
- * The accumulator of a refresh. Once {@link #startFrom} is called, a slot it loads from the parent
- * state starts from the value the transactions before the refresh are expected to leave there, when
- * there is one, and keeps the parent's value as its prior.
+ * The accumulator of a refresh. A slot it loads from the parent state starts from its seed, or else
+ * from the value {@link Seeds} gives for it, and keeps the parent's value as its prior. It records
+ * the values it started slots from.
  */
 final class RefreshAccumulator extends BonsaiWorldStateUpdateAccumulator {
 
-  /** The values the transactions before a refresh are expected to leave in the slots. */
+  /** The values the transactions before a refresh are expected to leave in its slots. */
   @FunctionalInterface
-  interface PredictedValues {
+  interface Seeds {
+    /** No values: the slots start from the parent's. */
+    Seeds NONE = (address, slotKey) -> null;
+
     /**
      * The value the transactions before the refresh are expected to leave in the slot.
      *
      * @param address the account
      * @param slotKey the slot
-     * @return the value, or null if none is predicted
+     * @return the value, or null if none is expected
      */
-    @Nullable UInt256 valueOf(Address address, StorageSlotKey slotKey);
+    @Nullable UInt256 seedFor(Address address, StorageSlotKey slotKey);
   }
 
-  private @Nullable PredictedValues predicted;
+  private final Map<Address, Map<StorageSlotKey, UInt256>> seeds;
+  private final Seeds moreSeeds;
+  private final Map<Address, Map<StorageSlotKey, UInt256>> startedFrom = new HashMap<>();
 
-  RefreshAccumulator(final BonsaiWorldState worldState) {
+  /**
+   * Creates the accumulator of a refresh on the world state.
+   *
+   * @param worldState the refresh's world state, on the parent state
+   * @param seeds the values the refresh starts from, by account
+   * @param moreSeeds the values the slots it reads beyond them start from
+   */
+  RefreshAccumulator(
+      final BonsaiWorldState worldState,
+      final Map<Address, Map<StorageSlotKey, UInt256>> seeds,
+      final Seeds moreSeeds) {
     super(
         worldState,
         (address, value) -> {},
         (address, slot) -> {},
         worldState.updater().getEvmConfiguration(),
         worldState.codeCache());
+    this.seeds = seeds;
+    this.moreSeeds = moreSeeds;
   }
 
-  /**
-   * Starts the slots loaded from now on from their predicted values.
-   *
-   * @param predicted the predicted values
-   */
-  void startFrom(final PredictedValues predicted) {
-    this.predicted = predicted;
+  /** The values the slots it loaded started from instead of the parent's, by account. */
+  Map<Address, Map<StorageSlotKey, UInt256>> startedFrom() {
+    return startedFrom;
   }
 
   @Override
@@ -68,11 +84,19 @@ final class RefreshAccumulator extends BonsaiWorldStateUpdateAccumulator {
       final Address address,
       final StorageSlotKey storageSlotKey,
       final BonsaiValue<UInt256> storageValue) {
-    final PredictedValues values = predicted;
-    final UInt256 value = values == null ? null : values.valueOf(address, storageSlotKey);
-    if (value != null) {
-      // the prior is loaded now, the world state can be closed when it is read
-      storageValue.setPrior(storageValue.getPrior()).setUpdated(value);
+    final UInt256 value = seedFor(address, storageSlotKey);
+    if (value == null) {
+      return;
     }
+
+    // the prior is loaded now, the world state can be closed when it is read
+    storageValue.setPrior(storageValue.getPrior()).setUpdated(value);
+    startedFrom.computeIfAbsent(address, a -> new HashMap<>()).put(storageSlotKey, value);
+  }
+
+  private @Nullable UInt256 seedFor(final Address address, final StorageSlotKey slotKey) {
+    final Map<StorageSlotKey, UInt256> account = seeds.get(address);
+    final UInt256 seed = account == null ? null : account.get(slotKey);
+    return seed != null ? seed : moreSeeds.seedFor(address, slotKey);
   }
 }
