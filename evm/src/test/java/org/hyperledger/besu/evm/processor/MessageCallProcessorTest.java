@@ -14,6 +14,7 @@
  */
 package org.hyperledger.besu.evm.processor;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
@@ -22,7 +23,10 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import org.hyperledger.besu.datatypes.Address;
+import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.evm.EVM;
+import org.hyperledger.besu.evm.account.Account;
+import org.hyperledger.besu.evm.account.MutableAccount;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
 import org.hyperledger.besu.evm.precompile.PrecompiledContract;
@@ -102,5 +106,53 @@ class MessageCallProcessorTest extends AbstractMessageProcessorTest<MessageCallP
     getAbstractMessageProcessor().process(messageFrame);
 
     verify(operationTracer, times(1)).tracePrecompileCall(eq(messageFrame), anyLong(), any());
+  }
+
+  @Test
+  void zeroValueCallDoesNotReadSender() {
+    final Address sender = Address.fromHexString("0xfffffffffffffffffffffffffffffffffffffffe");
+    final Address recipient = Address.fromHexString("0x1234");
+
+    final ToyWorld world = new UnreadableAccountWorld(sender);
+    world.createAccount(recipient);
+
+    final MessageFrame messageFrame =
+        new TestMessageFrameBuilder()
+            .worldUpdater(world)
+            .sender(sender)
+            .address(recipient)
+            .value(Wei.ZERO)
+            .build();
+
+    getAbstractMessageProcessor().start(messageFrame);
+
+    assertThat(messageFrame.getState()).isEqualTo(MessageFrame.State.CODE_EXECUTING);
+  }
+
+  /** A world that fails on any read of one account, as a witness without its trie path does. */
+  private static class UnreadableAccountWorld extends ToyWorld {
+    private final Address unreadable;
+
+    UnreadableAccountWorld(final Address unreadable) {
+      this.unreadable = unreadable;
+    }
+
+    @Override
+    public Account get(final Address address) {
+      checkReadable(address);
+      return super.get(address);
+    }
+
+    @Override
+    public MutableAccount getAccount(final Address address) {
+      checkReadable(address);
+      return super.getAccount(address);
+    }
+
+    private void checkReadable(final Address address) {
+      if (unreadable.equals(address)) {
+        throw new IllegalStateException("Unexpected read of account " + address);
+      }
+    }
   }
 }
