@@ -60,6 +60,7 @@ public class TxValues {
   private final UndoScalar<Long> gasRefunds;
   private final UndoScalar<Long> stateGasUsed;
   private final UndoScalar<Long> stateGasReservoir;
+  private final CodeAccessTracer codeAccessTracer;
 
   TxValues(
       final BlockHashLookup blockHashLookup,
@@ -78,7 +79,8 @@ public class TxValues {
       final UndoSet<Address> selfDestructs,
       final UndoScalar<Long> gasRefunds,
       final UndoScalar<Long> stateGasUsed,
-      final UndoScalar<Long> stateGasReservoir) {
+      final UndoScalar<Long> stateGasReservoir,
+      final CodeAccessTracer codeAccessTracer) {
     this.blockHashLookup = blockHashLookup;
     this.maxStackSize = maxStackSize;
     this.warmedUpAddresses = warmedUpAddresses;
@@ -96,6 +98,7 @@ public class TxValues {
     this.gasRefunds = gasRefunds;
     this.stateGasUsed = stateGasUsed;
     this.stateGasReservoir = stateGasReservoir;
+    this.codeAccessTracer = codeAccessTracer;
   }
 
   /**
@@ -113,6 +116,7 @@ public class TxValues {
    * @param miningBeneficiary the mining beneficiary
    * @param versionedHashes optional versioned hashes
    * @param initialStateGasReservoir state-gas reservoir balance at frame entry
+   * @param codeAccessTracer the tracer the operations report code accesses to
    * @return a new TxValues instance
    */
   public static TxValues forTransaction(
@@ -125,7 +129,8 @@ public class TxValues {
       final BlockValues blockValues,
       final Address miningBeneficiary,
       final Optional<List<VersionedHash>> versionedHashes,
-      final long initialStateGasReservoir) {
+      final long initialStateGasReservoir,
+      final CodeAccessTracer codeAccessTracer) {
     return new TxValues(
         blockHashLookup,
         maxStackSize,
@@ -143,7 +148,8 @@ public class TxValues {
         UndoSet.of(new HashSet<>()),
         new UndoScalar<>(0L),
         new UndoScalar<>(0L),
-        new UndoScalar<>(initialStateGasReservoir));
+        new UndoScalar<>(initialStateGasReservoir),
+        codeAccessTracer);
   }
 
   /**
@@ -160,6 +166,15 @@ public class TxValues {
     gasRefunds.undo(mark);
     stateGasUsed.undo(mark);
     stateGasReservoir.undo(mark);
+  }
+
+  /**
+   * Returns the tracer the operations of this transaction report code accesses to.
+   *
+   * @return the code access tracer
+   */
+  public CodeAccessTracer codeAccessTracer() {
+    return codeAccessTracer;
   }
 
   /**
