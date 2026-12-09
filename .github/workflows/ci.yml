@@ -1,6 +1,4 @@
 name: CI
-# manual runs are named after their checks, so that their results can be told apart
-run-name: ${{ github.event_name == 'workflow_dispatch' && format('CI ({0})', inputs.checks) || '' }}
 
 on:
   push:
@@ -14,16 +12,8 @@ on:
       - '*-devnet-*'
       - plugin-api-refactor
       - 'rebase/**'
-  # manual runs on any branch
+  # manual runs on any branch: every suite, as for a pull request
   workflow_dispatch:
-    inputs:
-      checks:
-        description: 'fast: build and unit tests; full: every suite'
-        type: choice
-        options:
-          - full
-          - fast
-        default: full
 
 # Manual runs each validate a specific commit, so every one gets a group of its own and is never
 # cancelled. Pull requests and pushes to main keep the usual behaviour: only the latest commit is
@@ -53,12 +43,9 @@ permissions:
 #                  → dockerBuildTest (docker-build-test.yml: build + goss-test; dockerPublish skipped - not on main)
 #                  → allTestsPassed (PR merge gate; needs build, the suites and dockerBuildTest).
 #
-#   workflow_dispatch with checks=full: as pull_request (full CI).
-#   workflow_dispatch with checks=fast, pull_request to rebase/**: as pull_request, with only build and
-#                  unitTests (fast checks): verifySourceMetadata, the other suites and dockerBuildTest
-#                  are skipped, and allTestsPassed requires build and unitTests.
+#   workflow_dispatch: as pull_request.
 #
-#   testScope selects between them: none (push to main), fast or full.
+#   testScope selects between them: none (push to main) or full.
 
 jobs:
   testScope:
@@ -72,11 +59,8 @@ jobs:
         env:
           SCOPE: >-
             ${{
-              ((github.event_name == 'workflow_dispatch' && inputs.checks != 'fast')
-                || (github.event_name == 'pull_request' && !startsWith(github.base_ref, 'rebase/')))
-              && 'full'
-              || ((github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch')
-                  && 'fast' || 'none')
+              (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch')
+              && 'full' || 'none'
             }}
         run: echo "scope=$SCOPE" | tee -a "$GITHUB_OUTPUT"
 
@@ -118,7 +102,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - uses: gradle/actions/wrapper-validation@39e147cb9de83bb9910b8ef8bd7fff0ee20fcd6f # v6.0.1
+      - uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
 
   spotless:
     name: "Spotless"
@@ -135,9 +119,12 @@ jobs:
           distribution: temurin
           java-version: 25
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@39e147cb9de83bb9910b8ef8bd7fff0ee20fcd6f # v6.0.1
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        env:
+          # Restore the build job's entry, not an older one saved by this job
+          GRADLE_BUILD_ACTION_CACHE_KEY_JOB: build
         with:
-          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+          cache-read-only: true # only the build job writes the Gradle cache
       - name: run spotless
         run: ./gradlew spotlessCheck
 
@@ -156,9 +143,12 @@ jobs:
           distribution: temurin
           java-version: 25
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@39e147cb9de83bb9910b8ef8bd7fff0ee20fcd6f # v6.0.1
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        env:
+          # Restore the build job's entry, not an older one saved by this job
+          GRADLE_BUILD_ACTION_CACHE_KEY_JOB: build
         with:
-          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+          cache-read-only: true # only the build job writes the Gradle cache
       - name: run checkLicense
         run: ./gradlew --no-parallel checkLicense # no-parallel due to https://github.com/jk1/Gradle-License-Report/issues/337
       - name: upload license report
@@ -183,8 +173,9 @@ jobs:
           distribution: temurin
           java-version: 25
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@39e147cb9de83bb9910b8ef8bd7fff0ee20fcd6f # v6.0.1
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
+          # The only job that writes the Gradle cache, so that every job restores this entry.
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
       - name: Gradle Build
         run: ./gradlew build -x test -x spotlessCheck
@@ -235,16 +226,19 @@ jobs:
           distribution: temurin
           java-version: 25
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@39e147cb9de83bb9910b8ef8bd7fff0ee20fcd6f # v6.0.1
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        env:
+          # Restore the build job's entry, not an older one saved by this job
+          GRADLE_BUILD_ACTION_CACHE_KEY_JOB: build
         with:
-          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+          cache-read-only: true # only the build job writes the Gradle cache
       - name: Verify source artifacts recorded in verification-metadata.xml
         run: ./gradlew verifySourceArtifacts
 
   # Tests
   # Each suite has its suite-tests-passed job in the file directly
   unitTests:
-    if: needs.testScope.outputs.scope != 'none'
+    if: needs.testScope.outputs.scope == 'full'
     needs: [testScope, spotless, checkLicense, gradleWrapper, checkNoBinaries]
     permissions:
       actions: read
@@ -308,10 +302,8 @@ jobs:
       contents: read
     uses: ./.github/workflows/acceptance-tests.yml
 
-  # not part of the fast checks
   dockerBuildTest:
     needs: [testScope, build]
-    if: needs.testScope.outputs.scope != 'fast'
     permissions:
       actions: read
       contents: read
@@ -337,14 +329,12 @@ jobs:
     needs: [testScope, build, verifySourceMetadata, unitTests, integrationTests, referenceTests, referenceTestsEvmV2, devnetTests, devnetTestsEvmV2, acceptanceTests, dockerBuildTest]
     if: always() && needs.testScope.outputs.scope != 'none'
     steps:
-      # fast checks skip every suite but unitTests, so build and unitTests must have run
+      # every suite must have run: a skipped job counts as passed for a required check
       - name: Fail on workflow error
         run: exit 1
         if: >-
           ${{
             contains(needs.*.result, 'failure')
             || contains(needs.*.result, 'cancelled')
-            || (needs.testScope.outputs.scope == 'full' && contains(needs.*.result, 'skipped'))
-            || needs.build.result != 'success'
-            || needs.unitTests.result != 'success'
+            || contains(needs.*.result, 'skipped')
           }}
