@@ -38,7 +38,6 @@ import org.hyperledger.besu.plugin.services.txselection.TransactionEvaluationCon
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
@@ -98,12 +97,16 @@ public class TransactionSelectionServiceImpl implements TransactionSelectionServ
 
     @Override
     public BlockAwareOperationTracer getOperationTracer() {
-      return new TracerAggregator(
+      // the selectors that keep the default NO_TRACING (or return null) trace nothing, so when no
+      // other tracer is left the canonical NO_TRACING is returned, for the untraced EVM loops
+      final List<BlockAwareOperationTracer> tracers =
           pluginTransactionSelectors.stream()
               .map(PluginTransactionSelector::getOperationTracer)
-              // a null tracer traces nothing, like the NO_TRACING the interface defaults to
-              .filter(Objects::nonNull)
-              .toList());
+              .filter(tracer -> tracer != null && tracer != BlockAwareOperationTracer.NO_TRACING)
+              .toList();
+      return tracers.isEmpty()
+          ? BlockAwareOperationTracer.NO_TRACING
+          : new TracerAggregator(tracers);
     }
 
     @Override
@@ -191,26 +194,6 @@ public class TransactionSelectionServiceImpl implements TransactionSelectionServ
     public boolean isExtendedTracing() {
       return blockAwareOperationTracers.stream()
           .anyMatch(BlockAwareOperationTracer::isExtendedTracing);
-    }
-
-    // The enablement is that of the aggregated tracers, not the aggregator's own default true:
-    // a selector plugin that keeps the default NO_TRACING tracer must not force block building
-    // onto the traced interpreter path, or cost the EVM v2 shared journal.
-
-    @Override
-    public boolean isEnabled() {
-      return blockAwareOperationTracers.stream().anyMatch(BlockAwareOperationTracer::isEnabled);
-    }
-
-    @Override
-    public boolean tracesOperations() {
-      return blockAwareOperationTracers.stream()
-          .anyMatch(BlockAwareOperationTracer::tracesOperations);
-    }
-
-    @Override
-    public boolean allowsJournal() {
-      return blockAwareOperationTracers.stream().allMatch(BlockAwareOperationTracer::allowsJournal);
     }
 
     @Override

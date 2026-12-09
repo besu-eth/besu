@@ -89,7 +89,8 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
       lateChainFutures = new AtomicReferenceArray<>(0);
   // One handle per chain task, interrupted only by abort(): a chain stops at its next member
   // boundary when the serial loop passes or a member's future is cancelled, and an overtaken
-  // member runs on to pass its state to the rest, so only a dropped block kills one mid-member.
+  // member runs on to pass its state to the rest, so only the abort that ends every block, dropped
+  // or not, kills one mid-member, when its result can no longer be used.
   private volatile List<InterruptibleExecution> chainExecutions = List.of();
   // senders recovered per task, few enough to spread over the executor's threads
   private static final int SENDER_RECOVERY_BATCH = 8;

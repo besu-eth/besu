@@ -63,6 +63,7 @@ import org.hyperledger.besu.evm.tracing.OperationTracer;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 import org.hyperledger.besu.plugin.data.TransactionSelectionResult;
 import org.hyperledger.besu.plugin.services.TransactionSelectionService;
+import org.hyperledger.besu.plugin.services.tracer.BlockAwareOperationTracer;
 import org.hyperledger.besu.plugin.services.txselection.BlockTransactionSelectionService;
 import org.hyperledger.besu.plugin.services.txselection.PluginTransactionSelector;
 import org.hyperledger.besu.plugin.services.txselection.SelectorsStateManager;
@@ -197,13 +198,11 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
     // Interruption is handled by the EvmKillSwitch polls inside the EVM loops, so no tracer is
     // needed for it: with no plugin tracer the selection runs the fast untraced loop. The
     // canonical NO_TRACING is what the interpreter loops test for to take their untraced paths.
-    // Only a fully inert tracer is replaced: a disabled one may still follow operations or
-    // forbid the shared journal, both allowed by the OperationTracer contract.
+    // Only the default no-op tracer is replaced, by identity: a plugin tracer may report itself
+    // disabled and still rely on the transaction-level callbacks, which are not gated on it.
     final var pluginOperationTracer = pluginTransactionSelector.getOperationTracer();
     this.operationTracer =
-        !pluginOperationTracer.isEnabled()
-                && !pluginOperationTracer.tracesOperations()
-                && pluginOperationTracer.allowsJournal()
+        pluginOperationTracer == BlockAwareOperationTracer.NO_TRACING
             ? OperationTracer.NO_TRACING
             : pluginOperationTracer;
     this.blockWorldStateUpdater = worldState.updater();
@@ -383,6 +382,17 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
     }
   }
 
+  /**
+   * Cancels the selection because the thread building the block was interrupted, as on shutdown by
+   * the block creation executor's {@code shutdownNow()}. That also interrupts the thread running
+   * the selection task, but the EVM ignores an interrupt the kill switch was not armed for, so
+   * without this the task would keep executing until it ran out of gas or candidates, with no
+   * scheduler left to deliver a timeout cancellation.
+   */
+  private void cancelOnInterrupt() {
+    cancel();
+  }
+
   private Map<PendingTransaction, CompletableFuture<TransactionSelectionResult>>
       timeLimitedSelection(final List<PendingTransaction> candidatePendingTransactions) {
     final long startTime = System.nanoTime();
@@ -495,6 +505,7 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
       LOG.debug(
           "Transaction selection interrupted during execution, finalizing with current progress",
           e);
+      cancelOnInterrupt();
     } catch (TimeoutException e) {
       // synchronize since we want to be sure that there is no concurrent state update
       synchronized (isTimeout) {
@@ -573,6 +584,7 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
       LOG.debug("Cancelled during plugin transaction selection", e);
     } catch (InterruptedException e) {
       LOG.debug("Interrupted during plugin transaction selection", e);
+      cancelOnInterrupt();
     } catch (TimeoutException e) {
       // synchronize since we want to be sure that there is no concurrent state update
       synchronized (isTimeout) {
@@ -644,6 +656,7 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
           context,
           nanosToMillis(maxWaitTimeNanos),
           ex);
+      cancelOnInterrupt();
       throw new RuntimeException(ex);
     }
   }
