@@ -690,10 +690,14 @@ public abstract class BesuControllerBuilder implements MiningConfigurationOverri
 
     final List<Closeable> closeables = new ArrayList<>();
     final ProtocolSchedule protocolSchedule = createProtocolSchedule();
-    final boolean snap2Requested = syncConfig.getSyncMode() == SyncMode.SNAP2;
+    final DataStorageFormat dataStorageFormat = dataStorageConfiguration.getDataStorageFormat();
     syncConfig =
         Snap2SyncFactory.snap2OrSnap(
-            syncConfig, amsterdamOrLaterMilestone(protocolSchedule), clock, dataDirectory);
+            syncConfig,
+            dataStorageFormat,
+            amsterdamOrLaterMilestone(protocolSchedule),
+            clock,
+            dataDirectory);
 
     final VariablesStorage variablesStorage = storageProvider.createVariablesStorage();
 
@@ -932,12 +936,11 @@ public abstract class BesuControllerBuilder implements MiningConfigurationOverri
             snapMessages,
             scheduler,
             synchronizer);
-    // a SNAP2 node that syncs with SNAP serves block access lists over snap/2 once it holds them,
-    // through the snap server, which only runs on Bonsai
-    if (snap2Requested
-        && syncConfig.getSyncMode() == SyncMode.SNAP
-        && syncConfig.getSnapSyncConfiguration().isSnapServerEnabled()
-        && dataStorageConfiguration.getDataStorageFormat().isBonsaiFormat()) {
+    // a node on Bonsai that syncs with SNAP before the fork serves block access lists over snap/2
+    // once it holds them, through the snap server
+    if (syncConfig.getSyncMode() == SyncMode.SNAP
+        && dataStorageFormat == DataStorageFormat.BONSAI
+        && syncConfig.getSnapSyncConfiguration().isSnapServerEnabled()) {
       maybeSnapProtocolManager.ifPresent(
           snapProtocolManager -> Snap2Advertiser.start(snapProtocolManager, syncState, blockchain));
     }
