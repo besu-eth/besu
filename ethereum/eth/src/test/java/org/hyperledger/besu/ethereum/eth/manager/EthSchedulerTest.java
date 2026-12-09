@@ -21,6 +21,8 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
+import org.hyperledger.besu.evm.internal.EvmInterruptedException;
+import org.hyperledger.besu.evm.internal.EvmKillSwitch;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 import org.hyperledger.besu.testutil.DeterministicEthScheduler;
 import org.hyperledger.besu.testutil.MockExecutorService;
@@ -34,6 +36,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -218,6 +221,40 @@ public class EthSchedulerTest {
     assertThat(task.isDone()).isTrue();
     assertThat(task.isFailed()).isTrue();
     assertThat(task.isCancelled()).isTrue();
+  }
+
+  /**
+   * Stopping interrupts the block creation workers, also one executing EVM code outside an
+   * InterruptibleExecution, like a block being built: the kill switch must be armed, so that it
+   * stops at its next poll instead of running on until it exhausts its gas.
+   */
+  @Test
+  public void stopStopsEvmCodeExecutingOnTheBlockCreationExecutor() throws Exception {
+    final EthScheduler realEthScheduler = new EthScheduler(1, 1, 1, new NoOpMetricsSystem());
+    final CountDownLatch executing = new CountDownLatch(1);
+    final CompletableFuture<Throwable> stopped = new CompletableFuture<>();
+    realEthScheduler.scheduleBlockCreationTask(
+        1,
+        () -> {
+          executing.countDown();
+          // an EVM loop: only a poll of an armed kill switch stops it before its deadline
+          final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+          try {
+            while (System.nanoTime() - deadline < 0) {
+              EvmKillSwitch.poll();
+              Thread.onSpinWait();
+            }
+            stopped.complete(null);
+          } catch (final Throwable t) {
+            stopped.complete(t);
+          }
+        });
+    assertThat(executing.await(5, TimeUnit.SECONDS)).isTrue();
+
+    realEthScheduler.stop();
+
+    assertThat(stopped.get(5, TimeUnit.SECONDS)).isInstanceOf(EvmInterruptedException.class);
+    realEthScheduler.awaitStop();
   }
 
   @Test
