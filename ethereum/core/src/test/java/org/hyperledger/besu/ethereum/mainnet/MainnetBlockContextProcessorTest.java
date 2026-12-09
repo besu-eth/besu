@@ -19,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -37,6 +38,7 @@ import org.hyperledger.besu.ethereum.mainnet.systemcall.BlockProcessingContext;
 import org.hyperledger.besu.ethereum.mainnet.systemcall.SystemCallNoCodeAtAddressException;
 import org.hyperledger.besu.ethereum.mainnet.systemcall.SystemCallProcessor;
 import org.hyperledger.besu.evm.Code;
+import org.hyperledger.besu.evm.EVM;
 import org.hyperledger.besu.evm.MainnetEVMs;
 import org.hyperledger.besu.evm.account.MutableAccount;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
@@ -49,39 +51,54 @@ import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
 import org.hyperledger.besu.evm.processor.AbstractMessageProcessor;
 import org.hyperledger.besu.evm.processor.MessageCallProcessor;
 import org.hyperledger.besu.evm.tracing.OperationTracer;
+import org.hyperledger.besu.evm.worldstate.CodeDelegationHelper;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 import org.hyperledger.besu.plugin.services.tracer.BlockAwareOperationTracer;
 import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.stream.Stream;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.units.bigints.UInt256;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 public class MainnetBlockContextProcessorTest {
   private static final Address CALL_ADDRESS = Address.fromHexString("0x1");
   private static final Bytes EXPECTED_OUTPUT = Bytes.fromHexString("0x01");
+  private static final Address DELEGATION_TARGET = Address.fromHexString("0x1234");
+  private static final Address SYSTEM_ADDRESS =
+      Address.fromHexString("0xfffffffffffffffffffffffffffffffffffffffe");
+  private static final Address COINBASE = Address.fromHexString("0xc0ffee");
+  // PUSH1 1 PUSH1 0 SSTORE PUSH1 1 PUSH1 0 MSTORE8 PUSH1 1 PUSH1 0 RETURN
+  private static final Bytes STORE_AND_RETURN_ONE =
+      Bytes.fromHexString("0x6001600055600160005360016000f3");
+  private static final long COLD_ACCOUNT_ACCESS_COST = 2600L;
+  private static final long WARM_STORAGE_READ_COST = 100L;
   private ProcessableBlockHeader mockBlockHeader;
   private MainnetTransactionProcessor mockTransactionProcessor;
   private BlockHashLookup mockBlockHashLookup;
   private AbstractMessageProcessor mockMessageCallProcessor;
+  private GasCalculator mockGasCalculator;
 
   @BeforeEach
   public void setUp() {
     mockBlockHeader = mock(ProcessableBlockHeader.class);
+    when(mockBlockHeader.getCoinbase()).thenReturn(COINBASE);
     mockTransactionProcessor = mock(MainnetTransactionProcessor.class);
     mockMessageCallProcessor = mock(MessageCallProcessor.class);
     mockBlockHashLookup = mock(BlockHashLookup.class);
     when(mockTransactionProcessor.getMessageProcessor(any())).thenReturn(mockMessageCallProcessor);
     when(mockMessageCallProcessor.getOrCreateCachedJumpDest(any(), any()))
         .thenReturn(Code.EMPTY_CODE);
-    final GasCalculator mockGasCalculator = mock(GasCalculator.class);
+    mockGasCalculator = mock(GasCalculator.class);
     when(mockGasCalculator.stateGasCostCalculator()).thenReturn(StateGasCostCalculator.NONE);
     when(mockTransactionProcessor.getGasCalculator()).thenReturn(mockGasCalculator);
   }
@@ -97,7 +114,7 @@ public class MainnetBlockContextProcessorTest {
               return null;
             })
         .when(mockMessageCallProcessor)
-        .process(any(), any());
+        .process(any());
     final MutableWorldState worldState = createWorldState(CALL_ADDRESS);
     Bytes actualOutput = processSystemCall(worldState);
     assertThat(actualOutput).isEqualTo(EXPECTED_OUTPUT);
@@ -113,7 +130,7 @@ public class MainnetBlockContextProcessorTest {
               return null;
             })
         .when(mockMessageCallProcessor)
-        .process(any(), any());
+        .process(any());
     final MutableWorldState worldState = createWorldState(CALL_ADDRESS);
     var exception = assertThrows(RuntimeException.class, () -> processSystemCall(worldState));
     assertThat(exception.getMessage()).isEqualTo("System call did not execute to completion");
@@ -131,7 +148,7 @@ public class MainnetBlockContextProcessorTest {
               return null;
             })
         .when(mockMessageCallProcessor)
-        .process(any(), any());
+        .process(any());
     final MutableWorldState worldState = createWorldState(CALL_ADDRESS);
     var exception = assertThrows(RuntimeException.class, () -> processSystemCall(worldState));
     assertThat(exception.getMessage()).isEqualTo("System call halted: Stack underflow");
@@ -166,9 +183,9 @@ public class MainnetBlockContextProcessorTest {
 
     processSystemCallWithTracer(worldState, tracer);
 
-    ArgumentCaptor<OperationTracer> tracerCaptor = ArgumentCaptor.forClass(OperationTracer.class);
-    verify(mockMessageCallProcessor).process(any(), tracerCaptor.capture());
-    assertThat(tracerCaptor.getValue()).isSameAs(OperationTracer.NO_TRACING);
+    ArgumentCaptor<MessageFrame> frameCaptor = ArgumentCaptor.forClass(MessageFrame.class);
+    verify(mockMessageCallProcessor).process(frameCaptor.capture());
+    assertThat(frameCaptor.getValue().getOperationTracer()).isSameAs(OperationTracer.NO_TRACING);
   }
 
   @Test
@@ -182,9 +199,25 @@ public class MainnetBlockContextProcessorTest {
 
     processSystemCallWithTracer(worldState, tracer);
 
-    ArgumentCaptor<OperationTracer> tracerCaptor = ArgumentCaptor.forClass(OperationTracer.class);
-    verify(mockMessageCallProcessor).process(any(), tracerCaptor.capture());
-    assertThat(tracerCaptor.getValue()).isSameAs(tracer);
+    ArgumentCaptor<MessageFrame> frameCaptor = ArgumentCaptor.forClass(MessageFrame.class);
+    verify(mockMessageCallProcessor).process(frameCaptor.capture());
+    assertThat(frameCaptor.getValue().getOperationTracer()).isSameAs(tracer);
+  }
+
+  @Test
+  void systemCallDoesNotTraceDisabledTracerThatOptsIn() {
+    useRealMessageCallProcessor();
+    BlockAwareOperationTracer tracer = mock(BlockAwareOperationTracer.class);
+    when(tracer.isEnabled()).thenReturn(false);
+    when(tracer.isSystemCallTracingEnabled()).thenReturn(true);
+    // PUSH1 1 PUSH1 0 SSTORE STOP
+    final MutableWorldState worldState =
+        createWorldState(CALL_ADDRESS, Bytes.fromHexString("0x600160005500"));
+
+    processSystemCallWithTracer(worldState, tracer);
+
+    verify(tracer, never()).traceContextEnter(any());
+    verify(tracer, never()).traceContextExit(any());
   }
 
   @ParameterizedTest
@@ -251,11 +284,136 @@ public class MainnetBlockContextProcessorTest {
     assertThat(worldState.get(CALL_ADDRESS).getStorageValue(UInt256.ZERO)).isEqualTo(UInt256.ZERO);
   }
 
+  @Test
+  void checkedSystemCallRunsDelegationTargetCode() {
+    useRealMessageCallProcessor();
+    final MutableWorldState worldState =
+        createWorldState(CALL_ADDRESS, delegationTo(DELEGATION_TARGET));
+    setCode(worldState, DELEGATION_TARGET, STORE_AND_RETURN_ONE);
+
+    assertThat(processSystemCall(worldState)).isEqualTo(Bytes.of(1));
+    // The target's code runs against the storage of the delegating account.
+    assertThat(worldState.get(CALL_ADDRESS).getStorageValue(UInt256.ZERO)).isEqualTo(UInt256.ONE);
+    assertThat(worldState.get(DELEGATION_TARGET).getStorageValue(UInt256.ZERO))
+        .isEqualTo(UInt256.ZERO);
+  }
+
+  @Test
+  void checkedSystemCallToDelegationWithoutTargetCodeReturnsEmptyOutput() {
+    useRealMessageCallProcessor();
+    final MutableWorldState worldState =
+        createWorldState(CALL_ADDRESS, delegationTo(DELEGATION_TARGET));
+
+    assertThat(processSystemCall(worldState)).isEqualTo(Bytes.EMPTY);
+  }
+
+  @Test
+  void checkedSystemCallDoesNotFollowDelegationBeforePrague() {
+    useRealMessageCallProcessor(MainnetEVMs.cancun(EvmConfiguration.DEFAULT));
+    final MutableWorldState worldState =
+        createWorldState(CALL_ADDRESS, delegationTo(DELEGATION_TARGET));
+    setCode(worldState, DELEGATION_TARGET, STORE_AND_RETURN_ONE);
+
+    var exception = assertThrows(RuntimeException.class, () -> processSystemCall(worldState));
+    assertThat(exception.getMessage()).isEqualTo("System call halted: Invalid opcode: 0xef");
+  }
+
+  @Test
+  void uncheckedSystemCallRecordsDelegationTargetInBlockAccessList() {
+    useRealMessageCallProcessor();
+    final MutableWorldState worldState =
+        createWorldState(CALL_ADDRESS, delegationTo(DELEGATION_TARGET));
+    setCode(worldState, DELEGATION_TARGET, STORE_AND_RETURN_ONE);
+    final BlockAccessListBuilder balBuilder = BlockAccessList.builder();
+
+    processUncheckedSystemCall(worldState, balBuilder);
+
+    assertThat(worldState.get(CALL_ADDRESS).getStorageValue(UInt256.ZERO)).isEqualTo(UInt256.ONE);
+    assertThat(balBuilder.build().accountChanges())
+        .extracting(AccountChanges::address)
+        .containsExactlyInAnyOrder(CALL_ADDRESS, DELEGATION_TARGET);
+  }
+
+  static Stream<Arguments> delegationTargetAccessCharges() {
+    return Stream.of(
+        Arguments.of(false, DELEGATION_TARGET, 0L),
+        Arguments.of(false, SYSTEM_ADDRESS, 0L),
+        Arguments.of(false, COINBASE, 0L),
+        Arguments.of(true, DELEGATION_TARGET, COLD_ACCOUNT_ACCESS_COST),
+        // The system frame has its sender warm, and from Amsterdam the block's coinbase too.
+        Arguments.of(true, SYSTEM_ADDRESS, WARM_STORAGE_READ_COST),
+        Arguments.of(true, COINBASE, WARM_STORAGE_READ_COST));
+  }
+
+  @ParameterizedTest
+  @MethodSource("delegationTargetAccessCharges")
+  void delegationTargetAccessIsChargedOnlyWhenStateGasIsActive(
+      final boolean stateGasActive, final Address target, final long expectedCharge) {
+    stubStateGas(stateGasActive);
+    useRealMessageCallProcessor();
+    // GAS PUSH1 0 SSTORE STOP
+    final Bytes storeRemainingGas = Bytes.fromHexString("0x5a60005500");
+
+    final MutableWorldState direct = createWorldState(CALL_ADDRESS, storeRemainingGas);
+    processUncheckedSystemCall(direct, BlockAccessList.builder());
+    final MutableWorldState delegated = createWorldState(CALL_ADDRESS, delegationTo(target));
+    setCode(delegated, target, storeRemainingGas);
+    processUncheckedSystemCall(delegated, BlockAccessList.builder());
+
+    final long directGas = direct.get(CALL_ADDRESS).getStorageValue(UInt256.ZERO).toLong();
+    final long delegatedGas = delegated.get(CALL_ADDRESS).getStorageValue(UInt256.ZERO).toLong();
+    assertThat(directGas).isPositive();
+    assertThat(directGas - delegatedGas).isEqualTo(expectedCharge);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void coinbaseIsWarmOnlyWhenStateGasIsActive(final boolean stateGasActive) {
+    stubStateGas(stateGasActive);
+    useRealMessageCallProcessor();
+    // GAS PUSH20 <coinbase> BALANCE POP GAS SWAP1 SUB PUSH1 0 SSTORE STOP
+    final Bytes measureCoinbaseBalance =
+        Bytes.concatenate(
+            Bytes.fromHexString("0x5a73"),
+            COINBASE.getBytes(),
+            Bytes.fromHexString("0x31505a900360005500"));
+    final MutableWorldState worldState = createWorldState(CALL_ADDRESS, measureCoinbaseBalance);
+
+    processUncheckedSystemCall(worldState, BlockAccessList.builder());
+
+    // PUSH20, POP and GAS cost 7 on top of the BALANCE access.
+    final long expectedAccessCost =
+        stateGasActive ? WARM_STORAGE_READ_COST : COLD_ACCOUNT_ACCESS_COST;
+    assertThat(worldState.get(CALL_ADDRESS).getStorageValue(UInt256.ZERO).toLong())
+        .isEqualTo(expectedAccessCost + 7);
+  }
+
+  private void stubStateGas(final boolean active) {
+    final StateGasCostCalculator stateGasCostCalculator = mock(StateGasCostCalculator.class);
+    when(stateGasCostCalculator.isActive()).thenReturn(active);
+    when(mockGasCalculator.stateGasCostCalculator()).thenReturn(stateGasCostCalculator);
+    when(mockGasCalculator.getColdAccountAccessCost()).thenReturn(COLD_ACCOUNT_ACCESS_COST);
+    when(mockGasCalculator.getWarmStorageReadCost()).thenReturn(WARM_STORAGE_READ_COST);
+  }
+
   private void useRealMessageCallProcessor() {
+    useRealMessageCallProcessor(MainnetEVMs.prague(EvmConfiguration.DEFAULT));
+  }
+
+  private void useRealMessageCallProcessor(final EVM evm) {
     when(mockTransactionProcessor.getMessageProcessor(any()))
-        .thenReturn(
-            new MessageCallProcessor(
-                MainnetEVMs.prague(EvmConfiguration.DEFAULT), new PrecompileContractRegistry()));
+        .thenReturn(new MessageCallProcessor(evm, new PrecompileContractRegistry()));
+  }
+
+  private static Bytes delegationTo(final Address target) {
+    return Bytes.concatenate(CodeDelegationHelper.CODE_DELEGATION_PREFIX, target.getBytes());
+  }
+
+  private static void setCode(
+      final MutableWorldState worldState, final Address address, final Bytes code) {
+    final WorldUpdater updater = worldState.updater();
+    updater.getOrCreate(address).setCode(code);
+    updater.commit();
   }
 
   private void processUncheckedSystemCall(
@@ -293,7 +451,7 @@ public class MainnetBlockContextProcessorTest {
               return null;
             })
         .when(mockMessageCallProcessor)
-        .process(any(), any());
+        .process(any());
   }
 
   Bytes processSystemCall(final MutableWorldState worldState) {

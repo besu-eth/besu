@@ -31,7 +31,10 @@ import org.hyperledger.besu.evm.v2.testutils.TestMessageFrameBuilderV2;
 import java.math.BigInteger;
 
 import org.apache.tuweni.bytes.Bytes;
+import org.apache.tuweni.bytes.Bytes32;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 class AbstractCallOperationV2Test {
 
@@ -74,5 +77,30 @@ class AbstractCallOperationV2Test {
         .pushStackItem(to.getBytes())
         .pushStackItem(Bytes.ofUnsignedLong(gas))
         .build();
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @CsvSource({
+    "0x07",
+    "0x0100000000000000000000000000000000000000000000000000000000000000",
+    "0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+  })
+  void readsTheValueOfACall(final String value) {
+    assertThat(AbstractCallOperationV2.readCallValue(callStack(value), 3))
+        .isEqualTo(Wei.wrap(Bytes32.fromHexStringLenient(value)));
+  }
+
+  @Test
+  void readsNoValueAsTheSharedZero() {
+    assertThat(AbstractCallOperationV2.readCallValue(callStack("0x00"), 3)).isSameAs(Wei.ZERO);
+  }
+
+  /** A stack whose third item from the top holds the value, and whose other items are not zero. */
+  private static long[] callStack(final String value) {
+    final long[] stack = new long[12];
+    StackUtil.setBytes32(Bytes32.fromHexStringLenient(value), stack, 0);
+    StackUtil.setBytes32(Bytes32.fromHexStringLenient("0xaa"), stack, 1);
+    StackUtil.setBytes32(Bytes32.fromHexStringLenient("0xbb"), stack, 2);
+    return stack;
   }
 }
