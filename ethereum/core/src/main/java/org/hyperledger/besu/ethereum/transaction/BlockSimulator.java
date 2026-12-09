@@ -401,18 +401,22 @@ public class BlockSimulator {
                   .process(requestProcessingContext, postExecutionAccessLocationTracker));
     }
 
+    // Apply rewards before finalizing the block access list.
+    protocolSpec
+        .getBlockRewardProcessor()
+        .rewardBeneficiaries(
+            ws,
+            overridenBaseBlockHeader,
+            List.of(),
+            overridenBaseBlockHeader.getCoinbase(),
+            postExecutionAccessLocationTracker,
+            blockAccessListBuilder);
+
     postExecutionAccessLocationTracker.ifPresent(
         tracker ->
             blockAccessListBuilder.ifPresent(
                 builder -> builder.apply(tracker, ws.updater().updater())));
     blockAccessListBuilder.ifPresent(b -> blockStateCallSimulationResult.set(b.build()));
-
-    // Apply block reward for PoW blocks, matching geth's FinalizeAndAssemble behaviour.
-    // Post-merge specs use BlockRewardProcessor.NO_REWARDS, so no reward is applied for them.
-    protocolSpec
-        .getBlockRewardProcessor()
-        .rewardBeneficiaries(
-            ws, overridenBaseBlockHeader, List.of(), overridenBaseBlockHeader.getCoinbase());
 
     var finalBlock =
         createFinalBlock(

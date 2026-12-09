@@ -768,11 +768,6 @@ public class MempoolPrewarmer implements AutoCloseable {
     }
   }
 
-  /**
-   * Stops an execution once its warming is over. It looks when a call starts or ends rather than at
-   * every operation, so that EVM v2 leaves out its per-operation tracer calls. EVM v1 makes them
-   * for every tracer but {@link OperationTracer#NO_TRACING}.
-   */
   private final class StoppingTracer implements OperationTracer {
     private final Warming warming;
 
