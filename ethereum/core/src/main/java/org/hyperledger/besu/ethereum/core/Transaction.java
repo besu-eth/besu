@@ -37,6 +37,7 @@ import org.hyperledger.besu.ethereum.core.encoding.AccessListTransactionEncoder;
 import org.hyperledger.besu.ethereum.core.encoding.BlobTransactionEncoder;
 import org.hyperledger.besu.ethereum.core.encoding.CodeDelegationTransactionEncoder;
 import org.hyperledger.besu.ethereum.core.encoding.EncodingContext;
+import org.hyperledger.besu.ethereum.core.encoding.FrameTransactionEncoder;
 import org.hyperledger.besu.ethereum.core.encoding.TransactionDecoder;
 import org.hyperledger.besu.ethereum.core.encoding.TransactionEncoder;
 import org.hyperledger.besu.ethereum.core.kzg.Blob;
@@ -48,12 +49,15 @@ import org.hyperledger.besu.ethereum.rlp.BytesValueRLPOutput;
 import org.hyperledger.besu.ethereum.rlp.RLP;
 import org.hyperledger.besu.ethereum.rlp.RLPInput;
 import org.hyperledger.besu.ethereum.rlp.RLPOutput;
+import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
+import org.hyperledger.besu.evm.precompile.ProtocolVerifier;
 
 import java.math.BigInteger;
 import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalInt;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.google.common.cache.Cache;
@@ -106,6 +110,7 @@ public class Transaction
 
   private final Optional<Wei> maxFeePerGas;
   private final Optional<Wei> maxFeePerBlobGas;
+  private final Optional<Wei> maxFee;
 
   private final long gasLimit;
 
@@ -132,6 +137,10 @@ public class Transaction
 
   // Caches the hash used to uniquely identify the transaction.
   private volatile Hash hash;
+  // Caches the EIP-8141 canonical signature hash of a frame transaction.
+  private volatile Hash frameSignatureHash;
+  // The precompiles under which every EIP-8141 proof frame's claim was verified to hold.
+  private volatile PrecompileContractRegistry proofsVerifiedUnder;
   // Caches the size in bytes of the encoded transaction.
   private volatile int sizeForAnnouncement = -1;
   private volatile int sizeForEth72Announcement = -1;
@@ -143,6 +152,8 @@ public class Transaction
 
   private final Optional<BlobsWithCommitments> blobsWithCommitments;
   private final Optional<List<CodeDelegation>> maybeCodeDelegationList;
+
+  private final Optional<List<Frame>> maybeFrames;
 
   private final Optional<Bytes> rawRlp;
 
@@ -186,6 +197,7 @@ public class Transaction
    * @param maxPriorityFeePerGas the max priority fee per gas
    * @param maxFeePerGas the max fee per gas
    * @param maxFeePerBlobGas the max fee per blob gas
+   * @param maxFee the EIP-8141 total fee budget of a frame transaction
    * @param gasLimit the gas limit
    * @param to the transaction recipient
    * @param value the value being transferred to the recipient
@@ -211,6 +223,7 @@ public class Transaction
       final Optional<Wei> maxPriorityFeePerGas,
       final Optional<Wei> maxFeePerGas,
       final Optional<Wei> maxFeePerBlobGas,
+      final Optional<Wei> maxFee,
       final long gasLimit,
       final Optional<Address> to,
       final Wei value,
@@ -222,6 +235,7 @@ public class Transaction
       final Optional<List<VersionedHash>> versionedHashes,
       final Optional<BlobsWithCommitments> blobsWithCommitments,
       final Optional<List<CodeDelegation>> maybeCodeDelegationList,
+      final Optional<List<Frame>> maybeFrames,
       final Optional<Bytes> rawRlp,
       final Optional<Hash> hash,
       final int sizeForAnnouncement,
@@ -253,7 +267,9 @@ public class Transaction
             "Must not specify blob versioned hashes or max fee per blob gas for transaction not supporting it");
       }
 
-      if (transactionType.supportsBlob()) {
+      // EIP-8141 frame transactions may carry blobs but are not required to; only the EIP-4844
+      // blob transaction type mandates them.
+      if (transactionType == TransactionType.BLOB) {
         checkArgument(
             versionedHashes.isPresent(), "Must specify blob versioned hashes for blob transaction");
         checkArgument(
@@ -268,6 +284,24 @@ public class Transaction
             maybeCodeDelegationList.isPresent(),
             "Must specify code delegation authorizations for code delegation transaction");
       }
+
+      if (transactionType.supportsFrames()) {
+        checkArgument(sender != null, "Must specify the sender of a frame transaction");
+        checkArgument(signature == null, "Must not specify a signature for a frame transaction");
+        checkArgument(
+            maybeFrames.isPresent() && !maybeFrames.get().isEmpty(),
+            "Frame transaction must have at least one frame");
+        // EIP-8141 caps the total fee, not the price per gas.
+        checkArgument(maxFee.isPresent(), "Must specify the max fee of a frame transaction");
+        checkArgument(
+            gasPrice.isEmpty() && maxFeePerGas.isEmpty() && maxFeePerBlobGas.isEmpty(),
+            "Must not specify a per-gas fee cap for a frame transaction");
+      } else {
+        checkArgument(
+            maybeFrames.isEmpty(), "Must not specify frames for transaction not supporting them");
+        checkArgument(
+            maxFee.isEmpty(), "Must not specify a max fee for transaction not supporting frames");
+      }
     }
 
     this.transactionType = transactionType;
@@ -276,6 +310,7 @@ public class Transaction
     this.maxPriorityFeePerGas = maxPriorityFeePerGas;
     this.maxFeePerGas = maxFeePerGas;
     this.maxFeePerBlobGas = maxFeePerBlobGas;
+    this.maxFee = maxFee;
     this.gasLimit = gasLimit;
     this.to = to;
     this.value = value;
@@ -287,6 +322,7 @@ public class Transaction
     this.versionedHashes = versionedHashes;
     this.blobsWithCommitments = blobsWithCommitments;
     this.maybeCodeDelegationList = maybeCodeDelegationList;
+    this.maybeFrames = maybeFrames;
     this.rawRlp = rawRlp;
     hash.ifPresent(h -> this.hash = h);
     this.sizeForAnnouncement = sizeForAnnouncement;
@@ -345,7 +381,21 @@ public class Transaction
   }
 
   /**
+   * Returns the EIP-8141 fee budget of a frame transaction: the most it pays, in wei, for all of
+   * its execution, state and blob gas.
+   *
+   * @return the max fee, or empty for other transaction types
+   */
+  public Optional<Wei> getMaxFee() {
+    return maxFee;
+  }
+
+  /**
    * Return the effective priority fee per gas for this transaction.
+   *
+   * <p>For an EIP-8141 frame transaction this is the tip per gas its fee budget can pay on every
+   * unit of its gas limit at the given base fee. It leaves out the blob fee, which needs the blob
+   * base fee.
    *
    * @param maybeBaseFee base fee in case of EIP-1559 transaction
    * @return priority fee per gas in wei
@@ -354,7 +404,15 @@ public class Transaction
     return maybeBaseFee
         .map(
             baseFee -> {
-              if (getType().supports1559FeeMarket()) {
+              if (getType().supportsFrames()) {
+                return FrameTransactionFees.tipPerGas(
+                    maxFee.orElseThrow(),
+                    maxPriorityFeePerGas.orElseThrow(),
+                    gasLimit,
+                    baseFee,
+                    0L,
+                    Wei.ZERO);
+              } else if (getType().supports1559FeeMarket()) {
                 if (baseFee.greaterOrEqualThan(getMaxFeePerGas().get())) {
                   return Wei.ZERO;
                 }
@@ -539,9 +597,13 @@ public class Transaction
   /**
    * Returns the public key extracted from the signature.
    *
-   * @return the public key
+   * @return the public key, or empty for an EIP-8141 frame transaction, which has no outer
+   *     signature
    */
   public Optional<String> getPublicKey() {
+    if (signature == null) {
+      return Optional.empty();
+    }
     return signatureAlgorithm
         .recoverPublicKeyFromSignature(getOrComputeSenderRecoveryHash(), signature)
         .map(SECPPublicKey::toString);
@@ -597,12 +659,12 @@ public class Transaction
 
   @Override
   public BigInteger getR() {
-    return signature.getR();
+    return signature == null ? null : signature.getR();
   }
 
   @Override
   public BigInteger getS() {
-    return signature.getS();
+    return signature == null ? null : signature.getS();
   }
 
   @Override
@@ -626,11 +688,13 @@ public class Transaction
 
   @Override
   public BigInteger getYParity() {
-    if (transactionType != null && transactionType != TransactionType.FRONTIER) {
+    if (transactionType != null
+        && transactionType != TransactionType.FRONTIER
+        && signature != null) {
       // EIP-2718 typed transaction, return yParity:
       return BigInteger.valueOf(signature.getRecId());
     } else {
-      // legacy types never return yParity
+      // legacy types and unsigned frame transactions never return yParity
       return null;
     }
   }
@@ -676,7 +740,7 @@ public class Transaction
 
   private void memoizeHashAndSizeForBlockInclusion() {
     final Bytes bytes = TransactionEncoder.encodeOpaqueBytes(this, EncodingContext.BLOCK_BODY);
-    hash = Hash.hash(bytes);
+    hash = hashOf(bytes);
     sizeForBlockInclusion = bytes.size();
     if (!transactionType.supportsBlob() || this.getBlobsWithCommitments().isEmpty()) {
       // for transactions not containing blobs the encoding is the same, so we can set this as well:
@@ -722,22 +786,49 @@ public class Transaction
       // well:
       sizeForBlockInclusion = sizeForAnnouncement;
       if (hash == null) {
-        hash = Hash.hash(pooledBytes);
+        hash = hashOf(pooledBytes);
       }
     }
   }
 
+  private Hash hashOf(final Bytes canonicalBytes) {
+    return transactionType.supportsFrames() ? frameTransactionHash() : Hash.hash(canonicalBytes);
+  }
+
+  private Hash frameTransactionHash() {
+    final Bytes proofDigests =
+        Bytes.concatenate(
+            getFrames().orElseThrow().stream()
+                .filter(Frame::isProof)
+                .map(frame -> Hash.hash(frame.proof()).getBytes())
+                .toArray(Bytes[]::new));
+    final BytesValueRLPOutput out = new BytesValueRLPOutput();
+    out.startList();
+    out.writeBytes(getFrameSignatureHash().getBytes());
+    out.writeBytes(Hash.hash(proofDigests).getBytes());
+    out.endList();
+    return Hash.hash(
+        Bytes.concatenate(Bytes.of(transactionType.getSerializedType()), out.encoded()));
+  }
+
   @Override
   public boolean isContractCreation() {
-    return getTo().isEmpty();
+    // An EIP-8141 frame transaction has no top-level recipient but is not a contract creation.
+    return getTo().isEmpty() && !transactionType.supportsFrames();
   }
 
   /**
    * Calculates the max up-front cost for the gas the transaction can use.
    *
+   * <p>For an EIP-8141 frame transaction this is its {@code max_fee}, which caps what it pays for
+   * all of its execution, state and blob gas.
+   *
    * @return the max up-front cost for the gas the transaction can use.
    */
   public Wei getMaxUpfrontGasCost(final long blobGasPerBlock) {
+    if (transactionType.supportsFrames()) {
+      return maxFee.orElseThrow();
+    }
     return getUpfrontGasCost(
         getMaxGasPrice(), getMaxFeePerBlobGas().orElse(Wei.ZERO), blobGasPerBlock);
   }
@@ -794,9 +885,16 @@ public class Transaction
   /**
    * Return the maximum fee per gas the sender is willing to pay for this transaction.
    *
+   * <p>An EIP-8141 frame transaction caps its total fee rather than its fee per gas, so for it this
+   * is {@code max_fee} spread over its gas limit, rounded down: the highest base fee its budget
+   * covers on every unit of {@code max_gas}, ignoring blob gas.
+   *
    * @return max fee per gas in wei
    */
   public Wei getMaxGasPrice() {
+    if (transactionType.supportsFrames()) {
+      return maxFee.orElseThrow().divide(gasLimit);
+    }
     return maxFeePerGas.orElseGet(
         () ->
             gasPrice.orElseThrow(
@@ -851,6 +949,70 @@ public class Transaction
   }
 
   /**
+   * Returns the EIP-8141 frames of a frame transaction.
+   *
+   * @return the frames, or empty for other transaction types
+   */
+  public Optional<List<Frame>> getFrames() {
+    return maybeFrames;
+  }
+
+  /**
+   * Computes the EIP-8141 canonical signature hash, which elides the proofs.
+   *
+   * @return the canonical frame transaction signature hash
+   */
+  public Hash getFrameSignatureHash() {
+    checkState(
+        transactionType.supportsFrames(), "Signature hash only defined for frame transactions");
+    if (frameSignatureHash == null) {
+      frameSignatureHash = Hash.hash(encodedPreimage());
+    }
+    return frameSignatureHash;
+  }
+
+  /**
+   * Verifies the claim of each EIP-8141 proof frame with its protocol verifier, once per set of
+   * precompiles.
+   *
+   * @param precompiles the precompiles that hold the protocol verifiers
+   * @return the index of the first proof frame whose claim does not hold, or empty if all hold
+   */
+  public OptionalInt verifyProofs(final PrecompileContractRegistry precompiles) {
+    if (proofsVerifiedUnder == precompiles) {
+      return OptionalInt.empty();
+    }
+    final Bytes32 signatureHash = Bytes32.wrap(getFrameSignatureHash().getBytes());
+    final List<Frame> frames = getFrames().orElseThrow();
+    for (int i = 0; i < frames.size(); i++) {
+      final Frame frame = frames.get(i);
+      if (frame.isProof() && !claimHolds(frame, precompiles, signatureHash)) {
+        return OptionalInt.of(i);
+      }
+    }
+    proofsVerifiedUnder = precompiles;
+    return OptionalInt.empty();
+  }
+
+  private boolean claimHolds(
+      final Frame proof,
+      final PrecompileContractRegistry precompiles,
+      final Bytes32 signatureHash) {
+    return precompiles.get(proof.resolvedTarget(getSender())) instanceof ProtocolVerifier verifier
+        && verifier.verify(proof.verifierInput(signatureHash));
+  }
+
+  /**
+   * Whether {@link #verifyProofs} found every proof frame's claim to hold under these precompiles.
+   *
+   * @param precompiles the precompiles that hold the protocol verifiers
+   * @return true if every claim was verified to hold under these precompiles
+   */
+  public boolean proofsHoldUnder(final PrecompileContractRegistry precompiles) {
+    return proofsVerifiedUnder == precompiles;
+  }
+
+  /**
    * Return the list of transaction hashes extracted from the collection of Transaction passed as
    * argument
    *
@@ -900,6 +1062,12 @@ public class Transaction
 
   @Override
   public Bytes encodedPreimage() {
+    if (transactionType.supportsFrames()) {
+      // EIP-8141: the signing payload elides each proof to its length.
+      return Bytes.concatenate(
+          Bytes.of(transactionType.getSerializedType()),
+          RLP.encode(rlpOutput -> FrameTransactionEncoder.encodeForSigning(this, rlpOutput)));
+    }
     return getPreimage(
         transactionType,
         nonce,
@@ -987,6 +1155,11 @@ public class Transaction
                       () ->
                           new IllegalStateException(
                               "Developer error: the transaction should be guaranteed to have a code delegations here")));
+          // EIP-8141 frame transactions have no outer signature; their signing payload is
+          // instance-scoped and built directly in encodedPreimage().
+          case FRAME ->
+              throw new IllegalStateException(
+                  "Frame transactions have no sender recovery preimage");
         };
     return preimage;
   }
@@ -1168,6 +1341,7 @@ public class Transaction
         && Objects.equals(this.maxPriorityFeePerGas, that.maxPriorityFeePerGas)
         && Objects.equals(this.maxFeePerGas, that.maxFeePerGas)
         && Objects.equals(this.maxFeePerBlobGas, that.maxFeePerBlobGas)
+        && Objects.equals(this.maxFee, that.maxFee)
         && this.nonce == that.nonce
         && Objects.equals(this.payload, that.payload)
         && Objects.equals(this.signature, that.signature)
@@ -1184,6 +1358,7 @@ public class Transaction
         maxPriorityFeePerGas,
         maxFeePerGas,
         maxFeePerBlobGas,
+        maxFee,
         gasLimit,
         to,
         value,
@@ -1215,6 +1390,12 @@ public class Transaction
           .ifPresent(
               wei ->
                   sb.append("maxFeePerBlobGas=").append(wei.toHumanReadableString()).append(", "));
+    }
+    if (getMaxPriorityFeePerGas().isPresent() && getMaxFee().isPresent()) {
+      sb.append("maxPriorityFeePerGas=")
+          .append(getMaxPriorityFeePerGas().map(Wei::toHumanReadableString).get())
+          .append(", ");
+      sb.append("maxFee=").append(getMaxFee().map(Wei::toHumanReadableString).get()).append(", ");
     }
     sb.append("gasLimit=").append(getGasLimit()).append(", ");
     if (getTo().isPresent()) sb.append("to=").append(getTo().get()).append(", ");
@@ -1277,6 +1458,12 @@ public class Transaction
           .append(", ");
       getMaxFeePerBlobGas()
           .ifPresent(wei -> sb.append("df: ").append(wei.toHumanReadableString()).append(", "));
+    }
+    if (getMaxPriorityFeePerGas().isPresent() && getMaxFee().isPresent()) {
+      sb.append("tf: ").append(getMaxFee().map(Wei::toHumanReadableString).get()).append(", ");
+      sb.append("pf: ")
+          .append(getMaxPriorityFeePerGas().map(Wei::toHumanReadableString).get())
+          .append(", ");
     }
     if (transactionType.supportsBlob()) {
       sb.append("b: ")
@@ -1348,6 +1535,8 @@ public class Transaction
         maybeCodeDelegationList.map(
             codeDelegations ->
                 codeDelegations.stream().map(this::codeDelegationDetachedCopy).toList());
+    final Optional<List<Frame>> detachedFrames =
+        maybeFrames.map(frames -> frames.stream().map(this::frameDetachedCopy).toList());
 
     final var copiedTx =
         new Transaction(
@@ -1358,6 +1547,7 @@ public class Transaction
             maxPriorityFeePerGas,
             maxFeePerGas,
             maxFeePerBlobGas,
+            maxFee,
             gasLimit,
             detachedTo,
             value,
@@ -1369,6 +1559,7 @@ public class Transaction
             detachedVersionedHashes,
             detachedBlobsWithCommitments,
             detachedCodeDelegationList,
+            detachedFrames,
             Optional.empty(),
             Optional.ofNullable(hash),
             sizeForAnnouncement,
@@ -1400,6 +1591,17 @@ public class Transaction
         codeDelegation.signature());
   }
 
+  private Frame frameDetachedCopy(final Frame frame) {
+    return new Frame(
+        frame.mode(),
+        frame.flags(),
+        frame.target().map(address -> Address.wrap(address.getBytes().copy())),
+        frame.executionGasLimit(),
+        frame.stateGasLimit(),
+        frame.value(),
+        frame.data().copy());
+  }
+
   public static class Builder {
     private static final Optional<List<AccessListEntry>> EMPTY_ACCESS_LIST = Optional.of(List.of());
 
@@ -1413,6 +1615,7 @@ public class Transaction
 
     protected Wei maxFeePerGas;
     protected Wei maxFeePerBlobGas;
+    protected Wei maxFee;
 
     protected long gasLimit = -1L;
 
@@ -1433,6 +1636,7 @@ public class Transaction
     protected List<VersionedHash> versionedHashes = null;
     private BlobsWithCommitments blobsWithCommitments;
     protected Optional<List<CodeDelegation>> codeDelegationAuthorizations = Optional.empty();
+    protected Optional<List<Frame>> frames = Optional.empty();
     protected Bytes rawRlp = null;
     private Optional<Hash> hash = Optional.empty();
     private int sizeForAnnouncement = -1;
@@ -1446,6 +1650,7 @@ public class Transaction
       this.maxPriorityFeePerGas = toCopy.maxPriorityFeePerGas.orElse(null);
       this.maxFeePerGas = toCopy.maxFeePerGas.orElse(null);
       this.maxFeePerBlobGas = toCopy.maxFeePerBlobGas.orElse(null);
+      this.maxFee = toCopy.maxFee.orElse(null);
       this.gasLimit = toCopy.gasLimit;
       this.to = toCopy.to;
       this.value = toCopy.value;
@@ -1457,6 +1662,7 @@ public class Transaction
       this.versionedHashes = toCopy.versionedHashes.orElse(null);
       this.blobsWithCommitments = toCopy.blobsWithCommitments.orElse(null);
       this.codeDelegationAuthorizations = toCopy.maybeCodeDelegationList;
+      this.frames = toCopy.maybeFrames;
       return this;
     }
 
@@ -1497,6 +1703,11 @@ public class Transaction
 
     public Builder maxFeePerBlobGas(final Wei maxFeePerBlobGas) {
       this.maxFeePerBlobGas = maxFeePerBlobGas;
+      return this;
+    }
+
+    public Builder maxFee(final Wei maxFee) {
+      this.maxFee = maxFee;
       return this;
     }
 
@@ -1548,6 +1759,11 @@ public class Transaction
       return this;
     }
 
+    public Builder frames(final List<Frame> frames) {
+      this.frames = Optional.ofNullable(frames);
+      return this;
+    }
+
     public Builder rawRlp(final Bytes rawRlp) {
       this.rawRlp = rawRlp;
       return this;
@@ -1594,6 +1810,19 @@ public class Transaction
 
     public Transaction build() {
       if (transactionType == null) guessType();
+      if (transactionType.supportsFrames()) {
+        // Frame transactions carry no explicit fields for gas limit, value or payload; the gas
+        // limit is derived as the EIP-8141 max_gas the payer can be charged for.
+        if (gasLimit == -1L && frames.isPresent() && sender != null) {
+          gasLimit = FrameTransactionGas.maxGas(frames.get(), sender);
+        }
+        if (value == null) {
+          value = Wei.ZERO;
+        }
+        if (payload == null) {
+          payload = new Payload(Bytes.EMPTY);
+        }
+      }
       return new Transaction(
           false,
           transactionType,
@@ -1602,6 +1831,7 @@ public class Transaction
           Optional.ofNullable(maxPriorityFeePerGas),
           Optional.ofNullable(maxFeePerGas),
           Optional.ofNullable(maxFeePerBlobGas),
+          Optional.ofNullable(maxFee),
           gasLimit,
           to,
           value,
@@ -1613,6 +1843,7 @@ public class Transaction
           Optional.ofNullable(versionedHashes),
           Optional.ofNullable(blobsWithCommitments),
           codeDelegationAuthorizations,
+          frames,
           Optional.ofNullable(rawRlp),
           hash,
           sizeForAnnouncement,
