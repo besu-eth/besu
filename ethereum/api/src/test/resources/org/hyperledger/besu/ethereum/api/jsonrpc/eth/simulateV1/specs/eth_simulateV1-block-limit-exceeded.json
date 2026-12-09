@@ -1,0 +1,29 @@
+{
+  "request": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "eth_simulateV1",
+    "params": [
+      {
+        "blockStateCalls": [
+          {},
+          {
+            "blockOverrides": {
+              "number": "0x12e"
+            }
+          }
+        ]
+      },
+      "latest"
+    ]
+  },
+  "response": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "error": {
+      "code": -38026,
+      "message": "Block number 302 exceeds the limit of 301 (header: 45 + MAX_BLOCK_CALL_SIZE: 256)"
+    }
+  },
+  "statusCode": 200
+}

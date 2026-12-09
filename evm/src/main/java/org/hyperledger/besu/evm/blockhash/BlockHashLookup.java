@@ -21,7 +21,7 @@ import java.util.Map;
 import java.util.function.BiFunction;
 
 /**
- * Function that gets the block hash, passed in as part of TxValues.
+ * Function that gets the block hash, passed in as part of TxContext.
  *
  * <p>Arg is the current executing message frame. The Result is the Hash, which may be zero based on
  * lookup rules.

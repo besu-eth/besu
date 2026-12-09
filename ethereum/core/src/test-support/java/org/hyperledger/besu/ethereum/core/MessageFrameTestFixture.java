@@ -23,6 +23,7 @@ import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
 import org.hyperledger.besu.evm.Code;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
 import org.hyperledger.besu.evm.frame.MessageFrame;
+import org.hyperledger.besu.evm.tracing.OperationTracer;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
 
@@ -56,6 +57,7 @@ public class MessageFrameTestFixture {
   private Optional<BlockHeader> blockHeader = Optional.empty();
   private Optional<BlockHashLookup> blockHashLookup = Optional.empty();
   private ExecutionContextTestFixture executionContextTestFixture;
+  private OperationTracer operationTracer = OperationTracer.NO_TRACING;
 
   public MessageFrameTestFixture parentFrame(final MessageFrame parentFrame) {
     this.parentFrame = parentFrame;
@@ -64,6 +66,11 @@ public class MessageFrameTestFixture {
 
   public MessageFrameTestFixture type(final MessageFrame.Type type) {
     this.type = type;
+    return this;
+  }
+
+  public MessageFrameTestFixture operationTracer(final OperationTracer operationTracer) {
+    this.operationTracer = operationTracer;
     return this;
   }
 
@@ -189,6 +196,7 @@ public class MessageFrameTestFixture {
                             .getPreExecutionProcessor()
                             .createBlockHashLookup(localBlockchain, localBlockHeader)))
             .maxStackSize(maxStackSize)
+            .operationTracer(operationTracer)
             .build();
     stackItems.forEach(frame::pushStackItem);
     return frame;

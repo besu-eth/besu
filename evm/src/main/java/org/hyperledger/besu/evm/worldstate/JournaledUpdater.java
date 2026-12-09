@@ -37,6 +37,7 @@ public class JournaledUpdater<W extends WorldView> implements WorldUpdater {
 
   final EvmConfiguration evmConfiguration;
   final WorldUpdater parentWorld;
+  final WorldUpdater balanceObserver;
   final AbstractWorldUpdater<W, ? extends MutableAccount> rootWorld;
   final UndoMap<Address, JournaledAccount> accounts;
   final UndoSet<Address> deleted;
@@ -51,6 +52,7 @@ public class JournaledUpdater<W extends WorldView> implements WorldUpdater {
   @SuppressWarnings("unchecked")
   public JournaledUpdater(final WorldUpdater world, final EvmConfiguration evmConfiguration) {
     parentWorld = world;
+    balanceObserver = world.balanceObserver();
     this.evmConfiguration = evmConfiguration;
     if (world instanceof JournaledUpdater<?>) {
       JournaledUpdater<W> journaledUpdater = (JournaledUpdater<W>) world;
@@ -97,8 +99,9 @@ public class JournaledUpdater<W extends WorldView> implements WorldUpdater {
    * Remove all changes done by this layer. Rollback to the state prior to the updater's changes.
    */
   protected void reset() {
-    accounts.values().forEach(a -> a.undo(undoMark));
+    // the map first: it brings back the accounts this layer replaced, which need the undo as well
     accounts.undo(undoMark);
+    accounts.values().forEach(a -> a.undo(undoMark));
     deleted.undo(undoMark);
   }
 
@@ -110,7 +113,14 @@ public class JournaledUpdater<W extends WorldView> implements WorldUpdater {
   @Override
   public void commit() {
     if (!(parentWorld instanceof JournaledUpdater<?>)) {
-      accounts.values().forEach(JournaledAccount::commit);
+      for (final JournaledAccount account : accounts.values()) {
+        if (account.getWrappedAccount() == null) {
+          account.wrapCreatedAccount(
+              rootWorld.createAccount(
+                  account.getAddress(), account.getNonce(), account.getBalance()));
+        }
+        account.commit();
+      }
       deleted.forEach(parentWorld::deleteAccount);
     }
   }
@@ -127,10 +137,29 @@ public class JournaledUpdater<W extends WorldView> implements WorldUpdater {
   }
 
   @Override
+  public WorldUpdater balanceObserver() {
+    return balanceObserver;
+  }
+
+  @Override
+  public void observeBalance(final Address address) {
+    balanceObserver.observeBalance(address);
+  }
+
+  @Override
+  public void observeSufficientBalance(final Address address, final Wei margin) {
+    balanceObserver.observeSufficientBalance(address, margin);
+  }
+
+  @Override
   public MutableAccount createAccount(final Address address, final long nonce, final Wei balance) {
-    JournaledAccount journaledAccount =
-        new JournaledAccount(rootWorld.createAccount(address, nonce, balance));
+    // only the journal holds the new account until the commit, so a revert can drop it
+    final JournaledAccount journaledAccount = new JournaledAccount(address);
+    journaledAccount.setNonce(nonce);
+    journaledAccount.setBalance(balance);
     accounts.put(address, journaledAccount);
+    // commit deletes every address left in deleted, which would drop the new account
+    deleted.remove(address);
     return new JournaledAccount(journaledAccount);
   }
 

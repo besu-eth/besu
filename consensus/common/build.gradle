@@ -15,20 +15,40 @@
 
 apply plugin: 'java-library'
 
+compileJava {
+  options.errorprone {
+    check('NullAway', net.ltgt.gradle.errorprone.CheckSeverity.ERROR)
+    option('NullAway:AnnotatedPackages', 'org.hyperledger.besu.consensus.common')
+  }
+}
+
+tasks.named('compileTestJava', JavaCompile).configure {
+  options.errorprone {
+    check('NullAway', net.ltgt.gradle.errorprone.CheckSeverity.OFF)
+  }
+}
+
+tasks.named('compileTestSupportJava', JavaCompile).configure {
+  options.errorprone {
+    check('NullAway', net.ltgt.gradle.errorprone.CheckSeverity.OFF)
+  }
+}
+
 jar {
-  archiveBaseName = calculateArtifactId(project)
+  archiveBaseName = rootProject.calculateArtifactId(project)
   manifest {
     attributes(
       'Specification-Title': archiveBaseName,
       'Specification-Version': project.version,
       'Implementation-Title': archiveBaseName,
-      'Implementation-Version': calculateVersion(),
-      'Commit-Hash': getGitCommitDetails(40).hash
+      'Implementation-Version': rootProject.calculateVersion(),
+      'Commit-Hash': rootProject.getGitCommitDetails(40).hash
       )
   }
 }
 
 dependencies {
+  errorprone 'com.uber.nullaway:nullaway'
   api project(':plugin-api')
 
   implementation project(':config')
@@ -70,7 +90,7 @@ dependencies {
 
 configurations { testArtifacts }
 task testJar (type: Jar) {
-  archiveBaseName = calculateArtifactId(project) + '-test'
+  archiveBaseName = rootProject.calculateArtifactId(project) + '-test'
   from sourceSets.test.output
 }
 

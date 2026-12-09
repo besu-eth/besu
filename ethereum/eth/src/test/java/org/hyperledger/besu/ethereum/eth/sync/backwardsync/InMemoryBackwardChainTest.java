@@ -19,10 +19,12 @@ import static org.hyperledger.besu.ethereum.eth.sync.backwardsync.ChainForTestCr
 
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.ethereum.core.Block;
+import org.hyperledger.besu.ethereum.core.BlockDataGenerator;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.BlockHeaderFunctions;
 import org.hyperledger.besu.ethereum.core.InMemoryKeyValueStorageProvider;
 import org.hyperledger.besu.ethereum.mainnet.MainnetBlockHeaderFunctions;
+import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
 import org.hyperledger.besu.ethereum.storage.StorageProvider;
 import org.hyperledger.besu.services.kvstore.InMemoryKeyValueStorage;
 
@@ -31,6 +33,7 @@ import java.util.List;
 import java.util.Optional;
 
 import jakarta.validation.constraints.NotNull;
+import org.apache.tuweni.bytes.Bytes;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -47,6 +50,7 @@ public class InMemoryBackwardChainTest {
   GenericKeyValueStorageFacade<Hash, Block> blocksStorage;
   GenericKeyValueStorageFacade<Hash, Hash> chainStorage;
   GenericKeyValueStorageFacade<String, BlockHeader> sessionDataStorage;
+  GenericKeyValueStorageFacade<Hash, BlockAccessList> blockAccessListsStorage;
 
   @BeforeEach
   public void prepareData() {
@@ -70,6 +74,11 @@ public class InMemoryBackwardChainTest {
             key -> key.getBytes(StandardCharsets.UTF_8),
             new BlocksHeadersConvertor(new MainnetBlockHeaderFunctions()),
             new InMemoryKeyValueStorage());
+    blockAccessListsStorage =
+        new GenericKeyValueStorageFacade<>(
+            hash -> hash.getBytes().toArrayUnsafe(),
+            new BlockAccessListConvertor(),
+            new InMemoryKeyValueStorage());
 
     blocks = prepareChain(ELEMENTS, HEIGHT);
   }
@@ -87,7 +96,12 @@ public class InMemoryBackwardChainTest {
   @NotNull
   private BackwardChain createChainFromBlock(final Block pivot) {
     final BackwardChain backwardChain =
-        new BackwardChain(headersStorage, blocksStorage, chainStorage, sessionDataStorage);
+        new BackwardChain(
+            headersStorage,
+            blocksStorage,
+            chainStorage,
+            sessionDataStorage,
+            blockAccessListsStorage);
     backwardChain.appendTrustedBlock(pivot);
     return backwardChain;
   }
@@ -132,6 +146,80 @@ public class InMemoryBackwardChainTest {
     assertThat(chain).isNotNull();
 
     chain.clear();
+  }
+
+  @Test
+  public void shouldReadTrustedBlockAccessListBackFromStorage() {
+    final BlockDataGenerator.BlockWithAccessList trusted = blockWithAccessList();
+    newChain().appendTrustedBlock(trusted.getBlock(), trusted.getBlockAccessList());
+
+    final BackwardChain reopened = newChain();
+
+    assertThat(reopened.getTrustedBlockAccessList(trusted.getBlock().getHash()))
+        .isEqualTo(trusted.getBlockAccessList());
+  }
+
+  @Test
+  public void shouldDropTrustedBlockAccessListWithFirstHeader() {
+    final BlockDataGenerator.BlockWithAccessList trusted = blockWithAccessList();
+    final BackwardChain backwardChain = newChain();
+    backwardChain.appendTrustedBlock(trusted.getBlock(), trusted.getBlockAccessList());
+
+    backwardChain.dropFirstHeader();
+
+    assertThat(backwardChain.getTrustedBlockAccessList(trusted.getBlock().getHash())).isEmpty();
+  }
+
+  @Test
+  public void shouldClearTrustedBlockAccessLists() {
+    final BlockDataGenerator.BlockWithAccessList trusted = blockWithAccessList();
+    final BackwardChain backwardChain = newChain();
+    backwardChain.appendTrustedBlock(trusted.getBlock(), trusted.getBlockAccessList());
+
+    backwardChain.clear();
+
+    assertThat(backwardChain.getTrustedBlockAccessList(trusted.getBlock().getHash())).isEmpty();
+  }
+
+  @Test
+  public void shouldIgnoreStoredBlockAccessListThatCannotBeDecoded() {
+    final Hash hash = blocks.get(0).getHash();
+    blockAccessListsStorage.putAll(
+        tx ->
+            tx.put(hash.getBytes().toArrayUnsafe(), Bytes.fromHexString("0xc1c0").toArrayUnsafe()));
+
+    assertThat(newChain().getTrustedBlockAccessList(hash)).isEmpty();
+  }
+
+  @Test
+  public void shouldKeepTrustedBlockAndItsBlockAccessListApartInSharedStorage() {
+    final BlockDataGenerator.BlockWithAccessList trusted = blockWithAccessList();
+    final Hash hash = trusted.getBlock().getHash();
+    final BackwardChain backwardChain =
+        BackwardChain.from(
+            new InMemoryKeyValueStorageProvider(), new MainnetBlockHeaderFunctions());
+
+    backwardChain.appendTrustedBlock(trusted.getBlock(), trusted.getBlockAccessList());
+
+    assertThat(backwardChain.getTrustedBlock(hash).getBody())
+        .isEqualTo(trusted.getBlock().getBody());
+    assertThat(backwardChain.getTrustedBlockAccessList(hash))
+        .isEqualTo(trusted.getBlockAccessList());
+  }
+
+  private BackwardChain newChain() {
+    return new BackwardChain(
+        headersStorage, blocksStorage, chainStorage, sessionDataStorage, blockAccessListsStorage);
+  }
+
+  private static BlockDataGenerator.BlockWithAccessList blockWithAccessList() {
+    final BlockDataGenerator.BlockWithAccessList trusted =
+        new BlockDataGenerator()
+            .blockWithAccessList(
+                new BlockDataGenerator.BlockOptions().withGeneratedBlockAccessList(2));
+    assertThat(trusted.getBlockAccessList()).isPresent();
+
+    return trusted;
   }
 
   @Test

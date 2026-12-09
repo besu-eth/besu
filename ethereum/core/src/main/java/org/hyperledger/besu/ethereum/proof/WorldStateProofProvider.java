@@ -232,6 +232,11 @@ public class WorldStateProofProvider {
       return true;
     }
 
+    // the range starts at the requested start key, so no key can precede it
+    if (keys.firstKey().compareTo(startKeyHash) < 0) {
+      return false;
+    }
+
     // search inner nodes in the range created by the proofs and remove
     final InnerNodeDiscoveryManager<Bytes> snapStoredNodeFactory =
         new InnerNodeDiscoveryManager<>(
