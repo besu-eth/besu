@@ -81,11 +81,15 @@ public class MainnetBlockRewardProcessor implements BlockRewardProcessor {
     final WorldUpdater blockUpdater = worldState.updater();
     final WorldUpdater updater = blockUpdater.updater();
     updater.getOrCreate(miningBeneficiary).incrementBalance(getCoinbaseReward(ommers.size()));
-    tracker.ifPresent(t -> t.addTouchedAccount(miningBeneficiary));
+    if (tracker.isPresent()) {
+      tracker.get().addTouchedAccount(miningBeneficiary);
+    }
     for (final BlockHeader ommerHeader : ommers) {
       final MutableAccount ommerCoinbase = updater.getOrCreate(ommerHeader.getCoinbase());
       ommerCoinbase.incrementBalance(getOmmerReward(header.getNumber(), ommerHeader.getNumber()));
-      tracker.ifPresent(t -> t.addTouchedAccount(ommerHeader.getCoinbase()));
+      if (tracker.isPresent()) {
+        tracker.get().addTouchedAccount(ommerHeader.getCoinbase());
+      }
     }
 
     tracker.ifPresent(t -> builder.ifPresent(b -> b.apply(t, updater)));
