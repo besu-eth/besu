@@ -530,7 +530,7 @@ public abstract class RocksDBColumnarKeyValueStorage implements SegmentedKeyValu
    * upper levels again. When they all fit, seeks are kept, since a lookup stops at the newest
    * version of a key and never opens the files with older ones.
    *
-   * <p>Best-effort: a failure never fails startup.
+   * <p>Best-effort: any failure is logged and never fails startup.
    *
    * @return the number of files opened during the warm-up
    */
@@ -562,6 +562,7 @@ public abstract class RocksDBColumnarKeyValueStorage implements SegmentedKeyValu
               (segment, handle) -> handlesByName.put(Bytes.wrap(segment.getId()), handle.get()));
 
       final AtomicInteger processed = new AtomicInteger();
+      final AtomicInteger failures = new AtomicInteger();
       pool =
           Executors.newFixedThreadPool(
               TABLE_CACHE_WARMUP_THREAD_COUNT,
@@ -577,20 +578,29 @@ public abstract class RocksDBColumnarKeyValueStorage implements SegmentedKeyValu
         if (handle == null) {
           continue;
         }
-        pool.submit(
+        pool.execute(
             () -> {
-              if (allFilesFit) {
-                try (final RocksIterator it = getDB().newIterator(handle, readOptionsForWarmup)) {
-                  it.seek(file.smallestKey());
+              try {
+                if (allFilesFit) {
+                  try (final RocksIterator it = getDB().newIterator(handle, readOptionsForWarmup)) {
+                    it.seek(file.smallestKey());
+                    it.status();
+                  }
+                } else {
+                  // In a column family with blob files this also opens the blob file of the value,
+                  // which takes a table cache entry too
+                  getDB().get(handle, readOptionsForWarmup, file.smallestKey());
                 }
-              } else {
-                getDB().get(handle, readOptionsForWarmup, file.smallestKey());
+              } catch (final RocksDBException e) {
+                if (failures.getAndIncrement() == 0) {
+                  LOG.warn("Table cache warm-up could not read {}", file.fileName(), e);
+                }
               }
+
               final int done = processed.incrementAndGet();
               if (done % 1000 == 0) {
                 LOG.debug("Table cache warm-up progress: {}/{} files", done, filesToWarm.size());
               }
-              return null;
             });
       }
       pool.shutdown();
@@ -602,6 +612,9 @@ public abstract class RocksDBColumnarKeyValueStorage implements SegmentedKeyValu
             stats.getTickerCount(TickerType.NO_FILE_OPENS) - fileOpensBefore,
             System.currentTimeMillis() - start,
             getDB().getProperty("rocksdb.estimate-table-readers-mem"));
+      }
+      if (failures.get() > 1) {
+        LOG.warn("Table cache warm-up could not read {} files", failures.get());
       }
     } catch (final InterruptedException e) {
       Thread.currentThread().interrupt();
@@ -634,7 +647,7 @@ public abstract class RocksDBColumnarKeyValueStorage implements SegmentedKeyValu
     // Deepest level first, L0 last, so the files of the upper levels are at the end
     sorted.sort(Comparator.comparingInt(LiveFileMetaData::level).reversed());
 
-    final int tableCacheCapacity = maxOpenFiles - NON_TABLE_CACHE_FILES;
+    final int tableCacheCapacity = Math.max(0, maxOpenFiles - NON_TABLE_CACHE_FILES);
     if (maxOpenFiles < 0 || sorted.size() <= tableCacheCapacity) {
       return sorted;
     }

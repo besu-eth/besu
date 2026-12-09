@@ -156,6 +156,19 @@ public class OptimisticTransactionDBRocksDBColumnarKeyValueStorageTest
     store.close();
   }
 
+  @Test
+  public void tableCacheWarmUpWarmsNoFileWhenTheTableCacheHoldsNone() throws Exception {
+    final Path databaseDir = getTempSubFolder(folder);
+    writeFilesAtTwoLevels(databaseDir);
+    final OptimisticRocksDBColumnarKeyValueStorage store = storeAt(databaseDir, 1024);
+
+    final List<LiveFileMetaData> filesToWarm =
+        RocksDBColumnarKeyValueStorage.filesToWarmUp(store.getDB().getLiveFilesMetaData(), 5);
+
+    assertThat(filesToWarm).isEmpty();
+    store.close();
+  }
+
   private OptimisticRocksDBColumnarKeyValueStorage storeAt(
       final Path databaseDir, final int maxOpenFiles) {
     return new OptimisticRocksDBColumnarKeyValueStorage(
