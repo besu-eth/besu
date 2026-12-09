@@ -56,7 +56,7 @@ import org.jspecify.annotations.Nullable;
 public final class FrameTransactionPoolPolicy {
 
   /** EIP-8141 {@code MAX_VERIFY_GAS}: the validation prefix's execution limits, proofs included. */
-  static final long MAX_VERIFY_GAS = 300_000L;
+  static final long MAX_VERIFY_GAS = 100_000L;
 
   /**
    * How far past the chain head's timestamp an expiry deadline must be for admission: one 12-second
