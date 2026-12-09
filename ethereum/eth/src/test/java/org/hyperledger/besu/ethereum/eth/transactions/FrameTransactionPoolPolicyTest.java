@@ -73,7 +73,7 @@ class FrameTransactionPoolPolicyTest {
   private static final long NONCE = 7L;
   private static final Wei MAX_FEE = Wei.fromEth(1);
   // EIP-8141 MAX_VERIFY_GAS less the 3,100 limit of the secp256k1 proof frame.
-  private static final long MAX_SELF_VERIFY_EXECUTION_GAS = 296_900L;
+  private static final long MAX_SELF_VERIFY_EXECUTION_GAS = 96_900L;
   private static final long HEAD_TIMESTAMP = 1_000L;
   private static final long MIN_DEADLINE = HEAD_TIMESTAMP + 24L;
   // The frame entry's cold access to the verifier, 3,000 since EIP-8038, plus the canonical
@@ -229,24 +229,21 @@ class FrameTransactionPoolPolicyTest {
   }
 
   // The proof frame's 3,100 and the expiry and self_verify execution limits must not exceed
-  // MAX_VERIFY_GAS, 300,000.
+  // MAX_VERIFY_GAS, 100,000.
   static Stream<Arguments> prefixExecutionLimits() {
     return Stream.of(
         Arguments.of("expiry 5,000, self_verify 5,000", 5_000L, 5_000L, true),
-        Arguments.of("expiry 5,000, self_verify 291,900: at the cap", 5_000L, 291_900L, true),
-        Arguments.of("expiry 5,000, self_verify 291,901: 1 above", 5_000L, 291_901L, false),
-        Arguments.of("expiry 291,900, self_verify 5,000: at the cap", 291_900L, 5_000L, true),
-        Arguments.of("expiry 291,901, self_verify 5,000: 1 above", 291_901L, 5_000L, false),
+        Arguments.of("expiry 5,000, self_verify 91,900: at the cap", 5_000L, 91_900L, true),
+        Arguments.of("expiry 5,000, self_verify 91,901: 1 above", 5_000L, 91_901L, false),
+        Arguments.of("expiry 91,900, self_verify 5,000: at the cap", 91_900L, 5_000L, true),
+        Arguments.of("expiry 91,901, self_verify 5,000: 1 above", 91_901L, 5_000L, false),
         Arguments.of(
-            "expiry 3,051, self_verify 293,849: at the cap",
+            "expiry 3,051, self_verify 93,849: at the cap",
             MIN_EXPIRY_EXECUTION_GAS,
-            293_849L,
+            93_849L,
             true),
         Arguments.of(
-            "expiry 3,051, self_verify 293,850: 1 above",
-            MIN_EXPIRY_EXECUTION_GAS,
-            293_850L,
-            false),
+            "expiry 3,051, self_verify 93,850: 1 above", MIN_EXPIRY_EXECUTION_GAS, 93_850L, false),
         Arguments.of("expiry 2^64 - 1", -1L, 5_000L, false),
         Arguments.of("self_verify 2^64 - 1", 5_000L, -1L, false),
         Arguments.of("both 2^64 - 1", -1L, -1L, false),
