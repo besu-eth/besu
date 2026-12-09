@@ -2149,7 +2149,7 @@ public abstract class RocksDBColumnarKeyValueStorageTest extends AbstractKeyValu
         store.getDB().getProperty(store.safeColumnHandle(segment), "rocksdb.total-blob-file-size"));
   }
 
-  private static void flush(
+  protected static void flush(
       final RocksDBColumnarKeyValueStorage store, final SegmentIdentifier segment)
       throws RocksDBException {
     try (final FlushOptions options = new FlushOptions().setWaitForFlush(true)) {

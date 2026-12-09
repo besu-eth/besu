@@ -40,7 +40,6 @@ import org.hyperledger.besu.evm.gascalculator.Eip8037StateGasCostCalculator;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 import org.hyperledger.besu.evm.processor.ContractCreationProcessor;
 import org.hyperledger.besu.evm.testutils.FakeBlockValues;
-import org.hyperledger.besu.evm.tracing.OperationTracer;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 
 import java.util.Deque;
@@ -178,7 +177,7 @@ class AbstractCreateOperationTest {
     operation.execute(messageFrame, evm);
     final MessageFrame createFrame = messageFrameStack.peek();
     final ContractCreationProcessor ccp = new ContractCreationProcessor(evm, false, List.of(), 0);
-    ccp.process(createFrame, OperationTracer.NO_TRACING);
+    ccp.process(createFrame);
   }
 
   @Test
