@@ -231,6 +231,7 @@ import org.hyperledger.besu.evm.v2.operation.XorOperationV2;
 
 import java.math.BigInteger;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
@@ -246,20 +247,24 @@ public class MainnetEVMs {
   }
 
   /**
-   * Builds a fork's EVM v2 operations when the configuration enables EVM v2.
+   * Builds a fork's operations: its EVM v2 operations when the configuration enables EVM v2, and
+   * its v1 operations otherwise.
    *
    * @param evmConfiguration the evm configuration
-   * @param registerOperations registers the fork's EVM v2 operations
-   * @return the EVM v2 operations, or null when the configuration does not enable EVM v2
+   * @param operations builds the fork's v1 operations
+   * @param registerOperationsV2 registers the fork's EVM v2 operations
+   * @return the operations the EVM runs
    */
-  private static OperationRegistry operationsV2(
+  private static OperationRegistry operations(
       final EvmConfiguration evmConfiguration,
-      final Consumer<OperationRegistry> registerOperations) {
+      final Supplier<OperationRegistry> operations,
+      final Consumer<OperationRegistry> registerOperationsV2) {
     if (!evmConfiguration.enableEvmV2()) {
-      return null;
+      return operations.get();
     }
+
     final OperationRegistry registry = new OperationRegistry();
-    registerOperations.accept(registry);
+    registerOperationsV2.accept(registry);
     return registry;
   }
 
@@ -283,8 +288,10 @@ public class MainnetEVMs {
   public static EVM frontier(
       final GasCalculator gasCalculator, final EvmConfiguration evmConfiguration) {
     return new EVM(
-        frontierOperations(gasCalculator, evmConfiguration),
-        operationsV2(evmConfiguration, r -> registerFrontierOperationsV2(r, gasCalculator)),
+        operations(
+            evmConfiguration,
+            () -> frontierOperations(gasCalculator, evmConfiguration),
+            r -> registerFrontierOperationsV2(r, gasCalculator)),
         gasCalculator,
         evmConfiguration,
         EvmSpecVersion.FRONTIER);
@@ -530,8 +537,10 @@ public class MainnetEVMs {
   public static EVM homestead(
       final GasCalculator gasCalculator, final EvmConfiguration evmConfiguration) {
     return new EVM(
-        homesteadOperations(gasCalculator, evmConfiguration),
-        operationsV2(evmConfiguration, r -> registerHomesteadOperationsV2(r, gasCalculator)),
+        operations(
+            evmConfiguration,
+            () -> homesteadOperations(gasCalculator, evmConfiguration),
+            r -> registerHomesteadOperationsV2(r, gasCalculator)),
         gasCalculator,
         evmConfiguration,
         EvmSpecVersion.HOMESTEAD);
@@ -585,8 +594,10 @@ public class MainnetEVMs {
   public static EVM spuriousDragon(final EvmConfiguration evmConfiguration) {
     GasCalculator gasCalculator = new SpuriousDragonGasCalculator();
     return new EVM(
-        homesteadOperations(gasCalculator, evmConfiguration),
-        operationsV2(evmConfiguration, r -> registerHomesteadOperationsV2(r, gasCalculator)),
+        operations(
+            evmConfiguration,
+            () -> homesteadOperations(gasCalculator, evmConfiguration),
+            r -> registerHomesteadOperationsV2(r, gasCalculator)),
         gasCalculator,
         evmConfiguration,
         EvmSpecVersion.SPURIOUS_DRAGON);
@@ -601,8 +612,10 @@ public class MainnetEVMs {
   public static EVM tangerineWhistle(final EvmConfiguration evmConfiguration) {
     GasCalculator gasCalculator = new TangerineWhistleGasCalculator();
     return new EVM(
-        homesteadOperations(gasCalculator, evmConfiguration),
-        operationsV2(evmConfiguration, r -> registerHomesteadOperationsV2(r, gasCalculator)),
+        operations(
+            evmConfiguration,
+            () -> homesteadOperations(gasCalculator, evmConfiguration),
+            r -> registerHomesteadOperationsV2(r, gasCalculator)),
         gasCalculator,
         evmConfiguration,
         EvmSpecVersion.TANGERINE_WHISTLE);
@@ -628,8 +641,10 @@ public class MainnetEVMs {
   public static EVM byzantium(
       final GasCalculator gasCalculator, final EvmConfiguration evmConfiguration) {
     return new EVM(
-        byzantiumOperations(gasCalculator, evmConfiguration),
-        operationsV2(evmConfiguration, r -> registerByzantiumOperationsV2(r, gasCalculator)),
+        operations(
+            evmConfiguration,
+            () -> byzantiumOperations(gasCalculator, evmConfiguration),
+            r -> registerByzantiumOperationsV2(r, gasCalculator)),
         gasCalculator,
         evmConfiguration,
         EvmSpecVersion.BYZANTIUM);
@@ -708,8 +723,10 @@ public class MainnetEVMs {
       final EvmConfiguration evmConfiguration,
       final EvmSpecVersion version) {
     return new EVM(
-        constantinopleOperations(gasCalculator, evmConfiguration),
-        operationsV2(evmConfiguration, r -> registerConstantinopleOperationsV2(r, gasCalculator)),
+        operations(
+            evmConfiguration,
+            () -> constantinopleOperations(gasCalculator, evmConfiguration),
+            r -> registerConstantinopleOperationsV2(r, gasCalculator)),
         gasCalculator,
         evmConfiguration,
         version);
@@ -813,9 +830,10 @@ public class MainnetEVMs {
       final BigInteger chainId,
       final EvmConfiguration evmConfiguration) {
     return new EVM(
-        istanbulOperations(gasCalculator, chainId, evmConfiguration),
-        operationsV2(
-            evmConfiguration, r -> registerIstanbulOperationsV2(r, gasCalculator, chainId)),
+        operations(
+            evmConfiguration,
+            () -> istanbulOperations(gasCalculator, chainId, evmConfiguration),
+            r -> registerIstanbulOperationsV2(r, gasCalculator, chainId)),
         gasCalculator,
         evmConfiguration,
         EvmSpecVersion.ISTANBUL);
@@ -908,9 +926,10 @@ public class MainnetEVMs {
       final BigInteger chainId,
       final EvmConfiguration evmConfiguration) {
     return new EVM(
-        istanbulOperations(gasCalculator, chainId, evmConfiguration),
-        operationsV2(
-            evmConfiguration, r -> registerIstanbulOperationsV2(r, gasCalculator, chainId)),
+        operations(
+            evmConfiguration,
+            () -> istanbulOperations(gasCalculator, chainId, evmConfiguration),
+            r -> registerIstanbulOperationsV2(r, gasCalculator, chainId)),
         gasCalculator,
         evmConfiguration,
         EvmSpecVersion.BERLIN);
@@ -950,8 +969,10 @@ public class MainnetEVMs {
       final BigInteger chainId,
       final EvmConfiguration evmConfiguration) {
     return new EVM(
-        londonOperations(gasCalculator, chainId, evmConfiguration),
-        operationsV2(evmConfiguration, r -> registerLondonOperationsV2(r, gasCalculator, chainId)),
+        operations(
+            evmConfiguration,
+            () -> londonOperations(gasCalculator, chainId, evmConfiguration),
+            r -> registerLondonOperationsV2(r, gasCalculator, chainId)),
         gasCalculator,
         evmConfiguration,
         EvmSpecVersion.LONDON);
@@ -1038,8 +1059,10 @@ public class MainnetEVMs {
       final BigInteger chainId,
       final EvmConfiguration evmConfiguration) {
     return new EVM(
-        parisOperations(gasCalculator, chainId, evmConfiguration),
-        operationsV2(evmConfiguration, r -> registerParisOperationsV2(r, gasCalculator, chainId)),
+        operations(
+            evmConfiguration,
+            () -> parisOperations(gasCalculator, chainId, evmConfiguration),
+            r -> registerParisOperationsV2(r, gasCalculator, chainId)),
         gasCalculator,
         evmConfiguration,
         EvmSpecVersion.PARIS);
@@ -1126,9 +1149,10 @@ public class MainnetEVMs {
       final BigInteger chainId,
       final EvmConfiguration evmConfiguration) {
     return new EVM(
-        shanghaiOperations(gasCalculator, chainId, evmConfiguration),
-        operationsV2(
-            evmConfiguration, r -> registerShanghaiOperationsV2(r, gasCalculator, chainId)),
+        operations(
+            evmConfiguration,
+            () -> shanghaiOperations(gasCalculator, chainId, evmConfiguration),
+            r -> registerShanghaiOperationsV2(r, gasCalculator, chainId)),
         gasCalculator,
         evmConfiguration,
         EvmSpecVersion.SHANGHAI);
@@ -1215,8 +1239,10 @@ public class MainnetEVMs {
       final BigInteger chainId,
       final EvmConfiguration evmConfiguration) {
     return new EVM(
-        cancunOperations(gasCalculator, chainId, evmConfiguration),
-        operationsV2(evmConfiguration, r -> registerCancunOperationsV2(r, gasCalculator, chainId)),
+        operations(
+            evmConfiguration,
+            () -> cancunOperations(gasCalculator, chainId, evmConfiguration),
+            r -> registerCancunOperationsV2(r, gasCalculator, chainId)),
         gasCalculator,
         evmConfiguration,
         EvmSpecVersion.CANCUN);
@@ -1333,8 +1359,10 @@ public class MainnetEVMs {
       final BigInteger chainId,
       final EvmConfiguration evmConfiguration) {
     return new EVM(
-        pragueOperations(gasCalculator, chainId, evmConfiguration),
-        operationsV2(evmConfiguration, r -> registerCancunOperationsV2(r, gasCalculator, chainId)),
+        operations(
+            evmConfiguration,
+            () -> pragueOperations(gasCalculator, chainId, evmConfiguration),
+            r -> registerCancunOperationsV2(r, gasCalculator, chainId)),
         gasCalculator,
         evmConfiguration,
         EvmSpecVersion.PRAGUE);
@@ -1395,8 +1423,10 @@ public class MainnetEVMs {
       final BigInteger chainId,
       final EvmConfiguration evmConfiguration) {
     return new EVM(
-        osakaOperations(gasCalculator, chainId, evmConfiguration),
-        operationsV2(evmConfiguration, r -> registerOsakaOperationsV2(r, gasCalculator, chainId)),
+        operations(
+            evmConfiguration,
+            () -> osakaOperations(gasCalculator, chainId, evmConfiguration),
+            r -> registerOsakaOperationsV2(r, gasCalculator, chainId)),
         gasCalculator,
         evmConfiguration,
         EvmSpecVersion.OSAKA);
@@ -1487,9 +1517,10 @@ public class MainnetEVMs {
       final BigInteger chainId,
       final EvmConfiguration evmConfiguration) {
     return new EVM(
-        amsterdamOperations(gasCalculator, chainId, evmConfiguration),
-        operationsV2(
-            evmConfiguration, r -> registerAmsterdamOperationsV2(r, gasCalculator, chainId)),
+        operations(
+            evmConfiguration,
+            () -> amsterdamOperations(gasCalculator, chainId, evmConfiguration),
+            r -> registerAmsterdamOperationsV2(r, gasCalculator, chainId)),
         gasCalculator,
         evmConfiguration,
         EvmSpecVersion.AMSTERDAM);
@@ -1598,9 +1629,10 @@ public class MainnetEVMs {
       final BigInteger chainId,
       final EvmConfiguration evmConfiguration) {
     return new EVM(
-        bogotaOperations(gasCalculator, chainId, evmConfiguration),
-        operationsV2(
-            evmConfiguration, r -> registerAmsterdamOperationsV2(r, gasCalculator, chainId)),
+        operations(
+            evmConfiguration,
+            () -> bogotaOperations(gasCalculator, chainId, evmConfiguration),
+            r -> registerAmsterdamOperationsV2(r, gasCalculator, chainId)),
         gasCalculator,
         evmConfiguration,
         EvmSpecVersion.BOGOTA);
@@ -1671,9 +1703,10 @@ public class MainnetEVMs {
       final BigInteger chainId,
       final EvmConfiguration evmConfiguration) {
     return new EVM(
-        polisOperations(gasCalculator, chainId, evmConfiguration),
-        operationsV2(
-            evmConfiguration, r -> registerAmsterdamOperationsV2(r, gasCalculator, chainId)),
+        operations(
+            evmConfiguration,
+            () -> polisOperations(gasCalculator, chainId, evmConfiguration),
+            r -> registerAmsterdamOperationsV2(r, gasCalculator, chainId)),
         gasCalculator,
         evmConfiguration,
         EvmSpecVersion.POLIS);
@@ -1744,9 +1777,10 @@ public class MainnetEVMs {
       final BigInteger chainId,
       final EvmConfiguration evmConfiguration) {
     return new EVM(
-        bangkokOperations(gasCalculator, chainId, evmConfiguration),
-        operationsV2(
-            evmConfiguration, r -> registerAmsterdamOperationsV2(r, gasCalculator, chainId)),
+        operations(
+            evmConfiguration,
+            () -> bangkokOperations(gasCalculator, chainId, evmConfiguration),
+            r -> registerAmsterdamOperationsV2(r, gasCalculator, chainId)),
         gasCalculator,
         evmConfiguration,
         EvmSpecVersion.BANGKOK);
@@ -1817,9 +1851,10 @@ public class MainnetEVMs {
       final BigInteger chainId,
       final EvmConfiguration evmConfiguration) {
     return new EVM(
-        futureEipsOperations(gasCalculator, chainId, evmConfiguration),
-        operationsV2(
-            evmConfiguration, r -> registerFutureEipsOperationsV2(r, gasCalculator, chainId)),
+        operations(
+            evmConfiguration,
+            () -> futureEipsOperations(gasCalculator, chainId, evmConfiguration),
+            r -> registerFutureEipsOperationsV2(r, gasCalculator, chainId)),
         gasCalculator,
         evmConfiguration,
         EvmSpecVersion.FUTURE_EIPS);
@@ -1911,9 +1946,10 @@ public class MainnetEVMs {
       final BigInteger chainId,
       final EvmConfiguration evmConfiguration) {
     return new EVM(
-        experimentalEipsOperations(gasCalculator, chainId, evmConfiguration),
-        operationsV2(
-            evmConfiguration, r -> registerFutureEipsOperationsV2(r, gasCalculator, chainId)),
+        operations(
+            evmConfiguration,
+            () -> experimentalEipsOperations(gasCalculator, chainId, evmConfiguration),
+            r -> registerFutureEipsOperationsV2(r, gasCalculator, chainId)),
         gasCalculator,
         evmConfiguration,
         EvmSpecVersion.EXPERIMENTAL_EIPS);

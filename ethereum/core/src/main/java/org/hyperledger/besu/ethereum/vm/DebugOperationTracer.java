@@ -24,6 +24,7 @@ import org.hyperledger.besu.evm.operation.Operation;
 import org.hyperledger.besu.evm.operation.Operation.OperationResult;
 import org.hyperledger.besu.evm.tracing.OpCodeTracerConfigBuilder.OpCodeTracerConfig;
 import org.hyperledger.besu.evm.tracing.TraceFrame;
+import org.hyperledger.besu.evm.v2.operation.AbstractCallOperationV2;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 
 import java.util.ArrayList;
@@ -120,7 +121,8 @@ public class DebugOperationTracer extends AbstractDebugOperationTracer {
         Optional.ofNullable(frame.getMessageFrameStack().peek()).map(MessageFrame::getCode);
     // Capture the child's actual gas, including the fork's cap and value stipend, before it runs.
     final OptionalLong gasAvailableForChildCall =
-        currentOperation instanceof AbstractCallOperation
+        (currentOperation instanceof AbstractCallOperation
+                    || currentOperation instanceof AbstractCallOperationV2)
                 && frame.getState() == MessageFrame.State.CODE_SUSPENDED
             ? OptionalLong.of(frame.getMessageFrameStack().getFirst().getRemainingGas())
             : operationResult.getGasAvailableForChildCall();

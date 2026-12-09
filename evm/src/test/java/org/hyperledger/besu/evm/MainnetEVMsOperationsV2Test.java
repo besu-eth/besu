@@ -15,18 +15,14 @@
 package org.hyperledger.besu.evm;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import org.hyperledger.besu.evm.gascalculator.FrontierGasCalculator;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
-import org.hyperledger.besu.evm.operation.ChainIdOperation;
 import org.hyperledger.besu.evm.operation.InvalidOperation;
+import org.hyperledger.besu.evm.operation.JumpOperation;
 import org.hyperledger.besu.evm.operation.Operation;
-import org.hyperledger.besu.evm.operation.OperationRegistry;
 import org.hyperledger.besu.evm.operation.SStoreOperation;
 import org.hyperledger.besu.evm.testutils.TestEvmConfigurations;
 import org.hyperledger.besu.evm.v2.operation.AbstractOperationV2;
-import org.hyperledger.besu.evm.v2.operation.ChainIdOperationV2;
 import org.hyperledger.besu.evm.v2.operation.InvalidOperationV2;
 import org.hyperledger.besu.evm.v2.operation.SStoreOperationV2;
 
@@ -68,26 +64,34 @@ class MainnetEVMsOperationsV2Test {
   @ParameterizedTest
   @FieldSource("FORKS")
   void registersAV2OperationForEveryV1Operation(final Function<EvmConfiguration, EVM> fork) {
-    final EVM evm = fork.apply(TestEvmConfigurations.EVM_V2);
-    final Operation[] v1 = evm.getOperationsUnsafe();
-    final Operation[] v2 = evm.getOperationsV2();
+    final EVM evmV1 = fork.apply(TestEvmConfigurations.EVM_V1);
+    final EVM evmV2 = fork.apply(TestEvmConfigurations.EVM_V2);
+    final Operation[] v1 = evmV1.getOperationsUnsafe();
+    final Operation[] v2 = evmV2.getOperationsUnsafe();
 
+    assertThat(evmV2.getChainId()).isEqualTo(evmV1.getChainId());
     for (int opcode = 0; opcode < 256; opcode++) {
-      final String at = String.format("%s opcode 0x%02x", evm.getEvmVersion(), opcode);
+      final String at = String.format("%s opcode 0x%02x", evmV2.getEvmVersion(), opcode);
       if (v1[opcode] == null) {
         assertThat(v2[opcode]).as(at).isNull();
         continue;
       }
+
+      assertThat(v1[opcode]).as(at).isNotInstanceOf(AbstractOperationV2.class);
       assertThat(v2[opcode]).as(at).isInstanceOf(AbstractOperationV2.class);
       assertThat(v2[opcode] instanceof InvalidOperationV2)
           .as(at)
           .isEqualTo(v1[opcode] instanceof InvalidOperation);
       assertThat(v2[opcode].getOpcode()).as(at).isEqualTo(v1[opcode].getOpcode());
       assertThat(v2[opcode].getName()).as(at).isEqualTo(v1[opcode].getName());
-      if (v1[opcode] instanceof ChainIdOperation chainId) {
-        assertThat(((ChainIdOperationV2) v2[opcode]).getChainId())
+      assertThat(v2[opcode].getStackItemsProduced())
+          .as(at)
+          .isEqualTo(v1[opcode].getStackItemsProduced());
+      // v1 JUMP declares two stack items consumed, but it takes only the destination
+      if (!(v1[opcode] instanceof JumpOperation)) {
+        assertThat(v2[opcode].getStackItemsConsumed())
             .as(at)
-            .isEqualTo(Bytes32.leftPad(chainId.getChainId()));
+            .isEqualTo(v1[opcode].getStackItemsConsumed());
       }
       if (v1[opcode] instanceof SStoreOperation sStore) {
         assertThat(((SStoreOperationV2) v2[opcode]).getMinimumGasRemaining())
@@ -98,30 +102,9 @@ class MainnetEVMsOperationsV2Test {
   }
 
   @Test
-  void takesTheChainIdOfTheFork() {
+  void reportsTheChainIdOfTheForkWithEvmV2() {
     final EVM evm = MainnetEVMs.cancun(BigInteger.valueOf(0x1234), TestEvmConfigurations.EVM_V2);
 
-    final Operation chainId = evm.getOperationsV2()[ChainIdOperationV2.OPCODE];
-
-    assertThat(((ChainIdOperationV2) chainId).getChainId())
-        .isEqualTo(Bytes32.fromHexString("0x1234"));
-  }
-
-  @Test
-  void buildsNoV2OperationsWhenTheConfigurationDisablesEvmV2() {
-    assertThat(MainnetEVMs.cancun(TestEvmConfigurations.EVM_V1).getOperationsV2()).isNull();
-  }
-
-  @Test
-  void rejectsEvmV2WithoutV2Operations() {
-    assertThatThrownBy(
-            () ->
-                new EVM(
-                    new OperationRegistry(),
-                    new FrontierGasCalculator(),
-                    TestEvmConfigurations.EVM_V2,
-                    EvmSpecVersion.FRONTIER))
-        .isInstanceOf(IllegalArgumentException.class)
-        .hasMessageContaining("FRONTIER");
+    assertThat(evm.getChainId()).contains(Bytes32.fromHexString("0x1234"));
   }
 }

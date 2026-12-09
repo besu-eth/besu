@@ -90,6 +90,7 @@ import org.hyperledger.besu.evm.v2.operation.AddModOperationV2;
 import org.hyperledger.besu.evm.v2.operation.AddOperationV2;
 import org.hyperledger.besu.evm.v2.operation.AndOperationV2;
 import org.hyperledger.besu.evm.v2.operation.ByteOperationV2;
+import org.hyperledger.besu.evm.v2.operation.ChainIdOperationV2;
 import org.hyperledger.besu.evm.v2.operation.CountLeadingZerosOperationV2;
 import org.hyperledger.besu.evm.v2.operation.DivOperationV2;
 import org.hyperledger.besu.evm.v2.operation.DupNOperationV2;
@@ -129,7 +130,6 @@ import java.util.Arrays;
 import java.util.Optional;
 import java.util.function.Function;
 
-import com.google.common.annotations.VisibleForTesting;
 import org.apache.tuweni.bytes.Bytes;
 import org.jspecify.annotations.NonNull;
 import org.slf4j.Logger;
@@ -197,46 +197,19 @@ public class EVM {
 
   private final JumpDestOnlyCodeCache jumpDestOnlyCodeCache;
 
-  private final Operation[] operationsV2;
-
-  /**
-   * Instantiates a new Evm without EVM v2 operations, so the configuration must not enable EVM v2.
-   *
-   * @param operations the operations
-   * @param gasCalculator the gas calculator
-   * @param evmConfiguration the evm configuration
-   * @param evmSpecVersion the evm spec version
-   */
-  public EVM(
-      final OperationRegistry operations,
-      final GasCalculator gasCalculator,
-      final EvmConfiguration evmConfiguration,
-      final EvmSpecVersion evmSpecVersion) {
-    this(operations, null, gasCalculator, evmConfiguration, evmSpecVersion);
-  }
-
   /**
    * Instantiates a new Evm.
    *
-   * @param operations the operations
-   * @param operationsV2 the EVM v2 operations of the fork, or null when the configuration does not
-   *     enable EVM v2
+   * @param operations the operations, the EVM v2 ones when the configuration enables EVM v2
    * @param gasCalculator the gas calculator
    * @param evmConfiguration the evm configuration
    * @param evmSpecVersion the evm spec version
-   * @throws IllegalArgumentException if the configuration enables EVM v2 and there are no EVM v2
-   *     operations
    */
   public EVM(
       final OperationRegistry operations,
-      final OperationRegistry operationsV2,
       final GasCalculator gasCalculator,
       final EvmConfiguration evmConfiguration,
       final EvmSpecVersion evmSpecVersion) {
-    if (evmConfiguration.enableEvmV2() && operationsV2 == null) {
-      throw new IllegalArgumentException(
-          "EVM v2 is enabled, but there are no EVM v2 operations for " + evmSpecVersion);
-    }
     this.operations = operations;
     this.gasCalculator = gasCalculator;
     this.endOfScriptStop = new VirtualOperation(new StopOperation(gasCalculator));
@@ -248,8 +221,6 @@ public class EVM {
     enableShanghai = EvmSpecVersion.SHANGHAI.ordinal() <= evmSpecVersion.ordinal();
     enableAmsterdam = EvmSpecVersion.AMSTERDAM.ordinal() <= evmSpecVersion.ordinal();
     enableOsaka = EvmSpecVersion.OSAKA.ordinal() <= evmSpecVersion.ordinal();
-
-    this.operationsV2 = operationsV2 == null ? null : operationsV2.getOperations();
   }
 
   /**
@@ -318,6 +289,8 @@ public class EVM {
     Operation op = operations.get(ChainIdOperation.OPCODE);
     if (op instanceof ChainIdOperation chainIdOperation) {
       return Optional.of(chainIdOperation.getChainId());
+    } else if (op instanceof ChainIdOperationV2 chainIdOperationV2) {
+      return Optional.of(chainIdOperationV2.getChainId());
     } else {
       return Optional.empty();
     }
@@ -966,7 +939,7 @@ public class EVM {
           enableAmsterdam
               ? ExchangeOperationV2.staticOperation(frame, code, pc)
               : InvalidOperationV2.invalidOperationResult(opcode);
-      default -> operationsV2[opcode].execute(frame, this);
+      default -> operations.get(opcode).execute(frame, this);
     };
   }
 
@@ -1000,11 +973,6 @@ public class EVM {
    */
   public Operation[] getOperationsUnsafe() {
     return operations.getOperations();
-  }
-
-  @VisibleForTesting
-  Operation[] getOperationsV2() {
-    return operationsV2;
   }
 
   private OperationResult shiftOperation(

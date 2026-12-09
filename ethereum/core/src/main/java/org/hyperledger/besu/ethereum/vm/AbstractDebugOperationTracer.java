@@ -22,6 +22,7 @@ import org.hyperledger.besu.evm.operation.Operation.OperationResult;
 import org.hyperledger.besu.evm.tracing.OpCodeTracerConfigBuilder.OpCodeTracerConfig;
 import org.hyperledger.besu.evm.tracing.OperationTracer;
 import org.hyperledger.besu.evm.tracing.TracedStack;
+import org.hyperledger.besu.evm.v2.operation.AbstractCallOperationV2;
 
 import java.util.HashMap;
 import java.util.Locale;
@@ -142,7 +143,9 @@ public abstract class AbstractDebugOperationTracer implements OperationTracer {
       final OperationResult operationResult,
       final MessageFrame frame) {
     long gasCost = operationResult.getGasCost();
-    if (recordChildCallGas && currentOperation instanceof AbstractCallOperation) {
+    if (recordChildCallGas
+        && (currentOperation instanceof AbstractCallOperation
+            || currentOperation instanceof AbstractCallOperationV2)) {
       gasCost += frame.getMessageFrameStack().getFirst().getRemainingGas();
     }
     return gasCost;
