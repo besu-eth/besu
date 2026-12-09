@@ -561,6 +561,26 @@ public interface GasCalculator {
   }
 
   /**
+   * Is this address an EIP-8141 protocol verifier, a claim-only address?
+   *
+   * @param address the address to test
+   * @return true if it is a protocol verifier of this fork
+   */
+  default boolean isProtocolVerifier(final Address address) {
+    return false;
+  }
+
+  /**
+   * Does an EIP-7702 delegation to this address run no code?
+   *
+   * @param address the delegation target
+   * @return true if a delegation to it runs no code
+   */
+  default boolean isCodelessDelegationTarget(final Address address) {
+    return isPrecompile(address) || isProtocolVerifier(address);
+  }
+
+  /**
    * Mod exp gas cost.
    *
    * @param input the input
