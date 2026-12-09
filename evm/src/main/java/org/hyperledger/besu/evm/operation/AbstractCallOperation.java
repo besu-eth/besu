@@ -28,12 +28,15 @@ import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.evm.Code;
 import org.hyperledger.besu.evm.EVM;
 import org.hyperledger.besu.evm.account.Account;
+import org.hyperledger.besu.evm.frame.Eip7928AccessList;
 import org.hyperledger.besu.evm.frame.ExceptionalHaltReason;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.frame.MessageFrame.State;
 import org.hyperledger.besu.evm.frame.SoftFailureReason;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 import org.hyperledger.besu.evm.worldstate.CodeDelegationHelper;
+
+import java.util.Optional;
 
 import org.apache.tuweni.bytes.Bytes;
 
@@ -252,9 +255,10 @@ public abstract class AbstractCallOperation extends AbstractOperation {
     if (contract != null) {
       final Bytes contractCode = contract.getCode();
       if (hasCodeDelegation(contractCode) && evm.followsCodeDelegation()) {
-        frame
-            .getEip7928AccessList()
-            .ifPresent(t -> t.addTouchedAccount(getTargetAddress(contractCode)));
+        final Optional<Eip7928AccessList> accessList = frame.getEip7928AccessList();
+        if (accessList.isPresent()) {
+          accessList.get().addTouchedAccount(getTargetAddress(contractCode));
+        }
       }
     }
 
@@ -412,7 +416,11 @@ public abstract class AbstractCallOperation extends AbstractOperation {
     }
 
     final Hash codeHash = account.getCodeHash();
-    frame.getEip7928AccessList().ifPresent(t -> t.addTouchedAccount(account.getAddress()));
+    final Optional<Eip7928AccessList> accessList = frame.getEip7928AccessList();
+    if (accessList.isPresent()) {
+      accessList.get().addTouchedAccount(account.getAddress());
+    }
+
     if (codeHash == null || Hash.EMPTY.getBytes().equals(codeHash.getBytes())) {
       return Code.EMPTY_CODE;
     }
