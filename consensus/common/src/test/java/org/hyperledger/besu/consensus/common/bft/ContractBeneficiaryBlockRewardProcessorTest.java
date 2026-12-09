@@ -107,6 +107,35 @@ public class ContractBeneficiaryBlockRewardProcessorTest {
   }
 
   @Test
+  public void aContractCanRotateTheRemainderByBlockNumber() {
+    deploy(rotatedByBlockNumber(List.of(A, B, C), weights(3333, 3333, 3334)));
+    final BlockHeader nextHeader =
+        new BlockHeaderTestFixture()
+            .number(header.getNumber() + 1)
+            .timestamp(header.getTimestamp() + 1)
+            .buildHeader();
+    assertThat(header.getNumber() % 3).isEqualTo(0);
+    assertThat(nextHeader.getNumber() % 3).isEqualTo(1);
+
+    reward(header, 1001);
+
+    // the list is A, B, C: each share is 333 and the remainder of 2 goes to A
+    assertThat(balance(A)).isEqualTo(Wei.of(335));
+    assertThat(balance(B)).isEqualTo(Wei.of(333));
+    assertThat(balance(C)).isEqualTo(Wei.of(333));
+    assertThat(balance(A).add(balance(B)).add(balance(C))).isEqualTo(Wei.of(1001));
+
+    reward(nextHeader, 1001);
+
+    // the list is B, C, A (weights 3333, 3334, 3333): each share is 333, the remainder goes to B
+    assertThat(balance(A).subtract(Wei.of(335))).isEqualTo(Wei.of(333));
+    assertThat(balance(B).subtract(Wei.of(333))).isEqualTo(Wei.of(335));
+    assertThat(balance(C).subtract(Wei.of(333))).isEqualTo(Wei.of(333));
+    assertThat(balance(A).add(balance(B)).add(balance(C))).isEqualTo(Wei.of(2 * 1001));
+    assertThat(worldState.get(MINING_BENEFICIARY)).isNull();
+  }
+
+  @Test
   public void totalPaidAlwaysEqualsTheReward() {
     deploy(
         returning(BeneficiaryContractDecoderTest.encode(List.of(A, B, C), weights(1, 4999, 5000))));
@@ -461,9 +490,13 @@ public class ContractBeneficiaryBlockRewardProcessorTest {
   // ---- helpers ----
 
   private void reward(final long amount) {
+    reward(header, amount);
+  }
+
+  private void reward(final BlockHeader blockHeader, final long amount) {
     assertThat(
             processor(amount)
-                .rewardBeneficiaries(worldState, header, List.of(), MINING_BENEFICIARY))
+                .rewardBeneficiaries(worldState, blockHeader, List.of(), MINING_BENEFICIARY))
         .isTrue();
   }
 
@@ -542,6 +575,63 @@ public class ContractBeneficiaryBlockRewardProcessorTest {
         Bytes.of((byte) (length >> 8), (byte) length),
         Bytes.fromHexString("6000f3"),
         data);
+  }
+
+  /**
+   * Bytecode that returns {@code encode(addresses, weights)} with both lists rotated by {@code k =
+   * block.number % n}: entry {@code i} of the result is entry {@code (i + k) % n} of the given
+   * lists, so the result starts at entry {@code k}. It copies the encoded data from the code to
+   * memory as it is, then overwrites each address and weight word with the word at its rotated
+   * index, read from the same data in the code, and returns the memory.
+   */
+  private static Bytes rotatedByBlockNumber(
+      final List<Address> addresses, final List<Long> weights) {
+    final Bytes data = BeneficiaryContractDecoderTest.encode(addresses, weights);
+    final int dataOffset = rotatingCode(addresses.size(), data.size(), 0).size();
+    return Bytes.concatenate(rotatingCode(addresses.size(), data.size(), dataOffset), data);
+  }
+
+  /**
+   * The code of {@link #rotatedByBlockNumber}, for data of {@code length} at {@code dataOffset}.
+   */
+  private static Bytes rotatingCode(final int n, final int length, final int dataOffset) {
+    // the address words follow the two offsets and the length; the weight words follow their length
+    final int addressesStart = 3 * 32;
+    final int weightsStart = addressesStart + n * 32 + 32;
+    final List<Bytes> code = new ArrayList<>();
+    // NUMBER, PUSH1 n, SWAP1, MOD: k = block.number % n, kept at the bottom of the stack
+    code.add(Bytes.fromHexString("4360"));
+    code.add(Bytes.of((byte) n));
+    code.add(Bytes.fromHexString("9006"));
+    // PUSH2 length, PUSH2 dataOffset, PUSH1 0, CODECOPY: the data as it is
+    code.add(push2(length));
+    code.add(push2(dataOffset));
+    code.add(Bytes.fromHexString("600039"));
+    for (final int start : new int[] {addressesStart, weightsStart}) {
+      for (int i = 0; i < n; i++) {
+        // PUSH1 32, PUSH1 i, DUP3, ADD, PUSH1 n, SWAP1, MOD: size 32 and j = (i + k) % n
+        code.add(Bytes.fromHexString("602060"));
+        code.add(Bytes.of((byte) i));
+        code.add(Bytes.fromHexString("820160"));
+        code.add(Bytes.of((byte) n));
+        code.add(Bytes.fromHexString("9006"));
+        // PUSH1 32, MUL, PUSH2 dataOffset + start, ADD: the code offset of word j
+        code.add(Bytes.fromHexString("602002"));
+        code.add(push2(dataOffset + start));
+        code.add(Bytes.fromHexString("01"));
+        // PUSH2 start + 32 * i, CODECOPY: word j of the code becomes word i in memory
+        code.add(push2(start + 32 * i));
+        code.add(Bytes.fromHexString("39"));
+      }
+    }
+    // PUSH2 length, PUSH1 0, RETURN
+    code.add(push2(length));
+    code.add(Bytes.fromHexString("6000f3"));
+    return Bytes.concatenate(code.toArray(new Bytes[0]));
+  }
+
+  private static Bytes push2(final int value) {
+    return Bytes.of((byte) 0x61, (byte) (value >> 8), (byte) value);
   }
 
   /**

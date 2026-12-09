@@ -72,6 +72,10 @@ import org.slf4j.LoggerFactory;
  * <p>Each share is {@code reward * weightBps / 10000}, rounded down. The rounding remainder goes to
  * the first beneficiary in the returned list, even if its weight is zero. A share of zero is not
  * credited, so it creates no empty account.
+ *
+ * <p>This remainder rule is fixed, but the call sees the real block number and timestamp, so a
+ * contract can still apply any policy it wants, such as round-robin, by rotating the order of the
+ * list it returns, for instance starting it at entry {@code block.number % n}.
  */
 public class ContractBeneficiaryBlockRewardProcessor implements BlockRewardProcessor {
 
