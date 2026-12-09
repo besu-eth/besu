@@ -16,11 +16,14 @@ package org.hyperledger.besu.evm.tracing;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import org.hyperledger.besu.evm.EVM;
 import org.hyperledger.besu.evm.MainnetEVMs;
 import org.hyperledger.besu.evm.account.MutableAccount;
+import org.hyperledger.besu.evm.frame.CodeAccessTracer;
 import org.hyperledger.besu.evm.frame.ExceptionalHaltReason;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
@@ -53,6 +56,21 @@ class ExtendedOperationTracerTest {
 
     when(frame.getWorldUpdater()).thenReturn(worldUpdater);
     when(worldUpdater.getOrCreate(any())).thenReturn(mutableAccount);
+    when(frame.getCodeAccessTracer()).thenReturn(CodeAccessTracer.NONE);
+  }
+
+  @Test
+  void codeDepositIsReportedToTheCodeAccessTracerOfTheFrame() {
+    final CodeAccessTracer codeAccessTracer = mock(CodeAccessTracer.class);
+    when(frame.getCodeAccessTracer()).thenReturn(codeAccessTracer);
+    final ContractCreationProcessor contractCreationProcessor =
+        new ContractCreationProcessor(
+            MainnetEVMs.futureEips(EvmConfiguration.DEFAULT), false, Collections.emptyList(), 0);
+
+    // Not the tracer the frame is processed with.
+    contractCreationProcessor.codeSuccess(frame, OperationTracer.NO_TRACING);
+
+    verify(codeAccessTracer).traceCodeWrite(any(), any());
   }
 
   @Test

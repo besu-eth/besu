@@ -232,7 +232,7 @@ public class ContractCreationProcessor extends AbstractMessageProcessor {
     final MutableAccount contract = frame.getWorldUpdater().getOrCreate(frame.getContractAddress());
     contract.setCode(contractCode);
     if (CodeAccessTracer.ENABLED) {
-      operationTracer.traceCodeWrite(contract.getAddress(), contract.getCodeHash());
+      frame.getCodeAccessTracer().traceCodeWrite(contract.getAddress(), contract.getCodeHash());
     }
     LOG.atTrace()
         .setMessage("EIP-8037 REC_CODE_DEPOSIT depth={} addr={} len={}")

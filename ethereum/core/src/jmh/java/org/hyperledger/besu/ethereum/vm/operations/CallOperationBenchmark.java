@@ -18,6 +18,7 @@ import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.evm.EVM;
 import org.hyperledger.besu.evm.MainnetEVMs;
 import org.hyperledger.besu.evm.frame.MessageFrame;
+import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 import org.hyperledger.besu.evm.gascalculator.OsakaGasCalculator;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.evm.operation.CallOperation;
@@ -37,6 +38,7 @@ import org.openjdk.jmh.annotations.Scope;
 import org.openjdk.jmh.annotations.Setup;
 import org.openjdk.jmh.annotations.State;
 import org.openjdk.jmh.annotations.Warmup;
+import org.openjdk.jmh.infra.BenchmarkParams;
 import org.openjdk.jmh.infra.Blackhole;
 
 /**
@@ -53,7 +55,7 @@ import org.openjdk.jmh.infra.Blackhole;
 @OutputTimeUnit(value = TimeUnit.NANOSECONDS)
 @Measurement(iterations = 5, time = 1, timeUnit = TimeUnit.SECONDS)
 @BenchmarkMode(Mode.AverageTime)
-public class CallOperationBenchmark {
+public class CallOperationBenchmark implements GasCostBenchmark {
 
   static final Address CONTRACT =
       Address.fromHexString("0x00000000000000000000000000000000000c0de1");
@@ -71,6 +73,13 @@ public class CallOperationBenchmark {
   private Bytes32 to;
   private Bytes gas;
 
+  // The call's own charge: a warm access of the callee, and of the delegation target if it has one.
+  @Override
+  public long getGasCost(final BenchmarkParams params, final GasCalculator calc) {
+    final int accesses = "delegated".equals(params.getParam("target")) ? 2 : 1;
+    return accesses * calc.getWarmStorageReadCost();
+  }
+
   @Setup
   public void setUp() throws Exception {
     operation = new CallOperation(new OsakaGasCalculator());
@@ -83,6 +92,7 @@ public class CallOperationBenchmark {
     gas = Bytes.ofUnsignedLong(CALL_GAS);
   }
 
+  @Override
   @Benchmark
   public void executeOperation(final Blackhole blackhole) {
     frame.pushStackItem(Bytes.EMPTY); // out size
