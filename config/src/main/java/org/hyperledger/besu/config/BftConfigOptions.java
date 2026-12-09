@@ -115,7 +115,7 @@ public interface BftConfigOptions {
    *
    * @return the reward beneficiary contract address, or empty if not configured
    */
-  default Optional<Address> getBeneficiaryContractAddress() {
+  default Optional<Address> getBeneficiariesContractAddress() {
     return Optional.empty();
   }
 

@@ -241,7 +241,7 @@ public class BaseBftProtocolScheduleBuilderTest {
     final MutableBftConfigOptions configOptions =
         new MutableBftConfigOptions(JsonBftConfigOptions.DEFAULT);
     configOptions.setBlockRewardWei(BigInteger.valueOf(5));
-    configOptions.setBeneficiaryContractAddress(Optional.of(Address.fromHexString("0xc0de")));
+    configOptions.setBeneficiariesContractAddress(Optional.of(Address.fromHexString("0xc0de")));
     when(genesisConfig.getBftConfigOptions()).thenReturn(configOptions);
     when(genesisConfig.getTransitions()).thenReturn(TransitionsConfigOptions.DEFAULT);
 
@@ -258,7 +258,7 @@ public class BaseBftProtocolScheduleBuilderTest {
   public void beneficiaryContractWithAZeroRewardPaysNothingAndMakesNoCall() {
     final MutableBftConfigOptions configOptions =
         new MutableBftConfigOptions(JsonBftConfigOptions.DEFAULT);
-    configOptions.setBeneficiaryContractAddress(Optional.of(Address.fromHexString("0xc0de")));
+    configOptions.setBeneficiariesContractAddress(Optional.of(Address.fromHexString("0xc0de")));
     when(genesisConfig.getBftConfigOptions()).thenReturn(configOptions);
     when(genesisConfig.getTransitions()).thenReturn(TransitionsConfigOptions.DEFAULT);
 
@@ -275,9 +275,9 @@ public class BaseBftProtocolScheduleBuilderTest {
         new MutableBftConfigOptions(JsonBftConfigOptions.DEFAULT);
     initial.setBlockRewardWei(BigInteger.valueOf(5));
     final MutableBftConfigOptions withContract = new MutableBftConfigOptions(initial);
-    withContract.setBeneficiaryContractAddress(Optional.of(Address.fromHexString("0xc0de")));
+    withContract.setBeneficiariesContractAddress(Optional.of(Address.fromHexString("0xc0de")));
     final MutableBftConfigOptions withoutContract = new MutableBftConfigOptions(withContract);
-    withoutContract.setBeneficiaryContractAddress(Optional.empty());
+    withoutContract.setBeneficiariesContractAddress(Optional.empty());
     when(genesisConfig.getBftConfigOptions()).thenReturn(initial);
     when(genesisConfig.getTransitions()).thenReturn(TransitionsConfigOptions.DEFAULT);
 

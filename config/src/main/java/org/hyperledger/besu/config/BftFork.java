@@ -53,8 +53,8 @@ public class BftFork implements Fork {
   /** The constant MINING_BENEFICIARY_KEY. */
   public static final String MINING_BENEFICIARY_KEY = "miningbeneficiary";
 
-  /** The constant BENEFICIARY_CONTRACT_ADDRESS_KEY. */
-  public static final String BENEFICIARY_CONTRACT_ADDRESS_KEY = "beneficiarycontractaddress";
+  /** The constant BENEFICIARIES_CONTRACT_ADDRESS_KEY. */
+  public static final String BENEFICIARIES_CONTRACT_ADDRESS_KEY = "beneficiariescontractaddress";
 
   /** The constant TRANSACTION_GAS_LIMIT_KEY. */
   public static final String TRANSACTION_GAS_LIMIT_KEY = "pertxgaslimit";
@@ -164,9 +164,9 @@ public class BftFork implements Fork {
    * @return the contract address, or empty if none (or an empty string, which removes a previously
    *     configured one) is configured
    */
-  public Optional<Address> getBeneficiaryContractAddress() {
+  public Optional<Address> getBeneficiariesContractAddress() {
     try {
-      return JsonUtil.getString(forkConfigRoot, BENEFICIARY_CONTRACT_ADDRESS_KEY)
+      return JsonUtil.getString(forkConfigRoot, BENEFICIARIES_CONTRACT_ADDRESS_KEY)
           .map(String::trim)
           .filter(s -> !s.isEmpty())
           .map(Address::fromHexStringStrict);
@@ -181,8 +181,8 @@ public class BftFork implements Fork {
    *
    * @return true if the key is present, even if its value is empty
    */
-  public boolean isBeneficiaryContractAddressConfigured() {
-    return JsonUtil.hasKey(forkConfigRoot, BENEFICIARY_CONTRACT_ADDRESS_KEY);
+  public boolean isBeneficiariesContractAddressConfigured() {
+    return JsonUtil.hasKey(forkConfigRoot, BENEFICIARIES_CONTRACT_ADDRESS_KEY);
   }
 
   /**

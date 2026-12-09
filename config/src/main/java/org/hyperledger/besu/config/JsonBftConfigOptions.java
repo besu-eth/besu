@@ -53,8 +53,8 @@ public class JsonBftConfigOptions implements BftConfigOptions {
   /** The constant TRANSACTION_GAS_LIMIT. */
   public static final String TRANSACTION_GAS_LIMIT = "pertxgaslimit";
 
-  /** The constant BENEFICIARY_CONTRACT_ADDRESS. */
-  public static final String BENEFICIARY_CONTRACT_ADDRESS = "beneficiarycontractaddress";
+  /** The constant BENEFICIARIES_CONTRACT_ADDRESS. */
+  public static final String BENEFICIARIES_CONTRACT_ADDRESS = "beneficiariescontractaddress";
 
   /** The Bft config root. */
   protected final ObjectNode bftConfigRoot;
@@ -136,9 +136,9 @@ public class JsonBftConfigOptions implements BftConfigOptions {
   }
 
   @Override
-  public Optional<Address> getBeneficiaryContractAddress() {
+  public Optional<Address> getBeneficiariesContractAddress() {
     try {
-      return JsonUtil.getString(bftConfigRoot, BENEFICIARY_CONTRACT_ADDRESS)
+      return JsonUtil.getString(bftConfigRoot, BENEFICIARIES_CONTRACT_ADDRESS)
           .map(String::trim)
           .filter(s -> !s.isBlank())
           .map(Address::fromHexStringStrict);

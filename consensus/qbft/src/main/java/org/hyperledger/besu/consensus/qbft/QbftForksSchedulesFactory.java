@@ -56,8 +56,8 @@ public class QbftForksSchedulesFactory {
     fork.getTransactionGasLimit()
         .ifPresent(val -> bftConfigOptions.setTransactionGasLimit(OptionalLong.of(val)));
 
-    if (fork.isBeneficiaryContractAddressConfigured()) {
-      bftConfigOptions.setBeneficiaryContractAddress(fork.getBeneficiaryContractAddress());
+    if (fork.isBeneficiariesContractAddressConfigured()) {
+      bftConfigOptions.setBeneficiariesContractAddress(fork.getBeneficiariesContractAddress());
     }
 
     if (fork.isMiningBeneficiaryConfigured()) {

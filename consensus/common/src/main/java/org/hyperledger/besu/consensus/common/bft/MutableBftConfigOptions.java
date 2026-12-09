@@ -43,7 +43,7 @@ public class MutableBftConfigOptions implements BftConfigOptions {
   private Optional<Address> miningBeneficiary;
   private BigInteger blockRewardWei;
   private OptionalLong transactionGasLimit;
-  private Optional<Address> beneficiaryContractAddress;
+  private Optional<Address> beneficiariesContractAddress;
 
   /**
    * Instantiates a new Mutable bft config options.
@@ -64,7 +64,7 @@ public class MutableBftConfigOptions implements BftConfigOptions {
     this.miningBeneficiary = bftConfigOptions.getMiningBeneficiary();
     this.blockRewardWei = bftConfigOptions.getBlockRewardWei();
     this.transactionGasLimit = bftConfigOptions.getTransactionGasLimit();
-    this.beneficiaryContractAddress = bftConfigOptions.getBeneficiaryContractAddress();
+    this.beneficiariesContractAddress = bftConfigOptions.getBeneficiariesContractAddress();
   }
 
   @Override
@@ -123,8 +123,8 @@ public class MutableBftConfigOptions implements BftConfigOptions {
   }
 
   @Override
-  public Optional<Address> getBeneficiaryContractAddress() {
-    return beneficiaryContractAddress;
+  public Optional<Address> getBeneficiariesContractAddress() {
+    return beneficiariesContractAddress;
   }
 
   @Override
@@ -255,11 +255,12 @@ public class MutableBftConfigOptions implements BftConfigOptions {
   /**
    * Sets the reward beneficiary contract address.
    *
-   * @param beneficiaryContractAddress the reward beneficiary contract address
+   * @param beneficiariesContractAddress the reward beneficiary contract address
    */
-  public void setBeneficiaryContractAddress(final Optional<Address> beneficiaryContractAddress) {
-    checkNotNull(beneficiaryContractAddress);
-    this.beneficiaryContractAddress = beneficiaryContractAddress;
+  public void setBeneficiariesContractAddress(
+      final Optional<Address> beneficiariesContractAddress) {
+    checkNotNull(beneficiariesContractAddress);
+    this.beneficiariesContractAddress = beneficiariesContractAddress;
   }
 
   /**

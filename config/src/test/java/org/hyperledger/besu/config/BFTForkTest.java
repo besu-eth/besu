@@ -132,42 +132,42 @@ public class BFTForkTest {
   }
 
   @Test
-  public void isBeneficiaryContractAddressConfigured_noKeySet() {
+  public void isBeneficiariesContractAddressConfigured_noKeySet() {
     final BftFork bftFork = new BftFork(JsonUtil.objectNodeFromString("{}"));
 
-    assertThat(bftFork.isBeneficiaryContractAddressConfigured()).isFalse();
-    assertThat(bftFork.getBeneficiaryContractAddress()).isEmpty();
+    assertThat(bftFork.isBeneficiariesContractAddressConfigured()).isFalse();
+    assertThat(bftFork.getBeneficiariesContractAddress()).isEmpty();
   }
 
   @Test
-  public void emptyBeneficiaryContractAddressIsConfiguredButEmpty() {
+  public void emptyBeneficiariesContractAddressIsConfiguredButEmpty() {
     final BftFork bftFork =
         new BftFork(
-            JsonUtil.objectNodeFromMap(Map.of(BftFork.BENEFICIARY_CONTRACT_ADDRESS_KEY, "")));
+            JsonUtil.objectNodeFromMap(Map.of(BftFork.BENEFICIARIES_CONTRACT_ADDRESS_KEY, "")));
 
-    assertThat(bftFork.isBeneficiaryContractAddressConfigured()).isTrue();
-    assertThat(bftFork.getBeneficiaryContractAddress()).isEmpty();
+    assertThat(bftFork.isBeneficiariesContractAddressConfigured()).isTrue();
+    assertThat(bftFork.getBeneficiariesContractAddress()).isEmpty();
   }
 
   @Test
-  public void getBeneficiaryContractAddress_whenAddressIsProvided() {
+  public void getBeneficiariesContractAddress_whenAddressIsProvided() {
     final BftFork bftFork =
         new BftFork(
             JsonUtil.objectNodeFromMap(
-                Map.of(BftFork.BENEFICIARY_CONTRACT_ADDRESS_KEY, BENEFICIARY)));
+                Map.of(BftFork.BENEFICIARIES_CONTRACT_ADDRESS_KEY, BENEFICIARY)));
 
-    assertThat(bftFork.isBeneficiaryContractAddressConfigured()).isTrue();
-    assertThat(bftFork.getBeneficiaryContractAddress())
+    assertThat(bftFork.isBeneficiariesContractAddressConfigured()).isTrue();
+    assertThat(bftFork.getBeneficiariesContractAddress())
         .contains(Address.fromHexString(BENEFICIARY));
   }
 
   @Test
-  public void getBeneficiaryContractAddress_throwsOnInvalidAddress() {
+  public void getBeneficiariesContractAddress_throwsOnInvalidAddress() {
     final BftFork bftFork =
         new BftFork(
-            JsonUtil.objectNodeFromMap(Map.of(BftFork.BENEFICIARY_CONTRACT_ADDRESS_KEY, "bla")));
+            JsonUtil.objectNodeFromMap(Map.of(BftFork.BENEFICIARIES_CONTRACT_ADDRESS_KEY, "bla")));
 
-    assertThatThrownBy(bftFork::getBeneficiaryContractAddress)
+    assertThatThrownBy(bftFork::getBeneficiariesContractAddress)
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining(
             "Beneficiary contract address in transition config is not a valid ethereum address");

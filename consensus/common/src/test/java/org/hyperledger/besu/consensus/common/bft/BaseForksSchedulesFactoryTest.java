@@ -178,26 +178,26 @@ public abstract class BaseForksSchedulesFactoryTest<
             Map.of(
                 BftFork.FORK_BLOCK_KEY,
                 1,
-                BftFork.BENEFICIARY_CONTRACT_ADDRESS_KEY,
+                BftFork.BENEFICIARIES_CONTRACT_ADDRESS_KEY,
                 contract.getBytes().toHexString()));
     final ObjectNode disable =
         JsonUtil.objectNodeFromMap(
-            Map.of(BftFork.FORK_BLOCK_KEY, 2, BftFork.BENEFICIARY_CONTRACT_ADDRESS_KEY, ""));
+            Map.of(BftFork.FORK_BLOCK_KEY, 2, BftFork.BENEFICIARIES_CONTRACT_ADDRESS_KEY, ""));
 
     final ForksSchedule<C> forksSchedule =
         createForkSchedule(createGenesisConfig(genesisOptions, enable, disable));
 
-    assertThat(forksSchedule.getFork(0, 0).getValue().getBeneficiaryContractAddress()).isEmpty();
-    assertThat(forksSchedule.getFork(1, 0).getValue().getBeneficiaryContractAddress())
+    assertThat(forksSchedule.getFork(0, 0).getValue().getBeneficiariesContractAddress()).isEmpty();
+    assertThat(forksSchedule.getFork(1, 0).getValue().getBeneficiariesContractAddress())
         .contains(contract);
-    assertThat(forksSchedule.getFork(2, 0).getValue().getBeneficiaryContractAddress()).isEmpty();
+    assertThat(forksSchedule.getFork(2, 0).getValue().getBeneficiariesContractAddress()).isEmpty();
   }
 
   @Test
   public void beneficiaryContractIsInheritedUnlessExplicitlyConfigured() {
     final Address contract = Address.fromHexString("0x2222222222222222222222222222222222222222");
     final C genesisOptions =
-        createBftOptions(o -> o.setBeneficiaryContractAddress(Optional.of(contract)));
+        createBftOptions(o -> o.setBeneficiariesContractAddress(Optional.of(contract)));
 
     final ObjectNode unrelatedFork =
         JsonUtil.objectNodeFromMap(
@@ -206,9 +206,9 @@ public abstract class BaseForksSchedulesFactoryTest<
     final ForksSchedule<C> forksSchedule =
         createForkSchedule(createGenesisConfig(genesisOptions, unrelatedFork));
 
-    assertThat(forksSchedule.getFork(0, 0).getValue().getBeneficiaryContractAddress())
+    assertThat(forksSchedule.getFork(0, 0).getValue().getBeneficiariesContractAddress())
         .contains(contract);
-    assertThat(forksSchedule.getFork(1, 0).getValue().getBeneficiaryContractAddress())
+    assertThat(forksSchedule.getFork(1, 0).getValue().getBeneficiariesContractAddress())
         .contains(contract);
   }
 
@@ -216,7 +216,7 @@ public abstract class BaseForksSchedulesFactoryTest<
   public void createsScheduleWithInvalidBeneficiaryContract_shouldThrow() {
     final ObjectNode invalidFork =
         JsonUtil.objectNodeFromMap(
-            Map.of(BftFork.FORK_BLOCK_KEY, 1, BftFork.BENEFICIARY_CONTRACT_ADDRESS_KEY, "bla"));
+            Map.of(BftFork.FORK_BLOCK_KEY, 1, BftFork.BENEFICIARIES_CONTRACT_ADDRESS_KEY, "bla"));
 
     final GenesisConfigOptions genesisConfigOptions =
         createGenesisConfig(createBftOptions(), invalidFork);

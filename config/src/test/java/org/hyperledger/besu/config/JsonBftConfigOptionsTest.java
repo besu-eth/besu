@@ -249,31 +249,31 @@ public class JsonBftConfigOptionsTest {
   }
 
   @Test
-  public void shouldGetBeneficiaryContractAddressFromConfig() {
+  public void shouldGetBeneficiariesContractAddressFromConfig() {
     final Address contract = Address.fromHexString("0xfe3b557e8fb62b89f4916b721be55ceb828dbd73");
     final BftConfigOptions config =
-        fromConfigOptions(singletonMap("beneficiarycontractaddress", contract.toString()));
-    assertThat(config.getBeneficiaryContractAddress()).contains(contract);
+        fromConfigOptions(singletonMap("beneficiariescontractaddress", contract.toString()));
+    assertThat(config.getBeneficiariesContractAddress()).contains(contract);
   }
 
   @Test
-  public void beneficiaryContractAddressIsEmptyByDefault() {
-    assertThat(fromConfigOptions(emptyMap()).getBeneficiaryContractAddress()).isEmpty();
-    assertThat(JsonBftConfigOptions.DEFAULT.getBeneficiaryContractAddress()).isEmpty();
+  public void beneficiariesContractAddressIsEmptyByDefault() {
+    assertThat(fromConfigOptions(emptyMap()).getBeneficiariesContractAddress()).isEmpty();
+    assertThat(JsonBftConfigOptions.DEFAULT.getBeneficiariesContractAddress()).isEmpty();
   }
 
   @Test
-  public void blankBeneficiaryContractAddressIsEmpty() {
+  public void blankBeneficiariesContractAddressIsEmpty() {
     final BftConfigOptions config =
-        fromConfigOptions(singletonMap("beneficiarycontractaddress", " "));
-    assertThat(config.getBeneficiaryContractAddress()).isEmpty();
+        fromConfigOptions(singletonMap("beneficiariescontractaddress", " "));
+    assertThat(config.getBeneficiariesContractAddress()).isEmpty();
   }
 
   @Test
-  public void shouldThrowOnInvalidBeneficiaryContractAddress() {
+  public void shouldThrowOnInvalidBeneficiariesContractAddress() {
     final BftConfigOptions config =
-        fromConfigOptions(singletonMap("beneficiarycontractaddress", "bla"));
-    assertThatThrownBy(config::getBeneficiaryContractAddress)
+        fromConfigOptions(singletonMap("beneficiariescontractaddress", "bla"));
+    assertThatThrownBy(config::getBeneficiariesContractAddress)
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining(
             "Beneficiary contract address in config is not a valid ethereum address");

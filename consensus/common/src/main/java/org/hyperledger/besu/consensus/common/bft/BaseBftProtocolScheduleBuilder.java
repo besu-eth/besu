@@ -173,11 +173,11 @@ public abstract class BaseBftProtocolScheduleBuilder {
             transactionProcessor ->
                 // Only a configured beneficiary contract and a non-zero reward change anything.
                 // Otherwise the reward is paid exactly as before.
-                configOptions.getBeneficiaryContractAddress().isPresent()
+                configOptions.getBeneficiariesContractAddress().isPresent()
                         && !mainnetRewardProcessor.getBlockReward().isZero()
                     ? new ContractBeneficiaryBlockRewardProcessor(
                         transactionProcessor,
-                        configOptions.getBeneficiaryContractAddress().get(),
+                        configOptions.getBeneficiariesContractAddress().get(),
                         mainnetRewardProcessor)
                     : mainnetRewardProcessor)
         .withdrawalsValidator(new WithdrawalsValidator.NotApplicableWithdrawals())

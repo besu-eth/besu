@@ -263,7 +263,7 @@
 
 This release is identical to 26.10.0 but will not activate Glamsterdam on Hoodi networks. [#11709](https://github.com/besu-eth/besu/pull/11709)
 =======
-- IBFT2 and QBFT can split the fixed block reward between several beneficiaries chosen by a contract. The opt-in `beneficiarycontractaddress` setting, in the `ibft2`/`qbft` genesis config or in a transition, names a contract whose `getBeneficiaries()` view function returns the addresses and their weights in basis points. If the call fails or returns invalid data, the whole reward goes to `miningbeneficiary` as before. [#11046](https://github.com/besu-eth/besu/issues/11046)
+- IBFT2 and QBFT can split the fixed block reward between several beneficiaries chosen by a contract. The opt-in `beneficiariescontractaddress` setting, in the `ibft2`/`qbft` genesis config or in a transition, names a contract whose `getBeneficiaries()` view function returns the addresses and their weights in basis points. If the call fails or returns invalid data, the whole reward goes to `miningbeneficiary` as before. [#11046](https://github.com/besu-eth/besu/issues/11046)
 >>>>>>> 88475c5669 (Add contract-based weighted block reward beneficiaries for QBFT/IBFT2)
 
 ## 26.10.0
