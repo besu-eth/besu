@@ -18,6 +18,8 @@ import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.StorageSlotKey;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.core.Transaction;
+import org.hyperledger.besu.ethereum.mainnet.parallelization.BlockReadWriteSets.Read;
+import org.hyperledger.besu.ethereum.mainnet.parallelization.BlockReadWriteSets.ReadWriteSet;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.account.BonsaiAccount;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.accumulator.BalanceObservations;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.accumulator.BonsaiValue;
@@ -96,7 +98,64 @@ public class TransactionCollisionDetector {
       return Optional.of(Map.of());
     }
 
-    return carryOverRunAlone(transaction, transactionAccumulator, blockAccumulator);
+    return carryOverRunAlone(transaction, transactionAccumulator, blockAccumulator, true);
+  }
+
+  /**
+   * Decides whether block processing can take a refreshed result, and what it then sets the
+   * accounts it carries over to. A refresh started from seeds rather than from the parent's values,
+   * so its storage collides by value: the block must hold, at the transaction's turn, the value the
+   * refresh started from in each slot it read. Storage the refresh cleared collides. Accounts
+   * collide or are carried over as for a run alone.
+   *
+   * @param transaction the refreshed transaction, with a result that is not invalid
+   * @param miningBeneficiary the mining beneficiary of the block
+   * @param refresh the read/write set of the refresh
+   * @param blockAccumulator the state changes of the earlier transactions of the block
+   * @return what taking the result sets each carried account to, or empty if the refreshed result
+   *     must not be used
+   */
+  public Optional<Map<Address, CarriedAccount>> carryOverRefreshIfNoCollision(
+      final Transaction transaction,
+      final Address miningBeneficiary,
+      final ReadWriteSet refresh,
+      final PathBasedWorldStateUpdateAccumulator<? extends BonsaiAccount> blockAccumulator) {
+    final PathBasedWorldStateUpdateAccumulator<?> transactionAccumulator =
+        refresh.context.transactionAccumulator();
+    if (wouldDropBeneficiaryDeletion(transactionAccumulator, blockAccumulator, miningBeneficiary)
+        || !refresh.cleared.isEmpty()
+        || !holdsWhatItRead(refresh.reads, blockAccumulator)) {
+      return COLLISION;
+    }
+
+    return carryOverRunAlone(transaction, transactionAccumulator, blockAccumulator, false);
+  }
+
+  /**
+   * Whether the block holds, in each slot a refresh read, the value the refresh started from. A
+   * slot the block has no entry for is still at the parent's value.
+   */
+  private static boolean holdsWhatItRead(
+      final Read[] reads,
+      final PathBasedWorldStateUpdateAccumulator<? extends BonsaiAccount> blockAccumulator) {
+    for (final Read read : reads) {
+      final Address address = read.cell().address();
+      // re-creating an account drops the block's entries of the slots it cleared
+      if (blockAccumulator.getStorageToClear().contains(address)) {
+        return false;
+      }
+
+      final Map<StorageSlotKey, ? extends BonsaiValue<UInt256>> blockSlots =
+          blockAccumulator.getStorageToUpdate().get(address);
+      final BonsaiValue<UInt256> inBlock =
+          blockSlots == null ? null : blockSlots.get(read.cell().slot());
+      final UInt256 current = inBlock == null ? read.parent() : inBlock.getUpdated();
+      if (!areSlotValuesEqual(current, read.value())) {
+        return false;
+      }
+    }
+
+    return true;
   }
 
   /**
@@ -121,7 +180,8 @@ public class TransactionCollisionDetector {
   private static Optional<Map<Address, CarriedAccount>> carryOverRunAlone(
       final Transaction transaction,
       final PathBasedWorldStateUpdateAccumulator<?> transactionAccumulator,
-      final PathBasedWorldStateUpdateAccumulator<? extends BonsaiAccount> blockAccumulator) {
+      final PathBasedWorldStateUpdateAccumulator<? extends BonsaiAccount> blockAccumulator,
+      final boolean compareSlots) {
     final Optional<BalanceObservations> observations =
         transactionAccumulator.getBalanceObservations();
     final Map<Address, CarriedAccount> carriedAccounts = new HashMap<>();
@@ -147,7 +207,7 @@ public class TransactionCollisionDetector {
         carriedAccounts.put(address, carry(inBlock, inTransaction));
       }
 
-      if (hasStorageCollision(address, transactionAccumulator, blockAccumulator)) {
+      if (compareSlots && hasStorageCollision(address, transactionAccumulator, blockAccumulator)) {
         return COLLISION;
       }
     }

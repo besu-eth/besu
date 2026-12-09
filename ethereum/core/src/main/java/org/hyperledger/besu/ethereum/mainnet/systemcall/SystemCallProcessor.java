@@ -15,6 +15,8 @@
 package org.hyperledger.besu.ethereum.mainnet.systemcall;
 
 import static org.hyperledger.besu.evm.frame.MessageFrame.DEFAULT_MAX_STACK_SIZE;
+import static org.hyperledger.besu.evm.worldstate.CodeDelegationHelper.getTarget;
+import static org.hyperledger.besu.evm.worldstate.CodeDelegationHelper.hasCodeDelegation;
 
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Wei;
@@ -26,14 +28,17 @@ import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
 import org.hyperledger.besu.evm.frame.ExceptionalHaltReason;
 import org.hyperledger.besu.evm.frame.MessageFrame;
+import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 import org.hyperledger.besu.evm.gascalculator.StateGasCostCalculator;
 import org.hyperledger.besu.evm.processor.AbstractMessageProcessor;
 import org.hyperledger.besu.evm.tracing.OperationTracer;
+import org.hyperledger.besu.evm.worldstate.CodeDelegationHelper;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 import org.hyperledger.besu.plugin.services.tracer.BlockAwareOperationTracer;
 
 import java.util.Deque;
 import java.util.Optional;
+import java.util.Set;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.slf4j.Logger;
@@ -154,6 +159,12 @@ public class SystemCallProcessor {
       return Optional.empty();
     }
 
+    final OperationTracer tracer =
+        context.getOperationTracer() instanceof BlockAwareOperationTracer blockAwareTracer
+                && blockAwareTracer.isSystemCallTracingEnabled()
+            ? blockAwareTracer
+            : OperationTracer.NO_TRACING;
+
     // The frame runs in a child updater, committed into systemCallUpdater on success, so the
     // accounts systemCallUpdater wraps still hold the pre-call state the access list diffs against.
     final MessageFrame frame =
@@ -163,20 +174,13 @@ public class SystemCallProcessor {
             context.getBlockHeader(),
             context.getBlockHashLookup(),
             inputData,
-            accessLocationTracker);
+            accessLocationTracker,
+            tracer);
 
-    // System calls are untraced by default. A tracer is only passed when it is block-aware,
-    // enabled, and opts into system-call tracing. Otherwise, OperationTracer.NO_TRACING is used.
-    final OperationTracer tracer =
-        context.getOperationTracer() instanceof BlockAwareOperationTracer blockAwareTracer
-                && blockAwareTracer.isEnabled()
-                && blockAwareTracer.isSystemCallTracingEnabled()
-            ? blockAwareTracer
-            : OperationTracer.NO_TRACING;
     Deque<MessageFrame> stack = frame.getMessageFrameStack();
     while (!stack.isEmpty()) {
       final MessageFrame current = stack.peekFirst();
-      mainnetTransactionProcessor.getMessageProcessor(current.getType()).process(current, tracer);
+      mainnetTransactionProcessor.getMessageProcessor(current.getType()).process(current);
     }
 
     applyAccessLocationTracker(accessLocationTracker, context, systemCallUpdater);
@@ -205,10 +209,16 @@ public class SystemCallProcessor {
       final ProcessableBlockHeader blockHeader,
       final BlockHashLookup blockHashLookup,
       final Bytes inputData,
-      final Optional<AccessLocationTracker> maybeAccessLocationTracker) {
+      final Optional<AccessLocationTracker> maybeAccessLocationTracker,
+      final OperationTracer operationTracer) {
 
     final AbstractMessageProcessor processor =
         mainnetTransactionProcessor.getMessageProcessor(MessageFrame.Type.MESSAGE_CALL);
+    final GasCalculator gasCalculator = mainnetTransactionProcessor.getGasCalculator();
+    final Account contract = worldUpdater.get(callAddress);
+    final Optional<CodeDelegationHelper.Target> delegationTarget =
+        delegationTarget(
+            worldUpdater, contract, processor, gasCalculator, maybeAccessLocationTracker);
 
     MessageFrame.Builder builder =
         MessageFrame.builder()
@@ -236,7 +246,17 @@ public class SystemCallProcessor {
             // Pre-Amsterdam storageSetStateGas() is 0, so this seeds an empty reservoir (no
             // effect).
             .initialStateGasReservoir(systemCallStateGasReservoir())
-            .code(getCode(worldUpdater.get(callAddress), processor));
+            .code(
+                delegationTarget
+                    .map(CodeDelegationHelper.Target::code)
+                    .orElseGet(() -> getCode(contract, processor)))
+            .operationTracer(operationTracer);
+
+    // From Amsterdam the system call runs as a top-level transaction, and execution-specs
+    // create_evm warms the block's coinbase for it. Before that the coinbase stays cold.
+    if (gasCalculator.stateGasCostCalculator().isActive()) {
+      builder.eip2930AccessListWarmAddresses(Set.of(blockHeader.getCoinbase()));
+    }
 
     maybeAccessLocationTracker.ifPresent(
         tracker -> {
@@ -244,7 +264,47 @@ public class SystemCallProcessor {
           tracker.addTouchedAccount(callAddress);
         });
 
-    return builder.build();
+    final MessageFrame frame = builder.build();
+    delegationTarget.ifPresent(
+        target -> accessDelegationTarget(frame, target.address(), gasCalculator));
+    return frame;
+  }
+
+  /**
+   * EIP-7702: from Prague a system call to an account holding a delegation designator runs the code
+   * of the delegation target, as a top-level call does. Before Prague the designator is ordinary
+   * code and the call halts on 0xef.
+   *
+   * @return the delegation target and its code, or empty if the call runs the account's own code
+   */
+  private static Optional<CodeDelegationHelper.Target> delegationTarget(
+      final WorldUpdater worldUpdater,
+      final Account contract,
+      final AbstractMessageProcessor processor,
+      final GasCalculator gasCalculator,
+      final Optional<AccessLocationTracker> accessLocationTracker) {
+    if (contract == null
+        || !processor.followsCodeDelegation()
+        || !hasCodeDelegation(contract.getCode())) {
+      return Optional.empty();
+    }
+    return Optional.of(
+        getTarget(worldUpdater, gasCalculator::isPrecompile, contract, accessLocationTracker));
+  }
+
+  /**
+   * Warms the delegation target. From Amsterdam (EIP-2780) the access is also charged, warm or
+   * cold, as for the recipient of a top-level call.
+   */
+  private static void accessDelegationTarget(
+      final MessageFrame frame, final Address target, final GasCalculator gasCalculator) {
+    final boolean wasWarm = frame.warmUpAddress(target) || gasCalculator.isPrecompile(target);
+    if (gasCalculator.stateGasCostCalculator().isActive()) {
+      frame.decrementRemainingGas(
+          wasWarm
+              ? gasCalculator.getWarmStorageReadCost()
+              : gasCalculator.getColdAccountAccessCost());
+    }
   }
 
   private long systemCallStateGasReservoir() {
