@@ -530,7 +530,11 @@ public class EthFeeHistory implements JsonRpcMethod {
         parent = blockchain.getBlockHeader(header.getParentHash()).orElse(null);
       }
       if (parent == null) {
-        baseFeesPerBlobGas[i] = Wei.ZERO;
+        // A block without a parent, the genesis block, has the blob base fee of its own excess
+        // blob gas, if it has one.
+        final FeeMarket feeMarket = protocolSchedule.getByBlockHeader(header).getFeeMarket();
+        baseFeesPerBlobGas[i] =
+            header.getExcessBlobGas().map(feeMarket::blobGasPricePerGas).orElse(Wei.ZERO);
       } else {
         baseFeesPerBlobGas[i] = getBlobGasFee(protocolSchedule.getByBlockHeader(header), parent);
       }
