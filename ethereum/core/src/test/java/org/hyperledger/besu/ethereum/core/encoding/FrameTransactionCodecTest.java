@@ -127,7 +127,8 @@ class FrameTransactionCodecTest {
         TransactionEncoder.encodeOpaqueBytes(transaction, EncodingContext.BLOCK_BODY);
     assertThat(encoded.get(0)).isEqualTo((byte) 0x06);
 
-    final Transaction decoded = FrameTransactionDecoder.decode(encoded);
+    final Transaction decoded =
+        TransactionDecoder.decodeOpaqueBytes(encoded, EncodingContext.BLOCK_BODY);
     assertThat(decoded.getType()).isEqualTo(TransactionType.FRAME);
     assertThat(decoded.getSender().getBytes()).isEqualTo(SENDER.getBytes());
     assertThat(decoded.getNonce()).isEqualTo(3);
@@ -272,7 +273,10 @@ class FrameTransactionCodecTest {
         .isEqualTo(
             expectedTransactionHash(transaction, frames.get(0).proof(), frames.get(1).proof()))
         .isNotEqualTo(Hash.keccak256(encoded));
-    assertThat(FrameTransactionDecoder.decode(encoded).getHash().getBytes())
+    assertThat(
+            TransactionDecoder.decodeOpaqueBytes(encoded, EncodingContext.BLOCK_BODY)
+                .getHash()
+                .getBytes())
         .isEqualTo(transaction.getHash().getBytes());
   }
 
@@ -331,7 +335,8 @@ class FrameTransactionCodecTest {
             .build();
     final Bytes encoded =
         TransactionEncoder.encodeOpaqueBytes(transaction, EncodingContext.BLOCK_BODY);
-    final Transaction decoded = FrameTransactionDecoder.decode(encoded);
+    final Transaction decoded =
+        TransactionDecoder.decodeOpaqueBytes(encoded, EncodingContext.BLOCK_BODY);
     assertThat(decoded.getVersionedHashes().orElseThrow()).containsExactly(versionedHash);
     // The fee budget covers the blob gas too; there is no separate blob fee cap.
     assertThat(decoded.getMaxFee()).contains(Wei.of(1_000_000));
@@ -347,7 +352,8 @@ class FrameTransactionCodecTest {
               out.writeUInt256Scalar(UInt256.valueOf(0x04a3e8));
               out.writeUInt256Scalar(UInt256.valueOf(5));
             });
-    final Transaction decoded = FrameTransactionDecoder.decode(encoded);
+    final Transaction decoded =
+        TransactionDecoder.decodeOpaqueBytes(encoded, EncodingContext.BLOCK_BODY);
 
     assertThat(decoded.getMaxFee()).contains(Wei.of(0x04a3e8));
     assertThat(decoded.getMaxPriorityFeePerGas()).contains(Wei.of(5));
@@ -390,7 +396,8 @@ class FrameTransactionCodecTest {
               out.writeUInt256Scalar(UInt256.ONE);
             });
 
-    assertThatThrownBy(() -> FrameTransactionDecoder.decode(encoded))
+    assertThatThrownBy(
+            () -> TransactionDecoder.decodeOpaqueBytes(encoded, EncodingContext.BLOCK_BODY))
         .isInstanceOf(RLPException.class)
         .hasMessage("max fee exceeds 2^256-1");
   }
@@ -406,7 +413,8 @@ class FrameTransactionCodecTest {
             },
             FrameTransactionCodecTest::writeFees);
 
-    assertThatThrownBy(() -> FrameTransactionDecoder.decode(encoded))
+    assertThatThrownBy(
+            () -> TransactionDecoder.decodeOpaqueBytes(encoded, EncodingContext.BLOCK_BODY))
         .isInstanceOf(RLPException.class)
         .hasMessage("nonce keys must be empty");
   }
@@ -416,7 +424,8 @@ class FrameTransactionCodecTest {
     final Bytes encoded =
         encodedFrameTransaction(nonceKeys -> {}, FrameTransactionCodecTest::writeFees);
 
-    assertThatThrownBy(() -> FrameTransactionDecoder.decode(encoded))
+    assertThatThrownBy(
+            () -> TransactionDecoder.decodeOpaqueBytes(encoded, EncodingContext.BLOCK_BODY))
         .isInstanceOf(RLPException.class)
         .hasMessageContaining("Expected current item to be a list");
   }
@@ -431,7 +440,8 @@ class FrameTransactionCodecTest {
               out.writeUInt256Scalar(UInt256.ZERO);
             });
 
-    assertThatThrownBy(() -> FrameTransactionDecoder.decode(encoded))
+    assertThatThrownBy(
+            () -> TransactionDecoder.decodeOpaqueBytes(encoded, EncodingContext.BLOCK_BODY))
         .isInstanceOf(RLPException.class);
   }
 
