@@ -202,7 +202,7 @@ A stop cancels the attempt, and `SyncStateStorage.abandonSync` ends the bulk loa
 | `--Xsnap2-backfill-enabled` | true | downloads the bodies and receipts below the window after the sync |
 | `--snapsync-synchronizer-skip-pre-checkpoint-headers-enabled` | false | downloads the headers only down to the checkpoint |
 | `--snapsync-synchronizer-transaction-indexing-enabled` | false | indexes the transactions of the blocks the window and the back-fill store |
-| `--snapsync-server-enabled` | false | serves snap, and snap/2 on a SNAP2 node, after the sync |
+| `--snapsync-server-enabled` | false | serves snap after the sync; snap/2 from the start on a SNAP2 node, on any other once it holds the block access lists of the last 128 blocks |
 
 ## Tests
 

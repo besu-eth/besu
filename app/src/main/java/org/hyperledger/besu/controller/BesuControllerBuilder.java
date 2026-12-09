@@ -936,11 +936,10 @@ public abstract class BesuControllerBuilder implements MiningConfigurationOverri
             snapMessages,
             scheduler,
             synchronizer);
-    // a node on Bonsai that syncs with SNAP before the fork serves block access lists over snap/2
-    // once it holds them, through the snap server
-    if (syncConfig.getSyncMode() == SyncMode.SNAP
-        && dataStorageFormat == DataStorageFormat.BONSAI
-        && syncConfig.getSnapSyncConfiguration().isSnapServerEnabled()) {
+    // a SNAP2 node advertises snap/2 from the start, any other once it holds block access lists
+    if (syncConfig.getSyncMode() != SyncMode.SNAP2
+        && syncConfig.getSnapSyncConfiguration().isSnapServerEnabled()
+        && dataStorageFormat.isBonsaiFormat()) {
       maybeSnapProtocolManager.ifPresent(
           snapProtocolManager -> Snap2Advertiser.start(snapProtocolManager, syncState, blockchain));
     }

@@ -24,10 +24,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Advertises snap/2 on a node that syncs with SNAP2 from the fork but synced with SNAP, as the
- * chain had no block access lists yet: once the sync is done, the snap server runs and the node
- * holds the block access lists SNAP2 peers ask for, those of the last 128 blocks. Before, peers
- * would agree on snap/2, which drops the trie node requests the SNAP sync heals with.
+ * Advertises snap/2 on a node that does not sync with SNAP2, once its sync is done, the snap server
+ * runs and the node holds the block access lists SNAP2 peers ask for, those of the last 128 blocks.
+ * Before, peers would agree on snap/2, which drops the trie node requests the SNAP sync heals with.
  */
 public final class Snap2Advertiser implements BlockAddedObserver {
 
