@@ -63,7 +63,7 @@ public class Ibft2ToQbftMigrationAcceptanceTest extends AcceptanceTestBase {
 
     cluster.start(validators);
 
-    cluster.verify(blockchain.reachesHeight(validator1, (int) QBFT_START_BLOCK + 5, 120));
+    cluster.verify(blockchain.minimumHeight(QBFT_START_BLOCK + 5, 120));
 
     final List<Address> expectedValidators =
         Stream.of(validators).map(BesuNode::getAddress).toList();
