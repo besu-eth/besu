@@ -20,10 +20,18 @@ import org.hyperledger.besu.ethereum.trie.KeyValueMerkleStorage;
 import org.hyperledger.besu.ethereum.trie.MerkleStorage;
 import org.hyperledger.besu.services.kvstore.InMemoryKeyValueStorage;
 
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Random;
+import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.ForkJoinTask;
 import java.util.function.Function;
 
 import org.apache.tuweni.bytes.Bytes;
+import org.apache.tuweni.bytes.Bytes32;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -509,6 +517,71 @@ class ParallelStoredMerklePatriciaTrieTest {
     sequentialTrie.commit(sequentialStorage::put);
 
     assertThat(parallelTrie.getRootHash()).isEqualTo(sequentialTrie.getRootHash());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void shouldStoreEveryNodeOfRandomBatchesOfHashedKeys(final boolean commitFromPoolWorker)
+      throws Exception {
+    final Random random = new Random(7);
+    final ForkJoinPool pool = new ForkJoinPool(4);
+    final Map<Bytes32, Bytes> expected = new HashMap<>();
+    final List<Bytes32> keys = new ArrayList<>();
+    Bytes32 parallelRoot = StoredMerklePatriciaTrie.EMPTY_TRIE_NODE_HASH;
+    Bytes32 sequentialRoot = StoredMerklePatriciaTrie.EMPTY_TRIE_NODE_HASH;
+    try {
+      for (final int batch : new int[] {2000, 1, 2, 3, 40, 600, 1, 1500}) {
+        final ParallelStoredMerklePatriciaTrie<Bytes, Bytes> parallel =
+            new ParallelStoredMerklePatriciaTrie<>(
+                parallelStorage::get, parallelRoot, Function.identity(), Function.identity(), pool);
+        final StoredMerklePatriciaTrie<Bytes, Bytes> sequential =
+            new StoredMerklePatriciaTrie<>(
+                sequentialStorage::get, sequentialRoot, Function.identity(), Function.identity());
+        for (int i = 0; i < batch; i++) {
+          final int op = random.nextInt(10);
+          if (op < 3 && !keys.isEmpty()) {
+            // removals collapse branches into extensions and leaves
+            final Bytes32 key = keys.remove(random.nextInt(keys.size()));
+            expected.remove(key);
+            parallel.remove(key);
+            sequential.remove(key);
+          } else {
+            final Bytes32 key =
+                op < 5 && !keys.isEmpty()
+                    ? keys.get(random.nextInt(keys.size()))
+                    : Bytes32.random(random);
+            if (!expected.containsKey(key)) {
+              keys.add(key);
+            }
+            final Bytes value = Bytes.random(1 + random.nextInt(60), random);
+            expected.put(key, value);
+            if (op == 4) {
+              parallel.putDeferred(key, existing -> Optional.of(value));
+            } else {
+              parallel.put(key, value);
+            }
+            sequential.put(key, value);
+          }
+        }
+        if (commitFromPoolWorker) {
+          pool.submit(ForkJoinTask.adapt(() -> parallel.commit(parallelStorage::put))).get();
+        } else {
+          parallel.commit(parallelStorage::put);
+        }
+        sequential.commit(sequentialStorage::put);
+        parallelRoot = parallel.getRootHash();
+        sequentialRoot = sequential.getRootHash();
+        assertThat(parallelRoot).isEqualTo(sequentialRoot);
+
+        // every node of the new trie was stored: a trie read back from storage holds every key
+        final StoredMerklePatriciaTrie<Bytes, Bytes> reloaded =
+            new StoredMerklePatriciaTrie<>(
+                parallelStorage::get, parallelRoot, Function.identity(), Function.identity());
+        assertThat(reloaded.entriesFrom(Bytes32.ZERO, Integer.MAX_VALUE)).isEqualTo(expected);
+      }
+    } finally {
+      pool.shutdown();
+    }
   }
 
   // Helper methods to create 4-byte keys
