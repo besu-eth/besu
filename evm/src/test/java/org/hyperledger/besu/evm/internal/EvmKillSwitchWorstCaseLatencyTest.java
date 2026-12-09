@@ -41,8 +41,8 @@ import org.junit.jupiter.params.provider.ValueSource;
  * latency is bounded by one loop iteration; an interrupt landing right after the poll pays all of
  * it.
  *
- * <p>Not an assertion-heavy test: it prints the measured numbers, asserting only that the kill
- * fired. Run it on demand.
+ * <p>Not an assertion-heavy test: it prints the measured numbers for inspection on demand,
+ * asserting only that every kill fired, which is what it pins when run with the suite.
  */
 class EvmKillSwitchWorstCaseLatencyTest {
 

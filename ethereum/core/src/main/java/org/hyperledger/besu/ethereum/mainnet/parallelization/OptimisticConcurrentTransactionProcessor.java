@@ -33,6 +33,7 @@ import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.PathBasedWo
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.accumulator.PathBasedWorldStateUpdateAccumulator;
 import org.hyperledger.besu.evm.account.MutableAccount;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
+import org.hyperledger.besu.evm.internal.EvmInterruptedException;
 import org.hyperledger.besu.evm.internal.InterruptibleExecution;
 import org.hyperledger.besu.evm.tracing.OperationTracer;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
@@ -230,7 +231,8 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
         final InterruptibleExecution chainExecution = new InterruptibleExecution();
         chainExecutions.add(chainExecution);
         executor.execute(
-            () ->
+            () -> {
+              try {
                 chainExecution.run(
                     () ->
                         runChain(
@@ -245,7 +247,12 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
                             blockHashLookup,
                             blobGasPrice,
                             blockAccessListBuilder,
-                            maybeParentHeader)));
+                            maybeParentHeader));
+              } catch (final EvmInterruptedException e) {
+                // vetoed before it started: the abort that interrupted this chain has already
+                // cancelled its futures, so there is nothing to pass on
+              }
+            });
         // a member runs only after its predecessors, so what it reads is fetched meanwhile
         for (int k = 1; k < chain.size(); k++) {
           final int member = chain.get(k);
@@ -420,21 +427,26 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
     }
     final InterruptibleExecution chainExecution = new InterruptibleExecution();
     chainExecutions.add(chainExecution);
-    chainExecution.run(
-        () ->
-            runChain(
-                protocolContext,
-                blockHeader,
-                transactions,
-                chain,
-                chainFutures,
-                1,
-                first.transactionAccumulator(),
-                miningBeneficiary,
-                blockHashLookup,
-                blobGasPrice,
-                blockAccessListBuilder,
-                maybeParentHeader));
+    try {
+      chainExecution.run(
+          () ->
+              runChain(
+                  protocolContext,
+                  blockHeader,
+                  transactions,
+                  chain,
+                  chainFutures,
+                  1,
+                  first.transactionAccumulator(),
+                  miningBeneficiary,
+                  blockHashLookup,
+                  blobGasPrice,
+                  blockAccessListBuilder,
+                  maybeParentHeader));
+    } catch (final EvmInterruptedException e) {
+      // vetoed before it started: the abort that interrupted this chain has already cancelled
+      // its futures, so there is nothing to pass on
+    }
   }
 
   /**

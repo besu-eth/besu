@@ -102,6 +102,22 @@ class EvmKillSwitchTest {
     assertThat(EvmKillSwitch.isArmed()).isTrue();
   }
 
+  @Test
+  void aLeakedArmGoesStaleOnItsOwnDeadlineDespiteNewerKills() throws Exception {
+    final long leaked = EvmKillSwitch.armScoped();
+
+    // a steady stream of newer kills, closer together than the armed period, must not keep the
+    // leaked arm pending, and the switch armed, indefinitely
+    final long deadline = System.currentTimeMillis() + 10_000;
+    while (EvmKillSwitch.isLive(leaked) && System.currentTimeMillis() < deadline) {
+      EvmKillSwitch.release(EvmKillSwitch.armScoped());
+      Thread.sleep(50);
+    }
+
+    assertThat(EvmKillSwitch.isLive(leaked)).isFalse();
+    awaitDisarm();
+  }
+
   private static void awaitDisarm() throws InterruptedException {
     final long deadline = System.currentTimeMillis() + 10_000;
     while (EvmKillSwitch.isArmed() && System.currentTimeMillis() < deadline) {

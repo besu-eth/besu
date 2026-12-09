@@ -197,9 +197,15 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
     // Interruption is handled by the EvmKillSwitch polls inside the EVM loops, so no tracer is
     // needed for it: with no plugin tracer the selection runs the fast untraced loop. The
     // canonical NO_TRACING is what the interpreter loops test for to take their untraced paths.
+    // Only a fully inert tracer is replaced: a disabled one may still follow operations or
+    // forbid the shared journal, both allowed by the OperationTracer contract.
     final var pluginOperationTracer = pluginTransactionSelector.getOperationTracer();
     this.operationTracer =
-        pluginOperationTracer.isEnabled() ? pluginOperationTracer : OperationTracer.NO_TRACING;
+        !pluginOperationTracer.isEnabled()
+                && !pluginOperationTracer.tracesOperations()
+                && pluginOperationTracer.allowsJournal()
+            ? OperationTracer.NO_TRACING
+            : pluginOperationTracer;
     this.blockWorldStateUpdater = worldState.updater();
     this.txWorldStateUpdater = blockWorldStateUpdater.updater();
     final var blockTxsSelectionMaxTime =
@@ -423,50 +429,53 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
     currTxSelectionExecution = selectionExecution;
     currTxSelectionTask =
         new FutureTask<>(
-            () ->
+            () -> {
+              // counted down out here, so that it fires even when run() vetoes an already
+              // interrupted task and the selection body never executes
+              try {
                 selectionExecution.run(
                     () -> {
-                      try {
-                        LOG.atDebug()
-                            .setMessage(
-                                "Starting internal pool transaction selection, run time capped at {}ms, stats {}")
-                            .addArgument(() -> nanosToMillis(remainingSelectionTime))
-                            .addArgument(blockSelectionContext.transactionPool()::logStats)
-                            .log();
+                      LOG.atDebug()
+                          .setMessage(
+                              "Starting internal pool transaction selection, run time capped at {}ms, stats {}")
+                          .addArgument(() -> nanosToMillis(remainingSelectionTime))
+                          .addArgument(blockSelectionContext.transactionPool()::logStats)
+                          .log();
 
-                        for (PendingTransaction candidateTx : candidateTransactions) {
-                          // the result is returned before the evaluation starts, since in case of a
-                          // timeout or a cancellation the evaluation could still be running when
-                          // the
-                          // selection returns, and the txpool needs to process the result when it
-                          // is ready
-                          final var futureResult =
-                              new CompletableFuture<TransactionSelectionResult>();
-                          synchronized (selectionResults) {
-                            // the txpool reads the results once the selection returns, so it would
-                            // never
-                            // see the result of an evaluation started after that
-                            if (selectionReturned.get()) {
-                              break;
-                            }
-                            selectionResults.put(candidateTx, futureResult);
-                          }
-                          final TransactionSelectionResult selectionResult;
-                          try {
-                            selectionResult = evaluateTransaction(candidateTx);
-                          } catch (final Throwable t) {
-                            futureResult.completeExceptionally(t);
-                            throw t;
-                          }
-                          futureResult.complete(selectionResult);
-                          if (selectionResult.stop()) {
+                      for (PendingTransaction candidateTx : candidateTransactions) {
+                        // the result is returned before the evaluation starts, since in case of a
+                        // timeout or a cancellation the evaluation could still be running when
+                        // the
+                        // selection returns, and the txpool needs to process the result when it
+                        // is ready
+                        final var futureResult =
+                            new CompletableFuture<TransactionSelectionResult>();
+                        synchronized (selectionResults) {
+                          // the txpool reads the results once the selection returns, so it would
+                          // never
+                          // see the result of an evaluation started after that
+                          if (selectionReturned.get()) {
                             break;
                           }
+                          selectionResults.put(candidateTx, futureResult);
                         }
-                      } finally {
-                        internalSelectionDone.countDown();
+                        final TransactionSelectionResult selectionResult;
+                        try {
+                          selectionResult = evaluateTransaction(candidateTx);
+                        } catch (final Throwable t) {
+                          futureResult.completeExceptionally(t);
+                          throw t;
+                        }
+                        futureResult.complete(selectionResult);
+                        if (selectionResult.stop()) {
+                          break;
+                        }
                       }
-                    }),
+                    });
+              } finally {
+                internalSelectionDone.countDown();
+              }
+            },
             null);
 
     scheduledSelectionTasks.add(
@@ -528,23 +537,26 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
     currTxSelectionExecution = selectionExecution;
     currTxSelectionTask =
         new FutureTask<>(
-            () ->
+            () -> {
+              // counted down out here, so that it fires even when run() vetoes an already
+              // interrupted task and the selection body never executes
+              try {
                 selectionExecution.run(
                     () -> {
-                      try {
-                        LOG.atDebug()
-                            .setMessage(
-                                "Starting plugin transaction selection, run time capped at {}ms")
-                            .addArgument(() -> nanosToMillis(pluginTxsSelectionMaxTimeNanos))
-                            .log();
-                        transactionSelectionService.selectPendingTransactions(
-                            this,
-                            blockSelectionContext.pendingBlockHeader(),
-                            candidatePendingTransactions);
-                      } finally {
-                        pluginSelectionDone.countDown();
-                      }
-                    }),
+                      LOG.atDebug()
+                          .setMessage(
+                              "Starting plugin transaction selection, run time capped at {}ms")
+                          .addArgument(() -> nanosToMillis(pluginTxsSelectionMaxTimeNanos))
+                          .log();
+                      transactionSelectionService.selectPendingTransactions(
+                          this,
+                          blockSelectionContext.pendingBlockHeader(),
+                          candidatePendingTransactions);
+                    });
+              } finally {
+                pluginSelectionDone.countDown();
+              }
+            },
             null);
 
     scheduledSelectionTasks.add(

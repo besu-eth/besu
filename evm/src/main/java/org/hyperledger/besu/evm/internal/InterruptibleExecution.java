@@ -27,14 +27,19 @@ import java.util.function.Supplier;
  * on the same pool thread. All transitions happen under this object's lock, which makes interrupt
  * delivery race-free: an interrupt can only land while the task is running.
  *
- * <p>An instance runs one task at a time; {@code interrupt} is safe from any thread, and a call
- * while no task is running is a no-op.
+ * <p>An instance belongs to one task; {@code interrupt} is safe from any thread. An interrupt
+ * arriving before the task has registered its thread vetoes it instead: {@code run} throws {@link
+ * EvmInterruptedException} without executing the task. Without the veto that interrupt would be
+ * lost and the task would run in full, because a caller cancelling through a {@code
+ * CompletableFuture} has no other interrupt aimed at the task — unlike {@code FutureTask}, {@code
+ * CompletableFuture.cancel(true)} never interrupts its runner.
  */
 public final class InterruptibleExecution {
 
   // All guarded by this.
   private Thread thread;
   private boolean interrupted;
+  private boolean interruptedBeforeRun;
   private long killToken;
 
   /** Creates an InterruptibleExecution. */
@@ -46,9 +51,17 @@ public final class InterruptibleExecution {
    * @param task the work that the EVM kill switch may stop
    * @param <T> the type of the task's result
    * @return the task's result
+   * @throws EvmInterruptedException when {@code interrupt} arrived before this call: the task was
+   *     already cancelled, so it is not executed at all
    */
   public <T> T run(final Supplier<T> task) {
     synchronized (this) {
+      if (interruptedBeforeRun) {
+        // the cancellation that vetoed this task may also have interrupted its thread, through
+        // FutureTask.cancel(true): clear the flag here too, as the finally below is not reached
+        Thread.interrupted();
+        throw new EvmInterruptedException("EVM execution cancelled before it started");
+      }
       thread = Thread.currentThread();
     }
     try {
@@ -83,19 +96,24 @@ public final class InterruptibleExecution {
   }
 
   /**
-   * Interrupts the thread of the running task, if any, so the EVM kill switch stops it at its next
-   * poll. The kill switch stays armed until the task exits.
+   * Interrupts the thread of the running task, so the EVM kill switch stops it at its next poll;
+   * the kill switch stays armed until the task exits. Called before the task has registered its
+   * thread, it vetoes the task instead, making {@link #run} throw without executing it.
    */
   public synchronized void interrupt() {
-    if (thread != null) {
-      if (!interrupted || !EvmKillSwitch.isLive(killToken)) {
-        // arm on the first interrupt, and arm again when the earlier arm was written off as
-        // stale while the task sat blocked outside the EVM: the kill is still wanted, so it is
-        // worth another armed period
-        interrupted = true;
-        killToken = EvmKillSwitch.armScoped();
-      }
-      thread.interrupt();
+    if (thread == null) {
+      // no kill switch arm: there is nothing running to stop, and if the task was never going
+      // to start (its future won the cancellation race) no release would come either
+      interruptedBeforeRun = true;
+      return;
     }
+    if (!interrupted || !EvmKillSwitch.isLive(killToken)) {
+      // arm on the first interrupt, and arm again when the earlier arm was written off as
+      // stale while the task sat blocked outside the EVM: the kill is still wanted, so it is
+      // worth another armed period
+      interrupted = true;
+      killToken = EvmKillSwitch.armScoped();
+    }
+    thread.interrupt();
   }
 }

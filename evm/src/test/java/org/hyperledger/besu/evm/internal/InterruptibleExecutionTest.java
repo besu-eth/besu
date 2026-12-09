@@ -15,6 +15,7 @@
 package org.hyperledger.besu.evm.internal;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -73,12 +74,27 @@ class InterruptibleExecutionTest {
   }
 
   @Test
-  void interruptBeforeOrAfterATaskIsANoOp() {
+  void interruptBeforeTheTaskStartsVetoesIt() {
     final InterruptibleExecution execution = new InterruptibleExecution();
+    // CompletableFuture.cancel(true) never interrupts, so a cancellation landing here, before
+    // the thread is registered, must survive until run instead of letting the task execute
     execution.interrupt();
     assertThat(EvmKillSwitch.isArmed()).isFalse();
     assertThat(Thread.currentThread().isInterrupted()).isFalse();
 
+    final AtomicBoolean ran = new AtomicBoolean();
+    Thread.currentThread().interrupt(); // the FutureTask.cancel(true) half of the cancellation
+    assertThatThrownBy(() -> execution.run(() -> ran.set(true)))
+        .isInstanceOf(EvmInterruptedException.class);
+    assertThat(ran).isFalse();
+    assertThat(EvmKillSwitch.isArmed()).isFalse();
+    // the veto cleared the interrupt aimed at the vetoed task, as the normal exit path does
+    assertThat(Thread.currentThread().isInterrupted()).isFalse();
+  }
+
+  @Test
+  void interruptAfterTheTaskIsANoOp() {
+    final InterruptibleExecution execution = new InterruptibleExecution();
     execution.run(() -> 1);
     execution.interrupt();
     assertThat(EvmKillSwitch.isArmed()).isFalse();
@@ -114,11 +130,13 @@ class InterruptibleExecutionTest {
   void interruptArmsAgainAfterTheFirstArmWasWrittenOffAsStale() throws Exception {
     final InterruptibleExecution execution = new InterruptibleExecution();
     final AtomicBoolean stop = new AtomicBoolean();
+    final CountDownLatch started = new CountDownLatch(1);
     final Thread worker =
         new Thread(
             () ->
                 execution.run(
                     () -> {
+                      started.countDown();
                       // sits "blocked outside the EVM", ignoring the interrupt
                       while (!stop.get()) {
                         Thread.onSpinWait();
@@ -127,12 +145,9 @@ class InterruptibleExecutionTest {
             "stale-rearm-worker");
     worker.start();
     try {
-      // the registration may not have happened yet, so interrupt until the arm lands
-      final long armDeadline = System.currentTimeMillis() + 10_000;
-      while (!EvmKillSwitch.isArmed() && System.currentTimeMillis() < armDeadline) {
-        execution.interrupt();
-        Thread.sleep(1);
-      }
+      // wait for the registration, so the interrupt kills instead of vetoing
+      assertThat(started.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+      execution.interrupt();
       assertThat(EvmKillSwitch.isArmed()).isTrue();
 
       // the safety net writes the arm off while the task stays stuck
