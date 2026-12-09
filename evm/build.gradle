@@ -67,6 +67,11 @@ dependencies {
   testImplementation 'org.mockito:mockito-junit-jupiter'
 }
 
+test {
+  // The code access hooks are off unless this is set when the JVM starts (see CodeAccessTracer).
+  systemProperty 'besu.evm.codeAccessTracing', 'true'
+}
+
 publishing {
   publications {
     mavenJava(MavenPublication) {

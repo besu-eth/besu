@@ -23,12 +23,14 @@ import org.hyperledger.besu.evm.EvmSpecVersion;
 import org.hyperledger.besu.evm.fluent.EVMExecutor;
 import org.hyperledger.besu.evm.fluent.EvmSpec;
 import org.hyperledger.besu.evm.fluent.SimpleWorld;
+import org.hyperledger.besu.evm.frame.CodeAccessTracer;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 
 import java.util.ArrayList;
 import java.util.List;
 
 import org.apache.tuweni.bytes.Bytes;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -60,6 +62,14 @@ class CodeEventTracingTest {
 
   private SimpleWorld world;
   private RecordingTracer tracer;
+
+  @BeforeAll
+  static void codeAccessTracingIsEnabled() {
+    // Set for this module's tests in evm/build.gradle; needed as a VM option when run elsewhere.
+    assertThat(CodeAccessTracer.ENABLED)
+        .as("run with -D%s=true", CodeAccessTracer.ENABLED_PROPERTY)
+        .isTrue();
+  }
 
   @BeforeEach
   void setUp() {

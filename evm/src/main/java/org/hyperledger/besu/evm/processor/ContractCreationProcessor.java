@@ -232,7 +232,7 @@ public class ContractCreationProcessor extends AbstractMessageProcessor {
     final MutableAccount contract = frame.getWorldUpdater().getOrCreate(frame.getContractAddress());
     contract.setCode(contractCode);
     final CodeAccessTracer codeAccessTracer = frame.getCodeAccessTracer();
-    if (codeAccessTracer.isCodeAccessTracing()) {
+    if (CodeAccessTracer.ENABLED && codeAccessTracer.isCodeAccessTracing()) {
       codeAccessTracer.traceCodeWrite(contract.getAddress(), contract.getCodeHash());
     }
     LOG.atTrace()
