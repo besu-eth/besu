@@ -82,6 +82,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.apache.tuweni.bytes.Bytes;
@@ -1602,7 +1603,11 @@ class OptimisticTransactionProcessorUnitTest {
     void setUpHandoff() {
       handoff =
           new HandoffTransactionProcessor(
-              transactionProcessor, Optional.empty(), Optional.empty(), Optional.empty());
+              transactionProcessor,
+              Optional.empty(),
+              Optional.empty(),
+              Optional.empty(),
+              Optional.empty());
     }
 
     private Optional<TransactionProcessingResult> reach(final Transaction transaction) {
@@ -1676,6 +1681,49 @@ class OptimisticTransactionProcessorUnitTest {
       }
 
       assertThat(handoff.runReadWriteSets.get(0)).isNull();
+    }
+  }
+
+  @Nested
+  @DisplayName("Runs of heavy transactions")
+  class HeavyRunTests {
+
+    @Test
+    @DisplayName("A heavy transaction runs on the heavy-run executor, a light one on the block's")
+    void heavyTransactionRunsOnTheHeavyRunExecutor() {
+      final Transaction light = mockTransaction();
+      final Transaction heavy = mockTransaction();
+      when(light.getGasLimit()).thenReturn(HandoffTransactionProcessor.HEAVY_RUN_GAS_LIMIT - 1);
+      when(heavy.getGasLimit()).thenReturn(HandoffTransactionProcessor.HEAVY_RUN_GAS_LIMIT);
+      stubSuccessfulTransaction(Optional.empty());
+      final AtomicInteger heavyRuns = new AtomicInteger();
+      final Executor heavyRunExecutor =
+          runnable -> {
+            heavyRuns.incrementAndGet();
+            runnable.run();
+          };
+      final HandoffTransactionProcessor handoff =
+          new HandoffTransactionProcessor(
+              transactionProcessor,
+              Optional.of(heavyRunExecutor),
+              Optional.empty(),
+              Optional.empty(),
+              Optional.empty());
+
+      handoff.runAsyncBlock(
+          env.protocolContext(),
+          env.blockHeader(),
+          List.of(light, heavy),
+          MINING_BENEFICIARY,
+          EMPTY_BLOCK_HASH_LOOKUP,
+          BLOB_GAS_PRICE,
+          sameThreadExecutor,
+          Optional.empty(),
+          env.maybeParentHeader());
+
+      assertThat(heavyRuns).hasValue(1);
+      assertThat(handoff.runReadWriteSets.get(0)).isNotNull();
+      assertThat(handoff.runReadWriteSets.get(1)).isNotNull();
     }
   }
 

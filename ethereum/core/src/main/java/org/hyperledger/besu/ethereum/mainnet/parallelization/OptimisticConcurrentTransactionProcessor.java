@@ -207,7 +207,7 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
                             maybeParentHeader,
                             null,
                             null),
-                executor);
+                runExecutor(transaction, executor));
       } else if (chain.get(0) == i) {
         final List<CompletableFuture<ParallelizedTransactionContext>> chainFutures =
             new ArrayList<>(chain.size());
@@ -268,6 +268,17 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
           blockAccessListBuilder,
           maybeParentHeader);
     }
+  }
+
+  /**
+   * The executor of a transaction's run alone.
+   *
+   * @param transaction the transaction
+   * @param executor the executor of the block's runs
+   * @return the executor the run goes to, the block's by default
+   */
+  protected Executor runExecutor(final Transaction transaction, final Executor executor) {
+    return executor;
   }
 
   /** Recovers the unknown senders on the block's workers, a batch per task. */

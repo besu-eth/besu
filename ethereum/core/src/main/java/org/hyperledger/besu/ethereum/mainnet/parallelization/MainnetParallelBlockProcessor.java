@@ -59,6 +59,7 @@ public class MainnetParallelBlockProcessor extends MainnetBlockProcessor {
   private static final Executor cpuExecutor = BlockProcessingExecutors.cpuExecutor();
 
   private final Executor executor;
+  private final Optional<Executor> heavyRunExecutor;
   private final Optional<Executor> refreshExecutor;
   private final Optional<Counter> confirmedParallelizedTransactionCounter;
   private final Optional<Counter> conflictingButCachedTransactionCounter;
@@ -79,9 +80,12 @@ public class MainnetParallelBlockProcessor extends MainnetBlockProcessor {
         protocolSchedule,
         balConfiguration,
         metricsSystem,
-        cpuExecutor);
+        cpuExecutor,
+        Optional.of(BlockProcessingExecutors.heavyRunExecutor()),
+        Optional.of(BlockProcessingExecutors.refreshExecutor()));
   }
 
+  // The runs of heavy transactions go to the given executor too.
   @VisibleForTesting
   public MainnetParallelBlockProcessor(
       final MainnetTransactionProcessor transactionProcessor,
@@ -103,7 +107,7 @@ public class MainnetParallelBlockProcessor extends MainnetBlockProcessor {
   }
 
   // Without a refresh executor, block processing runs the refreshes a block's worker would run
-  // itself, before each transaction.
+  // itself, before each transaction. The runs of heavy transactions go to the given executor too.
   @VisibleForTesting
   public MainnetParallelBlockProcessor(
       final MainnetTransactionProcessor transactionProcessor,
@@ -114,6 +118,28 @@ public class MainnetParallelBlockProcessor extends MainnetBlockProcessor {
       final MetricsSystem metricsSystem,
       final Executor executor,
       final Optional<Executor> refreshExecutor) {
+    this(
+        transactionProcessor,
+        transactionReceiptFactory,
+        miningBeneficiaryCalculator,
+        protocolSchedule,
+        balConfiguration,
+        metricsSystem,
+        executor,
+        Optional.empty(),
+        refreshExecutor);
+  }
+
+  private MainnetParallelBlockProcessor(
+      final MainnetTransactionProcessor transactionProcessor,
+      final TransactionReceiptFactory transactionReceiptFactory,
+      final MiningBeneficiaryCalculator miningBeneficiaryCalculator,
+      final ProtocolSchedule protocolSchedule,
+      final BalConfiguration balConfiguration,
+      final MetricsSystem metricsSystem,
+      final Executor executor,
+      final Optional<Executor> heavyRunExecutor,
+      final Optional<Executor> refreshExecutor) {
     super(
         transactionProcessor,
         transactionReceiptFactory,
@@ -122,6 +148,7 @@ public class MainnetParallelBlockProcessor extends MainnetBlockProcessor {
         balConfiguration,
         metricsSystem);
     this.executor = executor;
+    this.heavyRunExecutor = heavyRunExecutor;
     this.refreshExecutor = refreshExecutor;
     this.confirmedParallelizedTransactionCounter =
         Optional.of(
@@ -223,7 +250,11 @@ public class MainnetParallelBlockProcessor extends MainnetBlockProcessor {
     } else {
       parallelProcessor =
           new HandoffTransactionProcessor(
-              transactionProcessor, refreshExecutor, refreshCounter, refreshedTransactionCounter);
+              transactionProcessor,
+              heavyRunExecutor,
+              refreshExecutor,
+              refreshCounter,
+              refreshedTransactionCounter);
     }
 
     parallelProcessor.runAsyncBlock(

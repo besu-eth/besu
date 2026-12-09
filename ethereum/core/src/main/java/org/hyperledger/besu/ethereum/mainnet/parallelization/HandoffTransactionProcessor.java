@@ -68,6 +68,10 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
   // value another is about to replace
   private static final int REFRESH_WORKERS = 3;
 
+  // A run of a transaction with this gas limit or more can take longer than the rest of the block,
+  // so it goes to a thread of its own as soon as the block starts.
+  @VisibleForTesting static final long HEAVY_RUN_GAS_LIMIT = 2_000_000L;
+
   private record BlockRun(
       ProtocolContext protocolContext,
       BlockHeader blockHeader,
@@ -78,6 +82,7 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
       Optional<BlockAccessListBuilder> blockAccessListBuilder,
       Optional<BlockHeader> maybeParentHeader) {}
 
+  private final Optional<Executor> heavyRunExecutor;
   private final Optional<Executor> refreshExecutor;
   private final Optional<Counter> refreshCounter;
   private final Optional<Counter> refreshedTransactionCounter;
@@ -91,6 +96,8 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
    * Creates the processor of one block.
    *
    * @param transactionProcessor the processor of single transactions
+   * @param heavyRunExecutor runs the runs alone of heavy transactions, or empty to run them with
+   *     the others
    * @param refreshExecutor runs the block's refresh workers, or empty for block processing to run
    *     the refreshes the workers would before each transaction, so that tests know when they
    *     happen
@@ -99,10 +106,12 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
    */
   public HandoffTransactionProcessor(
       final MainnetTransactionProcessor transactionProcessor,
+      final Optional<Executor> heavyRunExecutor,
       final Optional<Executor> refreshExecutor,
       final Optional<Counter> refreshCounter,
       final Optional<Counter> refreshedTransactionCounter) {
     super(transactionProcessor);
+    this.heavyRunExecutor = heavyRunExecutor;
     this.refreshExecutor = refreshExecutor;
     this.refreshCounter = refreshCounter;
     this.refreshedTransactionCounter = refreshedTransactionCounter;
@@ -156,6 +165,13 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
         LOG.debug("Could not start refreshing the block's runs", e);
       }
     }
+  }
+
+  @Override
+  protected Executor runExecutor(final Transaction transaction, final Executor executor) {
+    return heavyRunExecutor.isPresent() && transaction.getGasLimit() >= HEAVY_RUN_GAS_LIMIT
+        ? heavyRunExecutor.get()
+        : executor;
   }
 
   @Override
