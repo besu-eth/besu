@@ -356,7 +356,15 @@ public abstract class PathBasedWorldStateProvider implements WorldStateArchive {
   }
 
   /** One trie log to apply, and the block whose state applying it leaves. */
-  private record RollStep(Hash trieLogBlockHash, boolean isForward, Hash resultingBlockHash) {}
+  private record RollStep(Hash trieLogBlockHash, boolean isForward, Hash resultingBlockHash) {
+    static RollStep back(final BlockHeader header) {
+      return new RollStep(header.getBlockHash(), false, header.getParentHash());
+    }
+
+    static RollStep forward(final BlockHeader header) {
+      return new RollStep(header.getBlockHash(), true, header.getBlockHash());
+    }
+  }
 
   /**
    * Plans the trie logs that roll a world state at one block to another: roll backs down to the
@@ -382,15 +390,14 @@ public abstract class PathBasedWorldStateProvider implements WorldStateArchive {
     BlockHeader fromHeader = maybeFromHeader.get();
     BlockHeader targetHeader = target;
     while (fromHeader.getNumber() > targetHeader.getNumber()) {
-      rollBacks.add(new RollStep(fromHeader.getBlockHash(), false, fromHeader.getParentHash()));
+      rollBacks.add(RollStep.back(fromHeader));
       if (rollBacks.size() > maxTrieLogs) {
         return Optional.empty();
       }
       fromHeader = headerOrThrow(fromHeader.getParentHash());
     }
     while (fromHeader.getNumber() < targetHeader.getNumber()) {
-      rollForwards.add(
-          new RollStep(targetHeader.getBlockHash(), true, targetHeader.getBlockHash()));
+      rollForwards.add(RollStep.forward(targetHeader));
       if (rollBacks.size() + rollForwards.size() > maxTrieLogs) {
         return Optional.empty();
       }
@@ -398,9 +405,8 @@ public abstract class PathBasedWorldStateProvider implements WorldStateArchive {
     }
     // same height on different forks: step both back until they share a block
     while (!fromHeader.getBlockHash().equals(targetHeader.getBlockHash())) {
-      rollBacks.add(new RollStep(fromHeader.getBlockHash(), false, fromHeader.getParentHash()));
-      rollForwards.add(
-          new RollStep(targetHeader.getBlockHash(), true, targetHeader.getBlockHash()));
+      rollBacks.add(RollStep.back(fromHeader));
+      rollForwards.add(RollStep.forward(targetHeader));
       if (rollBacks.size() + rollForwards.size() > maxTrieLogs) {
         return Optional.empty();
       }
