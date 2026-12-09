@@ -896,10 +896,12 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
     if (protocolContext.getWorldStateArchive().requiresBatchedHeadRoll(newHead)
         || isDeepChainMove(blockchain, newHead)) {
       // a failed move is reported once, the next fork choice starts another one
-      if (newHead.getHash().equals(failedHeadMoveInBackground.getAndSet(null))) {
+      final Hash failedHead = failedHeadMoveInBackground.getAndSet(null);
+      if (newHead.getHash().equals(failedHead)) {
         return ForkchoiceResult.withFailure(
             INTERNAL_ERROR, "Failed to set new head", Optional.empty());
       }
+
       moveHeadInBackground(blockchain, newHead);
       return ForkchoiceResult.withSyncing();
     }
@@ -972,7 +974,8 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
     BlockHeader ancestor = newHead;
     long blocksToAdd = 0;
     while (!isCanonical(blockchain, ancestor)) {
-      if (++blocksToAdd > maxChainMoveInForkChoice) {
+      blocksToAdd++;
+      if (blocksToAdd > maxChainMoveInForkChoice) {
         return true;
       }
 
