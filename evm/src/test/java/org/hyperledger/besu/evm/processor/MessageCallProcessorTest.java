@@ -14,6 +14,7 @@
  */
 package org.hyperledger.besu.evm.processor;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
@@ -22,12 +23,15 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import org.hyperledger.besu.datatypes.Address;
+import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.evm.EVM;
+import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
 import org.hyperledger.besu.evm.precompile.PrecompiledContract;
 import org.hyperledger.besu.evm.testutils.TestMessageFrameBuilder;
 import org.hyperledger.besu.evm.toy.ToyWorld;
+import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -39,6 +43,9 @@ import org.mockito.junit.jupiter.MockitoExtension;
 @ExtendWith(MockitoExtension.class)
 class MessageCallProcessorTest extends AbstractMessageProcessorTest<MessageCallProcessor> {
 
+  private static final Address SENDER = Address.fromHexString("0x5e4d");
+  private static final Address RECIPIENT = Address.fromHexString("0xc0de");
+
   @Mock EVM evm;
   @Mock PrecompileContractRegistry precompileContractRegistry;
   @Mock PrecompiledContract contract;
@@ -46,6 +53,44 @@ class MessageCallProcessorTest extends AbstractMessageProcessorTest<MessageCallP
   @Override
   protected MessageCallProcessor getAbstractMessageProcessor() {
     return new MessageCallProcessor(evm, precompileContractRegistry);
+  }
+
+  @Test
+  public void callWithoutValueCreatesTheRecipientAndLeavesTheSenderUntouched() {
+    final ToyWorld world = new ToyWorld();
+    world.createAccount(SENDER, 1, Wei.of(10));
+    final WorldUpdater updater = world.updater();
+    final MessageFrame frame = callFrame(updater, Wei.ZERO);
+
+    getAbstractMessageProcessor().start(frame);
+
+    assertThat(frame.getState()).isEqualTo(MessageFrame.State.CODE_EXECUTING);
+    assertThat(updater.getTouchedAccounts())
+        .extracting(Account::getAddress)
+        .containsExactly(RECIPIENT);
+  }
+
+  @Test
+  public void callWithValueTransfersIt() {
+    final ToyWorld world = new ToyWorld();
+    world.createAccount(SENDER, 1, Wei.of(10));
+    final WorldUpdater updater = world.updater();
+    final MessageFrame frame = callFrame(updater, Wei.of(3));
+
+    getAbstractMessageProcessor().start(frame);
+
+    assertThat(frame.getState()).isEqualTo(MessageFrame.State.CODE_EXECUTING);
+    assertThat(updater.get(SENDER).getBalance()).isEqualTo(Wei.of(7));
+    assertThat(updater.get(RECIPIENT).getBalance()).isEqualTo(Wei.of(3));
+  }
+
+  private static MessageFrame callFrame(final WorldUpdater updater, final Wei value) {
+    return new TestMessageFrameBuilder()
+        .worldUpdater(updater)
+        .sender(SENDER)
+        .address(RECIPIENT)
+        .value(value)
+        .build();
   }
 
   @Test
