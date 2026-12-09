@@ -24,15 +24,55 @@ import org.apache.tuweni.bytes.Bytes32;
 
 public class StoredNode<V> implements Node<V> {
 
+  private static final byte NOT_A_BRANCH_CHILD = -1;
+
   private final NodeFactory<V> nodeFactory;
+  // the node's location, or its parent branch's if branchIndex is set
   private final Bytes location;
+  private final byte branchIndex;
   private final Bytes32 hash;
   private Node<V> loaded;
 
   public StoredNode(final NodeFactory<V> nodeFactory, final Bytes location, final Bytes32 hash) {
+    this(nodeFactory, location, NOT_A_BRANCH_CHILD, hash);
+  }
+
+  private StoredNode(
+      final NodeFactory<V> nodeFactory,
+      final Bytes location,
+      final byte branchIndex,
+      final Bytes32 hash) {
     this.nodeFactory = nodeFactory;
     this.location = location;
+    this.branchIndex = branchIndex;
     this.hash = hash;
+  }
+
+  /**
+   * A child of a branch, stored under its own hash. Its location, the branch's followed by the
+   * child's index, is only built when needed: decoding a branch creates its 16 children, and most
+   * of them are never loaded.
+   *
+   * @param nodeFactory the factory that loads the child
+   * @param branchLocation the location of the branch, or null if the trie does not track locations
+   * @param index the index of the child in the branch
+   * @param hash the hash of the child
+   * @param <V> the type of the trie values
+   * @return the child
+   */
+  public static <V> StoredNode<V> branchChild(
+      final NodeFactory<V> nodeFactory,
+      final Bytes branchLocation,
+      final int index,
+      final Bytes32 hash) {
+    return new StoredNode<>(nodeFactory, branchLocation, (byte) index, hash);
+  }
+
+  private Bytes location() {
+    if (branchIndex == NOT_A_BRANCH_CHILD || location == null) {
+      return location;
+    }
+    return TrieBytes.append(location, branchIndex);
   }
 
   /**
@@ -86,7 +126,7 @@ public class StoredNode<V> implements Node<V> {
 
   @Override
   public Optional<Bytes> getLocation() {
-    return Optional.ofNullable(location);
+    return Optional.ofNullable(location());
   }
 
   @Override
@@ -128,18 +168,19 @@ public class StoredNode<V> implements Node<V> {
 
   private Node<V> load() {
     if (loaded == null) {
+      final Bytes nodeLocation = location();
       loaded =
           nodeFactory
-              .retrieve(location, hash)
+              .retrieve(nodeLocation, hash)
               .orElseThrow(
                   () ->
                       new MerkleTrieException(
                           "Unable to load trie node value for hash "
                               + hash
                               + " location "
-                              + location,
+                              + nodeLocation,
                           hash,
-                          location));
+                          nodeLocation));
     }
 
     return loaded;
