@@ -20,6 +20,7 @@ import org.hyperledger.besu.evm.ModificationNotAllowedException;
 import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.account.MutableAccount;
 import org.hyperledger.besu.evm.contractvalidation.ContractValidationRule;
+import org.hyperledger.besu.evm.frame.Eip7928AccessList;
 import org.hyperledger.besu.evm.frame.ExceptionalHaltReason;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.log.TransferLogEmitter;
@@ -134,7 +135,11 @@ public class ContractCreationProcessor extends AbstractMessageProcessor {
 
       Address contractAddress = frame.getContractAddress();
       final MutableAccount contract = frame.getWorldUpdater().getOrCreate(contractAddress);
-      frame.getEip7928AccessList().ifPresent(t -> t.addTouchedAccount(contractAddress));
+      final Optional<Eip7928AccessList> accessList = frame.getEip7928AccessList();
+      if (accessList.isPresent()) {
+        accessList.get().addTouchedAccount(contractAddress);
+      }
+
       if (accountExists(contract)) {
         LOG.trace(
             "Contract creation error: account has already been created for address {}",
