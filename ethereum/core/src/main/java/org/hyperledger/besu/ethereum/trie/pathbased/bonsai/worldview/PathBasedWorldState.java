@@ -240,8 +240,9 @@ public abstract class PathBasedWorldState
         .addArgument(() -> Optional.ofNullable(blockHeader))
         .log();
 
+    // persists of the head hold the head world state lock, so they need no conflict check
     final BonsaiWorldStateKeyValueStorage.Updater stateUpdater =
-        worldStateKeyValueStorage.updater();
+        worldStateKeyValueStorage.batchUpdater();
     try {
       final StateRootComputation computation = committer.compute(this, blockHeader, accumulator);
       if (!isStorageFrozen()) {

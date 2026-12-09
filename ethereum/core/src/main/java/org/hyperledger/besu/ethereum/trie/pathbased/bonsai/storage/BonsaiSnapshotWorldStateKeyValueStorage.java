@@ -84,6 +84,12 @@ public class BonsaiSnapshotWorldStateKeyValueStorage extends BonsaiWorldStateKey
         trieNodeStrategy);
   }
 
+  // a snapshot's world state writes stay in the snapshot, where no conflict check is skipped
+  @Override
+  public Updater batchUpdater() {
+    return updater();
+  }
+
   // All read methods just delegate to parent (via super) - NO cache reading
 
   @Override
