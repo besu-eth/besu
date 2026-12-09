@@ -16,6 +16,7 @@ package org.hyperledger.besu.evm.precompile;
 
 import static org.hyperledger.besu.datatypes.Address.P256_VERIFY;
 
+import org.hyperledger.besu.crypto.NativeLeanSphincsVerifier;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 
@@ -207,6 +208,36 @@ public interface MainnetPrecompiledContracts {
   }
 
   /**
+   * Bogota precompile contract registry.
+   *
+   * @param gasCalculator the gas calculator
+   * @return the precompile contract registry
+   */
+  static PrecompileContractRegistry bogota(final GasCalculator gasCalculator) {
+    PrecompileContractRegistry precompileContractRegistry = new PrecompileContractRegistry();
+    populateForBogota(precompileContractRegistry, gasCalculator);
+    return precompileContractRegistry;
+  }
+
+  /**
+   * Populate registry for Bogota.
+   *
+   * @param registry the registry
+   * @param gasCalculator the gas calculator
+   */
+  static void populateForBogota(
+      final PrecompileContractRegistry registry, final GasCalculator gasCalculator) {
+    populateForOsaka(registry, gasCalculator);
+
+    // EIP-8141 - protocol verifiers
+    registry.put(Address.SECP256K1_VERIFIER, new Secp256k1ProtocolVerifier(gasCalculator));
+    registry.put(Address.P256_VERIFIER, new P256ProtocolVerifier(gasCalculator));
+    registry.put(
+        Address.LEANSPHINCS_VERIFIER,
+        new LeanSphincsProtocolVerifier(gasCalculator, new NativeLeanSphincsVerifier()));
+  }
+
+  /**
    * FutureEIPs precompile contract registry.
    *
    * @param gasCalculator the gas calculator
@@ -226,6 +257,6 @@ public interface MainnetPrecompiledContracts {
    */
   static void populateForFutureEIPs(
       final PrecompileContractRegistry registry, final GasCalculator gasCalculator) {
-    populateForCancun(registry, gasCalculator);
+    populateForBogota(registry, gasCalculator);
   }
 }
