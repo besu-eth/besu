@@ -466,12 +466,12 @@ public final class BodyBackfill {
   // whether it gave up waiting for the storage
   private boolean holdBackWhileStorageBehind() throws InterruptedException {
     long waited = 0;
-    while (waited < MAX_HOLD_BACK_MILLIS && blockchain.isBlockStorageBehindOnWrites()) {
+    while (!ended && waited < MAX_HOLD_BACK_MILLIS && blockchain.isBlockStorageBehindOnWrites()) {
       holdBack(HOLD_BACK_POLL_MILLIS);
       waited += HOLD_BACK_POLL_MILLIS;
     }
 
-    for (long left = waited; left > 0; left -= HOLD_BACK_STEP_MILLIS) {
+    for (long left = waited; !ended && left > 0; left -= HOLD_BACK_STEP_MILLIS) {
       holdBack(Math.min(left, HOLD_BACK_STEP_MILLIS));
     }
 

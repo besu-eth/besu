@@ -462,6 +462,26 @@ class BodyBackfillTest {
   }
 
   @Test
+  void stopsHoldingBackOnceItEnded() {
+    blockchain = spy(chain(51));
+    final BodyBackfill backfill = backfill();
+    // ends while the first range holds back, its worker not interrupted, as when it ends on its own
+    doAnswer(
+            invocation -> {
+              backfill.stop();
+              return true;
+            })
+        .when(blockchain)
+        .isBlockStorageBehindOnWrites();
+
+    runToEnd(backfill);
+
+    assertThat(backfill.done()).isCompletedExceptionally();
+    // one poll, rather than thirty seconds and as long again
+    assertThat(pauses).containsExactly(10L);
+  }
+
+  @Test
   void storesOnceTheNodeIsBackAtTheHeadAfterHoldingBack() {
     blockchain = spy(chain(51));
     final AtomicBoolean behind = new AtomicBoolean();
