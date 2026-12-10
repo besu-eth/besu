@@ -36,6 +36,7 @@ import org.slf4j.LoggerFactory;
 /** Answers GetBlockAccessLists of snap/2 from the block access lists the chain holds. */
 final class BlockAccessListsResponder {
   private static final Logger LOGGER = LoggerFactory.getLogger(BlockAccessListsResponder.class);
+  private static final int MAX_BLOCK_ACCESS_LIST_LOOKUPS_PER_REQUEST = 1024;
   static final BlockAccessListsMessage EMPTY = BlockAccessListsMessage.create(List.of());
 
   private final Optional<Blockchain> maybeBlockchain;
@@ -49,7 +50,7 @@ final class BlockAccessListsResponder {
 
   MessageData respond(final MessageData message) {
     final StopWatch stopWatch = StopWatch.createStarted();
-    int requestedCount = 0;
+    int lookups = 0;
     try {
       final GetBlockAccessListsMessage getBlockAccessLists =
           GetBlockAccessListsMessage.readFrom(message);
@@ -70,7 +71,10 @@ final class BlockAccessListsResponder {
                     maxMillisPerRequest,
                     BlockAccessListsResponder::encodedSize));
         for (final Hash blockHash : blockHashes) {
-          requestedCount++;
+          if (lookups >= MAX_BLOCK_ACCESS_LIST_LOOKUPS_PER_REQUEST) {
+            break;
+          }
+          lookups++;
           final Optional<Bytes> maybeBlockAccessListRlp =
               blockchain.getBlockAccessListRlp(blockHash);
 
@@ -89,8 +93,8 @@ final class BlockAccessListsResponder {
         LOGGER
             .atDebug()
             .setMessage(
-                "Served block access lists request: requested={}, returned={}, unavailable={}, took {} ms")
-            .addArgument(requestedCount)
+                "Served block access lists request: lookups={}, returned={}, unavailable={}, took {} ms")
+            .addArgument(lookups)
             .addArgument(blockAccessLists.size() - unavailable)
             .addArgument(unavailable)
             .addArgument(stopWatch.getTime())
