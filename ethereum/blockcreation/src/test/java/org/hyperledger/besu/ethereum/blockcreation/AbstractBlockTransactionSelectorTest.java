@@ -86,6 +86,8 @@ import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.code.BonsaiCodeCache;
 import org.hyperledger.besu.ethereum.worldstate.WorldStateQueryParams;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
+import org.hyperledger.besu.evm.internal.EvmInterruptedException;
+import org.hyperledger.besu.evm.internal.EvmKillSwitch;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 import org.hyperledger.besu.plugin.data.TransactionSelectionResult;
 import org.hyperledger.besu.plugin.services.MetricsSystem;
@@ -1491,6 +1493,79 @@ public abstract class AbstractBlockTransactionSelectorTest {
     final var results = selectorRef.get().buildTransactionListForBlock();
     assertThat(results).isNotNull();
     cancellationTask.orTimeout(5, TimeUnit.SECONDS).join();
+  }
+
+  /**
+   * On shutdown the block creation executor's {@code shutdownNow()} interrupts the thread building
+   * the block while the selection task is executing a transaction. The EVM ignores an interrupt the
+   * kill switch is not armed for, so the interrupt must be turned into a cancellation that arms it,
+   * or the transaction would run on until it exhausted its gas.
+   */
+  @Test
+  public void interruptOfTheBlockBuildingThreadStopsTheExecutingTransaction() throws Exception {
+    final BlockTransactionSelector selector =
+        createBlockSelectorAndSetupTxPool(
+            createMiningParameters(
+                transactionSelectionService, Wei.ZERO, PositiveNumber.fromInt(10_000)),
+            transactionProcessor,
+            createBlock(500_000),
+            AddressHelpers.ofValue(1),
+            Wei.ZERO,
+            transactionSelectionService,
+            List.of());
+
+    final var tx = createTransaction(0, Wei.of(7), 100_000);
+    transactionPool.addRemoteTransactions(List.of(tx));
+
+    final CountDownLatch executing = new CountDownLatch(1);
+    // an EVM loop: only a poll of an armed kill switch stops it before its deadline, and the
+    // transaction processor turns the kill into an EXECUTION_INTERRUPTED result
+    final Answer<TransactionProcessingResult> runsUntilKilled =
+        invocation -> {
+          executing.countDown();
+          final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+          try {
+            while (System.nanoTime() - deadline < 0) {
+              EvmKillSwitch.poll();
+              Thread.onSpinWait();
+            }
+          } catch (final EvmInterruptedException e) {
+            return TransactionProcessingResult.invalid(
+                ValidationResult.invalid(EXECUTION_INTERRUPTED));
+          }
+          return TransactionProcessingResult.invalid(
+              ValidationResult.invalid(TransactionInvalidReason.INTERNAL_ERROR));
+        };
+    when(transactionProcessor.processTransaction(
+            any(), any(), eq(tx), any(), any(), any(), any(), any()))
+        .thenAnswer(runsUntilKilled);
+    when(transactionProcessor.processTransaction(
+            any(), any(), eq(tx), any(), any(), any(), any(), any(), any()))
+        .thenAnswer(runsUntilKilled);
+
+    final CompletableFuture<TransactionSelectionResults> building = new CompletableFuture<>();
+    final Thread blockBuilding =
+        new Thread(
+            () -> {
+              try {
+                building.complete(selector.buildTransactionListForBlock());
+              } catch (final Throwable t) {
+                building.completeExceptionally(t);
+              }
+            });
+    blockBuilding.start();
+    assertThat(executing.await(5, TimeUnit.SECONDS)).isTrue();
+
+    blockBuilding.interrupt();
+
+    // stopped at the next poll, well before the loop's own deadline
+    final TransactionSelectionResults results = building.get(5, TimeUnit.SECONDS);
+    assertThat(results.getSelectedTransactions()).isEmpty();
+    await()
+        .untilAsserted(
+            () ->
+                assertThat(results.getNotSelectedTransactions())
+                    .containsOnly(entry(tx, TransactionSelectionResult.SELECTION_CANCELLED)));
   }
 
   @Test
