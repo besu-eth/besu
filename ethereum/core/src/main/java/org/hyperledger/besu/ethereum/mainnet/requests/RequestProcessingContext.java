@@ -30,7 +30,9 @@ public final class RequestProcessingContext extends BlockProcessingContext {
         context.getProtocolSpec(),
         context.getBlockHashLookup(),
         context.getOperationTracer(),
-        context.getBlockAccessListBuilder());
+        context.getBlockAccessListBuilder(),
+        context.getMiningBeneficiary(),
+        context.getBlobGasPrice());
     this.transactionReceipts = transactionReceipts;
   }
 

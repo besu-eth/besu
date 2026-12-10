@@ -207,21 +207,11 @@ public abstract class AbstractBlockProcessor implements BlockProcessor {
       final Optional<AccessLocationTracker> preExecutionAccessLocationTracker =
           blockAccessListBuilder.map(
               b -> BlockAccessListBuilder.createPreExecutionAccessLocationTracker());
-      final BlockProcessingContext blockProcessingContext =
-          new BlockProcessingContext(
-              blockHeader,
-              worldState,
-              protocolSpec,
-              blockHashLookup,
-              !blockTracer.isEnabled() ? OperationTracer.NO_TRACING : blockTracer,
-              blockAccessListBuilder);
-      protocolSpec
-          .getPreExecutionProcessor()
-          .process(blockProcessingContext, preExecutionAccessLocationTracker);
-
       Optional<BlockHeader> maybeParentHeader =
           blockchain.getBlockHeader(blockHeader.getParentHash());
 
+      // The system calls see the same blob gas price as the transactions, so it is computed
+      // before them
       Wei blobGasPrice =
           maybeParentHeader
               .map(
@@ -231,6 +221,20 @@ public abstract class AbstractBlockProcessor implements BlockProcessor {
                           .blobGasPricePerGas(
                               calculateExcessBlobGasForParent(protocolSpec, parentHeader)))
               .orElse(Wei.ZERO);
+
+      final BlockProcessingContext blockProcessingContext =
+          new BlockProcessingContext(
+              blockHeader,
+              worldState,
+              protocolSpec,
+              blockHashLookup,
+              !blockTracer.isEnabled() ? OperationTracer.NO_TRACING : blockTracer,
+              blockAccessListBuilder,
+              miningBeneficiary,
+              blobGasPrice);
+      protocolSpec
+          .getPreExecutionProcessor()
+          .process(blockProcessingContext, preExecutionAccessLocationTracker);
 
       if (!context.isSequentialExecutionRequested()) {
         parallelProcessor =
