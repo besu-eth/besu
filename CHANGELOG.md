@@ -35,6 +35,7 @@
 - The `evmstacksize` genesis option is deprecated and will be removed in a future release; system calls already ignore it and use a stack size of 1024. [#11871](https://github.com/besu-eth/besu/pull/11871)
 
 ### Bug fixes
+- The config file accepts unquoted numbers and booleans for options that are unset by default, such as `Xplugin-rocksdb-max-open-files=6500`. Before, startup failed with `TomlInvalidTypeException` and the value had to be quoted (`"6500"`). [#12221](https://github.com/besu-eth/besu/pull/12221)
 - `testing_buildBlockV1` and `testing_commitBlockV1` answer a malformed or null entry in `payloadAttributes.withdrawals` with `Invalid params` (`-32602`). It was an `Internal error` (`-32603`) logged at ERROR. [#12203](https://github.com/besu-eth/besu/pull/12203)
 - Fix for QBFT and IBFT networks with block rewards to prevent chain stalls when the Amsterdam fork is enabled, and simulated blocks include rewards in their block access lists. [#12041](https://github.com/besu-eth/besu/issues/12041).
 - A call at `latest`, such as `eth_call`, no longer fails with `Internal error` (`-32603`) when it arrives while a block is being imported. The new chain head is now published only once its block is stored, so a call that sees the new head can always read its block. Previously, when no block header cache was configured (`--cache-last-blocks` and `--cache-last-block-headers` both `0`, the default before this release), Bonsai could fail to find the head's header and the call failed. [#11896](https://github.com/besu-eth/besu/pull/11896)
@@ -50,6 +51,7 @@
 - `engine_newPayloadV3` and later answer a blob versioned hashes mismatch with a null `latestValidHash`, as the Engine API specifies, instead of the latest valid ancestor of the parent. [#12132](https://github.com/besu-eth/besu/pull/12132)
 - `eth_estimateGas` and `eth_createAccessList` cap the gas limit by the sender's balance from the request's state override when it sets one, as `eth_call` does, instead of the chain balance. A sender funded only by an override no longer gets an upfront gas cost error, and an override that lowers the balance lowers the cap. [#12168](https://github.com/besu-eth/besu/pull/12168)
 - From Prague, a system call to an address holding an EIP-7702 delegation designator now runs the delegation target's code, as execution-specs does. It ran the designator as code before and rejected the block. [#12006](https://github.com/besu-eth/besu/issues/12006)
+- Fix `eth_estimateGas` returning a gas limit above the EIP-7825 transaction gas limit cap (or the block gas limit) for calls that use close to it. [#12206](https://github.com/besu-eth/besu/pull/12206)
 - `engine_forkchoiceUpdatedV4` returns `Invalid payload attributes` (-38003) instead of `Invalid params` (-32602) when `slotNumber` is missing or malformed, or `targetGasLimit` is missing, since the payload attributes then do not match the `PayloadAttributesV4` structure the Engine API requires. [#12076](https://github.com/besu-eth/besu/pull/12076)
 - With `--Xdns-update-enabled`, a nodes allowlist or static node entry whose hostname does not resolve keeps its hostname instead of being stored as `127.0.0.1`. It is resolved again on use, and it no longer turns into the local node's own hostname when the allowlist file is read back. [#12045](https://github.com/besu-eth/besu/issues/12045)
 - Close input files after reading them in `besu rlp encode` and `besu rlp decode`, preventing file descriptors from accumulating when the commands run repeatedly in the same JVM. [#12087](https://github.com/besu-eth/besu/pull/12087)
@@ -66,6 +68,7 @@
 - A node started with `--sync-mode=SNAP2` before the Amsterdam fork syncs with SNAP instead of waiting for the fork. With `--snapsync-server-enabled` on Bonsai, it advertises snap/2 once it can serve peers syncing with SNAP2. [#11983](https://github.com/besu-eth/besu/pull/11983)
 - Snap sync no longer loses trie nodes when writing them fails with a retryable error, which stalled the sync or left blocks after the pivot unable to import. [#12016](https://github.com/besu-eth/besu/pull/12016)
 - Snap sync rejects an account or storage range proof whose first key is below the requested start key. [#12126](https://github.com/besu-eth/besu/pull/12126)
+- Snap sync rejects an account or storage range proof that lacks the nodes on the path of the requested start key. [#12182](https://github.com/besu-eth/besu/pull/12182)
 - Keep `vmTrace` parent instructions, top-level and child bytecode and CALL resumption gas correct after omitted halted opcodes. [#11352](https://github.com/besu-eth/besu/pull/11352)
 - Omit `vmTrace` execution effects and subtraces for root out-of-gas steps, avoiding fabricated stack results and negative remaining gas, and keep them for the RETURN of a nested creation whose code deposit fails. [#11353](https://github.com/besu-eth/besu/pull/11353)
 - `besu validate-config` exits with a non-zero status when configuration validation fails, allowing scripts and CI jobs to detect the failure. [#12081](https://github.com/besu-eth/besu/pull/12081)
@@ -75,6 +78,7 @@
 - Backward sync keeps the block access lists received with `newPayload` on disk until their blocks are imported, so a node far behind the head of an Amsterdam chain no longer runs out of heap. [#12086](https://github.com/besu-eth/besu/pull/12086)
 - `eth_simulateV1` returns the hash of the base block from `BLOCKHASH` in every simulated block. When the base block was the chain head, `BLOCKHASH` of it returned 0 from the second simulated block on. [#12175](https://github.com/besu-eth/besu/issues/12175)
 - Some tracer calls are not controlled by `OperationTracer.isEnabled()`. [#12127](https://github.com/besu-eth/besu/pull/12127)
+- A chain with `fixedBaseFee` in its genesis now keeps `requestsHash` in its block headers from Prague on. Besu used a fee market without blob support for it, so blocks left out the blob gas fields, and the encoded header stops before `requestsHash` without them. Blocks now include the blob gas fields from Cancun on, and the blob base fee stays 0 as before. [#11274](https://github.com/besu-eth/besu/issues/11274)
 
 ### Additions and Improvements
 - Add a `jmhJvmArgs` Gradle property to pass extra JVM args to the forked JMH benchmark JVMs. [#12217](https://github.com/besu-eth/besu/pull/12217)
