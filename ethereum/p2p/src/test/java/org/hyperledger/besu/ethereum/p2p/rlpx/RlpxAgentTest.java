@@ -77,6 +77,8 @@ import org.apache.tuweni.bytes.Bytes;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 public class RlpxAgentTest {
   private static final KeyPair KEY_PAIR = SignatureAlgorithmFactory.getInstance().generateKeyPair();
@@ -227,6 +229,92 @@ public class RlpxAgentTest {
   }
 
   @Test
+  public void connectFromDiscV4_skipsNewPeersWhileMaxPeersConnectionsArePending() {
+    connectionInitializer.setAutocompleteConnections(false);
+    startAgentWithMaxPeers(2);
+
+    final Peer first = createPeer();
+    final CompletableFuture<PeerConnection> firstFuture =
+        agent.connect(first, ConnectSource.DISCV4);
+    agent.connect(createPeer(), ConnectSource.DISCV4);
+    final Peer skipped = createPeer();
+    final CompletableFuture<PeerConnection> skippedFuture =
+        agent.connect(skipped, ConnectSource.DISCV4);
+
+    assertThat(skippedFuture).isCompletedExceptionally();
+    assertThat(agent.getMapOfCompletableFutures()).doesNotContainKey(skipped.getId());
+    assertThat(agent.getPendingDiscV4ConnectionCount()).isEqualTo(2);
+    // A peer already being dialed still gets its in-flight future back at the cap.
+    assertThat(agent.connect(first, ConnectSource.DISCV4)).isSameAs(firstFuture);
+  }
+
+  @Test
+  public void connectFromDiscV4_marksSkippedDiscoveryPeerAsAttempted() {
+    connectionInitializer.setAutocompleteConnections(false);
+    startAgentWithMaxPeers(1);
+    agent.connect(createPeer(), ConnectSource.DISCV4);
+
+    final DiscoveryPeerV4 skipped = DiscoveryPeerV4.fromEnode(enode());
+    assertThat(agent.connect(skipped, ConnectSource.DISCV4)).isCompletedExceptionally();
+
+    assertThat(skipped.getLastAttemptedConnection()).isGreaterThan(0);
+  }
+
+  @Test
+  public void connectFromOtherSources_isNotLimitedByPendingDiscV4Connections() {
+    connectionInitializer.setAutocompleteConnections(false);
+    startAgentWithMaxPeers(1);
+    agent.connect(createPeer(), ConnectSource.DISCV4);
+
+    final Peer maintained = createPeer();
+    final Peer admin = createPeer();
+    agent.connect(maintained, ConnectSource.MAINTAIN);
+    agent.connect(admin, ConnectSource.ADMIN);
+
+    assertThat(agent.getMapOfCompletableFutures()).containsKeys(maintained.getId(), admin.getId());
+    assertThat(agent.getPendingDiscV4ConnectionCount()).isEqualTo(1);
+  }
+
+  @ParameterizedTest
+  @EnumSource(PendingConnectionOutcome.class)
+  public void connectFromDiscV4_releasesPendingSlotWhenAttemptFinishes(
+      final PendingConnectionOutcome outcome) {
+    connectionInitializer.setAutocompleteConnections(false);
+    startAgentWithMaxPeers(1);
+    final Peer peer = createPeer();
+    agent.connect(peer, ConnectSource.DISCV4);
+    assertThat(agent.connect(createPeer(), ConnectSource.DISCV4)).isCompletedExceptionally();
+
+    switch (outcome) {
+      case SUCCESS -> connectionInitializer.completePendingFutures();
+      case FAILURE ->
+          connectionInitializer.completeExceptionally(peer, new TimeoutException("timed out"));
+      case CANCELLATION -> {
+        agent.disconnect(peer.getId(), DisconnectReason.REQUESTED);
+        // Cancellation doesn't stop the underlying attempt, so its slot stays held until it ends.
+        assertThat(agent.getPendingDiscV4ConnectionCount()).isEqualTo(1);
+        assertThat(agent.connect(createPeer(), ConnectSource.DISCV4)).isCompletedExceptionally();
+        connectionInitializer.completeExceptionally(peer, new TimeoutException("timed out"));
+      }
+    }
+
+    assertThat(agent.getPendingDiscV4ConnectionCount()).isZero();
+    assertThat(agent.connect(createPeer(), ConnectSource.DISCV4)).isNotCompletedExceptionally();
+  }
+
+  private enum PendingConnectionOutcome {
+    SUCCESS,
+    FAILURE,
+    CANCELLATION
+  }
+
+  private void startAgentWithMaxPeers(final int maxPeers) {
+    agent = agent(builder -> builder.maxPeers(maxPeers), __ -> {});
+    agent.setPeerConnectionGatekeeper((a, b) -> Optional.empty());
+    startAgent();
+  }
+
+  @Test
   public void connect_success_recordsSuccessOutcome() {
     final RlpxAgent outcomeAwareAgent = agentWithCapturingMetrics();
     outcomeAwareAgent.start();
@@ -262,6 +350,20 @@ public class RlpxAgentTest {
   @Test
   public void connect_otherException_recordsOtherOutcome() {
     assertOutcomeForException(new RuntimeException("boom"), "other");
+  }
+
+  @Test
+  public void connectFromDiscV4_recordsRefusedPendingCapOutcome() {
+    connectionInitializer.setAutocompleteConnections(false);
+    final RlpxAgent outcomeAwareAgent = agentWithCapturingMetrics(builder -> builder.maxPeers(1));
+    outcomeAwareAgent.start();
+    localNode.setEnode(enodeBuilder().build());
+
+    outcomeAwareAgent.connect(createPeer(), ConnectSource.DISCV4);
+    outcomeAwareAgent.connect(createPeer(), ConnectSource.DISCV4);
+
+    assertThat(attemptCounts.get(ConnectSource.DISCV4.label()).get()).isEqualTo(1);
+    assertThat(outcomeCounts.get("refused_pending_cap").get()).isEqualTo(1);
   }
 
   private void assertOutcomeForException(final Throwable throwable, final String expectedOutcome) {
@@ -712,6 +814,11 @@ public class RlpxAgentTest {
   }
 
   private RlpxAgent agentWithCapturingMetrics() {
+    return agentWithCapturingMetrics(Function.identity());
+  }
+
+  private RlpxAgent agentWithCapturingMetrics(
+      final Function<RlpxAgent.Builder, RlpxAgent.Builder> buildCustomization) {
     final MetricsSystem capturingMetrics = mock(MetricsSystem.class);
     when(capturingMetrics.createLabelledCounter(
             eq(BesuMetricCategory.NETWORK),
@@ -722,7 +829,8 @@ public class RlpxAgentTest {
     when(capturingMetrics.createLabelledCounter(
             eq(BesuMetricCategory.NETWORK), eq("rlpx_connect_outcome_total"), any(), eq("result")))
         .thenReturn(labelledCounterBackedBy(outcomeCounts));
-    return agent(builder -> builder.metricsSystem(capturingMetrics), __ -> {});
+    return agent(
+        builder -> buildCustomization.apply(builder.metricsSystem(capturingMetrics)), __ -> {});
   }
 
   private static LabelledMetric<Counter> labelledCounterBackedBy(
