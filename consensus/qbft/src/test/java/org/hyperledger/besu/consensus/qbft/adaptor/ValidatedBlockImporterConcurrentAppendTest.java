@@ -35,6 +35,8 @@ import org.hyperledger.besu.ethereum.mainnet.HeaderValidationMode;
 import org.hyperledger.besu.ethereum.mainnet.MainnetBlockHeaderFunctions;
 import org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueStoragePrefixedKeyBlockchainStorage;
 import org.hyperledger.besu.ethereum.storage.keyvalue.VariablesKeyValueStorage;
+import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.provider.PathBasedWorldStateProvider;
+import org.hyperledger.besu.ethereum.worldstate.WorldStateArchive;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 import org.hyperledger.besu.plugin.services.storage.KeyValueStorageTransaction;
 import org.hyperledger.besu.services.kvstore.InMemoryKeyValueStorage;
@@ -42,6 +44,7 @@ import org.hyperledger.besu.services.kvstore.InMemoryKeyValueStorage;
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -105,6 +108,23 @@ class ValidatedBlockImporterConcurrentAppendTest {
 
   @Test
   void blockIsNotReportedAsImportedWhileAnotherImportIsStillStoringIt() throws Exception {
+    // without trie logs (Forest) the round's import does not wait for the other execution and
+    // goes straight to the importer lock, held by the import that is committing the block
+    roundImportWaitsForTheCommit(mock(WorldStateArchive.class), Set.of(Thread.State.BLOCKED));
+  }
+
+  @Test
+  void onBonsaiTheRoundWaitsForTheOtherExecutionAndFindsTheBlockStored() throws Exception {
+    // with trie logs the round's import first waits in ValidatedBlockCache.awaitExecution for the
+    // import that is executing the same block, which ends only after its commit
+    roundImportWaitsForTheCommit(
+        mock(PathBasedWorldStateProvider.class),
+        Set.of(Thread.State.WAITING, Thread.State.TIMED_WAITING));
+  }
+
+  private void roundImportWaitsForTheCommit(
+      final WorldStateArchive worldStateArchive, final Set<Thread.State> expectedWaitingStates)
+      throws Exception {
     final BlockDataGenerator gen = new BlockDataGenerator();
     final Block genesis = gen.genesisBlock();
     final CommitBlockingKeyValueStorage chainStorage = new CommitBlockingKeyValueStorage();
@@ -133,6 +153,7 @@ class ValidatedBlockImporterConcurrentAppendTest {
 
     final ProtocolContext context = mock(ProtocolContext.class);
     when(context.getBlockchain()).thenReturn(blockchain);
+    when(context.getWorldStateArchive()).thenReturn(worldStateArchive);
     // the first import executes the block and appends it, like MainnetBlockImporter
     final BlockImporter executingImporter = mock(BlockImporter.class);
     when(executingImporter.importBlock(any(), any(), any(), any(), any()))
@@ -180,6 +201,7 @@ class ValidatedBlockImporterConcurrentAppendTest {
     assertThat(roundSeesStoredBlock.isDone())
         .as("the round's import returned while the block was still being committed")
         .isFalse();
+    assertThat(roundThread.getState()).isIn(expectedWaitingStates);
 
     chainStorage.releaseCommit.countDown();
     assertThat(networkImport.get(10, TimeUnit.SECONDS).getStatus()).isEqualTo(IMPORTED);

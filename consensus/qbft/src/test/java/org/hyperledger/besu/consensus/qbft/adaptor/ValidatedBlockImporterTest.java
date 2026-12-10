@@ -144,6 +144,25 @@ class ValidatedBlockImporterTest {
   }
 
   @Test
+  void importsBlockWhoseHeaderIsFoundButWhoseTotalDifficultyIsNotStored() {
+    // DefaultBlockchain.appendBlock caches the header before it commits the block, so contains()
+    // can be true for a block whose total difficulty is not stored: it is not imported yet
+    lenient().when(blockchain.contains(block.getHash())).thenReturn(true);
+    when(blockchain.getTotalDifficultyByHash(block.getHash())).thenReturn(Optional.empty());
+    stubRegularImport(block, IMPORTED);
+
+    assertThat(importBlock(block, HeaderValidationMode.FULL).getStatus()).isEqualTo(IMPORTED);
+
+    verify(blockImporter)
+        .importBlock(
+            protocolContext,
+            block,
+            HeaderValidationMode.FULL,
+            HeaderValidationMode.FULL,
+            Optional.empty());
+  }
+
+  @Test
   void networkFindsBlockAlreadyImportedByTheRound() {
     recordValidation();
     stubFastPathPreconditions(HeaderValidationMode.FULL);
