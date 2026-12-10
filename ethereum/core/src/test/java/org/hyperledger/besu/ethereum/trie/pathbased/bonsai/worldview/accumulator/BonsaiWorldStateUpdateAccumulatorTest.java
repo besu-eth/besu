@@ -49,6 +49,9 @@ import org.hyperledger.besu.evm.account.MutableAccount;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 
+import java.util.ArrayList;
+import java.util.List;
+
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.units.bigints.UInt256;
 import org.junit.jupiter.api.Test;
@@ -342,6 +345,70 @@ class BonsaiWorldStateUpdateAccumulatorTest {
       verify(loader).preLoadStorageSlot(any(), any(), any(), any());
       verify(loader).preLoadStorageSlot(any(), eq(ACCOUNT), eq(Hash.EMPTY_TRIE_HASH), eq(SLOT));
       verify(loader).preLoadAccount(any(), any(), eq(ACCOUNT));
+    }
+  }
+
+  @Test
+  void deferredImport_preloadsTheSlotAndItsAccountOnceOnTheExecutor() {
+    final BonsaiCachedMerkleTrieLoader loader = spy(new NoOpBonsaiCachedMerkleTrieLoader());
+    try (BonsaiWorldState worldState = newEmptyWorldState(loader)) {
+      final BonsaiWorldStateUpdateAccumulator accumulator = persistAccountWithSlot(worldState);
+      final Hash storageRoot = storageRoot(worldState);
+      clearInvocations(loader);
+      final List<Runnable> preloads = new ArrayList<>();
+
+      accumulator.importStateChangesFromSource(
+          transactionWritingSlot(worldState, V1), preloads::add);
+      accumulator.importStateChangesFromSource(
+          transactionWritingSlot(worldState, V2), preloads::add);
+
+      verify(loader, never()).preLoadStorageSlot(any(), any(), any(), any());
+      verify(loader, never()).preLoadAccount(any(), any(), any());
+      preloads.forEach(Runnable::run);
+      verify(loader).preLoadStorageSlot(any(), any(), any(), any());
+      verify(loader).preLoadStorageSlot(any(), eq(ACCOUNT), eq(storageRoot), eq(SLOT));
+      verify(loader).preLoadAccount(any(), any(), eq(ACCOUNT));
+    }
+  }
+
+  @Test
+  void deferredImport_clearedStorage_preloadsOnlyFromTheEmptyRoot() {
+    final BonsaiCachedMerkleTrieLoader loader = spy(new NoOpBonsaiCachedMerkleTrieLoader());
+    try (BonsaiWorldState worldState = newEmptyWorldState(loader)) {
+      final BonsaiWorldStateUpdateAccumulator accumulator = persistAccountWithSlot(worldState);
+      clearInvocations(loader);
+      final List<Runnable> preloads = new ArrayList<>();
+
+      try (BonsaiWorldState transactionState = newWorldStateOnTheSameStorage(worldState)) {
+        final BonsaiWorldStateUpdateAccumulator transaction =
+            (BonsaiWorldStateUpdateAccumulator) transactionState.updater();
+        transaction.deleteAccount(ACCOUNT);
+        transaction.commit();
+
+        accumulator.importStateChangesFromSource(transaction, preloads::add);
+      }
+
+      preloads.forEach(Runnable::run);
+      verify(loader).preLoadStorageSlot(any(), any(), any(), any());
+      verify(loader).preLoadStorageSlot(any(), eq(ACCOUNT), eq(Hash.EMPTY_TRIE_HASH), eq(SLOT));
+      verify(loader).preLoadAccount(any(), any(), eq(ACCOUNT));
+    }
+  }
+
+  @Test
+  void deferredImport_leavesTheValuesTheImportLeaves() {
+    try (BonsaiWorldState worldState = newEmptyWorldState()) {
+      final BonsaiWorldStateUpdateAccumulator accumulator = persistAccountWithSlot(worldState);
+
+      accumulator.importStateChangesFromSource(
+          transactionWritingSlot(worldState, V1), preloads -> {});
+      accumulator.importStateChangesFromSource(
+          transactionWritingSlot(worldState, V2), preloads -> {});
+
+      final BonsaiValue<UInt256> slot = accumulator.getStorageToUpdate().get(ACCOUNT).get(SLOT);
+      assertThat(slot.getPrior()).isEqualTo(V0);
+      assertThat(slot.getUpdated()).isEqualTo(V2);
+      assertThat(accumulator.getStorageValueByStorageSlotKey(ACCOUNT, SLOT)).contains(V2);
     }
   }
 

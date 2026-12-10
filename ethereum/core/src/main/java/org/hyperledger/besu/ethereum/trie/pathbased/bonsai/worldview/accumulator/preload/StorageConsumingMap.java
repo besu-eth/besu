@@ -52,6 +52,28 @@ public class StorageConsumingMap<K, T extends BonsaiValue<?>> extends Forwarding
   }
 
   /**
+   * Puts a slot like {@link #put}, but leaves its preload to the caller.
+   *
+   * @param slotKey the slot
+   * @param value the slot's value
+   * @return whether this put makes the block change the slot, which the caller then preloads with
+   *     {@link #preload}
+   */
+  public boolean putDeferringPreload(final K slotKey, final T value) {
+    final T previous = storages.put(slotKey, value);
+    return value.isChanged() && (previous == null || !previous.isChanged());
+  }
+
+  /**
+   * Preloads a slot the block changes.
+   *
+   * @param slotKey the slot
+   */
+  public void preload(final K slotKey) {
+    consumer.process(address, slotKey);
+  }
+
+  /**
    * Sets the updated value of a slot of this map, and preloads the slot once the block changes it.
    *
    * @param slotKey the slot

@@ -39,15 +39,18 @@ import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 import org.hyperledger.besu.plugin.services.trielogs.TrieLog;
 import org.hyperledger.besu.plugin.services.trielogs.TrieLogAccumulator;
 
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -180,7 +183,24 @@ public abstract class PathBasedWorldStateUpdateAccumulator<ACCOUNT extends Bonsa
       final PathBasedWorldStateUpdateAccumulator<ACCOUNT> source) {
     // the slots of cleared storage preload from the empty root only once the clear is known
     storageToClear.addAll(source.storageToClear);
-    importFrom(source, ImportMode.UPSERT);
+    importFrom(source, ImportMode.UPSERT, null);
+  }
+
+  /**
+   * Like {@link #importStateChangesFromSource(PathBasedWorldStateUpdateAccumulator)}, but leaves
+   * the trie preloads of the accounts and slots it changes, and the merge of the source's slot
+   * hashes, to the executor. Both only warm caches.
+   *
+   * @param source The source accumulator whose changes take priority
+   * @param preloads runs the preloads and the slot hash merge
+   */
+  public void importStateChangesFromSource(
+      final PathBasedWorldStateUpdateAccumulator<ACCOUNT> source, final Executor preloads) {
+    // the slots of cleared storage preload from the empty root only once the clear is known
+    storageToClear.addAll(source.storageToClear);
+    final DeferredPreloads deferred = new DeferredPreloads(source.storageKeyHashLookup);
+    importFrom(source, ImportMode.UPSERT, deferred);
+    preloads.execute(deferred);
   }
 
   /**
@@ -192,7 +212,7 @@ public abstract class PathBasedWorldStateUpdateAccumulator<ACCOUNT extends Bonsa
    */
   public void importPriorStateFromSource(
       final PathBasedWorldStateUpdateAccumulator<ACCOUNT> source) {
-    importFrom(source, ImportMode.INSERT);
+    importFrom(source, ImportMode.INSERT, null);
   }
 
   public void importStateChangesFromPartialView(final PartialBlockAccessView partialView) {
@@ -278,8 +298,33 @@ public abstract class PathBasedWorldStateUpdateAccumulator<ACCOUNT extends Bonsa
     INSERT
   }
 
+  /** The preloads an import leaves to another thread, and the slot hashes it merges there. */
+  private final class DeferredPreloads implements Runnable {
+    private final List<Address> accounts = new ArrayList<>();
+    private final List<StorageConsumingMap<StorageSlotKey, BonsaiValue<UInt256>>> slotMaps =
+        new ArrayList<>();
+    private final List<StorageSlotKey> slots = new ArrayList<>();
+    private final Map<UInt256, Hash> slotHashes;
+
+    private DeferredPreloads(final Map<UInt256, Hash> slotHashes) {
+      this.slotHashes = slotHashes;
+    }
+
+    @Override
+    public void run() {
+      accounts.forEach(accountsToUpdate::preload);
+      for (int i = 0; i < slots.size(); i++) {
+        slotMaps.get(i).preload(slots.get(i));
+      }
+
+      storageKeyHashLookup.putAll(slotHashes);
+    }
+  }
+
   private void importFrom(
-      final PathBasedWorldStateUpdateAccumulator<ACCOUNT> source, final ImportMode mode) {
+      final PathBasedWorldStateUpdateAccumulator<ACCOUNT> source,
+      final ImportMode mode,
+      final @Nullable DeferredPreloads deferred) {
     final boolean priorOnly = mode == ImportMode.INSERT;
 
     source
@@ -304,8 +349,10 @@ public abstract class PathBasedWorldStateUpdateAccumulator<ACCOUNT extends Bonsa
                       : new BonsaiValue<>(copyPrior, copyUpdated, srcValue.isLastStepCleared());
               if (priorOnly) {
                 accountsToUpdate.putIfAbsent(address, newValue);
-              } else {
+              } else if (deferred == null) {
                 accountsToUpdate.put(address, newValue);
+              } else if (accountsToUpdate.putDeferringPreload(address, newValue)) {
+                deferred.accounts.add(address);
               }
             });
 
@@ -343,13 +390,19 @@ public abstract class PathBasedWorldStateUpdateAccumulator<ACCOUNT extends Bonsa
                                 slotPrior, slotUpdated, srcSlot.isLastStepCleared());
                     if (priorOnly) {
                       targetSlots.putIfAbsent(slotKey, newSlotValue);
-                    } else {
+                    } else if (deferred == null) {
                       targetSlots.put(slotKey, newSlotValue);
+                    } else if (targetSlots.putDeferringPreload(slotKey, newSlotValue)) {
+                      deferred.slotMaps.add(targetSlots);
+                      deferred.slots.add(slotKey);
                     }
                   });
             });
 
-    storageKeyHashLookup.putAll(source.storageKeyHashLookup);
+    if (deferred == null) {
+      storageKeyHashLookup.putAll(source.storageKeyHashLookup);
+    }
+
     this.isAccumulatorStateChanged = true;
   }
 

@@ -9,6 +9,7 @@ This document explains how Besu executes the transactions of a block in parallel
 - [Same-sender chains](#same-sender-chains)
 - [Read/write sets](#readwrite-sets)
 - [Refreshes](#refreshes)
+- [Heavy runs and waits](#heavy-runs-and-waits)
 - [Threads](#threads)
 - [Tests](#tests)
 - [Where to start reading](#where-to-start-reading)
@@ -82,7 +83,7 @@ The timeline in [Same-sender chains](#same-sender-chains) is schematic. It keeps
 
 When block processing reaches a transaction, `getProcessingResult` does three things:
 
-1. If the transaction's run has not finished, block processing executes the transaction itself and the run is thrown away.
+1. If the transaction's run has not finished, block processing executes the transaction itself and the run is thrown away. The handoff processor first waits for a run that has started, as [Heavy runs and waits](#heavy-runs-and-waits) explains.
 2. `TransactionCollisionDetector.carryOverIfNoCollision` checks whether the earlier transactions of the block changed anything the run touched: the nonce, balance or code of an account, a storage slot, or storage that was cleared. A run that touched the coinbase account usually finds its balance changed, since every transaction with a priority fee pays the fee to it. A change to a balance, or to a balance and a nonce, is often no collision, as [Balance changes](#balance-changes) explains.
 3. Without a collision, block processing **takes** the result: it imports the run's changes into the block's accumulator and credits the transaction's fee to the coinbase account, which the run kept aside. A run whose transaction touched the coinbase account itself already holds the fee, as [The coinbase account](#balance-changes) explains.
 
@@ -180,22 +181,35 @@ The system calls before the block's first transaction (EIP-4788 beacon roots, EI
 
 In the example block, tx 7, 11 and 12 read pool prices that earlier transactions of the block change. Their refreshes run on those prices, and block processing takes the ones that hold when it gets there instead of executing the transactions.
 
+## Heavy runs and waits
+
+**Heavy runs.** The handoff processor runs a transaction whose gas limit is 2,000,000 or more alone on a pool of its own (`runExecutor`), with half as many threads as there are cores. Such a run starts as soon as the block does, instead of queueing behind the light runs, and the light runs don't queue behind it. Chains and late chains stay on the block's workers.
+
+**Waiting for a run that has started.** When block processing reaches a transaction whose run alone has started but not ended, it waits for the run, for at most half a second (`takeOverRuns`, `startedRunWait`), instead of throwing the run away and executing the transaction from the start. A run that has started is ahead of block processing, and if its result collides, what it read is cached. Block processing doesn't wait for a run that hasn't started, which a worker then skips, nor for a chained run or a late chain, and it still never waits for a refresh. The optimistic processor on its own doesn't wait.
+
+In the example block, block processing waits for tx 0's run, which has just started, and takes its result. Tx 6's batch call runs on the heavy pool from the start of the block, so block processing waits for the rest of its run instead of executing the call from the start.
+
+**The preloads of a taken result.** Taking a result imports its changes into the block's accumulator. The import submits a trie preload for each account and slot the result changed, and merges the result's slot hashes into the block's. Both only warm caches for the state root, so the handoff processor leaves them to a thread of its own (`importTaken`, which calls `importStateChangesFromSource` with an executor), and block processing only puts the values in place.
+
 ## Threads
 
 | Thread | Count | Runs |
 |---|---|---|
 | block processing | 1 | the transaction loop: takes results and executes the rest |
 | `besu-block-cpu-N` | one per core | runs, chains, late chains, sender recovery |
+| `besu-block-heavy-N` | one per two cores | the runs alone of heavy transactions |
 | `besu-block-io-N` | two per core | warm-ups of chain members |
 | `besu-block-refresh-N` | three per block | the refreshes of a block |
+| `besu-block-preload-0` | 1 | the trie preloads of taken results |
 
-The system properties `besu.block.cpuThreads` and `besu.block.ioThreads` change the counts.
+The system properties `besu.block.cpuThreads`, `besu.block.heavyRunThreads` and `besu.block.ioThreads` change the counts.
 
 ## Tests
 
 - `TransactionCollisionDetectorTest` tests the collision rules, for runs alone, chained runs and refreshes, and when a balance change is carried over.
 - `BalanceObservationTest` in the `evm` module tests that the operations report the balances they depend on.
-- `OptimisticTransactionProcessorUnitTest` tests chains, where they stop, sender recovery, late chains, warm-ups and the seeds a refresh starts the slots it loads from.
+- `OptimisticTransactionProcessorUnitTest` tests chains, where they stop, sender recovery, late chains, warm-ups, the seeds a refresh starts the slots it loads from, where heavy runs go and which runs block processing waits for.
+- `BonsaiWorldStateUpdateAccumulatorTest` tests which trie paths an import preloads, also when it leaves them to an executor.
 - `RefreshAccumulatorTest` tests which value a slot a refresh loads starts from, and that its prior stays the parent's.
 - `BlockReadWriteSetsTest` tests what a read/write set records, the slot index, invalidation, reports, seeds and which positions are settled.
 - `HandoffParallelBlockProcessorIntegrationTest` imports blocks on EVM v1 and v2, before Amsterdam and from Amsterdam on while they build their block access list, with refreshes on their worker and before each transaction, and compares the outcome with sequential execution.
@@ -212,7 +226,7 @@ The system properties `besu.block.cpuThreads` and `besu.block.ioThreads` change 
 3. `OptimisticConcurrentTransactionProcessor`: runs, chains, late chains, warm-ups and takes.
 4. `TransactionCollisionDetector`: what counts as a collision, for runs alone and chained runs, and which balance changes are carried over.
 5. `BlockReadWriteSets`: read/write sets, the slot index and seeds.
-6. `HandoffTransactionProcessor`: storing read/write sets, the refresh workers and taking refreshed results.
+6. `HandoffTransactionProcessor`: storing read/write sets, the refresh workers, taking refreshed results, heavy runs and waiting for runs.
 
 ## Glossary
 
@@ -228,3 +242,4 @@ The system properties `besu.block.cpuThreads` and `besu.block.ioThreads` change 
 - **Invalidated:** a read/write set whose run read a slot at a value the transactions before it no longer leave there.
 - **Seed:** the value the transactions before a refresh leave in a slot in its read/write set.
 - **Refresh:** a transaction run again on its seeds after its read/write set was invalidated.
+- **Heavy transaction:** one whose gas limit is 2,000,000 or more. Its run alone goes to a pool of its own.

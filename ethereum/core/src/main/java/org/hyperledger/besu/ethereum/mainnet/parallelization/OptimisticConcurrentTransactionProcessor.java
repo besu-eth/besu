@@ -39,16 +39,22 @@ import org.hyperledger.besu.evm.worldstate.WorldView;
 import org.hyperledger.besu.plugin.services.metrics.Counter;
 import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicIntegerArray;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -81,6 +87,8 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
   // Index the serial loop has reached. A speculative run for that index or an earlier one can no
   // longer be used, so workers skip it instead of competing with the import for cores.
   private final AtomicInteger serialLoopPosition = new AtomicInteger(-1);
+  // the transactions whose run alone has started
+  private volatile AtomicIntegerArray startedRuns = new AtomicIntegerArray(0);
   // chained runs of transactions whose sender was recovered only after they ran alone
   private volatile AtomicReferenceArray<CompletableFuture<ParallelizedTransactionContext>>
       lateChainFutures = new AtomicReferenceArray<>(0);
@@ -177,6 +185,8 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
     }
 
     futures = new CompletableFuture[transactions.size()];
+    final AtomicIntegerArray started = new AtomicIntegerArray(transactions.size());
+    startedRuns = started;
     lateChainFutures = new AtomicReferenceArray<>(transactions.size());
     // The serial loop needs the first runs at once. The recoveries go right behind them, ahead of
     // the other runs, as chaining the unknown senders waits for every recovery.
@@ -192,22 +202,26 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
         final int txIndex = i;
         futures[i] =
             CompletableFuture.supplyAsync(
-                () ->
-                    serialLoopHasPassed(txIndex)
-                        ? null
-                        : runTransaction(
-                            protocolContext,
-                            blockHeader,
-                            txIndex,
-                            transaction,
-                            miningBeneficiary,
-                            blockHashLookup,
-                            blobGasPrice,
-                            blockAccessListBuilder,
-                            maybeParentHeader,
-                            null,
-                            null),
-                executor);
+                () -> {
+                  if (serialLoopHasPassed(txIndex)) {
+                    return null;
+                  }
+
+                  started.set(txIndex, 1);
+                  return runTransaction(
+                      protocolContext,
+                      blockHeader,
+                      txIndex,
+                      transaction,
+                      miningBeneficiary,
+                      blockHashLookup,
+                      blobGasPrice,
+                      blockAccessListBuilder,
+                      maybeParentHeader,
+                      null,
+                      null);
+                },
+                runExecutor(transaction, executor));
       } else if (chain.get(0) == i) {
         final List<CompletableFuture<ParallelizedTransactionContext>> chainFutures =
             new ArrayList<>(chain.size());
@@ -268,6 +282,17 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
           blockAccessListBuilder,
           maybeParentHeader);
     }
+  }
+
+  /**
+   * The executor of a transaction's run alone.
+   *
+   * @param transaction the transaction
+   * @param executor the executor of the block's runs
+   * @return the executor the run goes to, the block's by default
+   */
+  protected Executor runExecutor(final Transaction transaction, final Executor executor) {
+    return executor;
   }
 
   /** Recovers the unknown senders on the block's workers, a batch per task. */
@@ -764,7 +789,8 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
 
   /**
    * Records that block processing reached the transaction and takes its runs over: stops the ones
-   * block processing won't check and returns the one it checks.
+   * block processing won't check and returns the one it checks. If that is the transaction's run
+   * alone and it has started, it waits for the run to end for at most {@link #startedRunWait()}.
    *
    * @param transactionLocation the transaction's index in the block
    * @return the run block processing checks, or null if the transaction has none
@@ -779,17 +805,55 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
         transactionLocation < lateChainFutures.length()
             ? lateChainFutures.getAndSet(transactionLocation, null)
             : null;
-    if (lateChained != null && aloneOrChained != null) {
-      // nothing else holds the run it replaces, which abort() would otherwise miss
-      aloneOrChained.cancel(true);
+    if (lateChained != null) {
+      if (aloneOrChained != null) {
+        // nothing else holds the run it replaces, which abort() would otherwise miss
+        aloneOrChained.cancel(true);
+      }
+
+      return lateChained;
     }
 
-    return lateChained != null ? lateChained : aloneOrChained;
+    // only a run alone marks its start, so a chained run is not waited for
+    final AtomicIntegerArray started = startedRuns;
+    if (aloneOrChained != null
+        && transactionLocation < started.length()
+        && started.get(transactionLocation) == 1) {
+      awaitRun(aloneOrChained, startedRunWait());
+    }
+
+    return aloneOrChained;
   }
 
   /**
-   * The result of a run that finished, or null after stopping a run that hasn't. Block processing
-   * never waits for a run.
+   * How long block processing waits for the run alone of the transaction it reaches once that run
+   * has started. A run that started has done part of the work block processing would do executing
+   * the transaction, and what it read is cached. A run that hasn't started is not waited for.
+   *
+   * @return the longest wait, none by default
+   */
+  protected Duration startedRunWait() {
+    return Duration.ZERO;
+  }
+
+  private static void awaitRun(
+      final CompletableFuture<ParallelizedTransactionContext> run, final Duration wait) {
+    if (wait.isZero() || run.isDone()) {
+      return;
+    }
+
+    try {
+      run.get(wait.toNanos(), TimeUnit.NANOSECONDS);
+    } catch (final InterruptedException e) {
+      Thread.currentThread().interrupt();
+    } catch (final ExecutionException | TimeoutException | CancellationException e) {
+      // finishedRun stops a run that did not end in time and logs one that failed
+    }
+  }
+
+  /**
+   * The result of a run that finished, or null after stopping a run that hasn't. It doesn't wait
+   * for the run.
    *
    * @param transaction the run's transaction
    * @param run the run, or null if the transaction has none
@@ -961,7 +1025,7 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
         }
       }
 
-      blockAccumulator.importStateChangesFromSource(transactionAccumulator);
+      importTaken(blockAccumulator, transactionAccumulator);
       carriedAccounts
           .get()
           .forEach(
@@ -981,6 +1045,18 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
       // re-execute the transaction.
       return Optional.empty();
     }
+  }
+
+  /**
+   * Imports the changes of a result block processing takes into the block's accumulator.
+   *
+   * @param blockAccumulator the block's accumulator
+   * @param transactionAccumulator the result's accumulator
+   */
+  protected void importTaken(
+      final PathBasedWorldStateUpdateAccumulator blockAccumulator,
+      final PathBasedWorldStateUpdateAccumulator<?> transactionAccumulator) {
+    blockAccumulator.importStateChangesFromSource(transactionAccumulator);
   }
 
   /** Sets the post balance of an account whose balance the transaction's access list records. */
