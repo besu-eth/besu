@@ -44,8 +44,10 @@ import java.util.Optional;
 import inet.ipaddr.IPAddress;
 import inet.ipaddr.IPAddressString;
 import org.apache.tuweni.bytes.Bytes;
+import org.apache.tuweni.units.bigints.UInt64;
 import org.ethereum.beacon.discovery.AddressAccessPolicy;
 import org.ethereum.beacon.discovery.schema.EnrField;
+import org.ethereum.beacon.discovery.schema.IdentitySchema;
 import org.ethereum.beacon.discovery.schema.NodeRecord;
 import org.ethereum.beacon.discovery.schema.NodeRecordFactory;
 import org.junit.jupiter.api.BeforeEach;
@@ -293,6 +295,26 @@ class PeerDiscoveryAgentFactoryV5Test {
     final AddressAccessPolicy policy = createFactory(permissions).createAddressAccessPolicy();
 
     assertThat(policy.allow(testNodeRecord)).isTrue();
+  }
+
+  @Test
+  void rejectNodeRecordWithOutOfRangeTcpPort() {
+    final AddressAccessPolicy policy =
+        createFactory(allowAllPermissions()).createAddressAccessPolicy();
+
+    // NodeRecord.getTcpAddress() throws on an out-of-range port; the policy must reject the record
+    // rather than let the exception escape into the discovery library.
+    final NodeRecord outOfRangeTcpPort =
+        NodeRecordFactory.DEFAULT.createFromValues(
+            UInt64.ONE,
+            List.of(
+                new EnrField(EnrField.ID, IdentitySchema.V4),
+                new EnrField(EnrField.PKEY_SECP256K1, testNodeRecord.get(EnrField.PKEY_SECP256K1)),
+                new EnrField(EnrField.IP_V4, Bytes.of(192, 0, 2, 1)),
+                new EnrField(EnrField.TCP, 70000),
+                new EnrField(EnrField.UDP, 30303)));
+
+    assertThat(policy.allow(outOfRangeTcpPort)).isFalse();
   }
 
   private static IPAddress subnet(final String cidr) {
