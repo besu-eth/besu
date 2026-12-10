@@ -100,6 +100,7 @@ public class MainnetBlockContextProcessorTest {
         .thenReturn(Code.EMPTY_CODE);
     mockGasCalculator = mock(GasCalculator.class);
     when(mockGasCalculator.stateGasCostCalculator()).thenReturn(StateGasCostCalculator.NONE);
+    when(mockGasCalculator.isDelegationIndicator(any())).thenCallRealMethod();
     when(mockTransactionProcessor.getGasCalculator()).thenReturn(mockGasCalculator);
   }
 
