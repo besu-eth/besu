@@ -153,10 +153,11 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
   private volatile @Nullable TransactionSelectionResult validTxSelectionTimeoutResult;
   private volatile @Nullable TransactionSelectionResult invalidTxSelectionTimeoutResult;
   private volatile @Nullable FutureTask<Void> currTxSelectionTask;
-  // Pairs with currTxSelectionTask, wrapping its body: interrupting through it keeps the kill
-  // switch armed only until the interrupted task exits, instead of for a fixed armed period.
-  // Written before currTxSelectionTask, so cancel() never sees the task without its execution.
-  private volatile @Nullable InterruptibleExecution currTxSelectionExecution;
+  // The current task with the execution wrapping its body, published as one so that cancel()
+  // always interrupts the execution of the very task it cancels, even when it races a phase
+  // change. Interrupting through the execution keeps the kill switch armed only until the
+  // interrupted task exits, instead of for a fixed armed period.
+  private volatile @Nullable CurrentSelection currTxSelection;
   private final List<CompletableFuture<Void>> scheduledSelectionTasks = new ArrayList<>(2);
   private final List<Transaction> inclusionListTransactions;
 
@@ -371,15 +372,12 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
 
   public void cancel() {
     isCancelled.set(true);
-    final var selectionTask = currTxSelectionTask;
-    if (selectionTask != null) {
+    final var selection = currTxSelection;
+    if (selection != null) {
       // cancel first: an interrupt landing before the task registers vetoes it, and a vetoed task
       // that completed before the cancel would surface as a selection error, not a cancellation
-      selectionTask.cancel(true);
-      final var selectionExecution = currTxSelectionExecution;
-      if (selectionExecution != null) {
-        selectionExecution.interrupt();
-      }
+      selection.task().cancel(true);
+      selection.execution().interrupt();
       LOG.debug("Cancelled transaction selection task");
     }
   }
@@ -438,7 +436,6 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
     final var selectionReturned = new AtomicBoolean(false);
 
     final var selectionExecution = new InterruptibleExecution();
-    currTxSelectionExecution = selectionExecution;
     currTxSelectionTask =
         new FutureTask<>(
             () -> {
@@ -489,6 +486,8 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
               }
             },
             null);
+
+    currTxSelection = new CurrentSelection(currTxSelectionTask, selectionExecution);
 
     scheduledSelectionTasks.add(
         ethScheduler.scheduleBlockCreationTask(
@@ -547,7 +546,6 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
     final CountDownLatch pluginSelectionDone = new CountDownLatch(1);
 
     final var selectionExecution = new InterruptibleExecution();
-    currTxSelectionExecution = selectionExecution;
     currTxSelectionTask =
         new FutureTask<>(
             () -> {
@@ -571,6 +569,8 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
               }
             },
             null);
+
+    currTxSelection = new CurrentSelection(currTxSelectionTask, selectionExecution);
 
     scheduledSelectionTasks.add(
         ethScheduler.scheduleBlockCreationTask(
@@ -1251,4 +1251,6 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
       notifyNotSelected(evaluationContext, selectionResult);
     }
   }
+
+  private record CurrentSelection(FutureTask<Void> task, InterruptibleExecution execution) {}
 }

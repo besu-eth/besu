@@ -47,8 +47,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Queue;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -90,8 +91,9 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
   // One handle per chain task, interrupted only by abort(): a chain stops at its next member
   // boundary when the serial loop passes or a member's future is cancelled, and an overtaken
   // member runs on to pass its state to the rest, so only the abort that ends every block, dropped
-  // or not, kills one mid-member, when its result can no longer be used.
-  private volatile List<InterruptibleExecution> chainExecutions = List.of();
+  // or not, kills one mid-member, when its result can no longer be used. A queue, as it is
+  // appended once per chain and read only by abort().
+  private volatile Queue<InterruptibleExecution> chainExecutions = new ConcurrentLinkedQueue<>();
   // senders recovered per task, few enough to spread over the executor's threads
   private static final int SENDER_RECOVERY_BATCH = 8;
   // A member's result holds everything the members before it changed, which the serial loop
@@ -187,7 +189,7 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
     futures = new CompletableFuture[transactions.size()];
     executionSlots = new InterruptibleExecution[transactions.size()];
     lateChainFutures = new AtomicReferenceArray<>(transactions.size());
-    chainExecutions = new CopyOnWriteArrayList<>();
+    chainExecutions = new ConcurrentLinkedQueue<>();
     // The serial loop needs the first runs at once. The recoveries go right behind them, ahead of
     // the other runs, as chaining the unknown senders waits for every recovery.
     final int recoverAt = Math.min(runsAheadOfRecovery, transactions.size());
