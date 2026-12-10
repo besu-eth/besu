@@ -101,6 +101,7 @@
 - Upgrade graphql-java to 24.5 to resolve CVE-2026-102554 in its bundled Guava, reported by Docker Scout. [#12197](https://github.com/besu-eth/besu/pull/12197)
 - When there are more live SST files than the RocksDB table cache holds, the startup warm-up opens only as many files of the upper levels as it holds, instead of opening every file and evicting most of them again, and logs this at info instead of a warning. [#12089](https://github.com/besu-eth/besu/pull/12089)
 - Cancelling EVM execution (block-building timeouts, parallel-import slots, mempool prewarming) now goes through a kill switch polled by the interpreter loops, replacing the tracer-based interrupt checks. Block building runs the fast untraced EVM loop when no plugin tracer is installed, cutting jump-heavy EVM v2 execution time during block building by more than half, and a cancelled transaction stops within milliseconds. [#12040](https://github.com/besu-eth/besu/pull/12040)
+- The WebSocket `newPendingTransactions` and dropped pending transaction subscriptions, and the `eth_newPendingTransactionFilter` filters, are notified on a Besu thread different from the one that changed the transaction pool, as the plugin transaction listeners are, so their work is no longer done while holding the transaction pool lock. A subscriber can receive an event shortly after the transaction pool has changed, when the transaction is no longer pending. [#11689](https://github.com/besu-eth/besu/pull/11689)
 
 ## 26.11.3
 
