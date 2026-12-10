@@ -353,7 +353,7 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
             preparePayloadArgs.targetGasLimit(),
             preparePayloadArgs.parentHeader(),
             inclusionListTransactions);
-    // the empty block is the payload until a better one is built; publishProposal logs a rejection
+    // the minimal block is the payload until a better one is built; publishProposal logs a rejection
     publishProposal(payloadIdentifier, minimalBlockResult);
 
     LOG.info(
