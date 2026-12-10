@@ -871,10 +871,19 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
     }
 
     selectionPendingActions.clear();
+
+    if (isTooLate) {
+      // The block could be being assembled from the world state by now, so do not touch it. Still
+      // discard the refused changes: a timeout is reset before the next selection phase, which
+      // would otherwise commit them along with its own transaction.
+      txWorldStateUpdater = blockWorldStateUpdater.updater();
+      return false;
+    }
+
     blockWorldStateUpdater = worldState.updater();
     txWorldStateUpdater = blockWorldStateUpdater.updater();
 
-    return !isTooLate;
+    return true;
   }
 
   @Override
