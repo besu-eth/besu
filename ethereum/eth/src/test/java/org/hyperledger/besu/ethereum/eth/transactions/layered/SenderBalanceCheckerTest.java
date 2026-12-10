@@ -155,4 +155,29 @@ public class SenderBalanceCheckerTest extends BaseTransactionPoolTest {
     assertThat(balanceChecker.hasEnoughBalanceFor(createRemotePendingTransaction(zeroCostTx)))
         .isTrue();
   }
+
+  @Test
+  public void replenishingAReplacedTransactionLetsItsReplacementBeChargedInItsPlace() {
+    final var original = createTransaction(TransactionType.FRONTIER, 0, Wei.of(10), 0, null, KEYS1);
+    final var feeBump = createTransaction(TransactionType.FRONTIER, 0, Wei.of(20), 0, null, KEYS1);
+    // enough balance for the fee bump alone, not for both
+    setSenderBalance(feeBump.getUpfrontCost(0L));
+
+    final var originalPendingTx = createRemotePendingTransaction(original);
+    assertThat(balanceChecker.hasEnoughBalanceFor(originalPendingTx)).isTrue();
+    balanceChecker.replenish(originalPendingTx);
+    assertThat(balanceChecker.hasEnoughBalanceFor(createRemotePendingTransaction(feeBump)))
+        .isTrue();
+  }
+
+  @Test
+  public void replenishingAnUncachedSenderDoesNotRaiseItsBalance() {
+    final var payingTx = createTransaction(TransactionType.FRONTIER, 0, Wei.of(10), 0, null, KEYS1);
+    // not enough balance: replenishing before the sender is cached must not credit it
+    setSenderBalance(Wei.ONE);
+
+    balanceChecker.replenish(createRemotePendingTransaction(payingTx));
+    assertThat(balanceChecker.hasEnoughBalanceFor(createRemotePendingTransaction(payingTx)))
+        .isFalse();
+  }
 }

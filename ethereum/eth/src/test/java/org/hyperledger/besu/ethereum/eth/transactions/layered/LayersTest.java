@@ -1454,7 +1454,28 @@ public class LayersTest extends BaseTransactionPoolTest {
                 .hasSenderEnoughBalance(S1, true)
                 .confirmedForSenders()
                 .expectedPrioritizedForSender(S1, 0)
-                .expectedReadyForSenders()));
+                .expectedReadyForSenders()),
+        Arguments.of(
+            new Scenario("replacement the sender cannot afford is demoted with its successors")
+                .addForSender(S1, 0, 1)
+                .expectedPrioritizedForSender(S1, 0, 1)
+                // replacement is accepted before the balance is checked
+                .hasSenderEnoughBalance(S1, false)
+                .replaceForSender(S1, 0)
+                // then it fails the check, so it is demoted and its successor with it
+                .expectedPrioritizedForSenders()
+                .expectedReadyForSender(S1, 0, 1)),
+        Arguments.of(
+            new Scenario("slots freed by a demoted replacement are refilled right away")
+                .addForSenders(S2, 0, S2, 1, S3, 0, S1, 0)
+                // prioritized is full, and S1 pays less than all of them
+                .expectedPrioritizedForSenders(S3, 0, S2, 0, S2, 1)
+                .expectedReadyForSender(S1, 0)
+                .hasSenderEnoughBalance(S2, false)
+                .replaceForSender(S2, 0)
+                // S2 txs are demoted and S1 takes their place without waiting for the next block
+                .expectedPrioritizedForSenders(S3, 0, S1, 0)
+                .expectedReadyForSender(S2, 0, 1)));
   }
 
   static Stream<Arguments> providerPendingBySender() {
@@ -2228,6 +2249,8 @@ public class LayersTest extends BaseTransactionPoolTest {
       actions.add(
           () -> {
             reset(senderBalanceChecker);
+            // the other senders keep having enough balance
+            when(senderBalanceChecker.hasEnoughBalanceFor(any())).thenReturn(true);
             when(senderBalanceChecker.hasEnoughBalanceFor(
                     argThat(
                         pendingTransaction ->
