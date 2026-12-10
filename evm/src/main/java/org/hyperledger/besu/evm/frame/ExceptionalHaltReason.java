@@ -62,6 +62,10 @@ public interface ExceptionalHaltReason {
   /** A payment approval would increment the sender's account nonce past 2^64-1. */
   ExceptionalHaltReason NONCE_OVERFLOW = DefaultExceptionalHaltReason.NONCE_OVERFLOW;
 
+  /** EIP-7851 SETSELFDELEGATE ran in an account whose code is not a delegation indicator. */
+  ExceptionalHaltReason SELF_DELEGATE_WITHOUT_DELEGATION =
+      DefaultExceptionalHaltReason.SELF_DELEGATE_WITHOUT_DELEGATION;
+
   /**
    * Name string.
    *
@@ -132,7 +136,9 @@ public interface ExceptionalHaltReason {
     /** The Address out of range. */
     ADDRESS_OUT_OF_RANGE("Address out of range"),
     /** Nonce overflow. */
-    NONCE_OVERFLOW("Nonce overflow");
+    NONCE_OVERFLOW("Nonce overflow"),
+    /** SETSELFDELEGATE without a delegation indicator. */
+    SELF_DELEGATE_WITHOUT_DELEGATION("Account code is not a delegation indicator");
 
     /** The Description. */
     final String description;

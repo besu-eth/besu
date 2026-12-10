@@ -21,7 +21,6 @@ import static org.hyperledger.besu.evm.v2.operation.StackUtil.readClampedLongAt;
 import static org.hyperledger.besu.evm.v2.operation.StackUtil.setLong;
 import static org.hyperledger.besu.evm.worldstate.CodeDelegationHelper.getTarget;
 import static org.hyperledger.besu.evm.worldstate.CodeDelegationHelper.getTargetAddress;
-import static org.hyperledger.besu.evm.worldstate.CodeDelegationHelper.hasCodeDelegation;
 
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
@@ -238,7 +237,7 @@ public abstract class AbstractCallOperationV2 extends AbstractOperationV2 {
     // checks ensures OOG calls don't add the delegation target to the BAL.
     if (contract != null) {
       final Bytes contractCode = contract.getCode();
-      if (hasCodeDelegation(contractCode) && evm.followsCodeDelegation()) {
+      if (gasCalculator().isDelegationIndicator(contractCode) && evm.followsCodeDelegation()) {
         frame
             .getEip7928AccessList()
             .ifPresent(t -> t.addTouchedAccount(getTargetAddress(contractCode)));
@@ -411,7 +410,8 @@ public abstract class AbstractCallOperationV2 extends AbstractOperationV2 {
       code = evm.getOrCreateCachedJumpDest(codeHash, account.getCode());
     }
 
-    if (!hasCodeDelegation(code.getBytes()) || !evm.followsCodeDelegation()) {
+    if (!evm.getGasCalculator().isDelegationIndicator(code.getBytes())
+        || !evm.followsCodeDelegation()) {
       return code;
     }
 

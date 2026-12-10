@@ -30,12 +30,12 @@ import org.apache.tuweni.bytes.Bytes32;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Checks the validation trace rules of EIP-8141 while the pool simulates a validation prefix, and
- * records the first violation.
+ * Checks the validation trace rules of EIP-8141 and EIP-7851 while the pool simulates a validation
+ * prefix, and records the first violation.
  */
 final class FrameValidationTracer implements OperationTracer {
 
-  // EIP-8141 "Banned Opcodes", without the deploy frame exceptions.
+  // EIP-8141 "Banned Opcodes", without the deploy frame exceptions, and EIP-7851 SETSELFDELEGATE.
   private static final Set<Integer> BANNED_OPCODES =
       Set.of(
           0x31, // BALANCE
@@ -50,6 +50,7 @@ final class FrameValidationTracer implements OperationTracer {
           0x4A, // BLOBBASEFEE
           0x4B, // SLOTNUM
           0x55, // SSTORE
+          0xA7, // SETSELFDELEGATE, banned like SELFDESTRUCT by EIP-7851
           0xF0, // CREATE
           0xF5, // CREATE2
           0xF6, // SETDELEGATE

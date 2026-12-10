@@ -41,6 +41,7 @@ import org.hyperledger.besu.evm.precompile.IDPrecompiledContract;
 import org.hyperledger.besu.evm.precompile.RIPEMD160PrecompiledContract;
 import org.hyperledger.besu.evm.precompile.SHA256PrecompiledContract;
 import org.hyperledger.besu.evm.processor.AbstractMessageProcessor;
+import org.hyperledger.besu.evm.worldstate.CodeDelegationHelper;
 
 import java.util.List;
 import java.util.function.Supplier;
@@ -568,6 +569,19 @@ public interface GasCalculator {
    */
   default boolean isProtocolVerifier(final Address address) {
     return false;
+  }
+
+  /**
+   * Is this code a delegation indicator that calls follow to its target on this fork?
+   *
+   * <p>EIP-7702 defines the {@code 0xef0100} prefix. From Bogota, EIP-7851 adds {@code 0xef0101};
+   * before then, code with that prefix is ordinary code that halts on {@code 0xef}.
+   *
+   * @param code the account's code
+   * @return true if calls to the account run the code of the delegation target
+   */
+  default boolean isDelegationIndicator(final Bytes code) {
+    return CodeDelegationHelper.hasEcdsaEnabledCodeDelegation(code);
   }
 
   /**

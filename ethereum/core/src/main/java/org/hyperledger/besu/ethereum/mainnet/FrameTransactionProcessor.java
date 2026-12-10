@@ -493,6 +493,11 @@ public class FrameTransactionProcessor {
               .process(current);
         }
         final boolean success = evmFrame.getState() == MessageFrame.State.COMPLETED_SUCCESS;
+        if (success) {
+          // EIP-7851: each frame writes the delegations it set through SETSELFDELEGATE, so later
+          // frames run them. A batch that is unrolled later discards the write with its state.
+          txContext.writePendingDelegations(activeUpdater);
+        }
         execution.status = success ? FrameReceipt.STATUS_SUCCESS : FrameReceipt.STATUS_FAILURE;
         // A proof frame is charged its full limit.
         execution.executionGasUsed =

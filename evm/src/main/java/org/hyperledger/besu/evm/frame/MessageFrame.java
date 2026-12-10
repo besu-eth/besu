@@ -1444,6 +1444,27 @@ public class MessageFrame {
   }
 
   /**
+   * Records an EIP-7851 SETSELFDELEGATE by this frame's recipient: it is to hold an ECDSA-disabled
+   * delegation to the delegate once the top-level frame ends successfully. The record is rolled
+   * back with the frame.
+   *
+   * @param delegate the new delegation target
+   */
+  public void setPendingDelegation(final Address delegate) {
+    txContext.setPendingDelegation(recipient, delegate);
+  }
+
+  /**
+   * Writes the EIP-7851 delegations pending in this transaction and clears them. Called when a
+   * top-level frame ends successfully.
+   *
+   * @param updater the updater that the top-level frame's changes were committed to
+   */
+  public void writePendingDelegations(final WorldUpdater updater) {
+    txContext.writePendingDelegations(updater);
+  }
+
+  /**
    * Add refund to the refunds map if not already present.
    *
    * @param beneficiary the beneficiary of the refund.

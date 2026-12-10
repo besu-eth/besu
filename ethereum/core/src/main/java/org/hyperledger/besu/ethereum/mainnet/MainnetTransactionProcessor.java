@@ -581,6 +581,9 @@ public class MainnetTransactionProcessor {
               && !executionGasLimitExceeded;
 
       if (txSucceeded) {
+        // EIP-7851: SETSELFDELEGATE's delegations are written when the transaction's frame
+        // succeeds.
+        initialFrame.writePendingDelegations(worldUpdater);
         worldUpdater.commit();
         // The deferred updater is the frame's base, so it commits after worldUpdater.
         if (deferredDelegationUpdater != null) {

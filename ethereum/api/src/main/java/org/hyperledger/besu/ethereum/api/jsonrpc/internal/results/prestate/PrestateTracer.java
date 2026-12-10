@@ -429,7 +429,7 @@ public class PrestateTracer implements OperationTracer {
   private Optional<Address> delegationTarget(final WorldView world, final Address addr) {
     if (eip7702) {
       final Account account = world.get(addr);
-      if (account != null && CodeDelegationHelper.hasCodeDelegation(account.getCode())) {
+      if (account != null && gasCalculator.isDelegationIndicator(account.getCode())) {
         return Optional.of(CodeDelegationHelper.getTargetAddress(account.getCode()));
       }
     }

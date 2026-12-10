@@ -23,6 +23,8 @@ import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
 import org.hyperledger.besu.evm.internal.AddressStorageSlotKey;
 import org.hyperledger.besu.evm.tracing.OperationTracer;
+import org.hyperledger.besu.evm.worldstate.CodeDelegationHelper;
+import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 
 import java.util.ArrayDeque;
 import java.util.Deque;
@@ -31,6 +33,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 
+import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
 
 /**
@@ -66,6 +69,8 @@ public class TxContext {
   private final boolean traceOperations;
   // Present only while processing an EIP-8141 frame transaction.
   private Optional<FrameTransactionContext> frameTransactionContext = Optional.empty();
+  // EIP-7851: the delegate each account set through SETSELFDELEGATE, not yet written.
+  private final UndoMap<Address, Address> pendingDelegations = new UndoMap<>(new HashMap<>());
 
   TxContext(
       final BlockHashLookup blockHashLookup,
@@ -175,7 +180,41 @@ public class TxContext {
     gasRefunds.undo(mark);
     stateGasUsed.undo(mark);
     stateGasReservoir.undo(mark);
+    pendingDelegations.undo(mark);
     frameTransactionContext.ifPresent(context -> context.undoChanges(mark));
+  }
+
+  /**
+   * Records an EIP-7851 SETSELFDELEGATE: the account is to hold an ECDSA-disabled delegation to the
+   * delegate. It replaces any delegate the account set earlier, and is rolled back with the frame.
+   *
+   * @param authority the account that executed SETSELFDELEGATE
+   * @param delegate the new delegation target
+   */
+  public void setPendingDelegation(final Address authority, final Address delegate) {
+    pendingDelegations.put(authority, delegate);
+  }
+
+  /**
+   * Writes every pending EIP-7851 delegation as {@code 0xef0101 || delegate} and clears them, as
+   * EIP-7851 does when a top-level frame, or a frame of an EIP-8141 frame transaction, ends without
+   * reverting or halting.
+   *
+   * @param updater the updater that the top-level frame's changes were committed to
+   */
+  public void writePendingDelegations(final WorldUpdater updater) {
+    if (pendingDelegations.isEmpty()) {
+      return;
+    }
+    pendingDelegations.forEach(
+        (authority, delegate) ->
+            updater
+                .getOrCreate(authority)
+                .setCode(
+                    Bytes.concatenate(
+                        CodeDelegationHelper.ECDSA_DISABLED_CODE_DELEGATION_PREFIX,
+                        delegate.getBytes())));
+    pendingDelegations.clear();
   }
 
   /**

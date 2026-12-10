@@ -20,6 +20,7 @@ import org.hyperledger.besu.datatypes.Address;
 
 import java.util.List;
 
+import org.apache.tuweni.bytes.Bytes;
 import org.junit.jupiter.api.Test;
 
 class BogotaGasCalculatorTest {
@@ -59,5 +60,21 @@ class BogotaGasCalculatorTest {
     assertThat(VERIFIERS)
         .noneMatch(amsterdam::isProtocolVerifier)
         .noneMatch(amsterdam::isCodelessDelegationTarget);
+  }
+
+  /** EIP-7851 adds the 0xef0101 prefix in Bogota; before then it is ordinary code. */
+  @Test
+  void onlyBogotaFollowsAnEcdsaDisabledDelegation() {
+    final GasCalculator amsterdam = new AmsterdamGasCalculator();
+    final Bytes enabled = Bytes.fromHexString("0xef0100" + "d1".repeat(Address.SIZE));
+    final Bytes disabled = Bytes.fromHexString("0xef0101" + "d1".repeat(Address.SIZE));
+    final Bytes unknown = Bytes.fromHexString("0xef0102" + "d1".repeat(Address.SIZE));
+
+    assertThat(amsterdam.isDelegationIndicator(enabled)).isTrue();
+    assertThat(amsterdam.isDelegationIndicator(disabled)).isFalse();
+    assertThat(amsterdam.isDelegationIndicator(unknown)).isFalse();
+    assertThat(bogota.isDelegationIndicator(enabled)).isTrue();
+    assertThat(bogota.isDelegationIndicator(disabled)).isTrue();
+    assertThat(bogota.isDelegationIndicator(unknown)).isFalse();
   }
 }

@@ -315,6 +315,78 @@ class FrameTransactionProcessorTest {
     assertThat(worldState.get(sender).getNonce()).isEqualTo(1L);
   }
 
+  private static final Address EIP7851_NEW_DELEGATE =
+      Address.fromHexString("0x5000000000000000000000000000000000000005");
+  private static final Address EIP7851_EMPTY_TARGET =
+      Address.fromHexString("0x6000000000000000000000000000000000000006");
+
+  /** PUSH20 delegate SETSELFDELEGATE POP STOP */
+  private static Bytes setSelfDelegate(final Address delegate) {
+    return Bytes.concatenate(Bytes.of(0x73), delegate.getBytes(), Bytes.fromHexString("0xa75000"));
+  }
+
+  private static Bytes delegation(final String prefix, final Address delegate) {
+    return Bytes.concatenate(Bytes.fromHexString(prefix), delegate.getBytes());
+  }
+
+  /** contractAddress delegates to a wallet that sets EIP7851_NEW_DELEGATE, which stores 1. */
+  private void deployEip7851Wallet() {
+    deploy(contractAddress, delegation("0xef0100", secondContractAddress));
+    deploy(secondContractAddress, setSelfDelegate(EIP7851_NEW_DELEGATE));
+    deploy(EIP7851_NEW_DELEGATE, STORE_ONE_CODE);
+  }
+
+  @Test
+  void eip7851AFrameWritesItsDelegationAndTheNextFrameRunsIt() {
+    deployEip7851Wallet();
+    final Transaction transaction =
+        signedFrameTransaction(
+            0,
+            List.of(
+                selfVerifyFrame(),
+                bodyFrame(Frame.MODE_SENDER, 0, contractAddress),
+                bodyFrame(Frame.MODE_SENDER, 0, contractAddress)));
+
+    final TransactionProcessingResult result = process(transaction);
+
+    assertThat(result.isSuccessful()).isTrue();
+    assertThat(statuses(result)).containsOnly(FrameReceipt.STATUS_SUCCESS);
+    assertThat(worldState.get(contractAddress).getCode())
+        .isEqualTo(delegation("0xef0101", EIP7851_NEW_DELEGATE));
+    // The first frame ran the wallet and stored nothing; the second ran the new delegate.
+    assertThat(worldState.get(contractAddress).getStorageValue(UInt256.ZERO))
+        .isEqualTo(UInt256.ONE);
+  }
+
+  @Test
+  void eip7851AnUnrolledAtomicBatchDiscardsItsDelegationForGood() {
+    deployEip7851Wallet();
+    deploy(recipient, REVERTING_CODE);
+    final Transaction transaction =
+        signedFrameTransaction(
+            0,
+            List.of(
+                selfVerifyFrame(),
+                bodyFrame(Frame.MODE_SENDER, Frame.ATOMIC_BATCH_FLAG, contractAddress),
+                bodyFrame(Frame.MODE_SENDER, 0, recipient),
+                bodyFrame(Frame.MODE_SENDER, 0, EIP7851_EMPTY_TARGET)));
+
+    final TransactionProcessingResult result = process(transaction);
+
+    assertThat(result.isSuccessful()).isTrue();
+    // The proof frame that signedFrameTransaction prepends comes first.
+    assertThat(statuses(result))
+        .containsExactly(
+            FrameReceipt.STATUS_SUCCESS,
+            FrameReceipt.STATUS_SUCCESS,
+            FrameReceipt.STATUS_SUCCESS,
+            FrameReceipt.STATUS_FAILURE,
+            FrameReceipt.STATUS_SUCCESS);
+    // The frame after the unrolled batch succeeds without writing the discarded delegation.
+    assertThat(worldState.get(contractAddress).getCode())
+        .isEqualTo(delegation("0xef0100", secondContractAddress));
+  }
+
   @Test
   void atomicBatchFailureRollsBackExecutedFramesAndSkipsRemaining() {
     final WorldUpdater setup = worldState.updater();

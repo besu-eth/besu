@@ -14,8 +14,6 @@
  */
 package org.hyperledger.besu.ethereum.mainnet;
 
-import static org.hyperledger.besu.evm.worldstate.CodeDelegationHelper.hasCodeDelegation;
-
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.Wei;
@@ -80,7 +78,7 @@ final class TopLevelTransactionSupport {
       return Code.EMPTY_CODE;
     }
 
-    if (followsCodeDelegation && hasCodeDelegation(account.getCode())) {
+    if (followsCodeDelegation && gasCalculator.isDelegationIndicator(account.getCode())) {
       return delegatedCode.apply(account);
     }
 
@@ -151,7 +149,7 @@ final class TopLevelTransactionSupport {
     // EIP-2780: the top-level access to a delegated recipient's target is warm/cold aware.
     if (followsCodeDelegation
         && recipient != null
-        && hasCodeDelegation(recipient.getCode())
+        && gasCalculator.isDelegationIndicator(recipient.getCode())
         && !gasCalculator.isProtocolVerifier(to)) {
       final Address target = CodeDelegationHelper.getTargetAddress(recipient.getCode());
       if (!chargeAccountAccess(frame, target)) {

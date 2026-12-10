@@ -114,6 +114,7 @@ import org.hyperledger.besu.evm.operation.SarOperation;
 import org.hyperledger.besu.evm.operation.SarOperationOptimized;
 import org.hyperledger.besu.evm.operation.SelfBalanceOperation;
 import org.hyperledger.besu.evm.operation.SelfDestructOperation;
+import org.hyperledger.besu.evm.operation.SetSelfDelegateOperation;
 import org.hyperledger.besu.evm.operation.ShlOperation;
 import org.hyperledger.besu.evm.operation.ShlOperationOptimized;
 import org.hyperledger.besu.evm.operation.ShrOperation;
@@ -300,6 +301,7 @@ public final class OperationsV2 {
       case FrameDataCopyOperation ignored -> new FrameDataCopyOperationV2(gasCalculator);
       case FrameParamOperation ignored -> new FrameParamOperationV2(gasCalculator);
       case HasClaimOperation ignored -> new HasClaimOperationV2(gasCalculator);
+      case SetSelfDelegateOperation ignored -> new SetSelfDelegateOperationV2(gasCalculator);
       // the v1 operation does not expose its settings, so they follow the forks that introduced
       // them
       case SelfDestructOperation ignored ->

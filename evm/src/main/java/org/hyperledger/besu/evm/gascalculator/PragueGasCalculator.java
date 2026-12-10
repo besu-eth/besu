@@ -16,7 +16,6 @@ package org.hyperledger.besu.evm.gascalculator;
 
 import static org.hyperledger.besu.datatypes.Address.BLS12_MAP_FP2_TO_G2;
 import static org.hyperledger.besu.evm.internal.Words.clampedAdd;
-import static org.hyperledger.besu.evm.worldstate.CodeDelegationHelper.hasCodeDelegation;
 
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.CodeDelegation;
@@ -117,7 +116,7 @@ public class PragueGasCalculator extends CancunGasCalculator {
       return 0;
     }
 
-    if (!hasCodeDelegation(targetAccount.getCode())) {
+    if (!isDelegationIndicator(targetAccount.getCode())) {
       return 0;
     }
 
