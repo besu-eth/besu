@@ -1170,19 +1170,20 @@ public class DefaultBlockchain implements MutableBlockchain {
     // it includes too
     for (final List<BlockHeader> chunk : chunks(branches.oldBranch()).toList()) {
       commitChunk(
+          parentHeader(chunk.getLast()),
           updater -> {
             for (final BlockWithReceipts blockWithReceipts : loadInParallel(chunk, null, false)) {
               updater.removeBlockHash(blockWithReceipts.getNumber());
               clearIndexedTransactionsForBlock(
                   updater, blockWithReceipts.getBlock().getBody().getTransactions(), false);
             }
-            return parentHeader(chunk.getLast());
           });
     }
 
     // Index the new branch from the common ancestor up
     for (final List<BlockHeader> chunk : chunks(Lists.reverse(branches.newBranch())).toList()) {
       commitChunk(
+          chunk.getLast(),
           updater -> {
             for (final BlockWithReceipts blockWithReceipts :
                 loadInParallel(chunk, null, senderNonceIndexing)) {
@@ -1194,28 +1195,20 @@ public class DefaultBlockchain implements MutableBlockchain {
                 notifyChainReorgBlockAdded(blockWithReceipts);
               }
             }
-            return chunk.getLast();
           });
     }
 
-    commitChunk(
-        updater -> {
-          updateTrackedForks(updater, oldChainHead, newChainHead);
-          return newChainHead;
-        });
+    commitChunk(newChainHead, updater -> updateTrackedForks(updater, oldChainHead, newChainHead));
     maybeLogReorg(newChainHead, oldChainHead, branches.commonAncestor());
     return deepChainReorgEvent(newChainHeadWithReceipts, branches);
   }
 
-  /**
-   * Commits one chunk of a chunked reorg.
-   *
-   * @param chunk writes the chunk and returns the chain head it leaves
-   */
-  private void commitChunk(final Function<BlockchainStorage.Updater, BlockHeader> chunk) {
+  /** Commits the writes of one chunk of a chunked reorg with the chain head they leave. */
+  private void commitChunk(
+      final BlockHeader head, final Consumer<BlockchainStorage.Updater> writes) {
     final BlockchainStorage.Updater updater = blockchainStorage.updater();
     try {
-      final BlockHeader head = chunk.apply(updater);
+      writes.accept(updater);
       updater.setChainHead(head.getHash());
       updater.commit();
       updateCacheForNewCanonicalHead(

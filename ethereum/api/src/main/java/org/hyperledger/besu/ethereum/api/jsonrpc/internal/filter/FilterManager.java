@@ -33,7 +33,9 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.function.Supplier;
 
@@ -151,35 +153,31 @@ public class FilterManager extends AbstractVerticle {
     final boolean chainReorg = event.getEventType() == EventType.CHAIN_REORG;
     final long blockNumber = event.getHeader().getNumber();
     final LogsBloomFilter blockBloom = event.getHeader().getLogsBloom();
-    final List<LogFilter> logFilters =
-        filterRepository.getFiltersOfType(LogFilter.class).stream()
-            .filter(
-                filter ->
-                    chainReorg
-                        || (toBlockIncludes(filter, blockNumber)
-                            && filter.getLogsQuery().couldMatch(blockBloom)))
-            .toList();
-    if (logFilters.isEmpty()) {
+    final Map<LogFilter, List<LogWithMetadata>> matchingLogsByFilter = new HashMap<>();
+    filterRepository.getFiltersOfType(LogFilter.class).stream()
+        .filter(
+            filter ->
+                chainReorg
+                    || (toBlockIncludes(filter, blockNumber)
+                        && filter.getLogsQuery().couldMatch(blockBloom)))
+        .forEach(filter -> matchingLogsByFilter.put(filter, new ArrayList<>()));
+    if (matchingLogsByFilter.isEmpty()) {
       return;
     }
 
-    final List<List<LogWithMetadata>> matchingLogs = new ArrayList<>();
-    logFilters.forEach(filter -> matchingLogs.add(new ArrayList<>()));
     event
         .streamLogsWithMetadata()
         .forEach(
-            log -> {
-              for (int i = 0; i < logFilters.size(); i++) {
-                final LogFilter filter = logFilters.get(i);
-                if (toBlockIncludes(filter, log.getBlockNumber())
-                    && filter.getLogsQuery().matches(log)) {
-                  matchingLogs.get(i).add(log);
-                }
-              }
-            });
-    for (int i = 0; i < logFilters.size(); i++) {
-      logFilters.get(i).addLogs(Collections.unmodifiableList(matchingLogs.get(i)));
-    }
+            log ->
+                matchingLogsByFilter.forEach(
+                    (filter, matchingLogs) -> {
+                      if (toBlockIncludes(filter, log.getBlockNumber())
+                          && filter.getLogsQuery().matches(log)) {
+                        matchingLogs.add(log);
+                      }
+                    }));
+    matchingLogsByFilter.forEach(
+        (filter, matchingLogs) -> filter.addLogs(Collections.unmodifiableList(matchingLogs)));
   }
 
   private static boolean toBlockIncludes(final LogFilter filter, final long blockNumber) {
