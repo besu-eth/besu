@@ -75,9 +75,22 @@ public class AccountCodeRestrictedECRECPrecompiledContract extends ECRECPrecompi
 
     final Account account = messageFrame.getWorldUpdater().get(address);
     final Bytes code = account == null ? Bytes.EMPTY : account.getCode();
-    if (!code.isEmpty() && !CodeDelegationHelper.hasCodeDelegation(code)) {
+    if (!code.isEmpty() && !isEip7702Delegation(code)) {
       return PrecompileContractResult.success(Bytes.EMPTY);
     }
     return recovery;
+  }
+
+  @Override
+  public boolean readsState() {
+    return true;
+  }
+
+  // EIP-8151 accepts exactly 0xef0100 || address, so EIP-7851's ECDSA-disabled 0xef0101 prefix
+  // recovers nothing.
+  private static boolean isEip7702Delegation(final Bytes code) {
+    return code.size() == CodeDelegationHelper.DELEGATED_CODE_SIZE
+        && code.slice(0, CodeDelegationHelper.CODE_DELEGATION_PREFIX.size())
+            .equals(CodeDelegationHelper.CODE_DELEGATION_PREFIX);
   }
 }

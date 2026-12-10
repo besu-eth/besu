@@ -197,6 +197,11 @@ class FrameValidationPrefixSimulationTest {
             "runs ECRECOVER without"),
         // STATICCALL(GAS, 0x01, 0, 0, 0, 0) POP
         Arguments.of("a failed recovery", "5f5f5f5f60015afa50", "runs ECRECOVER without"),
+        // PUSH2 2000 as the STATICCALL gas, under the 3000 base cost.
+        Arguments.of(
+            "a recovery that runs out of gas",
+            ecrecover(SENDER_KEYS, "6107d0"),
+            "runs ECRECOVER, which halts"),
         // EXTCODEHASH(NO_CODE) POP
         Arguments.of(
             "reading the code hash of an account without code",
@@ -349,6 +354,11 @@ class FrameValidationPrefixSimulationTest {
 
   // MSTORE the input MESSAGE, v, r, s at 0, then STATICCALL(GAS, 0x01, 0, 128, 0, 32) POP
   private static String ecrecover(final KeyPair keys) {
+    return ecrecover(keys, "5a");
+  }
+
+  // As above, with the given code pushing the STATICCALL gas.
+  private static String ecrecover(final KeyPair keys, final String pushGas) {
     final SECPSignature signature = SIGNATURE_ALGORITHM.sign(MESSAGE, keys);
     return "7f"
         + MESSAGE.toUnprefixedHexString()
@@ -362,7 +372,9 @@ class FrameValidationPrefixSimulationTest {
         + "7f"
         + UInt256.valueOf(signature.getS()).toUnprefixedHexString()
         + "606052"
-        + "60205f60805f60015afa50";
+        + "60205f60805f6001"
+        + pushGas
+        + "fa50";
   }
 
   // STATICCALL(GAS, target, 0, 0, 0, 0) POP

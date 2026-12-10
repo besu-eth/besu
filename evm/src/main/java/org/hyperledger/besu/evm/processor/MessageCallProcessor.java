@@ -227,6 +227,7 @@ public class MessageCallProcessor extends AbstractMessageProcessor {
       output = result.output();
       if (result.isRefundGas()) {
         frame.incrementRemainingGas(gasRequirement);
+        gasUsed -= gasRequirement;
       }
       if (frame.getState() == MessageFrame.State.REVERT) {
         frame.setRevertReason(output);

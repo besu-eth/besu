@@ -147,7 +147,6 @@ import org.hyperledger.besu.evm.operation.TimestampOperation;
 import org.hyperledger.besu.evm.operation.TxParamOperation;
 import org.hyperledger.besu.evm.operation.XorOperation;
 import org.hyperledger.besu.evm.operation.XorOperationOptimized;
-import org.hyperledger.besu.evm.precompile.AccountCodeRestrictedECRECPrecompiledContract;
 import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
 
 import java.math.BigInteger;
@@ -1294,11 +1293,9 @@ public class MainnetEVMs {
     for (final int opcode : PURE_CONTEXT_HALTING_OPCODES) {
       registry.put(new InvalidOperation(opcode, gasCalculator));
     }
-    // EIP-8151 ECRECOVER reads the code of the recovered account.
     final Set<Address> statefulPrecompiles =
         precompiles.getPrecompileAddresses().stream()
-            .filter(
-                a -> precompiles.get(a) instanceof AccountCodeRestrictedECRECPrecompiledContract)
+            .filter(a -> precompiles.get(a).readsState())
             .collect(Collectors.toUnmodifiableSet());
     registry.put(new PureStaticCallOperation(gasCalculator, statefulPrecompiles));
     return new EVM(registry, gasCalculator, v1Only, evm.getEvmVersion());

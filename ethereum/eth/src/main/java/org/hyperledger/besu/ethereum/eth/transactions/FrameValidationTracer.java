@@ -99,10 +99,13 @@ final class FrameValidationTracer implements OperationTracer {
   @Override
   public void tracePrecompileCall(
       final MessageFrame frame, final long gasRequirement, final Bytes output) {
-    // An empty output may hide a refused account, so it counts too.
-    if (violation == null
-        && frame.getContractAddress().equals(Address.ECREC)
-        && !Bytes32.leftPad(sender.getBytes()).equals(output)) {
+    if (violation != null || !frame.getContractAddress().equals(Address.ECREC)) {
+      return;
+    }
+    if (frame.getState() == MessageFrame.State.EXCEPTIONAL_HALT) {
+      violation = "the validation prefix runs ECRECOVER, which halts";
+    } else if (!Bytes32.leftPad(sender.getBytes()).equals(output)) {
+      // An empty output may hide a refused account, so it counts too.
       violation = "the validation prefix runs ECRECOVER without recovering the sender";
     }
   }

@@ -29,12 +29,14 @@ import org.hyperledger.besu.evm.precompile.PrecompiledContract;
 import org.hyperledger.besu.evm.testutils.TestMessageFrameBuilder;
 import org.hyperledger.besu.evm.toy.ToyWorld;
 
+import java.util.Optional;
+
 import org.apache.tuweni.bytes.Bytes;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -51,38 +53,11 @@ class MessageCallProcessorTest extends AbstractMessageProcessorTest<MessageCallP
     return new MessageCallProcessor(evm, precompileContractRegistry);
   }
 
-  @Test
-  public void shouldTracePrecompileContractCall() {
-    Address sender = Address.ZERO;
-    Address recipient = Address.fromHexString("0x1");
-
-    ToyWorld toyWorld = new ToyWorld();
-    toyWorld.createAccount(sender);
-    toyWorld.createAccount(recipient);
-
-    when(operationTracer.isEnabled()).thenReturn(true);
-    final MessageFrame messageFrame =
-        new TestMessageFrameBuilder()
-            .worldUpdater(toyWorld)
-            .sender(sender)
-            .address(recipient)
-            .initialGas(20L)
-            .operationTracer(operationTracer)
-            .build();
-
-    when(precompileContractRegistry.get(any())).thenReturn(contract);
-    when(contract.gasRequirement(any())).thenReturn(10L);
-    when(contract.computePrecompile(any(), eq(messageFrame)))
-        .thenReturn(PrecompiledContract.PrecompileContractResult.success(any()));
-
-    getAbstractMessageProcessor().process(messageFrame);
-
-    verify(operationTracer, times(1)).tracePrecompileCall(eq(messageFrame), anyLong(), any());
-  }
-
-  @ParameterizedTest(name = "{index}: charged while executing {0}")
-  @ValueSource(longs = {0L, 200L, 3100L})
-  void shouldTracePrecompileGasActuallyUsed(final long chargedWhileExecuting) {
+  /** The trace reports the gas the call actually used: a refunded requirement is not used. */
+  @ParameterizedTest(name = "{index}: charged while executing {0}, refunded {1}")
+  @CsvSource({"0, false", "200, false", "3100, false", "200, true"})
+  void shouldTracePrecompileContractCall(
+      final long chargedWhileExecuting, final boolean isRefundGas) {
     when(operationTracer.isEnabled()).thenReturn(true);
     final Address sender = Address.ZERO;
     final Address recipient = Address.fromHexString("0x1");
@@ -106,13 +81,15 @@ class MessageCallProcessorTest extends AbstractMessageProcessorTest<MessageCallP
         .thenAnswer(
             invocation -> {
               messageFrame.decrementRemainingGas(chargedWhileExecuting);
-              return PrecompiledContract.PrecompileContractResult.success(Bytes.EMPTY);
+              return new PrecompiledContract.PrecompileContractResult(
+                  Bytes.EMPTY, isRefundGas, MessageFrame.State.COMPLETED_SUCCESS, Optional.empty());
             });
 
     getAbstractMessageProcessor().process(messageFrame);
 
     verify(operationTracer)
-        .tracePrecompileCall(messageFrame, 3000L + chargedWhileExecuting, Bytes.EMPTY);
+        .tracePrecompileCall(
+            messageFrame, (isRefundGas ? 0L : 3000L) + chargedWhileExecuting, Bytes.EMPTY);
   }
 
   @Test
