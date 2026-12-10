@@ -359,7 +359,7 @@ final class SyncChain {
     final BlockHeader header =
         blockchain
             .getBlockHeader(trusted.blockHash())
-            .orElseGet(() -> fetchCheckpoint(trusted.blockHash()));
+            .orElseGet(() -> fetchCheckpoint(trusted.blockHash(), trusted.blockNumber()));
     if (header.getNumber() != trusted.blockNumber()) {
       throw new IllegalStateException(
           "checkpoint " + trusted.blockHash() + " is not at block " + trusted.blockNumber());
@@ -368,11 +368,11 @@ final class SyncChain {
   }
 
   // peers may not serve it yet: the sync starts over rather than fails
-  private BlockHeader fetchCheckpoint(final Hash hash) {
+  private BlockHeader fetchCheckpoint(final Hash hash, final long number) {
     final CompletableFuture<BlockHeader> fetch;
     synchronized (this) {
       throwIfCancelled();
-      fetch = fetcher.byHash(hash, Priority.HEADERS);
+      fetch = fetcher.byHash(hash, Priority.HEADERS, number);
       checkpointFetch = fetch;
     }
     try {
