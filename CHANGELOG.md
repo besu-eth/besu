@@ -35,6 +35,7 @@
 - The `evmstacksize` genesis option is deprecated and will be removed in a future release; system calls already ignore it and use a stack size of 1024. [#11871](https://github.com/besu-eth/besu/pull/11871)
 
 ### Bug fixes
+- `eth_call`, `debug_traceCall`, `trace_call` and `trace_callMany` no longer apply the EIP-7825 transaction gas limit cap from Amsterdam: all gas after the intrinsic gas is execution gas, as on the other clients. A call with `gas` above 2^24 (or no `gas`, when the default is above 2^24) used to get at most 2^24 minus the intrinsic gas for computation. `eth_estimateGas` and `eth_createAccessList` keep the cap. [#12115](https://github.com/besu-eth/besu/issues/12115)
 - The config file accepts unquoted numbers and booleans for options that are unset by default, such as `Xplugin-rocksdb-max-open-files=6500`. Before, startup failed with `TomlInvalidTypeException` and the value had to be quoted (`"6500"`). [#12221](https://github.com/besu-eth/besu/pull/12221)
 - `testing_buildBlockV1` and `testing_commitBlockV1` answer a malformed or null entry in `payloadAttributes.withdrawals` with `Invalid params` (`-32602`). It was an `Internal error` (`-32603`) logged at ERROR. [#12203](https://github.com/besu-eth/besu/pull/12203)
 - Fix for QBFT and IBFT networks with block rewards to prevent chain stalls when the Amsterdam fork is enabled, and simulated blocks include rewards in their block access lists. [#12041](https://github.com/besu-eth/besu/issues/12041).
