@@ -690,19 +690,18 @@ public abstract class BesuControllerBuilder implements MiningConfigurationOverri
 
     final List<Closeable> closeables = new ArrayList<>();
     final ProtocolSchedule protocolSchedule = createProtocolSchedule();
-    final DataStorageFormat dataStorageFormat = dataStorageConfiguration.getDataStorageFormat();
-    syncConfig =
-        Snap2SyncFactory.snap2OrSnap(
-            syncConfig,
-            dataStorageFormat,
-            amsterdamOrLaterMilestone(protocolSchedule),
-            clock,
-            dataDirectory);
-
     final VariablesStorage variablesStorage = storageProvider.createVariablesStorage();
 
     final WorldStateStorageCoordinator worldStateStorageCoordinator =
         storageProvider.createWorldStateStorageCoordinator(dataStorageConfiguration);
+
+    syncConfig =
+        Snap2SyncFactory.snap2OrSnap(
+            syncConfig,
+            worldStateStorageCoordinator,
+            amsterdamOrLaterMilestone(protocolSchedule),
+            clock,
+            dataDirectory);
 
     final BlockchainStorage blockchainStorage =
         storageProvider.createBlockchainStorage(
@@ -939,7 +938,7 @@ public abstract class BesuControllerBuilder implements MiningConfigurationOverri
     // a SNAP2 node advertises snap/2 from the start, any other once it holds block access lists
     if (syncConfig.getSyncMode() != SyncMode.SNAP2
         && syncConfig.getSnapSyncConfiguration().isSnapServerEnabled()
-        && dataStorageFormat.isBonsaiFormat()) {
+        && dataStorageConfiguration.getDataStorageFormat().isBonsaiFormat()) {
       maybeSnapProtocolManager.ifPresent(
           snapProtocolManager -> Snap2Advertiser.start(snapProtocolManager, syncState, blockchain));
     }

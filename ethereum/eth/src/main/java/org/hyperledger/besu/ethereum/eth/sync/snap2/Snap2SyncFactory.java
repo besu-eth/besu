@@ -72,19 +72,29 @@ public final class Snap2SyncFactory {
   private Snap2SyncFactory() {}
 
   private static boolean syncsWithSnap2FromTheFork(
-      final SyncMode syncMode, final DataStorageFormat format) {
+      final SyncMode syncMode, final WorldStateStorageCoordinator worldState) {
     return syncMode == SyncMode.SNAP2
-        || (syncMode == SyncMode.SNAP && format == DataStorageFormat.BONSAI);
+        || (syncMode == SyncMode.SNAP
+            && worldState.getDataStorageFormat() == DataStorageFormat.BONSAI
+            && storesCodeByCodeHash(worldState));
+  }
+
+  // the database decides, not the flag, once it holds code
+  private static boolean storesCodeByCodeHash(final WorldStateStorageCoordinator worldState) {
+    return worldState
+        .getStrategy(BonsaiWorldStateKeyValueStorage.class)
+        .getFlatDbStrategy()
+        .isCodeByCodeHash();
   }
 
   /**
-   * Returns the sync configuration the node runs. SNAP2, and SNAP on Bonsai, sync with SNAP2 from
-   * the fork that adds block access lists, which the SNAP2 sync moves its pivot with, and with SNAP
-   * before it and while a SNAP sync from an earlier start is unfinished. Started past the fork,
-   * SNAP2 waits for a pivot with a block access list after it.
+   * Returns the sync configuration the node runs. SNAP2, and SNAP on Bonsai with bytecode stored by
+   * code hash, sync with SNAP2 from the fork that adds block access lists, which the SNAP2 sync
+   * moves its pivot with, and with SNAP before it and while a SNAP sync from an earlier start is
+   * unfinished. Started past the fork, SNAP2 waits for a pivot with a block access list after it.
    *
    * @param syncConfig the configured sync
-   * @param format the data storage format of the node
+   * @param worldState the world state storage of the node
    * @param forkTime the time of the fork that adds block access lists, unsigned, if scheduled
    * @param clock tells whether the fork passed
    * @param dataDirectory the data directory of the node
@@ -92,11 +102,11 @@ public final class Snap2SyncFactory {
    */
   public static SynchronizerConfiguration snap2OrSnap(
       final SynchronizerConfiguration syncConfig,
-      final DataStorageFormat format,
+      final WorldStateStorageCoordinator worldState,
       final Optional<Long> forkTime,
       final Clock clock,
       final Path dataDirectory) {
-    if (!syncsWithSnap2FromTheFork(syncConfig.getSyncMode(), format)) {
+    if (!syncsWithSnap2FromTheFork(syncConfig.getSyncMode(), worldState)) {
       return syncConfig;
     }
     final String reason;
