@@ -152,7 +152,10 @@ public class SystemCallProcessor {
     WorldUpdater systemCallUpdater = blockUpdater.updater();
     // EIP-7928: the account is read before we can know whether there is code to run, so an absent
     // system contract still belongs in the access list.
-    accessLocationTracker.ifPresent(tracker -> tracker.addTouchedAccount(callAddress));
+    if (accessLocationTracker.isPresent()) {
+      accessLocationTracker.get().addTouchedAccount(callAddress);
+    }
+
     final Account maybeContract = systemCallUpdater.get(callAddress);
     if (maybeContract == null || maybeContract.getCode().isEmpty()) {
       applyAccessLocationTracker(accessLocationTracker, context, systemCallUpdater);
@@ -262,11 +265,10 @@ public class SystemCallProcessor {
       builder.eip2930AccessListWarmAddresses(Set.of(miningBeneficiary));
     }
 
-    maybeAccessLocationTracker.ifPresent(
-        tracker -> {
-          builder.eip7928AccessList(tracker);
-          tracker.addTouchedAccount(callAddress);
-        });
+    if (maybeAccessLocationTracker.isPresent()) {
+      builder.eip7928AccessList(maybeAccessLocationTracker.get());
+      maybeAccessLocationTracker.get().addTouchedAccount(callAddress);
+    }
 
     final MessageFrame frame = builder.build();
     delegationTarget.ifPresent(
