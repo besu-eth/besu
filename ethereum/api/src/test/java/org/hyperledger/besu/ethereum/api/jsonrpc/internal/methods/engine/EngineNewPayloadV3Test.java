@@ -517,7 +517,7 @@ public class EngineNewPayloadV3Test extends EngineNewPayloadV2Test {
       final Long blobGasUsed) {
     var param = super.mockEnginePayloadParam(header, txs, emptyList());
     if (blobGasUsed != null) {
-      param.put("blobGasUsed", Bytes.ofUnsignedLong(blobGasUsed).toHexString());
+      param.put("blobGasUsed", Bytes.ofUnsignedLong(blobGasUsed).toQuantityHexString());
     } else {
       param.remove("blobGasUsed");
     }
@@ -533,8 +533,10 @@ public class EngineNewPayloadV3Test extends EngineNewPayloadV2Test {
   protected void setDefaultExecutionPayloadFields(
       final Map<String, Object> payload, final BlockHeader header, final List<String> txs) {
     super.setDefaultExecutionPayloadFields(payload, header, txs);
-    payload.put("blobGasUsed", header.getBlobGasUsed().orElse(0L));
-    payload.put("excessBlobGas", header.getExcessBlobGas().orElse(BlobGas.ZERO));
+    payload.put(
+        "blobGasUsed",
+        Bytes.ofUnsignedLong(header.getBlobGasUsed().orElse(0L)).toQuantityHexString());
+    payload.put("excessBlobGas", header.getExcessBlobGas().orElse(BlobGas.ZERO).toHexString());
   }
 
   @Override

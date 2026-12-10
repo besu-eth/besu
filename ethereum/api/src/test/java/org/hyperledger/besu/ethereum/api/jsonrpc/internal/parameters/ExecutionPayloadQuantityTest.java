@@ -90,8 +90,7 @@ class ExecutionPayloadQuantityTest {
 
   @Test
   void rejectsTimestampWithLeadingZeros() {
-    assertThatThrownBy(
-            () -> mapper.readValue("{\"timestamp\":\"0x01\"}", ExecutionPayloadV1.class))
+    assertThatThrownBy(() -> mapper.readValue("{\"timestamp\":\"0x01\"}", ExecutionPayloadV1.class))
         .isInstanceOf(JsonProcessingException.class)
         .rootCause()
         .isInstanceOf(IllegalArgumentException.class)

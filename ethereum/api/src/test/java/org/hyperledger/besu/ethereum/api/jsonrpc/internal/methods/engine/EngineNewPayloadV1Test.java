@@ -663,11 +663,13 @@ public class EngineNewPayloadV1Test extends AbstractScheduledApiTest {
     payload.put("parentHash", header.getParentHash().toHexString());
     payload.put("feeRecipient", header.getCoinbase().getBytes().toHexString());
     payload.put("stateRoot", header.getStateRoot().toHexString());
-    payload.put("blockNumber", Bytes.ofUnsignedLong(header.getNumber()).toHexString());
+    // QUANTITY fields must be canonical (no leading zeros). Bytes.ofUnsignedLong(...).toHexString()
+    // pads to 8 bytes and is rejected by QuantityJson.
+    payload.put("blockNumber", Bytes.ofUnsignedLong(header.getNumber()).toQuantityHexString());
     payload.put("baseFeePerGas", header.getBaseFee().map(Wei::toHexString).orElse("0x0"));
-    payload.put("gasLimit", Bytes.ofUnsignedLong(header.getGasLimit()).toHexString());
-    payload.put("gasUsed", Bytes.ofUnsignedLong(header.getGasUsed()).toHexString());
-    payload.put("timestamp", Bytes.ofUnsignedLong(header.getTimestamp()).toHexString());
+    payload.put("gasLimit", Bytes.ofUnsignedLong(header.getGasLimit()).toQuantityHexString());
+    payload.put("gasUsed", Bytes.ofUnsignedLong(header.getGasUsed()).toQuantityHexString());
+    payload.put("timestamp", Bytes.ofUnsignedLong(header.getTimestamp()).toQuantityHexString());
     payload.put(
         "extraData", header.getExtraData() == null ? null : header.getExtraData().toHexString());
     payload.put("receiptsRoot", header.getReceiptsRoot().toHexString());
