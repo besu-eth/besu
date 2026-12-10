@@ -33,6 +33,8 @@ import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.PathBasedWo
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.accumulator.PathBasedWorldStateUpdateAccumulator;
 import org.hyperledger.besu.evm.account.MutableAccount;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
+import org.hyperledger.besu.evm.internal.EvmInterruptedException;
+import org.hyperledger.besu.evm.internal.InterruptibleExecution;
 import org.hyperledger.besu.evm.tracing.OperationTracer;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 import org.hyperledger.besu.evm.worldstate.WorldView;
@@ -45,7 +47,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Queue;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -84,6 +88,12 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
   // chained runs of transactions whose sender was recovered only after they ran alone
   private volatile AtomicReferenceArray<CompletableFuture<ParallelizedTransactionContext>>
       lateChainFutures = new AtomicReferenceArray<>(0);
+  // One handle per chain task, interrupted only by abort(): a chain stops at its next member
+  // boundary when the serial loop passes or a member's future is cancelled, and an overtaken
+  // member runs on to pass its state to the rest, so only the abort that ends every block, dropped
+  // or not, kills one mid-member, when its result can no longer be used. A queue, as it is
+  // appended once per chain and read only by abort().
+  private volatile Queue<InterruptibleExecution> chainExecutions = new ConcurrentLinkedQueue<>();
   // senders recovered per task, few enough to spread over the executor's threads
   private static final int SENDER_RECOVERY_BATCH = 8;
   // A member's result holds everything the members before it changed, which the serial loop
@@ -177,7 +187,9 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
     }
 
     futures = new CompletableFuture[transactions.size()];
+    executionSlots = new InterruptibleExecution[transactions.size()];
     lateChainFutures = new AtomicReferenceArray<>(transactions.size());
+    chainExecutions = new ConcurrentLinkedQueue<>();
     // The serial loop needs the first runs at once. The recoveries go right behind them, ahead of
     // the other runs, as chaining the unknown senders waits for every recovery.
     final int recoverAt = Math.min(runsAheadOfRecovery, transactions.size());
@@ -190,23 +202,27 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
       final List<Integer> chain = senders[i] == null ? null : capped(bySender.get(senders[i]), 0);
       if (chain == null || chain.size() == 1 || i > chain.get(chain.size() - 1)) {
         final int txIndex = i;
+        final InterruptibleExecution executionSlot = new InterruptibleExecution();
+        executionSlots[i] = executionSlot;
         futures[i] =
             CompletableFuture.supplyAsync(
                 () ->
-                    serialLoopHasPassed(txIndex)
-                        ? null
-                        : runTransaction(
-                            protocolContext,
-                            blockHeader,
-                            txIndex,
-                            transaction,
-                            miningBeneficiary,
-                            blockHashLookup,
-                            blobGasPrice,
-                            blockAccessListBuilder,
-                            maybeParentHeader,
-                            null,
-                            null),
+                    executionSlot.run(
+                        () ->
+                            serialLoopHasPassed(txIndex)
+                                ? null
+                                : runTransaction(
+                                    protocolContext,
+                                    blockHeader,
+                                    txIndex,
+                                    transaction,
+                                    miningBeneficiary,
+                                    blockHashLookup,
+                                    blobGasPrice,
+                                    blockAccessListBuilder,
+                                    maybeParentHeader,
+                                    null,
+                                    null)),
                 executor);
       } else if (chain.get(0) == i) {
         final List<CompletableFuture<ParallelizedTransactionContext>> chainFutures =
@@ -215,21 +231,31 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
           futures[member] = new CompletableFuture<>();
           chainFutures.add(futures[member]);
         }
+        final InterruptibleExecution chainExecution = new InterruptibleExecution();
+        chainExecutions.add(chainExecution);
         executor.execute(
-            () ->
-                runChain(
-                    protocolContext,
-                    blockHeader,
-                    transactions,
-                    chain,
-                    chainFutures,
-                    0,
-                    null,
-                    miningBeneficiary,
-                    blockHashLookup,
-                    blobGasPrice,
-                    blockAccessListBuilder,
-                    maybeParentHeader));
+            () -> {
+              try {
+                chainExecution.run(
+                    () ->
+                        runChain(
+                            protocolContext,
+                            blockHeader,
+                            transactions,
+                            chain,
+                            chainFutures,
+                            0,
+                            null,
+                            miningBeneficiary,
+                            blockHashLookup,
+                            blobGasPrice,
+                            blockAccessListBuilder,
+                            maybeParentHeader));
+              } catch (final EvmInterruptedException e) {
+                // vetoed before it started by the abort that ends the block, whose block
+                // processing no longer waits on the chain's results
+              }
+            });
         // a member runs only after its predecessors, so what it reads is fetched meanwhile
         for (int k = 1; k < chain.size(); k++) {
           final int member = chain.get(k);
@@ -402,19 +428,28 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
       dropFrom(chainFutures, 1);
       return;
     }
-    runChain(
-        protocolContext,
-        blockHeader,
-        transactions,
-        chain,
-        chainFutures,
-        1,
-        first.transactionAccumulator(),
-        miningBeneficiary,
-        blockHashLookup,
-        blobGasPrice,
-        blockAccessListBuilder,
-        maybeParentHeader);
+    final InterruptibleExecution chainExecution = new InterruptibleExecution();
+    chainExecutions.add(chainExecution);
+    try {
+      chainExecution.run(
+          () ->
+              runChain(
+                  protocolContext,
+                  blockHeader,
+                  transactions,
+                  chain,
+                  chainFutures,
+                  1,
+                  first.transactionAccumulator(),
+                  miningBeneficiary,
+                  blockHashLookup,
+                  blobGasPrice,
+                  blockAccessListBuilder,
+                  maybeParentHeader));
+    } catch (final EvmInterruptedException e) {
+      // vetoed before it started by the abort that ends the block, whose block processing no
+      // longer waits on the chain's results
+    }
   }
 
   /**
@@ -546,12 +581,14 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
 
   /**
    * Also stops what the futures of the block do not cover: the late chains and the chains and
-   * warm-ups not started yet skip every transaction once the block is done with.
+   * warm-ups not started yet skip every transaction once the block is done with, and a chain
+   * mid-member is interrupted so the kill switch stops it at its next poll.
    */
   @Override
   public void abort() {
     serialLoopPosition.set(Integer.MAX_VALUE);
     super.abort();
+    chainExecutions.forEach(InterruptibleExecution::interrupt);
   }
 
   @Override
@@ -782,6 +819,8 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
     if (lateChained != null && aloneOrChained != null) {
       // nothing else holds the run it replaces, which abort() would otherwise miss
       aloneOrChained.cancel(true);
+      // and its result is useless, so stop the execution still running it, if any
+      interruptSlot(transactionLocation);
     }
 
     return lateChained != null ? lateChained : aloneOrChained;
@@ -789,14 +828,17 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
 
   /**
    * The result of a run that finished, or null after stopping a run that hasn't. Block processing
-   * never waits for a run.
+   * never waits for a run. A run alone that is still executing is interrupted, so the EVM kill
+   * switch frees its thread; a chained run is left to stop at its chain's next member boundary.
    *
    * @param transaction the run's transaction
+   * @param transactionLocation the transaction's index in the block
    * @param run the run, or null if the transaction has none
    * @return the run's result, or null if it has none
    */
-  protected static @Nullable ParallelizedTransactionContext finishedRun(
+  protected @Nullable ParallelizedTransactionContext finishedRun(
       final Transaction transaction,
+      final int transactionLocation,
       final @Nullable CompletableFuture<ParallelizedTransactionContext> run) {
     if (run == null) {
       return null;
@@ -814,6 +856,9 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
     }
 
     run.cancel(true);
+    // the importer executes the transaction itself, so the speculative execution is useless:
+    // stop its thread, freeing its CPU for the executions the importer still needs
+    interruptSlot(transactionLocation);
     return null;
   }
 
@@ -849,7 +894,7 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
       final Optional<Counter> confirmedParallelizedTransactionCounter,
       final Optional<Counter> conflictingButCachedTransactionCounter) {
     final ParallelizedTransactionContext parallelizedTransactionContext =
-        finishedRun(transaction, takeOverRuns(transactionLocation));
+        finishedRun(transaction, transactionLocation, takeOverRuns(transactionLocation));
     if (parallelizedTransactionContext == null) {
       return Optional.empty();
     }
