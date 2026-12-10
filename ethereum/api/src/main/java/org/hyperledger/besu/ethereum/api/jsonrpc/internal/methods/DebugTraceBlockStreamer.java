@@ -67,12 +67,22 @@ public class DebugTraceBlockStreamer {
       ",\"failed\":true,\"returnValue\":\"".getBytes(StandardCharsets.US_ASCII);
   private static final byte[] TX_FAILED_FALSE_RV =
       ",\"failed\":false,\"returnValue\":\"".getBytes(StandardCharsets.US_ASCII);
+  private static final byte[] TX_REGULAR_GAS_USED =
+      "\",\"regularGasUsed\":".getBytes(StandardCharsets.US_ASCII);
+  private static final byte[] TX_STATE_GAS_USED =
+      ",\"stateGasUsed\":".getBytes(StandardCharsets.US_ASCII);
+  private static final byte[] TX_GAS_REFUND = ",\"gasRefund\":".getBytes(StandardCharsets.US_ASCII);
   private static final byte[] TX_CLOSE = "\"}}".getBytes(StandardCharsets.US_ASCII);
+  private static final byte[] TX_CLOSE_AFTER_NUMBER = "}}".getBytes(StandardCharsets.US_ASCII);
 
   private static final byte[] SL_PC = "{\"pc\":".getBytes(StandardCharsets.US_ASCII);
   private static final byte[] SL_OP = ",\"op\":\"".getBytes(StandardCharsets.US_ASCII);
   private static final byte[] SL_GAS = "\",\"gas\":".getBytes(StandardCharsets.US_ASCII);
   private static final byte[] SL_GAS_COST = ",\"gasCost\":".getBytes(StandardCharsets.US_ASCII);
+  private static final byte[] SL_STATE_GAS_COST =
+      ",\"stateGasCost\":".getBytes(StandardCharsets.US_ASCII);
+  private static final byte[] SL_STATE_GAS_RESERVOIR =
+      ",\"stateGasReservoir\":".getBytes(StandardCharsets.US_ASCII);
   private static final byte[] SL_DEPTH = ",\"depth\":".getBytes(StandardCharsets.US_ASCII);
   private static final byte[] SL_REFUND = ",\"refund\":".getBytes(StandardCharsets.US_ASCII);
   private static final byte[] SL_STACK = ",\"stack\":[".getBytes(StandardCharsets.US_ASCII);
@@ -255,7 +265,13 @@ public class DebugTraceBlockStreamer {
       final Transaction transaction = transactions.get(i);
       if (isOpcodeTracer) {
         streamOpcodeTransaction(
-            transaction, chainUpdater, transactionProcessor, header, blobGasPrice, blockHashLookup);
+            transaction,
+            chainUpdater,
+            transactionProcessor,
+            protocolSpec,
+            header,
+            blobGasPrice,
+            blockHashLookup);
       } else {
         try {
           final byte[] json =
@@ -359,6 +375,7 @@ public class DebugTraceBlockStreamer {
       final Transaction transaction,
       final TraceBlock.ChainUpdater chainUpdater,
       final MainnetTransactionProcessor transactionProcessor,
+      final ProtocolSpec protocolSpec,
       final BlockHeader header,
       final Wei blobGasPrice,
       final BlockHashLookup blockHashLookup) {
@@ -393,7 +410,17 @@ public class DebugTraceBlockStreamer {
       writeLong(transaction.getGasLimit() - result.getGasRemaining());
       writeBytes(result.isSuccessful() ? TX_FAILED_FALSE_RV : TX_FAILED_TRUE_RV);
       writeAscii(result.getOutput().toHexString());
-      writeBytes(TX_CLOSE);
+      if (protocolSpec.getGasCalculator().stateGasCostCalculator().isActive()) {
+        writeBytes(TX_REGULAR_GAS_USED);
+        writeLong(result.getExecutionGasUsedForBlock());
+        writeBytes(TX_STATE_GAS_USED);
+        writeLong(result.getStateGasUsed());
+        writeBytes(TX_GAS_REFUND);
+        writeLong(result.getGasRefund());
+        writeBytes(TX_CLOSE_AFTER_NUMBER);
+      } else {
+        writeBytes(TX_CLOSE);
+      }
     } catch (IOException e) {
       throw new UncheckedIOException(e);
     }
@@ -444,6 +471,8 @@ public class DebugTraceBlockStreamer {
       final String opcode,
       final long gasRemaining,
       final long gasCost,
+      final long stateGasCost,
+      final long stateGasReservoir,
       final int depth,
       final Bytes[] stack,
       final Bytes memory,
@@ -467,6 +496,16 @@ public class DebugTraceBlockStreamer {
 
       writeBytes(SL_GAS_COST);
       writeLong(gasCost);
+
+      if (stateGasCost != 0) {
+        writeBytes(SL_STATE_GAS_COST);
+        writeLong(stateGasCost);
+      }
+
+      if (stateGasReservoir != 0) {
+        writeBytes(SL_STATE_GAS_RESERVOIR);
+        writeLong(stateGasReservoir);
+      }
 
       writeBytes(SL_DEPTH);
       writeInt(depth + 1);

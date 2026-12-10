@@ -489,6 +489,69 @@ class CallTracerTest {
   }
 
   @Test
+  @DisplayName("reports the EIP-8037 gas fields once EIP-8037 is active")
+  void reportsStateGasFieldsWithStateGas() {
+    final CallTracerResult root = traceNestedCallWithStateGas(stateGasSpec(true));
+
+    assertThat(root.getRegularGasUsed()).isEqualTo("0x7530");
+    assertThat(root.getStateGasUsed()).isEqualTo("0x17e80");
+    assertThat(root.getGasRefund()).isEqualTo("0x12c0");
+    assertThat(root.getStateGasReservoir()).isEqualTo("0x3e8");
+    final CallTracerResult child = root.getCalls().get(0);
+    assertThat(child.getStateGasReservoir()).isEqualTo("0x0");
+    assertThat(child.getRegularGasUsed()).isNull();
+    assertThat(child.getStateGasUsed()).isNull();
+    assertThat(child.getGasRefund()).isNull();
+  }
+
+  @Test
+  @DisplayName("omits the EIP-8037 gas fields before EIP-8037")
+  void omitsStateGasFieldsWithoutStateGas() {
+    final CallTracerResult root = traceNestedCallWithStateGas(stateGasSpec(false));
+
+    assertThat(root.getRegularGasUsed()).isNull();
+    assertThat(root.getStateGasUsed()).isNull();
+    assertThat(root.getGasRefund()).isNull();
+    assertThat(root.getStateGasReservoir()).isNull();
+    assertThat(root.getCalls().get(0).getStateGasReservoir()).isNull();
+  }
+
+  @Test
+  @DisplayName("reports the caller's reservoir on a CALL that fails the depth check")
+  void reportsStateGasReservoirOnFailedPrecheckCall() {
+    final CallTracer tracer = new CallTracer(callTracerOptions(false), stateGasSpec(true), 0);
+    final CallTracerResult result =
+        traceFailedOp(
+            tracer,
+            "CALL",
+            7,
+            new OperationResult(100L, 1, SoftFailureReason.LEGACY_MAX_CALL_DEPTH, 5_000L));
+    assertThat(result.getCalls().get(0).getStateGasReservoir()).isEqualTo("0x0");
+  }
+
+  private static CallTracerResult traceNestedCallWithStateGas(final ProtocolSpec spec) {
+    final CallTracer tracer = new CallTracer(callTracerOptions(false), spec, 0);
+    final MessageFrame root = frame(Address.fromHexString("0x00"), Address.fromHexString("0x01"));
+    when(root.getStateGasReservoir()).thenReturn(1_000L);
+    final MessageFrame child = frame(Address.fromHexString("0x01"), Address.fromHexString("0x02"));
+    when(child.getDepth()).thenReturn(1);
+    when(child.getStateGasReservoir()).thenReturn(0L);
+
+    final Transaction tx = mockTransaction();
+    tracer.traceStartTransaction(null, tx);
+    tracer.traceContextEnter(root);
+    tracer.traceContextEnter(child);
+    tracer.traceContextExit(child);
+    tracer.traceContextExit(root);
+
+    final TransactionProcessingResult result = mockResult(21_000L, true);
+    when(result.getExecutionGasUsedForBlock()).thenReturn(30_000L);
+    when(result.getStateGasUsed()).thenReturn(97_920L);
+    when(result.getGasRefund()).thenReturn(4_800L);
+    return tracer.buildResult(tx, result);
+  }
+
+  @Test
   @DisplayName("omits a CALL that halts before it makes the call")
   void omitsHaltedCall() {
     final CallTracer tracer = new CallTracer(callTracerOptions(false), null, 0);

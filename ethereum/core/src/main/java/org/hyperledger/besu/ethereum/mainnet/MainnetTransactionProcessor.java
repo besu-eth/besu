@@ -602,6 +602,20 @@ public class MainnetTransactionProcessor {
               .build()
               .calculate();
       final long stateGasUsed = gasResult.effectiveStateGas();
+      // The refund before the calldata floor, which refundedGas no longer shows once the floor
+      // binds. Same terms as GasCalculator.calculateGasRefund.
+      final long gasRefund =
+          executionGasLimitExceeded
+              ? 0L
+              : Math.min(
+                  initialFrame.getGasRefund()
+                      + gasCalculator.getSelfDestructRefundAmount()
+                          * initialFrame.getSelfDestructs().size()
+                      + codeDelegationRefund,
+                  (transaction.getGasLimit()
+                          - initialFrame.getRemainingGas()
+                          - initialFrame.getStateGasReservoir())
+                      / gasCalculator.getMaxRefundQuotient());
       final long totalGasBudget = gasResult.totalGasBudget();
       final long usedGas = gasResult.usedGas();
       LOG.trace(
@@ -628,6 +642,7 @@ public class MainnetTransactionProcessor {
                 Optional.empty(),
                 partialBlockAccessView);
         underpricedResult.setExecutionGasUsedForBlock(gasResult.executionGas());
+        underpricedResult.setGasRefund(gasRefund);
         return underpricedResult;
       }
 
@@ -684,6 +699,7 @@ public class MainnetTransactionProcessor {
                 partialBlockAccessView,
                 validationResult);
         successResult.setExecutionGasUsedForBlock(gasResult.executionGas());
+        successResult.setGasRefund(gasRefund);
         return successResult;
       } else {
         if (initialFrame.getExceptionalHaltReason().isPresent()) {
@@ -709,6 +725,7 @@ public class MainnetTransactionProcessor {
                 initialFrame.getExceptionalHaltReason(),
                 partialBlockAccessView);
         failedResult.setExecutionGasUsedForBlock(gasResult.executionGas());
+        failedResult.setGasRefund(gasRefund);
         return failedResult;
       }
     } catch (final MerkleTrieException | MissingCodeException re) {

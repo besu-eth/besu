@@ -33,6 +33,8 @@ import org.apache.tuweni.units.bigints.UInt256;
   "op",
   "gas",
   "gasCost",
+  "stateGasCost",
+  "stateGasReservoir",
   "depth",
   "refund",
   "stack",
@@ -46,6 +48,8 @@ public class StructLog {
   private final int depth;
   private final long gas;
   private final long gasCost;
+  private final long stateGasCost;
+  private final long stateGasReservoir;
   private final long refund;
   private final String[] memory;
   private final String op;
@@ -59,6 +63,8 @@ public class StructLog {
     depth = traceFrame.getDepth() + 1;
     gas = traceFrame.getGasRemaining();
     gasCost = traceFrame.getGasCost().orElse(0L);
+    stateGasCost = traceFrame.getStateGasCost();
+    stateGasReservoir = traceFrame.getStateGasReservoir();
     refund = traceFrame.getGasRefund();
     memory =
         traceFrame
@@ -119,6 +125,18 @@ public class StructLog {
   @JsonGetter("gasCost")
   public long gasCost() {
     return gasCost;
+  }
+
+  @JsonGetter("stateGasCost")
+  @JsonInclude(JsonInclude.Include.NON_DEFAULT)
+  public long stateGasCost() {
+    return stateGasCost;
+  }
+
+  @JsonGetter("stateGasReservoir")
+  @JsonInclude(JsonInclude.Include.NON_DEFAULT)
+  public long stateGasReservoir() {
+    return stateGasReservoir;
   }
 
   @JsonGetter("refund")

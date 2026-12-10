@@ -694,6 +694,59 @@ class DebugOperationTracerTest {
   }
 
   @Test
+  void shouldRecordStateGasCostAndReservoirBeforeOperationExecutes() {
+    final Operation chargingSstore =
+        new AbstractOperation(0x55, "SSTORE", 0, 0, null) {
+          @Override
+          public OperationResult execute(final MessageFrame frame, final EVM evm) {
+            frame.consumeStateGas(300L);
+            return new OperationResult(100L, null);
+          }
+        };
+    final Operation refillingSstore =
+        new AbstractOperation(0x55, "SSTORE", 0, 0, null) {
+          @Override
+          public OperationResult execute(final MessageFrame frame, final EVM evm) {
+            frame.refillStateGasReservoir(300L);
+            return new OperationResult(100L, null);
+          }
+        };
+    final DebugOperationTracer tracer = new DebugOperationTracer(OpCodeTracerConfig.DEFAULT, true);
+    final MessageFrame frame = validMessageFrame();
+    frame.setStateGasReservoir(200L);
+
+    traceFrame(frame, tracer, chargingSstore);
+    traceFrame(frame, tracer, refillingSstore);
+    traceFrame(frame, tracer, anOperation);
+
+    final List<TraceFrame> frames = tracer.getTraceFrames();
+    assertThat(frames.get(0).getStateGasCost()).isEqualTo(300L);
+    assertThat(frames.get(0).getStateGasReservoir()).isEqualTo(200L);
+    assertThat(frames.get(1).getStateGasCost()).isEqualTo(-300L);
+    assertThat(frames.get(1).getStateGasReservoir()).isZero();
+    assertThat(frames.get(2).getStateGasCost()).isZero();
+    assertThat(frames.get(2).getStateGasReservoir()).isEqualTo(200L);
+  }
+
+  @Test
+  void shouldNotRecordStateGasCostWhenOperationHalts() {
+    final Operation haltingCreate =
+        new AbstractOperation(0xf0, "CREATE", 0, 0, null) {
+          @Override
+          public OperationResult execute(final MessageFrame frame, final EVM evm) {
+            frame.consumeStateGas(300L);
+            return new OperationResult(100L, ExceptionalHaltReason.INSUFFICIENT_GAS);
+          }
+        };
+    final DebugOperationTracer tracer = new DebugOperationTracer(OpCodeTracerConfig.DEFAULT, true);
+    final MessageFrame frame = validMessageFrame();
+
+    traceFrame(frame, tracer, haltingCreate);
+
+    assertThat(getOnlyTraceFrame(tracer).getStateGasCost()).isZero();
+  }
+
+  @Test
   void shouldRecordReturnDataBeforeOperationExecutes() {
     final Bytes previousReturnData = Bytes.fromHexString("0xdeadbeef");
     final Bytes callOutput = Bytes.fromHexString("0xcafe");
