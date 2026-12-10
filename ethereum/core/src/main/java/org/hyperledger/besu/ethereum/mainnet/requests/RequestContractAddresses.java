@@ -36,23 +36,46 @@ public class RequestContractAddresses {
   public static final Address DEFAULT_BUILDER_EXIT_REQUEST_CONTRACT_ADDRESS =
       Address.fromHexString("0x000064D678505AD48F8CCB093BC65613800E8282");
 
+  /**
+   * EIP-8483 validator PQ registration request predeploy. The EIP leaves the address TBD. This is
+   * the provisional address where the EIP-7997 factory deploys the init code of ethereum/sys-asm#60
+   * at a38d73bc with a provisional 0x0000-prefixed salt, as in ethereum/execution-specs#4084 at
+   * 167dd231. It changes whenever that init code does.
+   */
+  public static final Address DEFAULT_PQ_VALIDATOR_REGISTRATION_REQUEST_CONTRACT_ADDRESS =
+      Address.fromHexString("0x00001d5A7FefeD30F9D0C889bC8C7936b6a96258");
+
+  /**
+   * EIP-8483 builder PQ registration request predeploy. Provisional, and from the same
+   * ethereum/sys-asm#60 and ethereum/execution-specs#4084 versions as the validator one.
+   */
+  public static final Address DEFAULT_PQ_BUILDER_REGISTRATION_REQUEST_CONTRACT_ADDRESS =
+      Address.fromHexString("0x00001d225e8c1148b8f9C412a514727f9808ee20");
+
   private final Address withdrawalRequestContractAddress;
   private final Address depositContractAddress;
   private final Address consolidationRequestContractAddress;
   private final Address builderDepositRequestContractAddress;
   private final Address builderExitRequestContractAddress;
+  private final Address pqValidatorRegistrationRequestContractAddress;
+  private final Address pqBuilderRegistrationRequestContractAddress;
 
   private RequestContractAddresses(
       final Address withdrawalRequestContractAddress,
       final Address depositContractAddress,
       final Address consolidationRequestContractAddress,
       final Address builderDepositRequestContractAddress,
-      final Address builderExitRequestContractAddress) {
+      final Address builderExitRequestContractAddress,
+      final Address pqValidatorRegistrationRequestContractAddress,
+      final Address pqBuilderRegistrationRequestContractAddress) {
     this.withdrawalRequestContractAddress = withdrawalRequestContractAddress;
     this.depositContractAddress = depositContractAddress;
     this.consolidationRequestContractAddress = consolidationRequestContractAddress;
     this.builderDepositRequestContractAddress = builderDepositRequestContractAddress;
     this.builderExitRequestContractAddress = builderExitRequestContractAddress;
+    this.pqValidatorRegistrationRequestContractAddress =
+        pqValidatorRegistrationRequestContractAddress;
+    this.pqBuilderRegistrationRequestContractAddress = pqBuilderRegistrationRequestContractAddress;
   }
 
   public static RequestContractAddresses fromGenesis(
@@ -73,7 +96,13 @@ public class RequestContractAddresses {
             .orElse(DEFAULT_BUILDER_DEPOSIT_REQUEST_CONTRACT_ADDRESS),
         genesisConfigOptions
             .getBuilderExitRequestContractAddress()
-            .orElse(DEFAULT_BUILDER_EXIT_REQUEST_CONTRACT_ADDRESS));
+            .orElse(DEFAULT_BUILDER_EXIT_REQUEST_CONTRACT_ADDRESS),
+        genesisConfigOptions
+            .getPqValidatorRegistrationRequestContractAddress()
+            .orElse(DEFAULT_PQ_VALIDATOR_REGISTRATION_REQUEST_CONTRACT_ADDRESS),
+        genesisConfigOptions
+            .getPqBuilderRegistrationRequestContractAddress()
+            .orElse(DEFAULT_PQ_BUILDER_REGISTRATION_REQUEST_CONTRACT_ADDRESS));
   }
 
   /**
@@ -87,6 +116,19 @@ public class RequestContractAddresses {
       final GenesisConfigOptions genesisConfigOptions) {
     return genesisConfigOptions.getBuilderDepositRequestContractAddress().isEmpty()
         || genesisConfigOptions.getBuilderExitRequestContractAddress().isEmpty();
+  }
+
+  /**
+   * Whether the genesis leaves either EIP-8483 PQ registration request contract address unset, so
+   * that {@link #fromGenesis} falls back to the provisional default for it.
+   *
+   * @param genesisConfigOptions the genesis config options
+   * @return true if the validator or builder PQ registration address is not configured
+   */
+  public static boolean usesDefaultPqRegistrationAddresses(
+      final GenesisConfigOptions genesisConfigOptions) {
+    return genesisConfigOptions.getPqValidatorRegistrationRequestContractAddress().isEmpty()
+        || genesisConfigOptions.getPqBuilderRegistrationRequestContractAddress().isEmpty();
   }
 
   public Address getWithdrawalRequestContractAddress() {
@@ -107,5 +149,13 @@ public class RequestContractAddresses {
 
   public Address getBuilderExitRequestContractAddress() {
     return builderExitRequestContractAddress;
+  }
+
+  public Address getPqValidatorRegistrationRequestContractAddress() {
+    return pqValidatorRegistrationRequestContractAddress;
+  }
+
+  public Address getPqBuilderRegistrationRequestContractAddress() {
+    return pqBuilderRegistrationRequestContractAddress;
   }
 }

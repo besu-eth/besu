@@ -44,6 +44,7 @@ import static org.hyperledger.besu.datatypes.HardforkId.MainnetHardforkId.SHANGH
 import static org.hyperledger.besu.datatypes.HardforkId.MainnetHardforkId.SPURIOUS_DRAGON;
 import static org.hyperledger.besu.datatypes.HardforkId.MainnetHardforkId.TANGERINE_WHISTLE;
 import static org.hyperledger.besu.ethereum.mainnet.requests.MainnetRequestsProcessor.amsterdamRequestsProcessors;
+import static org.hyperledger.besu.ethereum.mainnet.requests.MainnetRequestsProcessor.bogotaRequestsProcessors;
 import static org.hyperledger.besu.ethereum.mainnet.requests.MainnetRequestsProcessor.pragueRequestsProcessors;
 
 import org.hyperledger.besu.config.BlobSchedule;
@@ -1380,7 +1381,42 @@ public abstract class MainnetProtocolSpecs {
         .transactionReceiptFactory(new BogotaTransactionReceiptFactory(enableRevertReason))
         // EIP-8141: protocol verifiers
         .precompileContractRegistryBuilder(MainnetPrecompiledContractRegistries::bogota)
+        // EIP-8483: PQ registration requests
+        .requestProcessorCoordinator(bogotaRequestProcessorCoordinator(genesisConfigOptions))
         .hardforkId(BOGOTA);
+  }
+
+  /**
+   * The Bogota request processors, or the no-op coordinator that Prague and Amsterdam leave on PoA
+   * chains without system contract addresses.
+   */
+  private static RequestProcessorCoordinator bogotaRequestProcessorCoordinator(
+      final GenesisConfigOptions genesisConfigOptions) {
+    if (isPoAConsensus(genesisConfigOptions) && !hasSystemContractAddresses(genesisConfigOptions)) {
+      return RequestProcessorCoordinator.noOp();
+    }
+    if (isPoAConsensus(genesisConfigOptions)
+        && RequestContractAddresses.usesDefaultPqRegistrationAddresses(genesisConfigOptions)) {
+      // As for the EIP-8282 builder contracts in Amsterdam: a PoA chain that opted in to system
+      // calls must have the contracts deployed, and a missing deployment would otherwise only
+      // surface as invalid blocks once Bogota activates. The defaults are provisional, so a
+      // deployment from an older sys-asm init code sits at a different address.
+      LOG.warn(
+          "Bogota on a PoA chain without pqValidatorRegistrationRequestContractAddress and/or "
+              + "pqBuilderRegistrationRequestContractAddress in the genesis: using the provisional "
+              + "EIP-8483 defaults {} (validator PQ registration) and {} (builder PQ "
+              + "registration), which change whenever the sys-asm init code does. Every Bogota "
+              + "block is invalid unless contracts are deployed at these addresses before the "
+              + "fork, for example in the genesis alloc.",
+          RequestContractAddresses.DEFAULT_PQ_VALIDATOR_REGISTRATION_REQUEST_CONTRACT_ADDRESS,
+          RequestContractAddresses.DEFAULT_PQ_BUILDER_REGISTRATION_REQUEST_CONTRACT_ADDRESS);
+    }
+    try {
+      return bogotaRequestsProcessors(RequestContractAddresses.fromGenesis(genesisConfigOptions));
+    } catch (NoSuchElementException nsee) {
+      LOG.warn("Bogota definitions require depositContractAddress in genesis");
+      throw nsee;
+    }
   }
 
   private static ProtocolSpecBuilder applyBlobSchedule(
