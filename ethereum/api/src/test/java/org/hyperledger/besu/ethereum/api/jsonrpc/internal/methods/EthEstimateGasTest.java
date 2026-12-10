@@ -56,6 +56,7 @@ import org.hyperledger.besu.ethereum.transaction.TransactionSimulatorResult;
 import org.hyperledger.besu.ethereum.worldstate.WorldStateArchive;
 import org.hyperledger.besu.evm.tracing.OperationTracer;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
@@ -677,22 +678,66 @@ public class EthEstimateGasTest {
   }
 
   @Test
-  public void shouldNotIgnoreSenderBalanceByDefault() {
-    final JsonRpcRequestContext request =
-        ethEstimateGasRequest(defaultLegacyTransactionCallParameter(Wei.ZERO));
-    failEstimationOnTxMinGas();
+  public void shouldSimulateWithZeroFeesWhenNoFeeFieldsAreGiven() {
+    final CallParameter callParameter =
+        ImmutableCallParameter.builder()
+            .sender(Address.fromHexString("0x0"))
+            .to(Address.fromHexString("0x0"))
+            .build();
 
-    method.response(request);
+    assertThat(validationParamsUsedFor(callParameter))
+        .containsOnly(
+            TransactionValidationParams.transactionSimulatorAllowExceedingBalanceAndFutureNonce());
+  }
 
-    verify(transactionSimulator)
+  @Test
+  public void shouldSimulateWithZeroFeesWhenGasPriceIsZero() {
+    assertThat(validationParamsUsedFor(defaultLegacyTransactionCallParameter(Wei.ZERO)))
+        .containsOnly(
+            TransactionValidationParams.transactionSimulatorAllowExceedingBalanceAndFutureNonce());
+  }
+
+  @Test
+  public void shouldSimulateWithZeroFeesWhenFeeFieldsAreZero() {
+    final CallParameter callParameter =
+        ImmutableCallParameter.builder()
+            .sender(Address.fromHexString("0x0"))
+            .to(Address.fromHexString("0x0"))
+            .maxFeePerGas(Wei.ZERO)
+            .maxPriorityFeePerGas(Wei.ZERO)
+            .build();
+
+    assertThat(validationParamsUsedFor(callParameter))
+        .containsOnly(
+            TransactionValidationParams.transactionSimulatorAllowExceedingBalanceAndFutureNonce());
+  }
+
+  @Test
+  public void shouldNotIgnoreSenderBalanceWhenFeeFieldsAreGiven() {
+    assertThat(validationParamsUsedFor(eip1559TransactionCallParameter()))
+        .containsOnly(
+            TransactionValidationParams.transactionSimulatorAllowUnderpricedAndFutureNonce());
+  }
+
+  @Test
+  public void shouldNotIgnoreSenderBalanceWhenStrictModeEnabled() {
+    assertThat(validationParamsUsedFor(legacyTransactionCallParameter(Wei.ZERO, Optional.of(true))))
+        .containsOnly(
+            TransactionValidationParams.transactionSimulatorAllowUnderpricedAndFutureNonce());
+  }
+
+  private List<TransactionValidationParams> validationParamsUsedFor(
+      final CallParameter callParameter) {
+    mockSimulationAtGasLimit(MIN_TX_GAS_COST, false, 0L);
+
+    method.response(ethEstimateGasRequest(callParameter));
+
+    final ArgumentCaptor<TransactionValidationParams> validationParamsCaptor =
+        ArgumentCaptor.forClass(TransactionValidationParams.class);
+    verify(transactionSimulator, atLeastOnce())
         .processOnPending(
-            eq(
-                modifiedLegacyTransactionCallParameter(
-                    BLOCK_GAS_LIMIT, Wei.ZERO, OptionalLong.empty(), Optional.empty())),
-            eq(Optional.empty()), // no account overrides
-            eq(TransactionValidationParams.transactionSimulatorAllowUnderpricedAndFutureNonce()),
-            any(OperationTracer.class),
-            eq(pendingBlockHeader));
+            any(), any(), validationParamsCaptor.capture(), any(), eq(pendingBlockHeader));
+    return validationParamsCaptor.getAllValues();
   }
 
   @Test
