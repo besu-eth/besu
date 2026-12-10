@@ -325,10 +325,9 @@ public class BlockSimulator {
             blockAccessListBuilder,
             miningBeneficiaryCalculator(blockOverrides, protocolSpec)
                 .calculateBeneficiary(overridenBaseBlockHeader),
-            getBlobGasPricePerGasSupplier(blockOverrides, validationParams)
-                .apply(
-                    protocolSpec,
-                    blockchain.getBlockHeader(overridenBaseBlockHeader.getParentHash())));
+            getBlobGasPricePerGasSupplier(
+                    blockOverrides, validationParams, overridenBaseBlockHeader)
+                .apply(protocolSpec, Optional.empty()));
 
     // if operationTracer is block-aware, traceStart and hold onto the option ref for traceEnd
     var maybeBlockAwareOperationTracer =
