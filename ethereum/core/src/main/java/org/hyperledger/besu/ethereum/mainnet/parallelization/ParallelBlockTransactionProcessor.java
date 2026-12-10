@@ -131,7 +131,10 @@ public abstract class ParallelBlockTransactionProcessor {
 
   /**
    * Cancels every still-pending speculative future, interrupts the threads still executing one, and
-   * nulls the slots. Already-consumed slots are null, so on the success path this is a no-op.
+   * nulls the slots. A slot is interrupted even when its future was already taken: block processing
+   * takes a future before waiting on it, so a wait that was itself interrupted leaves the worker
+   * running with nothing else to stop it. On the success path every taken future has completed, so
+   * its execution has exited and the interrupt arms nothing.
    */
   public void abort() {
     if (futures == null) {
@@ -141,9 +144,9 @@ public abstract class ParallelBlockTransactionProcessor {
       final CompletableFuture<ParallelizedTransactionContext> future = futures[i];
       if (future != null) {
         future.cancel(true);
-        interruptSlot(i);
         futures[i] = null;
       }
+      interruptSlot(i);
     }
   }
 

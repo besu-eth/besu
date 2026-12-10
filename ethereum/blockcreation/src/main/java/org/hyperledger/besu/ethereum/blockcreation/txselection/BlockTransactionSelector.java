@@ -373,11 +373,13 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
     isCancelled.set(true);
     final var selectionTask = currTxSelectionTask;
     if (selectionTask != null) {
+      // cancel first: an interrupt landing before the task registers vetoes it, and a vetoed task
+      // that completed before the cancel would surface as a selection error, not a cancellation
+      selectionTask.cancel(true);
       final var selectionExecution = currTxSelectionExecution;
       if (selectionExecution != null) {
         selectionExecution.interrupt();
       }
-      selectionTask.cancel(true);
       LOG.debug("Cancelled transaction selection task");
     }
   }
@@ -592,8 +594,8 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
       }
 
       // cancelling the task and interrupting the thread running it
-      selectionExecution.interrupt();
       currTxSelectionTask.cancel(true);
+      selectionExecution.interrupt();
       LOG.warn(
           "Interrupting the plugin selection of transactions for block inclusion after {}ms,"
               + " as it exceeds the maximum configured duration of {}ms",
@@ -722,8 +724,8 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
                       "No transaction context when grace time expired, cancelling task anyway")
                   .log();
             }
-            selectionExecution.interrupt();
             txSelectionTask.cancel(true);
+            selectionExecution.interrupt();
           }
         },
         Duration.ofNanos(txRemainingTime));

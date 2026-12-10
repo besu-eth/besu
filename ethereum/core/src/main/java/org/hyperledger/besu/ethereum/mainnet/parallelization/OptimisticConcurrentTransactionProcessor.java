@@ -250,8 +250,8 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
                             blockAccessListBuilder,
                             maybeParentHeader));
               } catch (final EvmInterruptedException e) {
-                // vetoed before it started: the abort that interrupted this chain has already
-                // cancelled its futures, so there is nothing to pass on
+                // vetoed before it started by the abort that ends the block, whose block
+                // processing no longer waits on the chain's results
               }
             });
         // a member runs only after its predecessors, so what it reads is fetched meanwhile
@@ -445,8 +445,8 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
                   blockAccessListBuilder,
                   maybeParentHeader));
     } catch (final EvmInterruptedException e) {
-      // vetoed before it started: the abort that interrupted this chain has already cancelled
-      // its futures, so there is nothing to pass on
+      // vetoed before it started by the abort that ends the block, whose block processing no
+      // longer waits on the chain's results
     }
   }
 
