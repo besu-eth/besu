@@ -25,6 +25,7 @@ import org.hyperledger.besu.ethereum.mainnet.parallelization.BlockReadWriteSets.
 import org.hyperledger.besu.ethereum.mainnet.parallelization.BlockReadWriteSets.ReadWriteSet;
 import org.hyperledger.besu.ethereum.mainnet.parallelization.BlockReadWriteSets.Refresh;
 import org.hyperledger.besu.ethereum.processing.TransactionProcessingResult;
+import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.account.MutableAccount;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
@@ -221,7 +222,7 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
     sets.blockProcessingReached(transactionLocation);
     final ReadWriteSet latest = sets.latest(transactionLocation);
     final ParallelizedTransactionContext runResult =
-        finishedRun(transaction, takeOverRuns(transactionLocation));
+        finishedRun(transaction, transactionLocation, takeOverRuns(transactionLocation));
     // Taken out so that the block doesn't hold every run's accumulators until it ends. A run
     // stores its set before its future completes, so the set of a finished run is there.
     final AtomicReferenceArray<ReadWriteSet> runs = runReadWriteSets;
@@ -360,6 +361,15 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
               refresh.seeds());
 
       refreshCounter.ifPresent(Counter::inc);
+      if (context != null
+          && context.transactionProcessingResult().isInvalid()
+          && context.transactionProcessingResult().getValidationResult().getInvalidReason()
+              == TransactionInvalidReason.EXECUTION_INTERRUPTED) {
+        // the kill switch cleared this thread's interrupt to stop the refresh, whose result is
+        // dropped: hand the interrupt back, as it may be aimed at the block processing that
+        // runs refreshes on its own thread
+        Thread.currentThread().interrupt();
+      }
       if (context != null && !context.transactionProcessingResult().isInvalid()) {
         sets.store(position, ReadWriteSet.of(context, context.seeds()), false);
       }

@@ -65,6 +65,8 @@ import org.hyperledger.besu.evm.account.MutableAccount;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
+import org.hyperledger.besu.evm.internal.EvmInterruptedException;
+import org.hyperledger.besu.evm.internal.EvmKillSwitch;
 import org.hyperledger.besu.evm.tracing.OperationTracer;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
@@ -1690,6 +1692,60 @@ class OptimisticTransactionProcessorUnitTest {
       processor.abort();
       processor.abort();
       assertThat(processor.futures).isNull();
+    }
+
+    @Test
+    @DisplayName("abort() stops a run whose future block processing had already taken")
+    void abortStopsARunWhoseFutureWasTaken() throws Exception {
+      final Transaction tx = mockTransaction();
+      final CountDownLatch executing = new CountDownLatch(1);
+      final CompletableFuture<Boolean> killed = new CompletableFuture<>();
+      // an EVM loop: only a poll of an armed kill switch stops it before its deadline
+      when(transactionProcessor.processTransaction(
+              any(), any(), any(), any(), any(), any(), any(), any(), any()))
+          .thenAnswer(
+              invocation -> {
+                executing.countDown();
+                final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                try {
+                  while (System.nanoTime() - deadline < 0) {
+                    EvmKillSwitch.poll();
+                    Thread.onSpinWait();
+                  }
+                  killed.complete(false);
+                } catch (final EvmInterruptedException e) {
+                  killed.complete(true);
+                }
+                return TransactionProcessingResult.successful(
+                    Collections.emptyList(),
+                    0,
+                    0,
+                    Bytes.EMPTY,
+                    Optional.empty(),
+                    ValidationResult.valid());
+              });
+      final ExecutorService executor = Executors.newSingleThreadExecutor();
+      try {
+        processor.runAsyncBlock(
+            env.protocolContext(),
+            env.blockHeader(),
+            List.of(tx),
+            MINING_BENEFICIARY,
+            EMPTY_BLOCK_HASH_LOOKUP,
+            BLOB_GAS_PRICE,
+            executor,
+            Optional.empty(),
+            env.maybeParentHeader());
+        assertThat(executing.await(5, TimeUnit.SECONDS)).isTrue();
+
+        // block processing takes the future before waiting on it, and that wait was interrupted
+        processor.removeFuture(0);
+        processor.abort();
+
+        assertThat(killed.get(5, TimeUnit.SECONDS)).isTrue();
+      } finally {
+        executor.shutdownNow();
+      }
     }
 
     @Test
