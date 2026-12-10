@@ -69,6 +69,7 @@
 - A node started with `--sync-mode=SNAP2` before the Amsterdam fork syncs with SNAP instead of waiting for the fork. With `--snapsync-server-enabled` on Bonsai, it advertises snap/2 once it can serve peers syncing with SNAP2. [#11983](https://github.com/besu-eth/besu/pull/11983)
 - Snap sync no longer loses trie nodes when writing them fails with a retryable error, which stalled the sync or left blocks after the pivot unable to import. [#12016](https://github.com/besu-eth/besu/pull/12016)
 - Snap sync rejects an account or storage range proof whose first key is below the requested start key. [#12126](https://github.com/besu-eth/besu/pull/12126)
+- Snap sync rejects an account or storage range proof that lacks the nodes on the path of the requested start key. [#12182](https://github.com/besu-eth/besu/pull/12182)
 - Keep `vmTrace` parent instructions, top-level and child bytecode and CALL resumption gas correct after omitted halted opcodes. [#11352](https://github.com/besu-eth/besu/pull/11352)
 - Omit `vmTrace` execution effects and subtraces for root out-of-gas steps, avoiding fabricated stack results and negative remaining gas, and keep them for the RETURN of a nested creation whose code deposit fails. [#11353](https://github.com/besu-eth/besu/pull/11353)
 - `besu validate-config` exits with a non-zero status when configuration validation fails, allowing scripts and CI jobs to detect the failure. [#12081](https://github.com/besu-eth/besu/pull/12081)
@@ -78,6 +79,7 @@
 - Backward sync keeps the block access lists received with `newPayload` on disk until their blocks are imported, so a node far behind the head of an Amsterdam chain no longer runs out of heap. [#12086](https://github.com/besu-eth/besu/pull/12086)
 - `eth_simulateV1` returns the hash of the base block from `BLOCKHASH` in every simulated block. When the base block was the chain head, `BLOCKHASH` of it returned 0 from the second simulated block on. [#12175](https://github.com/besu-eth/besu/issues/12175)
 - Some tracer calls are not controlled by `OperationTracer.isEnabled()`. [#12127](https://github.com/besu-eth/besu/pull/12127)
+- A chain with `fixedBaseFee` in its genesis now keeps `requestsHash` in its block headers from Prague on. Besu used a fee market without blob support for it, so blocks left out the blob gas fields, and the encoded header stops before `requestsHash` without them. Blocks now include the blob gas fields from Cancun on, and the blob base fee stays 0 as before. [#11274](https://github.com/besu-eth/besu/issues/11274)
 
 ### Additions and Improvements
 - Add a `jmhJvmArgs` Gradle property to pass extra JVM args to the forked JMH benchmark JVMs. [#12217](https://github.com/besu-eth/besu/pull/12217)
@@ -96,6 +98,7 @@
 - Peers syncing from a node with `--snapsync-server-enabled` slow its block import less. Snap requests run on 2 threads of their own (`--Xsnapsync-server-threads`), and a request that waited more than 1 second is answered empty (`snap_service_requests_expired_total`). Only the world states the node already caches are served, without the lock the block import takes; another state root is answered empty. Scans no longer fill the RocksDB block cache, and a range read from a layered world state starts at its first key instead of scanning the whole segment. [#12085](https://github.com/besu-eth/besu/pull/12085)
 - Upgrade graphql-java to 24.5 to resolve CVE-2026-102554 in its bundled Guava, reported by Docker Scout. [#12197](https://github.com/besu-eth/besu/pull/12197)
 - When there are more live SST files than the RocksDB table cache holds, the startup warm-up opens only as many files of the upper levels as it holds, instead of opening every file and evicting most of them again, and logs this at info instead of a warning. [#12089](https://github.com/besu-eth/besu/pull/12089)
+- Cancelling EVM execution (block-building timeouts, parallel-import slots, mempool prewarming) now goes through a kill switch polled by the interpreter loops, replacing the tracer-based interrupt checks. Block building runs the fast untraced EVM loop when no plugin tracer is installed, cutting jump-heavy EVM v2 execution time during block building by more than half, and a cancelled transaction stops within milliseconds. [#12040](https://github.com/besu-eth/besu/pull/12040)
 
 ## 26.11.3
 
