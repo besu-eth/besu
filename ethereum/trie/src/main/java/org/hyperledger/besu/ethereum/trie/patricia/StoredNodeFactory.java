@@ -37,6 +37,7 @@ import java.util.function.Supplier;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
+import org.jspecify.annotations.Nullable;
 
 public class StoredNodeFactory<V> implements NodeFactory<V> {
   @SuppressWarnings("rawtypes")
@@ -102,7 +103,7 @@ public class StoredNodeFactory<V> implements NodeFactory<V> {
   }
 
   @Override
-  public Optional<Node<V>> retrieve(final Bytes location, final Bytes32 hash)
+  public Optional<Node<V>> retrieve(final @Nullable Bytes location, final Bytes32 hash)
       throws MerkleTrieException {
     return nodeLoader
         .getNode(location, hash)
@@ -117,11 +118,12 @@ public class StoredNodeFactory<V> implements NodeFactory<V> {
             });
   }
 
-  public Node<V> decode(final Bytes location, final Bytes rlp) {
+  public Node<V> decode(final @Nullable Bytes location, final Bytes rlp) {
     return decode(location, rlp, () -> String.format("Failed to decode value %s", rlp.toString()));
   }
 
-  private Node<V> decode(final Bytes location, final Bytes rlp, final Supplier<String> errMessage)
+  private Node<V> decode(
+      final @Nullable Bytes location, final Bytes rlp, final Supplier<String> errMessage)
       throws MerkleTrieException {
     try {
       return decode(location, RLP.input(rlp), errMessage);
@@ -131,7 +133,7 @@ public class StoredNodeFactory<V> implements NodeFactory<V> {
   }
 
   private Node<V> decode(
-      final Bytes location, final RLPInput nodeRLPs, final Supplier<String> errMessage) {
+      final @Nullable Bytes location, final RLPInput nodeRLPs, final Supplier<String> errMessage) {
     final int nodesCount = nodeRLPs.enterList();
     switch (nodesCount) {
       case 1:
@@ -171,7 +173,7 @@ public class StoredNodeFactory<V> implements NodeFactory<V> {
   }
 
   protected Node<V> decodeExtension(
-      final Bytes location,
+      final @Nullable Bytes location,
       final Bytes path,
       final RLPInput valueRlp,
       final Supplier<String> errMessage) {
@@ -191,7 +193,7 @@ public class StoredNodeFactory<V> implements NodeFactory<V> {
 
   @SuppressWarnings("unchecked")
   protected BranchNode<V> decodeBranch(
-      final Bytes location, final RLPInput nodeRLPs, final Supplier<String> errMessage) {
+      final @Nullable Bytes location, final RLPInput nodeRLPs, final Supplier<String> errMessage) {
     final ArrayList<Node<V>> children = new ArrayList<>(RADIX);
     for (int i = 0; i < RADIX; ++i) {
       if (nodeRLPs.nextIsNull()) {
@@ -224,7 +226,7 @@ public class StoredNodeFactory<V> implements NodeFactory<V> {
   }
 
   protected LeafNode<V> decodeLeaf(
-      final Bytes location,
+      final @Nullable Bytes location,
       final Bytes path,
       final RLPInput valueRlp,
       final Supplier<String> errMessage) {

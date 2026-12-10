@@ -21,15 +21,17 @@ import java.util.Optional;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
+import org.jspecify.annotations.Nullable;
 
 public class StoredNode<V> implements Node<V> {
 
   private final NodeFactory<V> nodeFactory;
-  private final Bytes location;
+  private final @Nullable Bytes location;
   private final Bytes32 hash;
-  private Node<V> loaded;
+  private @Nullable Node<V> loaded;
 
-  public StoredNode(final NodeFactory<V> nodeFactory, final Bytes location, final Bytes32 hash) {
+  public StoredNode(
+      final NodeFactory<V> nodeFactory, final @Nullable Bytes location, final Bytes32 hash) {
     this.nodeFactory = nodeFactory;
     this.location = location;
     this.hash = hash;
