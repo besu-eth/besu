@@ -68,6 +68,7 @@
 - A node started with `--sync-mode=SNAP2` before the Amsterdam fork syncs with SNAP instead of waiting for the fork. With `--snapsync-server-enabled` on Bonsai, it advertises snap/2 once it can serve peers syncing with SNAP2. [#11983](https://github.com/besu-eth/besu/pull/11983)
 - Snap sync no longer loses trie nodes when writing them fails with a retryable error, which stalled the sync or left blocks after the pivot unable to import. [#12016](https://github.com/besu-eth/besu/pull/12016)
 - Snap sync rejects an account or storage range proof whose first key is below the requested start key. [#12126](https://github.com/besu-eth/besu/pull/12126)
+- Snap sync rejects an account or storage range proof that lacks the nodes on the path of the requested start key. [#12182](https://github.com/besu-eth/besu/pull/12182)
 - Keep `vmTrace` parent instructions, top-level and child bytecode and CALL resumption gas correct after omitted halted opcodes. [#11352](https://github.com/besu-eth/besu/pull/11352)
 - Omit `vmTrace` execution effects and subtraces for root out-of-gas steps, avoiding fabricated stack results and negative remaining gas, and keep them for the RETURN of a nested creation whose code deposit fails. [#11353](https://github.com/besu-eth/besu/pull/11353)
 - `besu validate-config` exits with a non-zero status when configuration validation fails, allowing scripts and CI jobs to detect the failure. [#12081](https://github.com/besu-eth/besu/pull/12081)
