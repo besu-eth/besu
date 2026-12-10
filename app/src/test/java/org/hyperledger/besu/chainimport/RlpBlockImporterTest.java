@@ -17,6 +17,8 @@ package org.hyperledger.besu.chainimport;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 
 import org.hyperledger.besu.cli.config.EthNetworkConfig;
@@ -34,6 +36,7 @@ import org.hyperledger.besu.ethereum.core.MiningConfiguration;
 import org.hyperledger.besu.ethereum.eth.EthProtocolConfiguration;
 import org.hyperledger.besu.ethereum.eth.sync.SyncMode;
 import org.hyperledger.besu.ethereum.eth.sync.SynchronizerConfiguration;
+import org.hyperledger.besu.ethereum.eth.transactions.TransactionPool;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPoolConfiguration;
 import org.hyperledger.besu.ethereum.p2p.config.NetworkingConfiguration;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
@@ -46,8 +49,12 @@ import java.math.BigInteger;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import com.google.common.io.Resources;
+import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.units.bigints.UInt256;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -242,8 +249,77 @@ public final class RlpBlockImporterTest {
     final Path chainB = resourceFile("pos-side-chain-b.blocks");
     assertThatThrownBy(() -> rlpBlockImporter.importBlockchain(chainB, controller, true))
         .isInstanceOf(IllegalStateException.class)
-        .hasMessageContaining("Block 4 is stored as a side block");
+        .hasMessageContaining("Block 4 does not descend from the finalized block");
     assertThat(blockchain.getChainHeadHash()).isEqualTo(POS_A3);
+  }
+
+  /**
+   * Importing a file again whose last block is already the head reconciles the safe block. The fork
+   * choice update moves the head before the safe block, so an interrupted import can leave the safe
+   * block on the old chain.
+   */
+  @Test
+  public void posReimportOfHeadMovesSafeBlockOffTheOldChain() throws IOException {
+    final BesuController controller = posSideChainController();
+    final MutableBlockchain blockchain = controller.getProtocolContext().getBlockchain();
+    rlpBlockImporter.importBlockchain(resourceFile("pos-side-chain-a.blocks"), controller, true);
+    final Hash a2 = blockchain.getBlockHashByNumber(2).orElseThrow();
+    rlpBlockImporter.importBlockchain(resourceFile("pos-side-chain-b.blocks"), controller, true);
+    assertThat(blockchain.getChainHeadHash()).isEqualTo(POS_B4);
+    // As if the import had stopped after moving the head, with the safe block still on chain A
+    blockchain.setSafeBlock(a2);
+
+    final RlpBlockImporter.ImportResult result =
+        rlpBlockImporter.importBlockchain(
+            resourceFile("pos-side-chain-b.blocks"), controller, true);
+    assertThat(result.count).isZero();
+    assertThat(blockchain.getChainHeadHash()).isEqualTo(POS_B4);
+    assertThat(blockchain.getSafeBlock()).contains(POS_GENESIS);
+  }
+
+  /**
+   * A finalized block hash that is stored without its block, as one received from a consensus
+   * client before sync downloads it, fails the import rather than skipping the finality check.
+   */
+  @Test
+  public void posSideChainImportFailsWhenFinalizedBlockIsNotStored() throws IOException {
+    final BesuController controller = posSideChainController();
+    final MutableBlockchain blockchain = controller.getProtocolContext().getBlockchain();
+    rlpBlockImporter.importBlockchain(resourceFile("pos-side-chain-a.blocks"), controller, true);
+    final Hash unstored = Hash.hash(Bytes.of(1));
+    blockchain.setFinalized(unstored);
+
+    final Path chainB = resourceFile("pos-side-chain-b.blocks");
+    assertThatThrownBy(() -> rlpBlockImporter.importBlockchain(chainB, controller, true))
+        .hasRootCauseMessage(
+            "Unable to make block 1 the chain head: the finalized block "
+                + unstored.toHexString()
+                + " is not stored");
+    assertThat(blockchain.getChainHeadHash()).isEqualTo(POS_A3);
+    assertThat(blockchain.getFinalized()).contains(unstored);
+  }
+
+  /** The import waits for the transaction pool to apply its block added events. */
+  @Test
+  public void importWaitsForTransactionPool() {
+    final TransactionPool transactionPool = mock(TransactionPool.class);
+    final AtomicBoolean applied = new AtomicBoolean();
+    doAnswer(
+            invocation -> {
+              final Runnable action = invocation.getArgument(0);
+              CompletableFuture.runAsync(
+                  () -> {
+                    applied.set(true);
+                    action.run();
+                  },
+                  CompletableFuture.delayedExecutor(200, TimeUnit.MILLISECONDS));
+              return null;
+            })
+        .when(transactionPool)
+        .runAfterBlockAddedEventsProcessed(any());
+
+    RlpBlockImporter.awaitTransactionPool(transactionPool);
+    assertThat(applied).isTrue();
   }
 
   /** Importing canonical blocks behind the head again leaves the head where it is. */

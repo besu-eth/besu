@@ -102,6 +102,31 @@ public class PosHeadUpdaterTest {
   }
 
   @Test
+  public void unstoredSafeBlockMovesBackToFinalized() {
+    final Hash unstored = Hash.hash(Bytes.of(1));
+    when(blockchain.getFinalized()).thenReturn(Optional.of(finalized.getHash()));
+    when(blockchain.getSafeBlock()).thenReturn(Optional.of(unstored));
+    when(coordinator.isDescendantOf(finalized, head1)).thenReturn(true);
+
+    assertThat(posHead.makeHead(head1)).isTrue();
+    verify(coordinator).updateForkChoice(head1, Hash.ZERO, finalized.getHash());
+  }
+
+  @Test
+  public void unstoredFinalizedBlockThrows() {
+    final Hash unstored = Hash.hash(Bytes.of(1));
+    when(blockchain.getFinalized()).thenReturn(Optional.of(unstored));
+
+    assertThatThrownBy(() -> posHead.makeHead(head1))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage(
+            "Unable to make block 2 the chain head: the finalized block "
+                + unstored.toHexString()
+                + " is not stored");
+    verify(coordinator, never()).updateForkChoice(any(), any(), any());
+  }
+
+  @Test
   public void blockNotDescendingFromFinalizedStaysSideBlock() {
     when(blockchain.getFinalized()).thenReturn(Optional.of(finalized.getHash()));
     when(coordinator.isDescendantOf(finalized, oldSafe)).thenReturn(false);

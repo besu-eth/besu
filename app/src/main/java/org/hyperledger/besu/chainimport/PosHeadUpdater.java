@@ -66,10 +66,22 @@ class PosHeadUpdater {
    *
    * @param header the block to make the chain head
    * @return true if the block is now the chain head, false if it stays a side block
-   * @throws IllegalStateException if the fork choice update fails
+   * @throws IllegalStateException if the finalized block is not stored, or the fork choice update
+   *     fails
    */
   boolean makeHead(final BlockHeader header) {
     final Optional<Hash> finalized = blockchain.getFinalized();
+    if (finalized.isPresent() && blockchain.getBlockHeader(finalized.get()).isEmpty()) {
+      // A finalized hash can be stored without its block, for example one received from a
+      // consensus client before sync downloaded it. Without the block there is no way to tell
+      // whether the new head descends from it.
+      throw new IllegalStateException(
+          "Unable to make block "
+              + header.getNumber()
+              + " the chain head: the finalized block "
+              + finalized.get().toHexString()
+              + " is not stored");
+    }
     if (!descendsFrom(finalized, header)) {
       if (!header.getParentHash().equals(lastSideBlock)) {
         LOG.warn(
@@ -97,18 +109,24 @@ class PosHeadUpdater {
   /**
    * The safe block for the fork choice update. {@link Hash#ZERO} leaves the safe block as it is, as
    * updateForkChoice ignores a block it cannot find; the Engine API instead reads it as no safe
-   * block. When the new head does not descend from the safe block, move it back to the finalized
-   * block, or to genesis, so that it stays on the canonical chain.
+   * block. When the new head does not descend from the safe block, or the safe block is not stored,
+   * move it back to the finalized block, or to genesis, so that it stays on the canonical chain.
    */
   private Hash safeBlockFor(final BlockHeader newHead) {
     return blockchain
         .getSafeBlock()
-        .filter(safe -> !descendsFrom(Optional.of(safe), newHead))
+        .filter(
+            safe ->
+                blockchain.getBlockHeader(safe).isEmpty()
+                    || !descendsFrom(Optional.of(safe), newHead))
         .map(unused -> blockchain.getFinalized().orElse(blockchain.getGenesisBlock().getHash()))
         .orElse(Hash.ZERO);
   }
 
-  /** Whether the block is, or descends from, the ancestor; true when there is no ancestor. */
+  /**
+   * Whether the block is, or descends from, the ancestor; true when there is no ancestor. Callers
+   * check that a given ancestor hash is stored first.
+   */
   private boolean descendsFrom(final Optional<Hash> ancestorHash, final BlockHeader header) {
     final Optional<BlockHeader> ancestor = ancestorHash.flatMap(blockchain::getBlockHeader);
     if (ancestor.isEmpty()) {
