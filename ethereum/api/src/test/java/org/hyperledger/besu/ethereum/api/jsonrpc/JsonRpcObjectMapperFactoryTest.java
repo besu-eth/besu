@@ -18,10 +18,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import org.hyperledger.besu.datatypes.Address;
+import org.hyperledger.besu.datatypes.GWei;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.StateOverrideMap;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.SimulateV1Parameter;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcSuccessResponse;
+import org.hyperledger.besu.ethereum.core.Withdrawal;
 import org.hyperledger.besu.ethereum.transaction.CallParameter;
 
 import java.util.HashMap;
@@ -33,10 +35,12 @@ import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.exc.InvalidFormatException;
+import org.apache.tuweni.units.bigints.UInt64;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class JsonRpcObjectMapperFactoryTest {
 
@@ -190,6 +194,48 @@ class JsonRpcObjectMapperFactoryTest {
         JsonRpcObjectMapperFactory.getParameterMapper().readValue(json, HashParameter.class);
 
     assertThat(parameter.hash()).isEqualTo(Hash.ZERO);
+  }
+
+  @Test
+  void shouldAcceptStrictWithdrawalAddressWithUpperCasePrefix() throws Exception {
+    final String json = withdrawalJson("0X00000000000000000000000000000000000000Ee");
+
+    final Withdrawal withdrawal =
+        JsonRpcObjectMapperFactory.getParameterMapper().readValue(json, Withdrawal.class);
+
+    assertThat(withdrawal)
+        .isEqualTo(
+            new Withdrawal(
+                UInt64.ZERO,
+                UInt64.ZERO,
+                Address.fromHexString("0x00000000000000000000000000000000000000ee"),
+                GWei.ONE));
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "",
+        "0x",
+        "0x1",
+        "0xee",
+        "0x000000000000000000000000000000000000000",
+        "0x00000000000000000000000000000000000000000",
+        "00000000000000000000000000000000000000ee",
+        "0x00000000000000000000000000000000000000gg"
+      })
+  void shouldRejectMalformedWithdrawalAddress(final String address) {
+    assertThatThrownBy(
+            () ->
+                JsonRpcObjectMapperFactory.getParameterMapper()
+                    .readValue(withdrawalJson(address), Withdrawal.class))
+        .isInstanceOf(InvalidFormatException.class);
+  }
+
+  private static String withdrawalJson(final String address) {
+    return "{\"index\":\"0x0\",\"validatorIndex\":\"0x0\",\"address\":\""
+        + address
+        + "\",\"amount\":\"0x1\"}";
   }
 
   private record HashParameter(Hash hash) {

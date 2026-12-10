@@ -15,7 +15,9 @@
 package org.hyperledger.besu.ethereum.api.jsonrpc;
 
 import org.hyperledger.besu.datatypes.Address;
+import org.hyperledger.besu.ethereum.core.Withdrawal;
 import org.hyperledger.besu.ethereum.core.json.BesuJsonModule;
+import org.hyperledger.besu.ethereum.core.json.WithdrawalJson;
 
 import java.io.IOException;
 import java.util.Optional;
@@ -26,6 +28,7 @@ import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.databind.DeserializationContext;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonDeserializer;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.KeyDeserializer;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.deser.DeserializationProblemHandler;
@@ -56,6 +59,7 @@ public final class JsonRpcObjectMapperFactory {
         .registerModule(
             new SimpleModule("json-rpc-parameters")
                 .addDeserializer(Address.class, new StrictAddressDeserializer())
+                .addDeserializer(Withdrawal.class, new StrictWithdrawalDeserializer())
                 .addKeyDeserializer(Address.class, new StrictAddressKeyDeserializer()));
   }
 
@@ -134,6 +138,41 @@ public final class JsonRpcObjectMapperFactory {
         return (Address) ctxt.handleWeirdStringValue(Address.class, value, STRICT_ADDRESS_MESSAGE);
       }
       return address.get();
+    }
+  }
+
+  /**
+   * Applies the strict address rule to the address of a withdrawal, which {@link
+   * WithdrawalJson.Deserializer} would otherwise build through the lenient {@link
+   * Address#fromHexString(String)}, left-padding a truncated address to a different account.
+   */
+  private static class StrictWithdrawalDeserializer extends StdDeserializer<Withdrawal> {
+    private final WithdrawalJson.Deserializer delegate = new WithdrawalJson.Deserializer();
+
+    private StrictWithdrawalDeserializer() {
+      super(Withdrawal.class);
+    }
+
+    @Override
+    public Withdrawal deserialize(final JsonParser p, final DeserializationContext ctxt)
+        throws IOException {
+      final JsonNode node = p.getCodec().readTree(p);
+      final JsonNode address = node.get("address");
+      if (address != null && !address.isNull()) {
+        if (!address.isTextual()) {
+          return (Withdrawal)
+              ctxt.handleWeirdStringValue(
+                  Address.class, address.toString(), STRICT_ADDRESS_MESSAGE);
+        }
+        if (parseStrictAddress(address.asText()).isEmpty()) {
+          return (Withdrawal)
+              ctxt.handleWeirdStringValue(Address.class, address.asText(), STRICT_ADDRESS_MESSAGE);
+        }
+      }
+      try (JsonParser nodeParser = node.traverse(p.getCodec())) {
+        nodeParser.nextToken();
+        return delegate.deserialize(nodeParser, ctxt);
+      }
     }
   }
 

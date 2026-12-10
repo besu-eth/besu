@@ -19,6 +19,7 @@ import static org.hyperledger.besu.ethereum.eth.manager.snap.SnapServer.HASH_LAS
 import static org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueSegmentIdentifier.TRIE_BRANCH_STORAGE;
 import static org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiWorldStateKeyValueStorage.WORLD_BLOCK_NUMBER_KEY;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
@@ -41,6 +42,7 @@ import org.hyperledger.besu.ethereum.trie.CompactEncoding;
 import org.hyperledger.besu.ethereum.trie.MerkleTrie;
 import org.hyperledger.besu.ethereum.trie.common.PatriciaTrieAccountValue;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiWorldStateKeyValueStorage;
+import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiWorldStateLayerStorage;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.cache.VersionedFlatDbCacheManager;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.flat.BonsaiFlatDbStrategyProvider;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.trienode.TrieNodeKey;
@@ -162,7 +164,8 @@ public class SnapServerTest {
               // explicit non-final class is necessary for Mockito to spy:
               @Override
               public Optional<BonsaiWorldStateKeyValueStorage> apply(final Hash hash) {
-                return Optional.of(inMemoryStorage);
+                // a layer per request, as the cache opens one, closed once read
+                return Optional.of(new BonsaiWorldStateLayerStorage(inMemoryStorage));
               }
             });
 
@@ -216,6 +219,20 @@ public class SnapServerTest {
             .codes();
     assertThat(codes.isEmpty()).isTrue();
     verify(spyProvider, never()).apply(any());
+  }
+
+  @ParameterizedTest
+  @MethodSource("flatDbMode")
+  public void closesTheWorldStateOpenedForARequest(final FlatDbMode flatDbMode) throws Exception {
+    setup(flatDbMode);
+    insertTestAccounts(acct1, acct2, acct3, acct4);
+    final BonsaiWorldStateLayerStorage opened =
+        spy(new BonsaiWorldStateLayerStorage(inMemoryStorage));
+    doReturn(Optional.of(opened)).when(spyProvider).apply(any());
+
+    getAndVerifyAccountRangeData(requestAccountRange(acct1.addressHash, acct4.addressHash), 4);
+
+    verify(opened).close();
   }
 
   @ParameterizedTest

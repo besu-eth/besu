@@ -34,7 +34,9 @@ public class WithdrawalsProcessor {
     for (final Withdrawal withdrawal : withdrawals) {
       final MutableAccount account = withdrawalsUpdater.getOrCreate(withdrawal.getAddress());
       account.incrementBalance(withdrawal.getAmount().getAsWei());
-      accessLocationTracker.ifPresent(t -> t.addTouchedAccount(account.getAddress()));
+      if (accessLocationTracker.isPresent()) {
+        accessLocationTracker.get().addTouchedAccount(account.getAddress());
+      }
     }
     withdrawalsUpdater.clearAccountsThatAreEmpty();
     accessLocationTracker.ifPresent(

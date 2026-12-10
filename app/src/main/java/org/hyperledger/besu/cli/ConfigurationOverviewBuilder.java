@@ -82,6 +82,7 @@ public class ConfigurationOverviewBuilder {
   private Integer maxBlobsPerBlock;
   private Integer rocksDbMaxOpenFiles;
   private boolean rocksDbMaxOpenFilesExplicitlySet;
+  private RocksDBCLIOptions.MaxOpenFilesDerivation rocksDbMaxOpenFilesDerivation;
   private static final String SNAP_SYNC_MODE = "SNAP";
 
   /**
@@ -456,13 +457,25 @@ public class ConfigurationOverviewBuilder {
    * Sets the RocksDB max open files value and whether it was explicitly set via CLI.
    *
    * @param maxOpenFiles the max open files value
-   * @param explicitlySet true if the value was set via CLI, false if derived from available memory
+   * @param explicitlySet true if the value was set via CLI, false otherwise
    * @return the builder
    */
   public ConfigurationOverviewBuilder setRocksDbMaxOpenFiles(
       final int maxOpenFiles, final boolean explicitlySet) {
     this.rocksDbMaxOpenFiles = maxOpenFiles;
     this.rocksDbMaxOpenFilesExplicitlySet = explicitlySet;
+    return this;
+  }
+
+  /**
+   * Sets the memory that the RocksDB max open files value is derived from.
+   *
+   * @param derivation the memory the value is derived from
+   * @return the builder
+   */
+  public ConfigurationOverviewBuilder setRocksDbMaxOpenFilesDerivation(
+      final RocksDBCLIOptions.MaxOpenFilesDerivation derivation) {
+    this.rocksDbMaxOpenFilesDerivation = derivation;
     return this;
   }
 
@@ -536,12 +549,23 @@ public class ConfigurationOverviewBuilder {
     }
 
     if (rocksDbMaxOpenFiles != null) {
-      lines.add(
-          "RocksDB max open files: "
-              + rocksDbMaxOpenFiles
-              + (rocksDbMaxOpenFilesExplicitlySet
-                  ? " (set)"
-                  : " (derived from available resources)"));
+      if (rocksDbMaxOpenFilesExplicitlySet) {
+        lines.add("RocksDB max open files: " + rocksDbMaxOpenFiles + " (set)");
+      } else if (rocksDbMaxOpenFilesDerivation != null) {
+        lines.add("RocksDB max open files: " + rocksDbMaxOpenFiles + " (derived)");
+        lines.add(
+            "  "
+                + normalizeSize(rocksDbMaxOpenFilesDerivation.totalMemoryBytes())
+                + " memory - "
+                + normalizeSize(rocksDbMaxOpenFilesDerivation.maxHeapBytes())
+                + " max heap - "
+                + normalizeSize(rocksDbMaxOpenFilesDerivation.blockCacheBytes())
+                + " caches - "
+                + normalizeSize(rocksDbMaxOpenFilesDerivation.reservedMemoryBytes())
+                + " reserve");
+      } else {
+        lines.add("RocksDB max open files: " + rocksDbMaxOpenFiles + " (default)");
+      }
     }
 
     if (syncMode != null) {
