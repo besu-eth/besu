@@ -78,6 +78,7 @@
 - Backward sync keeps the block access lists received with `newPayload` on disk until their blocks are imported, so a node far behind the head of an Amsterdam chain no longer runs out of heap. [#12086](https://github.com/besu-eth/besu/pull/12086)
 - `eth_simulateV1` returns the hash of the base block from `BLOCKHASH` in every simulated block. When the base block was the chain head, `BLOCKHASH` of it returned 0 from the second simulated block on. [#12175](https://github.com/besu-eth/besu/issues/12175)
 - Some tracer calls are not controlled by `OperationTracer.isEnabled()`. [#12127](https://github.com/besu-eth/besu/pull/12127)
+- A chain with `fixedBaseFee` in its genesis now keeps `requestsHash` in its block headers from Prague on. Besu used a fee market without blob support for it, so blocks left out the blob gas fields, and the encoded header stops before `requestsHash` without them. Blocks now include the blob gas fields from Cancun on, and the blob base fee stays 0 as before. [#11274](https://github.com/besu-eth/besu/issues/11274)
 
 ### Additions and Improvements
 - Add a `jmhJvmArgs` Gradle property to pass extra JVM args to the forked JMH benchmark JVMs. [#12217](https://github.com/besu-eth/besu/pull/12217)
