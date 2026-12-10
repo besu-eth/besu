@@ -31,6 +31,7 @@ import org.hyperledger.besu.evm.internal.OperandStack;
 import org.hyperledger.besu.evm.internal.StorageEntry;
 import org.hyperledger.besu.evm.internal.UnderflowException;
 import org.hyperledger.besu.evm.operation.Operation;
+import org.hyperledger.besu.evm.tracing.OperationTracer;
 import org.hyperledger.besu.evm.v2.operation.StackUtil;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 
@@ -196,6 +197,9 @@ public class MessageFrame {
   /** The constant DEFAULT_MAX_STACK_SIZE. */
   public static final int DEFAULT_MAX_STACK_SIZE = 1024;
 
+  /** The constant MAX_CALL_DEPTH. */
+  public static final int MAX_CALL_DEPTH = 1024;
+
   // Global data fields.
   private final WorldUpdater worldUpdater;
 
@@ -212,6 +216,14 @@ public class MessageFrame {
   // EVM v2 stack: 4 longs per 256-bit word (index 0 = most significant, index 3 = least
   // significant). Null once released, so that a completed frame cannot touch a later frame's stack
   private long[] stackDataV2;
+  // EVM v2: the array the input data lies in, from inputDataOffsetV2 for inputDataSizeV2 bytes.
+  // For a frame a CALL creates it is the caller's memory, which cannot change while the caller is
+  // suspended; for any other frame it is materialised from the input data on first use, while the
+  // offset (0) and size (the input data's size) are set when the frame is built. Must not be
+  // modified
+  private byte[] inputDataArrayV2;
+  private int inputDataOffsetV2;
+  private int inputDataSizeV2;
   // the call depth whose free v2 stack this frame takes and returns
   private final int stackDepthV2;
   private int stackTopV2;
@@ -253,12 +265,65 @@ public class MessageFrame {
   private Optional<MemoryEntry> maybeUpdatedMemory = Optional.empty();
   private Optional<StorageEntry> maybeUpdatedStorage = Optional.empty();
 
-  private final TxValues txValues;
+  private final TxContext txContext;
 
   private Optional<Eip7928AccessList> eip7928AccessList = Optional.empty();
 
   /** The mark of the undoable collections at the creation of this message frame */
   private long undoMark;
+
+  /**
+   * Starts the child frame of an EVM v2 CALL, CALLCODE, DELEGATECALL or STATICCALL. Unlike {@link
+   * Builder#build()} it warms no address: the call operation has warmed the contract, and the
+   * sender is the address of the calling frame, which is warm since that frame started.
+   *
+   * @param parent the frame of the call operation
+   * @param initialGas the gas the call passes on
+   * @param recipient the address of the child frame
+   * @param contract the address whose code the child frame runs
+   * @param inputData the call data
+   * @param sender the sender of the call
+   * @param value the value the call transfers
+   * @param apparentValue the value the child frame sees
+   * @param code the code the child frame runs
+   * @param isStatic whether the call is static, besides a static parent
+   * @param completer called when the child frame completes
+   * @return the child frame, on top of the frame stack
+   */
+  public static MessageFrame childCallFrameV2(
+      final MessageFrame parent,
+      final long initialGas,
+      final Address recipient,
+      final Address contract,
+      final Bytes inputData,
+      final Address sender,
+      final Wei value,
+      final Wei apparentValue,
+      final Code code,
+      final boolean isStatic,
+      final Consumer<MessageFrame> completer) {
+    final MessageFrame child =
+        new MessageFrame(
+            true,
+            Type.MESSAGE_CALL,
+            parent.getWorldUpdater().updater(),
+            initialGas,
+            recipient,
+            contract,
+            inputData,
+            sender,
+            value,
+            apparentValue,
+            code,
+            isStatic || parent.isStatic,
+            completer,
+            Map.of(),
+            Optional.empty(),
+            parent.txContext,
+            parent.eip7928AccessList);
+    parent.txContext.messageFrameStack().addFirst(child);
+    return child;
+  }
 
   /**
    * Builder builder.
@@ -285,15 +350,15 @@ public class MessageFrame {
       final Consumer<MessageFrame> completer,
       final Map<String, Object> contextVariables,
       final Optional<Bytes> revertReason,
-      final TxValues txValues,
+      final TxContext txContext,
       final Optional<Eip7928AccessList> eip7928AccessList) {
 
-    this.txValues = txValues;
+    this.txContext = txContext;
     this.type = type;
     this.worldUpdater = worldUpdater;
     this.gasRemaining = initialGas;
-    this.stack = enableEvmV2 ? null : new OperandStack(txValues.maxStackSize());
-    this.stackDepthV2 = txValues.messageFrameStack().size();
+    this.stack = enableEvmV2 ? null : new OperandStack(txContext.maxStackSize());
+    this.stackDepthV2 = txContext.messageFrameStack().size();
     // an EVM v2 frame always has the default stack size, as EvmConfiguration rejects any other
     this.stackDataV2 = enableEvmV2 ? StacksV2.take(stackDepthV2) : null;
     this.stackTopV2 = 0;
@@ -301,6 +366,7 @@ public class MessageFrame {
     this.recipient = recipient;
     this.contract = contract;
     this.inputData = inputData;
+    this.inputDataSizeV2 = inputData.size();
     this.sender = sender;
     this.value = value;
     this.apparentValue = apparentValue;
@@ -310,7 +376,7 @@ public class MessageFrame {
     this.contextVariables = contextVariables;
     this.revertReason = revertReason;
     this.eip7928AccessList = eip7928AccessList;
-    this.undoMark = txValues.transientStorage().mark();
+    this.undoMark = txContext.transientStorage().mark();
   }
 
   /**
@@ -551,6 +617,62 @@ public class MessageFrame {
    */
   public long[] stackDataV2() {
     return stackDataV2;
+  }
+
+  /**
+   * Sets the input data of a frame a CALL creates to read from the caller's memory, so that it is
+   * not copied. The caller is suspended while this frame runs, so its memory cannot change.
+   *
+   * @param caller the frame whose memory holds the input data, already expanded to cover it
+   * @param offset the offset of the input data in the caller's memory
+   * @param size the size of the input data
+   */
+  public void inputDataFromCallerMemoryV2(
+      final MessageFrame caller, final long offset, final long size) {
+    if (size == 0) {
+      inputDataArrayV2 = Bytes.EMPTY.toArrayUnsafe();
+      inputDataOffsetV2 = 0;
+      inputDataSizeV2 = 0;
+    } else {
+      inputDataArrayV2 = caller.memory.arrayV2();
+      inputDataOffsetV2 = (int) offset;
+      inputDataSizeV2 = (int) size;
+    }
+  }
+
+  /**
+   * Returns the array the input data lies in, from {@link #inputDataOffsetV2()} for {@link
+   * #inputDataSizeV2()} bytes. Unless a CALL set it, it is materialised from the input data on the
+   * first call. The array must not be modified.
+   *
+   * @return the array the input data lies in
+   */
+  public byte[] inputDataArrayV2() {
+    byte[] array = inputDataArrayV2;
+    if (array == null) {
+      // the offset is already 0 and the size the input data's size
+      array = inputData.toArrayUnsafe();
+      inputDataArrayV2 = array;
+    }
+    return array;
+  }
+
+  /**
+   * Returns the offset of the input data in {@link #inputDataArrayV2()}.
+   *
+   * @return the offset of the input data
+   */
+  public int inputDataOffsetV2() {
+    return inputDataOffsetV2;
+  }
+
+  /**
+   * Returns the size of the input data in {@link #inputDataArrayV2()}.
+   *
+   * @return the size of the input data
+   */
+  public int inputDataSizeV2() {
+    return inputDataSizeV2;
   }
 
   /**
@@ -1022,12 +1144,12 @@ public class MessageFrame {
    * @param amount The amount to increment the refund
    */
   public void incrementGasRefund(final long amount) {
-    this.txValues.gasRefunds().set(this.txValues.gasRefunds().get() + amount);
+    this.txContext.gasRefunds().set(this.txContext.gasRefunds().get() + amount);
   }
 
   /** Clear the accumulated gas refund. */
   public void clearGasRefund() {
-    this.txValues.gasRefunds().set(0L);
+    this.txContext.gasRefunds().set(0L);
   }
 
   /**
@@ -1036,13 +1158,13 @@ public class MessageFrame {
    * @return accumulated gas refund
    */
   public long getGasRefund() {
-    return txValues.gasRefunds().get();
+    return txContext.gasRefunds().get();
   }
 
   // ============================================================
   // EIP-8037 state gas accounting
   // ============================================================
-  // stateGasUsed and stateGasReservoir live transaction-wide on TxValues as UndoScalars, so they
+  // stateGasUsed and stateGasReservoir live transaction-wide on TxContext as UndoScalars, so they
   // roll back on frame failure. The frame-failure handler restores any state-gas spill by
   // crediting the reservoir on the way out.
 
@@ -1054,7 +1176,7 @@ public class MessageFrame {
    * @return the accumulated state gas used
    */
   public long getStateGasUsed() {
-    return txValues.stateGasUsed().get();
+    return txContext.stateGasUsed().get();
   }
 
   /**
@@ -1065,7 +1187,7 @@ public class MessageFrame {
    * @param amount the amount to subtract
    */
   public void decrementStateGasUsed(final long amount) {
-    txValues.stateGasUsed().set(txValues.stateGasUsed().get() - amount);
+    txContext.stateGasUsed().set(txContext.stateGasUsed().get() - amount);
   }
 
   // ---- stateGasReservoir ----
@@ -1076,7 +1198,7 @@ public class MessageFrame {
    * @return the state gas reservoir
    */
   public long getStateGasReservoir() {
-    return txValues.stateGasReservoir().get();
+    return txContext.stateGasReservoir().get();
   }
 
   /**
@@ -1085,7 +1207,7 @@ public class MessageFrame {
    * @param amount the value to set the reservoir to
    */
   public void setStateGasReservoir(final long amount) {
-    txValues.stateGasReservoir().set(amount);
+    txContext.stateGasReservoir().set(amount);
   }
 
   /**
@@ -1094,9 +1216,9 @@ public class MessageFrame {
    * @param amount the amount to add to the reservoir
    */
   public void incrementStateGasReservoir(final long amount) {
-    final long before = txValues.stateGasReservoir().get();
+    final long before = txContext.stateGasReservoir().get();
     final long after = clampedAdd(before, amount);
-    txValues.stateGasReservoir().set(after);
+    txContext.stateGasReservoir().set(after);
     if (LOG.isTraceEnabled()) {
       LOG.trace(
           "EIP-8037 CREDIT_RESERVOIR depth={} amount={} reservoirBefore={} reservoirAfter={}",
@@ -1142,7 +1264,7 @@ public class MessageFrame {
    * @return true if the full amount was consumed, false if insufficient gas (no mutation)
    */
   public boolean consumeStateGas(final long amount) {
-    final long reservoirBefore = txValues.stateGasReservoir().get();
+    final long reservoirBefore = txContext.stateGasReservoir().get();
     final long gasLeftBefore = gasRemaining;
     final long fromReservoir = Math.min(reservoirBefore, amount);
     final long fromGas = amount - fromReservoir;
@@ -1151,17 +1273,17 @@ public class MessageFrame {
           amount, reservoirBefore, gasLeftBefore, false, reservoirBefore, gasLeftBefore);
       return false;
     }
-    txValues.stateGasReservoir().set(reservoirBefore - fromReservoir);
+    txContext.stateGasReservoir().set(reservoirBefore - fromReservoir);
     gasRemaining -= fromGas;
     // Track the spill so refunds can unwind it back to gasRemaining first (LIFO).
     stateGasSpilled += fromGas;
-    txValues.stateGasUsed().set(txValues.stateGasUsed().get() + amount);
+    txContext.stateGasUsed().set(txContext.stateGasUsed().get() + amount);
     traceConsumeState(
         amount,
         reservoirBefore,
         gasLeftBefore,
         true,
-        txValues.stateGasReservoir().get(),
+        txContext.stateGasReservoir().get(),
         gasRemaining);
     return true;
   }
@@ -1183,7 +1305,7 @@ public class MessageFrame {
           ok,
           reservoirAfter,
           gasLeftAfter,
-          txValues.stateGasUsed().get());
+          txContext.stateGasUsed().get());
     }
   }
 
@@ -1216,12 +1338,12 @@ public class MessageFrame {
    * by this step.
    */
   public void settleStateGasOnChildSuccess() {
-    final long reservoir = txValues.stateGasReservoir().get();
+    final long reservoir = txContext.stateGasReservoir().get();
     final long spilled = stateGasSpilled;
     final long d = Math.min(reservoir, spilled);
     if (d > 0L) {
       gasRemaining += d;
-      txValues.stateGasReservoir().set(reservoir - d);
+      txContext.stateGasReservoir().set(reservoir - d);
       stateGasSpilled = spilled - d;
     }
   }
@@ -1236,7 +1358,7 @@ public class MessageFrame {
    * @param address The recipient to self-destruct
    */
   public void addSelfDestruct(final Address address) {
-    txValues.selfDestructs().add(address);
+    txContext.selfDestructs().add(address);
   }
 
   /**
@@ -1245,7 +1367,7 @@ public class MessageFrame {
    * @param addresses The addresses to self-destruct
    */
   public void addSelfDestructs(final Set<Address> addresses) {
-    txValues.selfDestructs().addAll(addresses);
+    txContext.selfDestructs().addAll(addresses);
   }
 
   /**
@@ -1254,7 +1376,7 @@ public class MessageFrame {
    * @return the self-destruct set
    */
   public Set<Address> getSelfDestructs() {
-    return txValues.selfDestructs();
+    return txContext.selfDestructs();
   }
 
   /**
@@ -1263,7 +1385,7 @@ public class MessageFrame {
    * @param address The recipient to create
    */
   public void addCreate(final Address address) {
-    txValues.creates().add(address);
+    txContext.creates().add(address);
   }
 
   /**
@@ -1272,7 +1394,7 @@ public class MessageFrame {
    * @param addresses The addresses to create
    */
   public void addCreates(final Set<Address> addresses) {
-    txValues.creates().addAll(addresses);
+    txContext.creates().addAll(addresses);
   }
 
   /**
@@ -1281,7 +1403,7 @@ public class MessageFrame {
    * @return the create set
    */
   public Set<Address> getCreates() {
-    return txValues.creates();
+    return txContext.creates();
   }
 
   /**
@@ -1294,7 +1416,7 @@ public class MessageFrame {
    *     transaction.
    */
   public boolean wasCreatedInTransaction(final Address address) {
-    return txValues.creates().contains((address));
+    return txContext.creates().contains((address));
   }
 
   /**
@@ -1323,7 +1445,7 @@ public class MessageFrame {
    * @return true if the address was already warmed up
    */
   public boolean warmUpAddress(final Address address) {
-    return !txValues.warmedUpAddresses().add(address);
+    return !txContext.warmedUpAddresses().add(address);
   }
 
   /**
@@ -1334,7 +1456,7 @@ public class MessageFrame {
    * @return whether the address has been warmed up
    */
   public boolean isAddressWarm(final Address address) {
-    return txValues.warmedUpAddresses().contains(address);
+    return txContext.warmedUpAddresses().contains(address);
   }
 
   /**
@@ -1345,7 +1467,7 @@ public class MessageFrame {
    * @return true if the storage slot was already warmed up
    */
   public boolean warmUpStorage(final Address address, final Bytes32 slot) {
-    return !txValues.warmedUpStorage().add(new AddressStorageSlotKey(address, slot));
+    return !txContext.warmedUpStorage().add(new AddressStorageSlotKey(address, slot));
   }
 
   /**
@@ -1354,7 +1476,7 @@ public class MessageFrame {
    * @param addressToSlotKeys the set of joint address/slot keys that are being warmed up
    */
   public void warmUpStorage(final Set<AddressStorageSlotKey> addressToSlotKeys) {
-    txValues.warmedUpStorage().addAll(addressToSlotKeys);
+    txContext.warmedUpStorage().addAll(addressToSlotKeys);
   }
 
   /**
@@ -1426,7 +1548,7 @@ public class MessageFrame {
    * @return the message stack size
    */
   public int getMessageStackSize() {
-    return txValues.messageFrameStack().size();
+    return txContext.messageFrameStack().size();
   }
 
   /**
@@ -1444,7 +1566,7 @@ public class MessageFrame {
    * @return the recipient that originated the message
    */
   public Address getOriginatorAddress() {
-    return txValues.originator();
+    return txContext.originator();
   }
 
   /**
@@ -1462,7 +1584,7 @@ public class MessageFrame {
    * @return the current gas price
    */
   public Wei getGasPrice() {
-    return txValues.gasPrice();
+    return txContext.gasPrice();
   }
 
   /**
@@ -1471,7 +1593,7 @@ public class MessageFrame {
    * @return the current blob gas price
    */
   public Wei getBlobGasPrice() {
-    return txValues.blobGasPrice();
+    return txContext.blobGasPrice();
   }
 
   /**
@@ -1507,7 +1629,50 @@ public class MessageFrame {
    * @return the current block header
    */
   public BlockValues getBlockValues() {
-    return txValues.blockValues();
+    return txContext.blockValues();
+  }
+
+  /**
+   * Returns the tracer observing the transaction this frame belongs to. Every frame of a
+   * transaction shares it.
+   *
+   * @return the tracer, {@link OperationTracer#NO_TRACING} when the transaction is not traced
+   */
+  public OperationTracer getOperationTracer() {
+    return txContext.operationTracer();
+  }
+
+  /**
+   * Returns whether the tracer is enabled. Read once when the transaction started, so this costs no
+   * call on the tracer itself.
+   *
+   * @return true if the tracer is enabled
+   * @see OperationTracer#isEnabled()
+   */
+  public boolean isTracingEnabled() {
+    return txContext.isTracingEnabled();
+  }
+
+  /**
+   * Returns whether the tracer asks for extended tracing. Read once when the transaction started,
+   * so this costs no call on the tracer itself.
+   *
+   * @return true if extended tracing is enabled
+   * @see OperationTracer#isExtendedTracing()
+   */
+  public boolean isExtendedTracingEnabled() {
+    return txContext.isExtendedTracingEnabled();
+  }
+
+  /**
+   * Returns whether the tracer wants the per-operation calls. Read once when the transaction
+   * started, so this costs no call on the tracer itself.
+   *
+   * @return true if the tracer needs the per-operation calls
+   * @see OperationTracer#tracesOperations()
+   */
+  public boolean traceOperations() {
+    return txContext.traceOperations();
   }
 
   /** Performs updates based on the message frame's execution. */
@@ -1521,7 +1686,7 @@ public class MessageFrame {
    * @return the current message frame stack
    */
   public Deque<MessageFrame> getMessageFrameStack() {
-    return txValues.messageFrameStack();
+    return txContext.messageFrameStack();
   }
 
   /**
@@ -1549,7 +1714,7 @@ public class MessageFrame {
    * @return the current mining beneficiary
    */
   public Address getMiningBeneficiary() {
-    return txValues.miningBeneficiary();
+    return txContext.miningBeneficiary();
   }
 
   /**
@@ -1558,7 +1723,7 @@ public class MessageFrame {
    * @return the block hash lookup
    */
   public BlockHashLookup getBlockHashLookup() {
-    return txValues.blockHashLookup();
+    return txContext.blockHashLookup();
   }
 
   /**
@@ -1576,7 +1741,7 @@ public class MessageFrame {
    * @return the max stack size
    */
   public int getMaxStackSize() {
-    return txValues.maxStackSize();
+    return txContext.maxStackSize();
   }
 
   /**
@@ -1629,7 +1794,7 @@ public class MessageFrame {
    * @return the warmed up storage
    */
   public UndoSet<AddressStorageSlotKey> getWarmedUpStorage() {
-    return txValues.warmedUpStorage();
+    return txContext.warmedUpStorage();
   }
 
   /**
@@ -1662,7 +1827,7 @@ public class MessageFrame {
    * @return the data value read
    */
   public Bytes32 getTransientStorageValue(final Address accountAddress, final Bytes32 slot) {
-    Bytes32 v = txValues.transientStorage().get(new AddressStorageSlotKey(accountAddress, slot));
+    Bytes32 v = txContext.transientStorage().get(new AddressStorageSlotKey(accountAddress, slot));
     return v == null ? Bytes32.ZERO : v;
   }
 
@@ -1675,12 +1840,12 @@ public class MessageFrame {
    */
   public void setTransientStorageValue(
       final Address accountAddress, final Bytes32 slot, final Bytes32 value) {
-    txValues.transientStorage().put(new AddressStorageSlotKey(accountAddress, slot), value);
+    txContext.transientStorage().put(new AddressStorageSlotKey(accountAddress, slot), value);
   }
 
   /** Undo all the changes done by this message frame, such as when a revert is called for. */
   public void rollback() {
-    txValues.undoChanges(undoMark);
+    txContext.undoChanges(undoMark);
   }
 
   /**
@@ -1688,7 +1853,7 @@ public class MessageFrame {
    * top-frame preparation charges, which persist regardless of the execution outcome.
    */
   public void advanceUndoMark() {
-    this.undoMark = txValues.transientStorage().mark();
+    this.undoMark = txContext.transientStorage().mark();
   }
 
   /**
@@ -1697,7 +1862,7 @@ public class MessageFrame {
    * @return optional list of hashes
    */
   public Optional<List<VersionedHash>> getVersionedHashes() {
-    return txValues.versionedHashes();
+    return txContext.versionedHashes();
   }
 
   /**
@@ -1749,6 +1914,8 @@ public class MessageFrame {
     private long initialStateGasReservoir = 0L;
 
     private boolean enableEvmV2 = false;
+
+    private OperationTracer operationTracer = OperationTracer.NO_TRACING;
 
     /** Instantiates a new Builder. */
     public Builder() {
@@ -2047,7 +2214,7 @@ public class MessageFrame {
     /**
      * Sets whether the experimental EVM v2 (long[] stack) runs the frame. A frame built for EVM v2
      * has no v1 stack. A child frame runs on the interpreter of its parent, so it is built for EVM
-     * v2 when its parent runs on it.
+     * v2 when its parent runs on it, whatever this is set to.
      *
      * @param enableEvmV2 true to enable EVM v2
      * @return the builder
@@ -2059,13 +2226,26 @@ public class MessageFrame {
 
     /**
      * EIP-8037: initial state-gas reservoir for the transaction's top-level frame. Ignored for
-     * child frames (they inherit the parent's {@link TxValues}). Default 0.
+     * child frames (they inherit the parent's {@link TxContext}). Default 0.
      *
      * @param initialStateGasReservoir the reservoir value at frame entry
      * @return the builder
      */
     public Builder initialStateGasReservoir(final long initialStateGasReservoir) {
       this.initialStateGasReservoir = initialStateGasReservoir;
+      return this;
+    }
+
+    /**
+     * Sets the tracer observing the transaction this frame belongs to. Ignored for child frames:
+     * they inherit the parent's {@link TxContext}, which holds the tracer for the whole
+     * transaction. Defaults to {@link OperationTracer#NO_TRACING}.
+     *
+     * @param operationTracer the tracer, never null
+     * @return the builder
+     */
+    public Builder operationTracer(final OperationTracer operationTracer) {
+      this.operationTracer = operationTracer;
       return this;
     }
 
@@ -2078,6 +2258,7 @@ public class MessageFrame {
         checkState(blockValues != null, "Missing message frame block header");
         checkState(miningBeneficiary != null, "Missing mining beneficiary");
         checkState(blockHashLookup != null, "Missing block hash lookup");
+        checkState(operationTracer != null, "Missing operation tracer");
       }
       checkState(type != null, "Missing message frame type");
       checkState(initialGas != null, "Missing message frame initial getGasRemaining");
@@ -2101,13 +2282,14 @@ public class MessageFrame {
 
       WorldUpdater updater;
       boolean newStatic;
-      TxValues newTxValues;
+      TxContext newTxContext;
+      boolean newEnableEvmV2;
 
       if (parentMessageFrame == null) {
         HashSet<Address> warmedUpAddresses = new HashSet<>();
         warmedUpAddresses.add(contract);
-        newTxValues =
-            TxValues.forTransaction(
+        newTxContext =
+            TxContext.forTransaction(
                 blockHashLookup,
                 maxStackSize,
                 UndoSet.of(warmedUpAddresses),
@@ -2117,19 +2299,22 @@ public class MessageFrame {
                 blockValues,
                 miningBeneficiary,
                 versionedHashes,
-                initialStateGasReservoir);
+                initialStateGasReservoir,
+                operationTracer);
         updater = worldUpdater;
         newStatic = isStatic;
+        newEnableEvmV2 = enableEvmV2;
       } else {
-        newTxValues = parentMessageFrame.txValues;
+        newTxContext = parentMessageFrame.txContext;
         updater = parentMessageFrame.getWorldUpdater().updater();
         newStatic = isStatic || parentMessageFrame.isStatic;
+        newEnableEvmV2 = parentMessageFrame.runsOnEvmV2();
         parentMessageFrame.warmUpAddress(contract);
       }
 
       MessageFrame messageFrame =
           new MessageFrame(
-              enableEvmV2,
+              newEnableEvmV2,
               type,
               updater,
               initialGas,
@@ -2144,9 +2329,9 @@ public class MessageFrame {
               completer,
               contextVariables == null ? Map.of() : contextVariables,
               reason,
-              newTxValues,
+              newTxContext,
               eip7928AccessList);
-      newTxValues.messageFrameStack().addFirst(messageFrame);
+      newTxContext.messageFrameStack().addFirst(messageFrame);
       messageFrame.warmUpAddress(sender);
       for (Address a : eip2930AccessListWarmAddresses) {
         messageFrame.warmUpAddress(a);

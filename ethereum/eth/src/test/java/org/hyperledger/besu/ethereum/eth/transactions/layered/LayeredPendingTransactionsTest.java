@@ -348,6 +348,97 @@ public class LayeredPendingTransactionsTest extends BaseTransactionPoolTest {
   }
 
   @Test
+  public void gapFillingDoesNotPromoteATransactionThatDoesNotPassThePromotionFilter() {
+    final Account sender = mock(Account.class);
+    when(sender.getNonce()).thenReturn(0L);
+
+    // under-priced for the prioritized layer, and with a nonce gap, so it parks in sparse
+    final Transaction underpriced = createTransaction(1, Wei.of(10), KEYS1);
+    assertThat(
+            pendingTransactions.addTransaction(
+                createRemotePendingTransaction(underpriced), Optional.of(sender)))
+        .isEqualTo(ADDED);
+    assertThat(layers.sparseTransactions.getBySender().stream().flatMap(List::stream))
+        .map(PendingTransaction::getTransaction)
+        .containsExactly(underpriced);
+
+    // closing the gap promotes only what passes the prioritized layer's promotion filter
+    final Transaction gapFiller = createTransaction(0, DEFAULT_BASE_FEE, KEYS1);
+    assertThat(
+            pendingTransactions.addTransaction(
+                createRemotePendingTransaction(gapFiller), Optional.of(sender)))
+        .isEqualTo(ADDED);
+
+    assertThat(layers.prioritizedTransactions.getByScore())
+        .map(PendingTransaction::getTransaction)
+        .containsExactly(gapFiller);
+    assertThat(layers.sparseTransactions.getBySender().stream().flatMap(List::stream))
+        .map(PendingTransaction::getTransaction)
+        .containsExactly(underpriced);
+  }
+
+  @Test
+  public void promotionOfTheNextReadyTransactionHonorsThePromotionFilter() {
+    final Account sender = mock(Account.class);
+    when(sender.getNonce()).thenReturn(0L);
+
+    final Transaction first = createTransaction(0, DEFAULT_BASE_FEE, KEYS1);
+    pendingTransactions.addTransaction(createRemotePendingTransaction(first), Optional.of(sender));
+
+    // rejected by the prioritized layer's filter on the direct path, so it parks in ready
+    final Transaction underpriced = createTransaction(1, Wei.of(10), KEYS1);
+    pendingTransactions.addTransaction(
+        createRemotePendingTransaction(underpriced), Optional.of(sender));
+    assertThat(layers.readyTransactions.getBySender().stream().flatMap(List::stream))
+        .map(PendingTransaction::getTransaction)
+        .containsExactly(underpriced);
+
+    // the single-transaction promotion gap filling uses must leave it in ready.
+    // Per the promoteFor contract the passed filter includes the per-type budget check
+    final int[] remainingPromotionsPerType =
+        layers.prioritizedTransactions.getRemainingPromotionsPerType();
+    final PendingTransaction promoted =
+        layers.readyTransactions.promoteFor(
+            first.getSender(),
+            first.getNonce(),
+            remainingPromotionsPerType,
+            candidate ->
+                remainingPromotionsPerType[candidate.getTransaction().getType().ordinal()] > 0
+                    && layers.prioritizedTransactions.promotionFilter(candidate));
+    assertThat(promoted).isNull();
+    assertThat(layers.readyTransactions.getBySender().stream().flatMap(List::stream))
+        .map(PendingTransaction::getTransaction)
+        .containsExactly(underpriced);
+  }
+
+  @Test
+  public void gapFillingPromotionChainStopsAtTheFirstTransactionRejectedByTheFilter() {
+    final Account sender = mock(Account.class);
+    when(sender.getNonce()).thenReturn(0L);
+
+    final Transaction second = createTransaction(1, DEFAULT_BASE_FEE, KEYS1);
+    final Transaction underpriced = createTransaction(2, Wei.of(10), KEYS1);
+    pendingTransactions.addTransaction(createRemotePendingTransaction(second), Optional.of(sender));
+    pendingTransactions.addTransaction(
+        createRemotePendingTransaction(underpriced), Optional.of(sender));
+    assertThat(layers.sparseTransactions.getBySender().stream().flatMap(List::stream))
+        .map(PendingTransaction::getTransaction)
+        .containsExactly(second, underpriced);
+
+    // filling the gap promotes the chain only up to the first tx rejected by the filter
+    final Transaction gapFiller = createTransaction(0, DEFAULT_BASE_FEE, KEYS1);
+    pendingTransactions.addTransaction(
+        createRemotePendingTransaction(gapFiller), Optional.of(sender));
+
+    assertThat(layers.prioritizedTransactions.getByScore())
+        .map(PendingTransaction::getTransaction)
+        .containsExactlyInAnyOrder(gapFiller, second);
+    assertThat(layers.sparseTransactions.getBySender().stream().flatMap(List::stream))
+        .map(PendingTransaction::getTransaction)
+        .containsExactly(underpriced);
+  }
+
+  @Test
   public void txsMovingToNextLayerWhenFirstIsFull() {
     final List<Transaction> txs = new ArrayList<>(MAX_TRANSACTIONS + 1);
 

@@ -51,6 +51,7 @@ import org.hyperledger.besu.ethereum.eth.manager.EthPeers;
 import org.hyperledger.besu.ethereum.mainnet.MainnetBlockHeaderFunctions;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
 import org.hyperledger.besu.ethereum.mainnet.ValidationResult;
+import org.hyperledger.besu.ethereum.mainnet.parallelization.MainnetParallelBlockProcessor;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -230,10 +231,17 @@ public sealed class EngineNewPayloadV1<
     final ValidationResult<RpcErrorType> versionSpecificBlockValidationResult =
         validateNewBlock(unvalidatedBlock, protocolSpec, maybeParentHeader, requestParameters);
     if (!versionSpecificBlockValidationResult.isValid()) {
+      // engine_newPayloadV3, step 3.2: a mismatch of the blob versioned hashes is answered with
+      // {status: INVALID, latestValidHash: null, validationError: errorMessage | null}
+      final Hash latestValidHash =
+          versionSpecificBlockValidationResult.getInvalidReason()
+                  == RpcErrorType.INVALID_VERSIONED_HASH_PARAMS
+              ? null
+              : mergeCoordinator.getLatestValidAncestor(blockParam.getParentHash()).orElse(null);
       return respondWithInvalid(
           reqId,
           blockParam,
-          mergeCoordinator.getLatestValidAncestor(blockParam.getParentHash()).orElse(null),
+          latestValidHash,
           INVALID,
           versionSpecificBlockValidationResult.getErrorMessage());
     }
@@ -277,7 +285,9 @@ public sealed class EngineNewPayloadV1<
     // yet, so the recovery is stopped as soon as execution ends, whatever its outcome
     final SignatureRecoveryPrecomputation signatureRecovery =
         SignatureRecoveryPrecomputation.start(
-            mergeCoordinator.getEthScheduler(), blockParam.getTransactions());
+            mergeCoordinator.getEthScheduler(),
+            blockParam.getTransactions(),
+            protocolSpec.getBlockProcessor() instanceof MainnetParallelBlockProcessor);
 
     // execute block and return result response
     final long startTimeNs = System.nanoTime();

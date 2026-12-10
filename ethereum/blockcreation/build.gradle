@@ -14,14 +14,14 @@ tasks.named('compileTestJava', JavaCompile).configure {
 }
 
 jar {
-  archiveBaseName = calculateArtifactId(project)
+  archiveBaseName = rootProject.calculateArtifactId(project)
   manifest {
     attributes(
       'Specification-Title': archiveBaseName,
       'Specification-Version': project.version,
       'Implementation-Title': archiveBaseName,
-      'Implementation-Version': calculateVersion(),
-      'Commit-Hash': getGitCommitDetails(40).hash
+      'Implementation-Version': rootProject.calculateVersion(),
+      'Commit-Hash': rootProject.getGitCommitDetails(40).hash
       )
   }
 }
@@ -52,6 +52,7 @@ dependencies {
   testImplementation project(path: ':ethereum:core', configuration: 'testArtifacts')
   testImplementation project(path: ':ethereum:core', configuration: 'testSupportArtifacts')
   testImplementation project(':ethereum:referencetests')
+  testImplementation project(':ethereum:rlp')
   testImplementation project(':metrics:core')
   testImplementation project(path: ':metrics:core', configuration: 'testSupportArtifacts')
   testImplementation project(':testutil')

@@ -28,6 +28,7 @@ import com.google.common.io.Resources;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.junit.jupiter.MockitoExtension;
+import picocli.CommandLine.ExitCode;
 import picocli.CommandLine.Model.CommandSpec;
 
 @ExtendWith(MockitoExtension.class)
@@ -72,7 +73,9 @@ public class ValidateConfigSubCommandTest extends CommandTestAbstract {
 
   @Test
   public void callingValidateConfigSubCommandWithNonExistentMustDisplayError() {
-    parseCommand(VALIDATE_CONFIG_SUBCOMMAND_NAME, "--config-file", "/non/existent/file");
+    final TestBesuCommand command =
+        parseCommand(VALIDATE_CONFIG_SUBCOMMAND_NAME, "--config-file", "/non/existent/file");
+    assertThat(command.getExitCode()).isEqualTo(ExitCode.USAGE);
     assertThat(commandOutput.toString(UTF_8))
         .contains("Unable to read TOML configuration, file not found.");
     assertThat(commandErrorOutput.toString(UTF_8)).isEmpty();
@@ -84,9 +87,11 @@ public class ValidateConfigSubCommandTest extends CommandTestAbstract {
     Files.writeString(invalidToml, "xyz=");
     invalidToml.toFile().deleteOnExit();
 
-    assertThat(commandErrorOutput.toString(UTF_8)).isEmpty();
-    parseCommand(VALIDATE_CONFIG_SUBCOMMAND_NAME, "--config-file", invalidToml.toString());
+    final TestBesuCommand command =
+        parseCommand(VALIDATE_CONFIG_SUBCOMMAND_NAME, "--config-file", invalidToml.toString());
+    assertThat(command.getExitCode()).isEqualTo(ExitCode.USAGE);
     assertThat(commandOutput.toString(UTF_8)).contains("Invalid TOML configuration");
+    assertThat(commandErrorOutput.toString(UTF_8)).isEmpty();
   }
 
   @Test
@@ -97,7 +102,9 @@ public class ValidateConfigSubCommandTest extends CommandTestAbstract {
     Files.write(validToml, Resources.toByteArray(configFile));
     validToml.toFile().deleteOnExit();
 
-    parseCommand(VALIDATE_CONFIG_SUBCOMMAND_NAME, "--config-file", validToml.toString());
+    final TestBesuCommand command =
+        parseCommand(VALIDATE_CONFIG_SUBCOMMAND_NAME, "--config-file", validToml.toString());
+    assertThat(command.getExitCode()).isEqualTo(ExitCode.OK);
     assertThat(commandErrorOutput.toString(UTF_8)).isEmpty();
     assertThat(commandOutput.toString(UTF_8)).startsWith("TOML config file is valid");
   }
