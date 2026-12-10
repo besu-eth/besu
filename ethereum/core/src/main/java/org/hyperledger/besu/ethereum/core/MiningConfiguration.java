@@ -347,6 +347,7 @@ public abstract class MiningConfiguration {
     long DEFAULT_POS_BLOCK_CREATION_MAX_TIME = Duration.ofSeconds(12).toMillis();
     long DEFAULT_POS_BLOCK_CREATION_REPETITION_MIN_DURATION = Duration.ofMillis(500).toMillis();
     long DEFAULT_POS_BLOCK_FINALIZATION_TIMEOUT_MS = 250L;
+    boolean DEFAULT_POS_BLOCK_PROPOSAL_VALIDATE_EXECUTION = false;
     Integer DEFAULT_POS_SLOT_DURATION_SECS = 12;
     int DEFAULT_MEMPOOL_PREWARM_THREADS =
         Math.max(1, Runtime.getRuntime().availableProcessors() / 2);
@@ -377,6 +378,11 @@ public abstract class MiningConfiguration {
     @Value.Default
     default long getPosBlockFinalizationTimeoutMs() {
       return DEFAULT_POS_BLOCK_FINALIZATION_TIMEOUT_MS;
+    }
+
+    @Value.Default
+    default boolean getPosBlockProposalValidateExecution() {
+      return DEFAULT_POS_BLOCK_PROPOSAL_VALIDATE_EXECUTION;
     }
 
     @Value.Default

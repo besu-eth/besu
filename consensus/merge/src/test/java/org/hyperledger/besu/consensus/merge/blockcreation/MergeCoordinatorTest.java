@@ -22,6 +22,7 @@ import static org.hyperledger.besu.ethereum.core.InMemoryKeyValueStorageProvider
 import static org.hyperledger.besu.ethereum.eth.transactions.PendingTransaction.MAX_SCORE;
 import static org.hyperledger.besu.ethereum.worldstate.WorldStateQueryParams.withBlockHeaderAndUpdateNodeHead;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeast;
@@ -52,6 +53,7 @@ import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.Wei;
+import org.hyperledger.besu.ethereum.BlockProcessingResult;
 import org.hyperledger.besu.ethereum.BlockValidator;
 import org.hyperledger.besu.ethereum.ProtocolContext;
 import org.hyperledger.besu.ethereum.blockcreation.MempoolPrewarmer;
@@ -85,10 +87,14 @@ import org.hyperledger.besu.ethereum.eth.transactions.TransactionPool;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPoolConfiguration;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPoolMetrics;
 import org.hyperledger.besu.ethereum.eth.transactions.sorter.BaseFeePendingTransactionsSorter;
+import org.hyperledger.besu.ethereum.mainnet.BlockAccessListItemSizeCheck;
+import org.hyperledger.besu.ethereum.mainnet.BlockAccessListValidationError;
+import org.hyperledger.besu.ethereum.mainnet.BlockAccessListValidator;
 import org.hyperledger.besu.ethereum.mainnet.BlockHeaderValidator;
 import org.hyperledger.besu.ethereum.mainnet.HeaderValidationMode;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
+import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessListFactory;
 import org.hyperledger.besu.ethereum.mainnet.feemarket.BaseFeeMarket;
 import org.hyperledger.besu.ethereum.mainnet.feemarket.FeeMarket;
 import org.hyperledger.besu.ethereum.trie.MerkleTrieException;
@@ -629,6 +635,125 @@ public class MergeCoordinatorTest implements MergeGenesisConfigHelper {
         .validateHeader(any(), any(), any(), eq(HeaderValidationMode.FULL));
     verify(mergeContext, never()).putPayloadById(any());
     verify(badBlockManager, never()).addBadBlock(any(), any());
+  }
+
+  @Test
+  public void proposalWithABlockAccessListOverTheItemBudgetIsNotPublished()
+      throws InterruptedException, ExecutionException {
+    final BlockHeaderValidator headerValidator = mock(BlockHeaderValidator.class);
+    when(headerValidator.validateHeader(any(), any(), any(), any())).thenReturn(true);
+    final BlockAccessListValidator blockAccessListValidator = mock(BlockAccessListValidator.class);
+    when(blockAccessListValidator.validateExecutedBlockAccessListItemSize(anyLong(), any(), any()))
+        .thenReturn(
+            BlockAccessListItemSizeCheck.overBudget(
+                new BlockAccessListValidationError("block access list over budget")));
+    // the blocks are built with a block access list, as from Amsterdam
+    withProtocolSpecs(
+        spec -> {
+          doReturn(Optional.of(new BlockAccessListFactory()))
+              .when(spec)
+              .getBlockAccessListFactory();
+          doReturn(blockAccessListValidator).when(spec).getBlockAccessListValidator();
+          doReturn(headerValidator).when(spec).getBlockHeaderValidator();
+          doReturn(spec).when(protocolSchedule).getForNextBlockHeader(any(), anyLong());
+        });
+
+    final PayloadIdentifier payloadId =
+        coordinator.preparePayload(
+            new PreparePayloadArgsBuilder()
+                .parentHeader(genesisState.getBlock().getHeader())
+                .timestamp(System.currentTimeMillis() / 1000)
+                .prevRandao(Bytes32.ZERO)
+                .feeRecipient(suggestedFeeRecipient)
+                .build());
+    coordinator.finalizeProposalById(payloadId);
+    blockCreationTask.get();
+
+    verify(blockAccessListValidator, atLeastOnce())
+        .validateExecutedBlockAccessListItemSize(anyLong(), any(), any());
+    verify(mergeContext, never()).putPayloadById(any());
+    verify(badBlockManager, never()).addBadBlock(any(), any());
+  }
+
+  @Test
+  public void proposalsAreExecutedAgainBeforePublishingWhenConfigured()
+      throws InterruptedException, ExecutionException {
+    final BlockValidator blockValidator = validateProposalExecution();
+
+    final PayloadIdentifier payloadId =
+        coordinator.preparePayload(
+            new PreparePayloadArgsBuilder()
+                .parentHeader(genesisState.getBlock().getHeader())
+                .timestamp(System.currentTimeMillis() / 1000)
+                .prevRandao(Bytes32.ZERO)
+                .feeRecipient(suggestedFeeRecipient)
+                .build());
+    coordinator.finalizeProposalById(payloadId);
+    blockCreationTask.get();
+
+    verify(blockValidator, atLeastOnce())
+        .validateAndProcessBlock(
+            any(), any(), any(), any(), any(), any(), anyBoolean(), anyBoolean());
+    verify(mergeContext, atLeastOnce()).putPayloadById(any());
+  }
+
+  @Test
+  public void proposalFailingItsExecutionIsNotPublishedWhenConfigured()
+      throws InterruptedException, ExecutionException {
+    final BlockValidator blockValidator = validateProposalExecution();
+    doReturn(new BlockProcessingResult("execution does not match the block"))
+        .when(blockValidator)
+        .validateAndProcessBlock(
+            any(), any(), any(), any(), any(), any(), anyBoolean(), anyBoolean());
+
+    final PayloadIdentifier payloadId =
+        coordinator.preparePayload(
+            new PreparePayloadArgsBuilder()
+                .parentHeader(genesisState.getBlock().getHeader())
+                .timestamp(System.currentTimeMillis() / 1000)
+                .prevRandao(Bytes32.ZERO)
+                .feeRecipient(suggestedFeeRecipient)
+                .build());
+    coordinator.finalizeProposalById(payloadId);
+    blockCreationTask.get();
+
+    verify(blockValidator, atLeastOnce())
+        .validateAndProcessBlock(
+            any(), any(), any(), any(), any(), any(), anyBoolean(), anyBoolean());
+    verify(mergeContext, never()).putPayloadById(any());
+    verify(badBlockManager, never()).addBadBlock(any(), any());
+  }
+
+  /**
+   * Recreates the coordinator with the execution of proposals enabled as part of their validation.
+   *
+   * @return the spied block validator the proposals are executed with
+   */
+  private BlockValidator validateProposalExecution() {
+    miningConfiguration =
+        ImmutableMiningConfiguration.builder()
+            .from(miningConfiguration)
+            .unstable(
+                Unstable.builder()
+                    .from(miningConfiguration.getUnstable())
+                    .posBlockProposalValidateExecution(true)
+                    .build())
+            .build();
+    coordinator =
+        new MergeCoordinator(
+            protocolContext,
+            protocolSchedule,
+            ethScheduler,
+            transactionPool,
+            miningConfiguration,
+            backwardSyncContext);
+    final BlockValidator blockValidator =
+        spy(
+            protocolSchedule
+                .getByBlockHeader(genesisState.getBlock().getHeader())
+                .getBlockValidator());
+    withProtocolSpecs(spec -> doReturn(blockValidator).when(spec).getBlockValidator());
+    return blockValidator;
   }
 
   /** Lets a test change the protocol spec of the blocks the coordinator builds. */
