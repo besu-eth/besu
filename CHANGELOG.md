@@ -36,6 +36,8 @@
 - The `evmstacksize` genesis option is deprecated and will be removed in a future release; system calls already ignore it and use a stack size of 1024. [#11871](https://github.com/besu-eth/besu/pull/11871)
 
 ### Bug fixes
+- DiscV5 no longer stops dialing discovered peers when one of its node records has no IP address. Such records are skipped instead of failing the whole peer connection sweep or DiscV5 discovery round.
+- DiscV5 now removes peers from its table when they stop being permitted (for example, a node added to the denylist). The removal used the peer's public key where the table is keyed by node ID, so it had no effect.
 - The Engine API port limits the total size of request bodies it processes at once (`--Xengine-rpc-max-active-request-bytes`), answering requests over the limit with HTTP 429, and rejects requests with a missing or invalid JWT earlier. A new `rejected_engine_request_count` metric counts the rejections.
 - Besu no longer executes each block it builds a second time before offering it as the payload, and `engine_getPayload` now waits up to 250ms by defaulting `--Xpos-block-finalization-timeout-ms` to 250. Set `--Xpos-block-proposal-validate-execution` to execute them again. [#12222](https://github.com/besu-eth/besu/pull/12222)
 - The config file accepts unquoted numbers and booleans for options that are unset by default, such as `Xplugin-rocksdb-max-open-files=6500`. Before, startup failed with `TomlInvalidTypeException` and the value had to be quoted (`"6500"`). [#12221](https://github.com/besu-eth/besu/pull/12221)

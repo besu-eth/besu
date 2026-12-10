@@ -246,10 +246,20 @@ public final class PeerDiscoveryAgentFactoryV5 implements PeerDiscoveryAgentFact
         // Check IP-level permissions on all available addresses (IPv4 and IPv6).
         // A dual-stack ENR carries separate ip/ip6, udp/udp6, tcp/tcp6 fields;
         // every advertised address must pass the subnet check.
-        final Optional<InetSocketAddress> udp = record.getUdpAddress();
-        final Optional<InetSocketAddress> udp6 = record.getUdp6Address();
-        final Optional<InetSocketAddress> tcp = record.getTcpAddress();
-        final Optional<InetSocketAddress> tcp6 = record.getTcp6Address();
+        final Optional<InetSocketAddress> udp;
+        final Optional<InetSocketAddress> udp6;
+        final Optional<InetSocketAddress> tcp;
+        final Optional<InetSocketAddress> tcp6;
+        try {
+          udp = record.getUdpAddress();
+          udp6 = record.getUdp6Address();
+          tcp = record.getTcpAddress();
+          tcp6 = record.getTcp6Address();
+        } catch (final RuntimeException e) {
+          // The address getters throw on an out-of-range port.
+          LOG.trace("DiscV5: Rejecting peer with malformed address in NodeRecord", e);
+          return false;
+        }
 
         if (!isAddressPermitted(udp)
             || !isAddressPermitted(udp6)
