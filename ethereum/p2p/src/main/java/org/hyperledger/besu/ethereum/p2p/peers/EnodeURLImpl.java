@@ -21,6 +21,8 @@ import org.hyperledger.besu.ethereum.p2p.discovery.NodeIdentifier;
 import org.hyperledger.besu.plugin.data.EnodeURL;
 import org.hyperledger.besu.util.NetworkUtility;
 
+import java.net.Inet4Address;
+import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.UnknownHostException;
@@ -34,8 +36,12 @@ import java.util.regex.Pattern;
 import com.google.common.net.InetAddresses;
 import com.google.common.primitives.Ints;
 import org.apache.tuweni.bytes.Bytes;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 public class EnodeURLImpl implements EnodeURL, NodeIdentifier {
+
+  private static final Logger LOG = LoggerFactory.getLogger(EnodeURLImpl.class);
 
   public static final int DEFAULT_LISTENING_PORT = 30303;
   public static final int DEFAULT_LISTENING_PORT_IPV6 = 30404;
@@ -47,6 +53,8 @@ public class EnodeURLImpl implements EnodeURL, NodeIdentifier {
   private final Bytes nodeId;
   private InetAddress ip;
   private final Optional<String> maybeHostname;
+  private final boolean localHostAtConstruction;
+  private boolean rejectingReResolvedAddress;
   private final Optional<Integer> listeningPort;
   private final Optional<Integer> discoveryPort;
 
@@ -54,6 +62,7 @@ public class EnodeURLImpl implements EnodeURL, NodeIdentifier {
       final Bytes nodeId,
       final InetAddress address,
       final Optional<String> maybeHostname,
+      final boolean localHostAtConstruction,
       final Optional<Integer> listeningPort,
       final Optional<Integer> discoveryPort) {
     checkArgument(
@@ -65,6 +74,7 @@ public class EnodeURLImpl implements EnodeURL, NodeIdentifier {
     this.nodeId = nodeId;
     this.ip = address;
     this.maybeHostname = maybeHostname;
+    this.localHostAtConstruction = localHostAtConstruction;
     this.listeningPort = listeningPort;
     this.discoveryPort = discoveryPort;
   }
@@ -240,22 +250,86 @@ public class EnodeURLImpl implements EnodeURL, NodeIdentifier {
    * <p>If the "dns" is enabled but "dns-update" is disabled -&gt; IP is retrieved only one time and
    * the hostname is no longer stored (maybeHostname is empty).
    *
+   * <p>A re-resolved address is used only if {@link #isAllowedReResolvedAddress} accepts it;
+   * otherwise the last accepted address is kept. The {@link Builder} also rejects a link-local
+   * first answer. Together these mean whoever controls the hostname's DNS can't steer dials into
+   * 169.254.0.0/16 or fe80::/10, where cloud instance metadata services listen. Under dns-update,
+   * the Builder keeps the hostname and uses 127.0.0.1 until an allowed answer arrives if the first
+   * answer is link-local or unspecified, or if the hostname doesn't resolve. A loopback first
+   * answer is not rejected: under dns-update the Builder replaces it with this machine's own
+   * address and name. Without dns-update, any first answer but a link-local one is used as given.
+   * An IPv4-mapped IPv6 answer is checked and stored as the IPv4 address it maps to.
+   *
    * @return ip
    */
   @Override
   public InetAddress getIp() {
-    this.ip =
-        maybeHostname
-            .map(
-                hostname -> {
-                  try {
-                    return InetAddress.getByName(hostname);
-                  } catch (final UnknownHostException e) {
-                    return ip;
-                  }
-                })
-            .orElse(ip);
+    maybeHostname.ifPresent(
+        hostname -> {
+          final InetAddress resolved;
+          try {
+            resolved = withoutIpv4Mapping(hostname, InetAddress.getByName(hostname));
+          } catch (final UnknownHostException e) {
+            return;
+          }
+          if (isAllowedReResolvedAddress(resolved, localHostAtConstruction)) {
+            ip = resolved;
+            rejectingReResolvedAddress = false;
+          } else if (!rejectingReResolvedAddress) {
+            // getIp() runs on every equals, hashCode and dial, so warn once per run of rejections
+            rejectingReResolvedAddress = true;
+            LOG.warn(
+                "Ignoring re-resolved address {} for enode hostname {}, keeping {} until it resolves to an allowed address",
+                resolved.getHostAddress(),
+                hostname,
+                ip.getHostAddress());
+          } else {
+            LOG.atDebug()
+                .setMessage("Ignoring re-resolved address {} for enode hostname {}")
+                .addArgument(resolved::getHostAddress)
+                .addArgument(hostname)
+                .log();
+          }
+        });
     return ip;
+  }
+
+  /**
+   * Whether an address that an enode hostname re-resolved to may be dialed.
+   *
+   * <p>Link-local addresses are never accepted. A local-host address (loopback or unspecified) is
+   * accepted only if the {@link Builder} replaced the enode's first answer with this machine's own
+   * address, so re-resolution can't move a remote enode onto loopback. Private ranges such as RFC
+   * 1918 stay allowed, since private networks are the main users of DNS enodes.
+   *
+   * @param resolved the re-resolved address
+   * @param localHostAtConstruction whether the enode was built for this machine's own address
+   * @return true if the address may be used
+   */
+  static boolean isAllowedReResolvedAddress(
+      final InetAddress resolved, final boolean localHostAtConstruction) {
+    if (resolved.isLinkLocalAddress()) {
+      return false;
+    }
+    return localHostAtConstruction || !isLocalHostAddress(resolved);
+  }
+
+  private static boolean isLocalHostAddress(final InetAddress address) {
+    return address.isLoopbackAddress() || address.isAnyLocalAddress();
+  }
+
+  /**
+   * Returns an IPv4-mapped IPv6 address, such as ::ffff:127.0.0.1, as the IPv4 address it maps to.
+   * A resolver can return such an answer as an Inet6Address that none of the address checks
+   * recognize, yet a dual-stack socket dials the IPv4 address.
+   */
+  private static InetAddress withoutIpv4Mapping(final String hostname, final InetAddress address)
+      throws UnknownHostException {
+    if (!(address instanceof Inet6Address)) {
+      return address;
+    }
+    final InetAddress converted = InetAddress.getByAddress(hostname, address.getAddress());
+    return converted instanceof Inet4Address ? converted : address;
   }
 
   @Override
@@ -367,13 +441,14 @@ public class EnodeURLImpl implements EnodeURL, NodeIdentifier {
     private Optional<Integer> listeningPort;
     private Optional<Integer> discoveryPort;
     private Optional<String> maybeHostname = Optional.empty();
+    private boolean localHost = false;
     private InetAddress ip;
 
     private Builder() {}
 
     public EnodeURLImpl build() {
       validate();
-      return new EnodeURLImpl(nodeId, ip, maybeHostname, listeningPort, discoveryPort);
+      return new EnodeURLImpl(nodeId, ip, maybeHostname, localHost, listeningPort, discoveryPort);
     }
 
     private void validate() {
@@ -407,6 +482,7 @@ public class EnodeURLImpl implements EnodeURL, NodeIdentifier {
 
     public Builder ipAddress(final InetAddress ip) {
       this.ip = ip;
+      this.localHost = false;
       return this;
     }
 
@@ -416,13 +492,40 @@ public class EnodeURLImpl implements EnodeURL, NodeIdentifier {
 
     public Builder ipAddress(
         final String hostField, final EnodeDnsConfiguration enodeDnsConfiguration) {
+      this.localHost = false;
       if (enodeDnsConfiguration.dnsEnabled()) {
         try {
-          this.ip = InetAddress.getByName(hostField);
+          this.ip = withoutIpv4Mapping(hostField, InetAddress.getByName(hostField));
+          // An address the operator wrote is used as given; only an answer for a hostname is
+          // checked, so whoever controls its DNS can't steer dials into 169.254.0.0/16
+          if (this.ip.isLinkLocalAddress() && !isIpLiteral(hostField)) {
+            if (!enodeDnsConfiguration.updateEnabled()) {
+              LOG.warn(
+                  "Enode hostname {} resolved to link-local address {}",
+                  hostField,
+                  this.ip.getHostAddress());
+              throw new IllegalArgumentException("Invalid ip address or hostname.");
+            }
+            LOG.warn(
+                "Enode hostname {} resolved to link-local address {}, using 127.0.0.1 until it resolves to an allowed address",
+                hostField,
+                this.ip.getHostAddress());
+            return awaitAllowedAnswer(hostField);
+          }
           if (enodeDnsConfiguration.updateEnabled()) {
-            if (this.ip.isLoopbackAddress()) {
+            // DNS filters answer a blocked name with 0.0.0.0 or ::, which must not turn a remote
+            // enode into this machine for good
+            if (this.ip.isAnyLocalAddress() && !isIpLiteral(hostField)) {
+              LOG.warn(
+                  "Enode hostname {} resolved to unspecified address {}, using 127.0.0.1 until it resolves to an allowed address",
+                  hostField,
+                  this.ip.getHostAddress());
+              return awaitAllowedAnswer(hostField);
+            }
+            if (isLocalHostAddress(this.ip)) {
               this.ip = InetAddress.getLocalHost();
               this.maybeHostname = Optional.of(this.ip.getHostName());
+              this.localHost = true;
             } else if (!isIpLiteral(hostField)) {
               // Track a name exactly as supplied; an IP literal stays a literal.
               this.maybeHostname = Optional.of(hostField);
@@ -438,6 +541,10 @@ public class EnodeURLImpl implements EnodeURL, NodeIdentifier {
             this.ip = InetAddresses.forString("127.0.0.1");
             this.maybeHostname = Optional.of(hostField);
           }
+          LOG.warn(
+              "Enode hostname {} did not resolve, using 127.0.0.1 until it resolves to an allowed address",
+              hostField);
+          return awaitAllowedAnswer(hostField);
         }
       } else if (InetAddresses.isUriInetAddress(hostField)) {
         this.ip = InetAddresses.forUriString(hostField);
@@ -446,6 +553,13 @@ public class EnodeURLImpl implements EnodeURL, NodeIdentifier {
       } else {
         throw new IllegalArgumentException("Invalid ip address.");
       }
+      return this;
+    }
+
+    // keeps the hostname, so getIp() picks up the next allowed answer
+    private Builder awaitAllowedAnswer(final String hostname) {
+      this.ip = InetAddresses.forString("127.0.0.1");
+      this.maybeHostname = Optional.of(hostname);
       return this;
     }
 
