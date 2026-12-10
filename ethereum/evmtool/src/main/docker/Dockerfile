@@ -28,8 +28,8 @@ RUN set -eu; \
     if $KEYTOOL -J-Duser.language=en -list -v $STORE | grep -qE '^Owner:.*CN=(emSign ECC Root CA - G3|emSign Root CA - G1|emSign Root CA - G2|AAA Certificate Services)(,|$)'; then echo "A distrusted root is still in cacerts" >&2; exit 1; fi
 
 # Stage: Final Besu EVMTool image
-# Ubuntu 26.04.1 LTS (Resolute Raccoon), image built 2026-11-06
-FROM mirror.gcr.io/library/ubuntu:resolute-20261105.1@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db
+# Ubuntu 26.04.1 LTS (Resolute Raccoon), image built 2026-11-23
+FROM mirror.gcr.io/library/ubuntu:resolute-20261123@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 ARG VERSION="dev"
 ENV NO_PROXY_CACHE="-o Acquire::BrokenProxy=true -o Acquire::http::No-Cache=true -o Acquire::http::Pipeline-Depth=0"
 
