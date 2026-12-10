@@ -277,6 +277,8 @@ public abstract class AbstractBlockCreator implements AsyncBlockCreator {
           blockAccessListBuilder.map(
               b -> BlockAccessListBuilder.createPreExecutionAccessLocationTracker());
 
+      final Wei blobGasPrice = blobGasPrice(newProtocolSpec, parentHeader);
+
       BlockProcessingContext blockProcessingContext =
           new BlockProcessingContext(
               processableBlockHeader,
@@ -286,7 +288,9 @@ public abstract class AbstractBlockCreator implements AsyncBlockCreator {
                   .getPreExecutionProcessor()
                   .createBlockHashLookup(protocolContext.getBlockchain(), processableBlockHeader),
               operationTracer,
-              blockAccessListBuilder);
+              blockAccessListBuilder,
+              miningBeneficiary,
+              blobGasPrice);
       newProtocolSpec
           .getPreExecutionProcessor()
           .process(blockProcessingContext, preExecutionAccessLocationTracker);
@@ -481,6 +485,12 @@ public abstract class AbstractBlockCreator implements AsyncBlockCreator {
     return null;
   }
 
+  private static Wei blobGasPrice(final ProtocolSpec protocolSpec, final BlockHeader parentHeader) {
+    return protocolSpec
+        .getFeeMarket()
+        .blobGasPricePerGas(calculateExcessBlobGasForParent(protocolSpec, parentHeader));
+  }
+
   private TransactionSelectionResults selectTransactions(
       final ProcessableBlockHeader processableBlockHeader,
       final MutableWorldState disposableWorldState,
@@ -498,10 +508,7 @@ public abstract class AbstractBlockCreator implements AsyncBlockCreator {
     final AbstractBlockProcessor.TransactionReceiptFactory transactionReceiptFactory =
         protocolSpec.getTransactionReceiptFactory();
 
-    Wei blobGasPrice =
-        protocolSpec
-            .getFeeMarket()
-            .blobGasPricePerGas(calculateExcessBlobGasForParent(protocolSpec, parentHeader));
+    final Wei blobGasPrice = blobGasPrice(protocolSpec, parentHeader);
 
     this.selector =
         new BlockTransactionSelector(
