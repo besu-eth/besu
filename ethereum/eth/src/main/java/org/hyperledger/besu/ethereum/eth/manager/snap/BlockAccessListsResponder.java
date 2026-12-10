@@ -36,6 +36,7 @@ import org.slf4j.LoggerFactory;
 /** Answers GetBlockAccessLists of snap/2 from the block access lists the chain holds. */
 final class BlockAccessListsResponder {
   private static final Logger LOGGER = LoggerFactory.getLogger(BlockAccessListsResponder.class);
+  private static final int MAX_BLOCK_ACCESS_LIST_LOOKUPS_PER_REQUEST = 1024;
   static final BlockAccessListsMessage EMPTY = BlockAccessListsMessage.create(List.of());
 
   private final Optional<Blockchain> maybeBlockchain;
@@ -70,6 +71,9 @@ final class BlockAccessListsResponder {
                     maxMillisPerRequest,
                     BlockAccessListsResponder::encodedSize));
         for (final Hash blockHash : blockHashes) {
+          if (requestedCount >= MAX_BLOCK_ACCESS_LIST_LOOKUPS_PER_REQUEST) {
+            break;
+          }
           requestedCount++;
           final Optional<Bytes> maybeBlockAccessListRlp =
               blockchain.getBlockAccessListRlp(blockHash);
