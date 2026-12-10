@@ -44,6 +44,7 @@ import org.hyperledger.besu.ethereum.p2p.peers.Peer;
 import org.hyperledger.besu.ethereum.p2p.peers.PeerTestHelper;
 import org.hyperledger.besu.ethereum.p2p.rlpx.ConnectSource;
 import org.hyperledger.besu.ethereum.p2p.rlpx.RlpxAgent;
+import org.hyperledger.besu.ethereum.p2p.rlpx.RlpxAgentAtDiscV4DialCap;
 import org.hyperledger.besu.ethereum.p2p.rlpx.connections.MockPeerConnection;
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.MockSubProtocol;
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.messages.DisconnectMessage.DisconnectReason;
@@ -298,6 +299,24 @@ public final class DefaultP2PNetworkTest {
     verify(rlpxAgent, times(1)).connect(peerCaptor.capture(), eq(ConnectSource.MAINTAIN));
 
     assertThat(peerCaptor.getValue()).isEqualTo(discoPeer);
+  }
+
+  @Test
+  public void attemptPeerConnections_dialsBondedPeerRefusedAtThePendingDiscV4DialCap() {
+    final RlpxAgent agentAtCap = RlpxAgentAtDiscV4DialCap.create();
+    final DiscoveryPeerV4 refusedPeer = DiscoveryPeerV4.fromEnode(PeerTestHelper.enode());
+    refusedPeer.setBonded();
+    assertThat(agentAtCap.connect(refusedPeer, ConnectSource.DISCV4)).isCompletedExceptionally();
+    when(discoveryAgent.streamDiscoveredPeers()).thenReturn(Stream.of(refusedPeer));
+
+    final DefaultP2PNetwork network =
+        (DefaultP2PNetwork)
+            builder()
+                .rlpxAgentFactory((localNode, peerPrivileges, peerLookup) -> agentAtCap)
+                .build();
+    network.attemptPeerConnections();
+
+    assertThat(agentAtCap.isConnectingOrConnected(refusedPeer.getId())).isTrue();
   }
 
   @Test

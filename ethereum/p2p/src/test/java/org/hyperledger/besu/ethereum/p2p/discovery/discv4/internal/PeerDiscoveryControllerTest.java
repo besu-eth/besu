@@ -59,6 +59,7 @@ import org.hyperledger.besu.ethereum.p2p.permissions.PeerPermissions.Action;
 import org.hyperledger.besu.ethereum.p2p.permissions.PeerPermissionsDenylist;
 import org.hyperledger.besu.ethereum.p2p.rlpx.ConnectSource;
 import org.hyperledger.besu.ethereum.p2p.rlpx.RlpxAgent;
+import org.hyperledger.besu.ethereum.p2p.rlpx.RlpxAgentAtDiscV4DialCap;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 
 import java.time.Clock;
@@ -684,6 +685,45 @@ public class PeerDiscoveryControllerTest {
     assertThat(bootnode.getStatus()).isEqualTo(PeerDiscoveryStatus.BONDED);
     assertThat(controller.streamDiscoveredPeers()).contains(bootnode);
     assertThat(peerTable.isIpAddressInvalid(bootnode.getEndpoint())).isFalse();
+  }
+
+  @Test
+  public void bondsPeerWhoseDialIsRefusedAtThePendingDiscV4DialCap() {
+    final List<NodeKey> nodeKeys = PeerDiscoveryTestHelper.generateNodeKeys(1);
+    final NodeKey nodeKey = nodeKeys.getFirst();
+    final DiscoveryPeerV4 refusedPeer = helper.createDiscoveryPeers(nodeKeys).getFirst();
+
+    final RlpxAgent rlpxAgent = RlpxAgentAtDiscV4DialCap.create();
+    final OutboundMessageHandler outboundMessageHandler = mock(OutboundMessageHandler.class);
+    controller =
+        getControllerBuilder()
+            .outboundMessageHandler(outboundMessageHandler)
+            .rlpxAgent(rlpxAgent)
+            .build();
+
+    final PingPacketData mockPing =
+        packetPackage
+            .pingPacketDataFactory()
+            .create(
+                Optional.ofNullable(localPeer.getEndpoint()),
+                refusedPeer.getEndpoint(),
+                UInt64.ONE);
+    final Packet mockPacket =
+        packetPackage.packetFactory().create(PacketType.PING, mockPing, nodeKey);
+    mockPingPacketCreation(mockPacket);
+    controller.setRetryDelayFunction(PeerDiscoveryControllerTest::longDelayFunction);
+    controller.start();
+
+    controller.handleBondingRequest(refusedPeer);
+    respondWithPong(refusedPeer, nodeKey, mockPacket.getHash());
+
+    verify(controller, times(1)).connectOnRlpxLayer(eq(refusedPeer));
+    // The refused dial must leave the peer bonded, in the peer table and not dialing, because
+    // DefaultP2PNetwork's periodic sweep only dials such peers.
+    assertThat(refusedPeer.getStatus()).isEqualTo(PeerDiscoveryStatus.BONDED);
+    assertThat(controller.streamDiscoveredPeers()).contains(refusedPeer);
+    assertThat(peerTable.isIpAddressInvalid(refusedPeer.getEndpoint())).isFalse();
+    assertThat(rlpxAgent.isConnectingOrConnected(refusedPeer.getId())).isFalse();
   }
 
   @Test
