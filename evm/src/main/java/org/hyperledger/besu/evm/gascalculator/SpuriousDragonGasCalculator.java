@@ -19,7 +19,10 @@ import static org.hyperledger.besu.evm.internal.Words.clampedAdd;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.evm.account.Account;
+import org.hyperledger.besu.evm.frame.Eip7928AccessList;
 import org.hyperledger.besu.evm.frame.MessageFrame;
+
+import java.util.Optional;
 
 /** The Spurious dragon gas calculator. */
 public class SpuriousDragonGasCalculator extends TangerineWhistleGasCalculator {
@@ -74,7 +77,11 @@ public class SpuriousDragonGasCalculator extends TangerineWhistleGasCalculator {
 
     long cost = staticCallCost;
     final Account recipient = frame.getWorldUpdater().get(recipientAddress);
-    frame.getEip7928AccessList().ifPresent(t -> t.addTouchedAccount(recipientAddress));
+    final Optional<Eip7928AccessList> accessList = frame.getEip7928AccessList();
+    if (accessList.isPresent()) {
+      accessList.get().addTouchedAccount(recipientAddress);
+    }
+
     if (recipient == null || recipient.isEmpty()) {
       cost = clampedAdd(cost, newAccountGasCost());
     }

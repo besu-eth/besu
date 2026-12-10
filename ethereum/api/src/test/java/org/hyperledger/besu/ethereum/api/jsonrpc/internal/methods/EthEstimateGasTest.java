@@ -18,7 +18,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -63,6 +65,7 @@ import org.apache.tuweni.bytes.Bytes32;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
@@ -113,6 +116,155 @@ public class EthEstimateGasTest {
     method =
         new EthEstimateGas(
             blockchainQueries, transactionSimulator, ImmutableApiConfiguration.builder().build());
+  }
+
+  @Test
+  public void shouldEstimateGasForSenderFundedOnlyByBalanceOverride() {
+    when(blockchainQueries.accountBalance(any(), any())).thenReturn(Optional.of(Wei.ZERO));
+    mockSuccessfulSimulationWithAnyOverrides();
+
+    final JsonRpcResponse response =
+        method.response(
+            ethEstimateGasRequestWithStateOverrides(
+                defaultLegacyTransactionCallParameter(Wei.of(10)),
+                "pending",
+                balanceOverride(Wei.of(1_000_000))));
+
+    assertThat(response)
+        .usingRecursiveComparison()
+        .isEqualTo(new JsonRpcSuccessResponse(null, Quantity.create(MIN_TX_GAS_COST)));
+  }
+
+  @Test
+  public void shouldRejectEstimateWhenBalanceOverrideCannotPayForMinimumGas() {
+    // the chain balance is large, the override lowers it below 21000 gas at the gas price
+    mockSuccessfulSimulationWithAnyOverrides();
+
+    final JsonRpcResponse response =
+        method.response(
+            ethEstimateGasRequestWithStateOverrides(
+                defaultLegacyTransactionCallParameter(Wei.of(10)),
+                "pending",
+                balanceOverride(Wei.of(100))));
+
+    assertThat(response)
+        .usingRecursiveComparison()
+        .isEqualTo(
+            new JsonRpcErrorResponse(
+                null, RpcErrorType.TRANSACTION_UPFRONT_GAS_COST_EXCEEDS_BALANCE));
+  }
+
+  @Test
+  public void shouldUseChainBalanceWhenOverrideDoesNotSetSenderBalance() {
+    when(blockchainQueries.accountBalance(any(), any())).thenReturn(Optional.of(Wei.ZERO));
+    mockSuccessfulSimulationWithAnyOverrides();
+    final StateOverrideMap overrides = new StateOverrideMap();
+    overrides.put(
+        Address.fromHexString("0x0"),
+        new StateOverride.Builder().withNonce(new UnsignedLongParameter("0x1")).build());
+
+    final JsonRpcResponse response =
+        method.response(
+            ethEstimateGasRequestWithStateOverrides(
+                defaultLegacyTransactionCallParameter(Wei.of(10)), "pending", overrides));
+
+    assertThat(response)
+        .usingRecursiveComparison()
+        .isEqualTo(
+            new JsonRpcErrorResponse(
+                null, RpcErrorType.TRANSACTION_UPFRONT_GAS_COST_EXCEEDS_BALANCE));
+  }
+
+  @Test
+  public void shouldEstimateGasAtLatestForSenderFundedOnlyByBalanceOverride() {
+    when(blockchainQueries.accountBalance(any(), any())).thenReturn(Optional.of(Wei.ZERO));
+    final TransactionSimulatorResult simulatorResult = successfulSimulatorResult();
+    when(transactionSimulator.process(
+            any(), any(), any(TransactionValidationParams.class), any(), eq(latestBlockHeader)))
+        .thenReturn(Optional.of(simulatorResult));
+
+    final JsonRpcResponse response =
+        method.response(
+            ethEstimateGasRequestWithStateOverrides(
+                defaultLegacyTransactionCallParameter(Wei.of(10)),
+                "latest",
+                balanceOverride(Wei.of(1_000_000))));
+
+    assertThat(response)
+        .usingRecursiveComparison()
+        .isEqualTo(new JsonRpcSuccessResponse(null, Quantity.create(MIN_TX_GAS_COST)));
+  }
+
+  @Test
+  public void shouldCapGasLimitByBalanceOverrideAndSkipChainBalanceLookup() {
+    when(blockchainQueries.accountBalance(any(), any())).thenReturn(Optional.of(Wei.ZERO));
+    mockSuccessfulSimulationWithAnyOverrides();
+    final CallParameter callWithPayload =
+        ImmutableCallParameter.builder()
+            .sender(Address.fromHexString("0x0"))
+            .to(Address.fromHexString("0x0"))
+            .gasPrice(Wei.of(10))
+            .input(Bytes.of(1))
+            .build();
+
+    method.response(
+        ethEstimateGasRequestWithStateOverrides(
+            callWithPayload, "pending", balanceOverride(Wei.of(1_000_000))));
+
+    final ArgumentCaptor<CallParameter> captor = ArgumentCaptor.forClass(CallParameter.class);
+    verify(transactionSimulator, atLeastOnce())
+        .processOnPending(captor.capture(), any(), any(), any(), eq(pendingBlockHeader));
+    // 1_000_000 wei / gas price 10 = 100_000 gas for the first, full-limit simulation
+    assertThat(captor.getAllValues().get(0).getGas()).hasValue(100_000L);
+    verify(blockchainQueries, never()).accountBalance(any(), any());
+  }
+
+  @Test
+  public void shouldUseChainBalanceWhenOverrideIsForAnotherAddress() {
+    when(blockchainQueries.accountBalance(any(), any())).thenReturn(Optional.of(Wei.ZERO));
+    mockSuccessfulSimulationWithAnyOverrides();
+    final StateOverrideMap overrides = new StateOverrideMap();
+    overrides.put(
+        Address.fromHexString("0x1"),
+        new StateOverride.Builder().withBalance(Wei.of(1_000_000)).build());
+
+    final JsonRpcResponse response =
+        method.response(
+            ethEstimateGasRequestWithStateOverrides(
+                defaultLegacyTransactionCallParameter(Wei.of(10)), "pending", overrides));
+
+    assertThat(response)
+        .usingRecursiveComparison()
+        .isEqualTo(
+            new JsonRpcErrorResponse(
+                null, RpcErrorType.TRANSACTION_UPFRONT_GAS_COST_EXCEEDS_BALANCE));
+  }
+
+  private TransactionSimulatorResult successfulSimulatorResult() {
+    final TransactionSimulatorResult simulatorResult = mock(TransactionSimulatorResult.class);
+    final TransactionProcessingResult processingResult = mock(TransactionProcessingResult.class);
+    when(processingResult.getEstimateGasUsedByTransaction()).thenReturn(MIN_TX_GAS_COST);
+    when(simulatorResult.result()).thenReturn(processingResult);
+    when(simulatorResult.isSuccessful()).thenReturn(true);
+    return simulatorResult;
+  }
+
+  private StateOverrideMap balanceOverride(final Wei balance) {
+    final StateOverrideMap overrides = new StateOverrideMap();
+    overrides.put(
+        Address.fromHexString("0x0"), new StateOverride.Builder().withBalance(balance).build());
+    return overrides;
+  }
+
+  private void mockSuccessfulSimulationWithAnyOverrides() {
+    final TransactionSimulatorResult simulatorResult = mock(TransactionSimulatorResult.class);
+    final TransactionProcessingResult processingResult = mock(TransactionProcessingResult.class);
+    when(processingResult.getEstimateGasUsedByTransaction()).thenReturn(MIN_TX_GAS_COST);
+    when(simulatorResult.result()).thenReturn(processingResult);
+    when(simulatorResult.isSuccessful()).thenReturn(true);
+    when(transactionSimulator.processOnPending(
+            any(), any(), any(TransactionValidationParams.class), any(), eq(pendingBlockHeader)))
+        .thenReturn(Optional.of(simulatorResult));
   }
 
   @Test
@@ -629,6 +781,39 @@ public class EthEstimateGasTest {
             eq(TransactionValidationParams.transactionSimulatorAllowUnderpricedAndFutureNonce()),
             any(OperationTracer.class),
             eq(pendingBlockHeader));
+  }
+
+  @Test
+  public void shouldNotEstimateAboveTxGasLimitCapForCallNearTheCap() {
+    final long eip7825Cap = 16_777_216L;
+    final long requiredGas = 16_700_000L;
+    when(blockchainQueries.getTransactionGasLimitCap(any())).thenReturn(eip7825Cap);
+    when(pendingBlockHeader.getGasLimit()).thenReturn(60_000_000L);
+    when(transactionSimulator.processOnPending(any(), any(), any(), any(), any()))
+        .thenAnswer(
+            invocation -> {
+              final CallParameter params = invocation.getArgument(0);
+              final boolean success = params.getGas().getAsLong() >= requiredGas;
+              final TransactionSimulatorResult simResult = mock(TransactionSimulatorResult.class);
+              final TransactionProcessingResult result = mock(TransactionProcessingResult.class);
+              when(result.getEstimateGasUsedByTransaction()).thenReturn(requiredGas);
+              when(result.getRevertReason()).thenReturn(Optional.empty());
+              when(simResult.result()).thenReturn(result);
+              when(simResult.isSuccessful()).thenReturn(success);
+              return Optional.of(simResult);
+            });
+
+    final CallParameter contractCall =
+        ImmutableCallParameter.builder()
+            .sender(Address.fromHexString("0x0"))
+            .to(Address.fromHexString("0x0"))
+            .gasPrice(Wei.ZERO)
+            .input(Bytes.fromHexString("0x01"))
+            .build();
+    final JsonRpcResponse response = method.response(ethEstimateGasRequest(contractCall));
+
+    final long estimate = Long.decode((String) ((JsonRpcSuccessResponse) response).getResult());
+    assertThat(estimate).isGreaterThanOrEqualTo(requiredGas).isLessThanOrEqualTo(eip7825Cap);
   }
 
   @Test

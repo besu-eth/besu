@@ -103,8 +103,11 @@ public abstract class AbstractCreateOperation extends AbstractOperation {
 
     final Code code = codeSupplier.get();
 
+    if (!value.isZero()) {
+      frame.getWorldUpdater().observeSpending(address, account.getBalance(), value);
+    }
     final boolean insufficientBalance = value.compareTo(account.getBalance()) > 0;
-    final boolean maxDepthReached = frame.getDepth() >= 1024;
+    final boolean maxDepthReached = frame.getDepth() >= MessageFrame.MAX_CALL_DEPTH;
     final boolean invalidState = account.getNonce() == -1 || code == null;
 
     if (insufficientBalance || maxDepthReached || invalidState) {
