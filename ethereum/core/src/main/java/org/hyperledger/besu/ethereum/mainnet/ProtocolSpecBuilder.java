@@ -371,9 +371,13 @@ public class ProtocolSpecBuilder {
     checkNotNull(balConfiguration, "Missing BAL configuration");
 
     final FeeMarket feeMarket = feeMarketBuilder.apply(blobSchedule);
-    final GasCalculator gasCalculator = gasCalculatorBuilder.get();
+    final GasCalculator baseGasCalculator = gasCalculatorBuilder.get();
     final GasLimitCalculator gasLimitCalculator =
-        gasLimitCalculatorBuilder.apply(feeMarket, gasCalculator, blobSchedule);
+        gasLimitCalculatorBuilder.apply(feeMarket, baseGasCalculator, blobSchedule);
+    // Apply after the gas-limit calculator is built so BFT pertxgaslimit can also raise the
+    // EIP-8037 execution-gas cap used by the EVM and transaction processor.
+    final GasCalculator gasCalculator =
+        gasLimitCalculator.maybeOverrideGasCalculator(baseGasCalculator);
     final EVM evm = evmBuilder.apply(gasCalculator, evmConfiguration);
     LOGGER.debug(
         "Opcode optimizations {} for milestone {}",
