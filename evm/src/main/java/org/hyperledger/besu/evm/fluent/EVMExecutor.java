@@ -161,6 +161,7 @@ public class EVMExecutor {
             .versionedHashes(versionedHashes)
             .completer(c -> {})
             .enableEvmV2(evmSpec.getEvm().getEvmConfiguration().enableEvmV2())
+            .operationTracer(tracer)
             .build();
 
     final Deque<MessageFrame> messageFrameStack = initialMessageFrame.getMessageFrameStack();
@@ -170,7 +171,7 @@ public class EVMExecutor {
             case CONTRACT_CREATION -> ccp;
             case MESSAGE_CALL -> mcp;
           })
-          .process(messageFrame, tracer);
+          .process(messageFrame);
     }
     initialMessageFrame.getSelfDestructs().forEach(worldUpdater::deleteAccount);
     if (commitWorldState) {

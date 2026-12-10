@@ -24,7 +24,6 @@ import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
 import org.hyperledger.besu.evm.processor.MessageCallProcessor;
 import org.hyperledger.besu.evm.toy.ToyWorld;
-import org.hyperledger.besu.evm.tracing.OperationTracer;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 
 import java.util.Deque;
@@ -74,7 +73,7 @@ public class TestCodeExecutor {
 
     final Deque<MessageFrame> messageFrameStack = initialFrame.getMessageFrameStack();
     while (!messageFrameStack.isEmpty()) {
-      messageCallProcessor.process(messageFrameStack.peekFirst(), OperationTracer.NO_TRACING);
+      messageCallProcessor.process(messageFrameStack.peekFirst());
     }
     return initialFrame;
   }
