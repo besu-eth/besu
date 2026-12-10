@@ -34,6 +34,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.deser.DeserializationProblemHandler;
 import com.fasterxml.jackson.databind.deser.std.StdDeserializer;
 import com.fasterxml.jackson.databind.module.SimpleModule;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.datatype.jdk8.Jdk8Module;
 
 public final class JsonRpcObjectMapperFactory {
@@ -164,9 +165,13 @@ public final class JsonRpcObjectMapperFactory {
               ctxt.handleWeirdStringValue(
                   Address.class, address.toString(), STRICT_ADDRESS_MESSAGE);
         }
-        if (parseStrictAddress(address.asText()).isEmpty()) {
+        final String addressText = address.asText();
+        if (parseStrictAddress(addressText).isEmpty()) {
           return (Withdrawal)
-              ctxt.handleWeirdStringValue(Address.class, address.asText(), STRICT_ADDRESS_MESSAGE);
+              ctxt.handleWeirdStringValue(Address.class, addressText, STRICT_ADDRESS_MESSAGE);
+        }
+        if (node instanceof ObjectNode objectNode && addressText.startsWith("0X")) {
+          objectNode.put("address", "0x" + addressText.substring(2));
         }
       }
       try (JsonParser nodeParser = node.traverse(p.getCodec())) {
