@@ -16,6 +16,8 @@ package org.hyperledger.besu.ethereum.eth.transactions.layered;
 
 import static org.hyperledger.besu.ethereum.eth.transactions.TransactionPoolStructuredLogUtils.logMinGasPrice;
 import static org.hyperledger.besu.ethereum.eth.transactions.TransactionPoolStructuredLogUtils.logMinPriorityFeePerGas;
+import static org.hyperledger.besu.ethereum.eth.transactions.layered.AddReason.MOVE;
+import static org.hyperledger.besu.ethereum.eth.transactions.layered.LayeredRemovalReason.LayerMoveReason.DEMOTED;
 
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.TransactionType;
@@ -40,12 +42,17 @@ import java.util.function.BiFunction;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 /**
  * Holds the current set of executable pending transactions, that are candidate for inclusion on
  * next block. The pending transactions are kept sorted by paid fee descending.
  */
 public abstract class AbstractPrioritizedTransactions extends AbstractSequentialTransactionsLayer {
+  private static final Logger LOG = LoggerFactory.getLogger(AbstractPrioritizedTransactions.class);
   protected final TreeSet<PendingTransaction> orderByFee;
+  protected final SenderBalanceChecker senderBalanceChecker;
   private final MiningConfiguration miningConfiguration;
 
   public AbstractPrioritizedTransactions(
@@ -56,6 +63,7 @@ public abstract class AbstractPrioritizedTransactions extends AbstractSequential
           transactionReplacementTester,
       final BlobCache blobCache,
       final MiningConfiguration miningConfiguration,
+      final SenderBalanceChecker senderBalanceChecker,
       final TransactionEventNotifier.Emitter eventEmitter) {
     super(
         poolConfig,
@@ -65,6 +73,7 @@ public abstract class AbstractPrioritizedTransactions extends AbstractSequential
         blobCache,
         eventEmitter);
     this.orderByFee = new TreeSet<>(this::compareByFee);
+    this.senderBalanceChecker = senderBalanceChecker;
     this.miningConfiguration = miningConfiguration;
     getAndLogMinPriorityFeePerGas();
     getAndLogMinTransactionGasPrice();
@@ -79,6 +88,96 @@ public abstract class AbstractPrioritizedTransactions extends AbstractSequential
   @Override
   public String name() {
     return "prioritized";
+  }
+
+  /**
+   * Same-nonce replacement is decided before {@link #canAdd} and so before the promotion filter: a
+   * replacement that fails it is demoted to the next layer right after taking the place of the
+   * replaced transaction, together with the sender's later transactions, so this layer keeps
+   * holding only executable transactions. Before the check, the replaced transaction's upfront cost
+   * is given back to the sender's cached balance, which was charged for it when it entered this
+   * layer, so the balance check judges the replacement in its place.
+   */
+  @Override
+  public TransactionAddedResult add(
+      final PendingTransaction pendingTransaction, final int gap, final AddReason addReason) {
+    final TransactionAddedResult addStatus = super.add(pendingTransaction, gap, addReason);
+    if (addStatus.isReplacement()) {
+      // absent when the replacement happened in a later layer, or was evicted while making space
+      final PendingTransaction replacementTx =
+          pendingTransactions.get(pendingTransaction.getHash());
+      if (replacementTx != null) {
+        addStatus.maybeReplacedTransaction().ifPresent(senderBalanceChecker::replenish);
+        if (!promotionFilter(replacementTx)) {
+          final Address sender = replacementTx.getSender();
+          final var senderTxs = txsBySender.get(sender);
+          demoteFrom(senderTxs, replacementTx.getNonce());
+          if (senderTxs.isEmpty()) {
+            txsBySender.remove(sender);
+          }
+          // refill the freed slots now rather than at the next block, so that replacing txs with
+          // ones that get demoted cannot be used to keep this layer below capacity
+          promoteTransactions();
+        }
+      }
+    }
+    return addStatus;
+  }
+
+  /**
+   * Re-evaluate every transaction in this layer against the promotion filter, as the conditions it
+   * checks change with each new block: per sender in nonce order, so the per-block cached sender
+   * balance is charged again for each transaction that stays, and from the first one that fails the
+   * sender's transactions are demoted to the next layer, since none of them is executable now.
+   */
+  protected void reapplyPromotionFilter() {
+    orderByFee.clear();
+    senderBalanceChecker.clear();
+
+    final var itTxsBySender = txsBySender.entrySet().iterator();
+    while (itTxsBySender.hasNext()) {
+      final var senderTxs = itTxsBySender.next().getValue();
+
+      Long firstDemotedNonce = null;
+      for (final var e : senderTxs.entrySet()) {
+        if (promotionFilter(e.getValue())) {
+          orderByFee.add(e.getValue());
+        } else {
+          firstDemotedNonce = e.getKey();
+          break;
+        }
+      }
+
+      if (firstDemotedNonce != null) {
+        demoteFrom(senderTxs, firstDemotedNonce);
+      }
+
+      if (senderTxs.isEmpty()) {
+        itTxsBySender.remove();
+      }
+    }
+  }
+
+  /**
+   * Demote to the next layer the sender's transactions from the given nonce on, since none of them
+   * is executable while the one with that nonce is not.
+   *
+   * @param senderTxs the sender's transactions in this layer
+   * @param nonce the nonce of the first transaction to demote
+   */
+  protected void demoteFrom(
+      final NavigableMap<Long, PendingTransaction> senderTxs, final long nonce) {
+    final var demoteTxs = senderTxs.tailMap(nonce, true);
+    while (!demoteTxs.isEmpty()) {
+      final PendingTransaction demoteTx = demoteTxs.pollLastEntry().getValue();
+      LOG.atTrace()
+          .setMessage(
+              "Demoting tx {} since it does not respect anymore the requisites to stay in this layer")
+          .addArgument(demoteTx::toTraceLog)
+          .log();
+      processEvict(senderTxs, demoteTx, DEMOTED);
+      addToNextLayer(senderTxs, demoteTx, 0, MOVE);
+    }
   }
 
   @Override
