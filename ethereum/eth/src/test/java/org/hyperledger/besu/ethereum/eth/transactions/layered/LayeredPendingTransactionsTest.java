@@ -44,8 +44,10 @@ import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.ProtocolContext;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
+import org.hyperledger.besu.ethereum.core.CellsOnlyBlobTransactionFixture;
 import org.hyperledger.besu.ethereum.core.MiningConfiguration;
 import org.hyperledger.besu.ethereum.core.Transaction;
+import org.hyperledger.besu.ethereum.core.kzg.CellMask;
 import org.hyperledger.besu.ethereum.eth.transactions.BlobCache;
 import org.hyperledger.besu.ethereum.eth.transactions.ImmutableTransactionPoolConfiguration;
 import org.hyperledger.besu.ethereum.eth.transactions.PendingTransaction;
@@ -615,6 +617,70 @@ public class LayeredPendingTransactionsTest extends BaseTransactionPoolTest {
                   .containsExactly(transaction0, transaction1, transaction2);
               return pendingTxs.stream()
                   .collect(Collectors.toMap(Function.identity(), pt -> SELECTED));
+            }));
+  }
+
+  @Test
+  public void gapFillingDoesNotPromoteABlobTransactionWhoseBlobsAreNotHeld() {
+    // nonce 1 holds only cells and parks below the prioritized layer; nonce 0 then fills the gap
+    final Transaction cellsOnly =
+        new CellsOnlyBlobTransactionFixture().signedBy(KEYS1).nonce(1).create(1, CellMask.FULL);
+    pendingTransactions.addTransaction(createRemotePendingTransaction(cellsOnly), Optional.empty());
+    final Transaction plain = createTransaction(0, KEYS1);
+    pendingTransactions.addTransaction(createRemotePendingTransaction(plain), Optional.empty());
+    final Transaction successor = createTransaction(2, KEYS1);
+    pendingTransactions.addTransaction(createRemotePendingTransaction(successor), Optional.empty());
+
+    // gap filling consults the promotion filter, so neither it nor its successor is promoted
+    assertThat(layers.prioritizedTransactions.getByScore())
+        .map(PendingTransaction::getTransaction)
+        .containsExactly(plain);
+
+    pendingTransactions.selectTransactions(
+        completedResults(
+            pendingTxs -> {
+              assertThat(pendingTxs).map(PendingTransaction::getTransaction).containsExactly(plain);
+              return Map.of();
+            }));
+  }
+
+  @Test
+  public void blobTransactionReplacementWhoseBlobsAreNotHeldIsDemotedWithItsSuccessors() {
+    final Transaction complete = createEIP4844Transaction(0, KEYS1, 1, 1);
+    pendingTransactions.addTransaction(createRemotePendingTransaction(complete), Optional.empty());
+    final Transaction successor = createTransaction(1, KEYS1);
+    pendingTransactions.addTransaction(createRemotePendingTransaction(successor), Optional.empty());
+    assertThat(layers.prioritizedTransactions.getByScore())
+        .map(PendingTransaction::getTransaction)
+        .containsExactly(complete, successor);
+
+    // same-nonce replacement is decided before the promotion filter is consulted
+    final Transaction cellsOnly =
+        new CellsOnlyBlobTransactionFixture()
+            .signedBy(KEYS1)
+            .nonce(0)
+            .fees(Wei.of(11_000), Wei.of(1_100), Wei.of(10_000))
+            .create(1, CellMask.FULL);
+    final var replacementResult =
+        pendingTransactions.addTransaction(
+            createRemotePendingTransaction(cellsOnly), Optional.empty());
+    assertThat(replacementResult.isSuccess()).isTrue();
+    assertThat(replacementResult.isReplacement()).isTrue();
+
+    // but it fails the filter, so it is demoted, and the successor with it to leave no gap
+    assertThat(layers.prioritizedTransactions.getByScore()).isEmpty();
+    assertThat(layers.readyTransactions.getBySender().stream().flatMap(List::stream))
+        .map(PendingTransaction::getTransaction)
+        .containsExactly(cellsOnly, successor);
+    assertThat(layers.prioritizedTransactions.getAllFor(SENDER1))
+        .map(PendingTransaction::getTransaction)
+        .containsExactly(cellsOnly, successor);
+
+    pendingTransactions.selectTransactions(
+        completedResults(
+            pendingTxs -> {
+              assertThat(pendingTxs).isEmpty();
+              return Map.of();
             }));
   }
 
