@@ -39,9 +39,9 @@ import java.util.function.Function;
 import org.apache.tuweni.bytes.Bytes;
 
 /**
- * Transaction-level steps of {@link MainnetTransactionProcessor}, kept apart so that other
- * top-level execution paths can share them: resolving a top-level call's code, the EIP-2780 charges
- * on entering a top-level call, crediting the coinbase, and settling self-destructs.
+ * Transaction-level steps shared by {@link MainnetTransactionProcessor} and {@link
+ * FrameTransactionProcessor}: resolving a top-level call's code, the EIP-2780 charges on entering a
+ * top-level call, crediting the coinbase, and settling self-destructs.
  */
 final class TopLevelTransactionSupport {
 
@@ -113,6 +113,25 @@ final class TopLevelTransactionSupport {
   }
 
   /**
+   * Charges an EIP-8141 proof frame's entry access to its verifier, against the frame's own access
+   * sets.
+   *
+   * @return true if the charge was afforded, false on out-of-gas
+   */
+  boolean chargeProofFrameAccess(
+      final MessageFrame frame, final Address verifier, final boolean protocolVerifier) {
+    final long cost =
+        protocolVerifier || gasCalculator.isPrecompile(verifier)
+            ? gasCalculator.getWarmStorageReadCost()
+            : gasCalculator.getColdAccountAccessCost();
+    if (frame.getRemainingGas() < cost) {
+      return false;
+    }
+    frame.decrementRemainingGas(cost);
+    return true;
+  }
+
+  /**
    * Charges the EIP-2780 dispatch-entry costs on a top-level call frame: NEW_ACCOUNT when value
    * materialises an empty recipient leaf, then the access to a delegated recipient's target. {@code
    * worldState} should already have the recipient cached from code resolution, so reading it
@@ -131,7 +150,10 @@ final class TopLevelTransactionSupport {
       return false;
     }
     // EIP-2780: the top-level access to a delegated recipient's target is warm/cold aware.
-    if (followsCodeDelegation && recipient != null && hasCodeDelegation(recipient.getCode())) {
+    if (followsCodeDelegation
+        && recipient != null
+        && hasCodeDelegation(recipient.getCode())
+        && !gasCalculator.isProtocolVerifier(to)) {
       final Address target = CodeDelegationHelper.getTargetAddress(recipient.getCode());
       if (!chargeAccountAccess(frame, target)) {
         return false;
