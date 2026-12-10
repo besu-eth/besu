@@ -454,14 +454,14 @@ class AbstractBlockCreatorTest extends TrustedSetupClassLoaderExtension {
             .addProcessor(
                 RequestType.PQ_VALIDATOR_REGISTRATION,
                 new SystemCallRequestProcessor(
-                    "PQ_VALIDATOR_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS",
+                    "VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS",
                     RequestContractAddresses
                         .DEFAULT_PQ_VALIDATOR_REGISTRATION_REQUEST_CONTRACT_ADDRESS,
                     RequestType.PQ_VALIDATOR_REGISTRATION))
             .addProcessor(
                 RequestType.PQ_BUILDER_REGISTRATION,
                 new SystemCallRequestProcessor(
-                    "PQ_BUILDER_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS",
+                    "BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS",
                     RequestContractAddresses
                         .DEFAULT_PQ_BUILDER_REGISTRATION_REQUEST_CONTRACT_ADDRESS,
                     RequestType.PQ_BUILDER_REGISTRATION))

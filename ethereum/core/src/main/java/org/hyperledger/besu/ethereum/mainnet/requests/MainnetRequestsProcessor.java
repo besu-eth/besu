@@ -44,14 +44,14 @@ public class MainnetRequestsProcessor {
         .addProcessor(
             RequestType.PQ_VALIDATOR_REGISTRATION,
             new SystemCallRequestProcessor(
-                // eth_config key names per the EELS bogota fork.py (EIP-8483)
-                "PQ_VALIDATOR_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS",
+                // eth_config key names per EIP-8483 and the EELS bogota fork.py
+                "VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS",
                 requestContractAddresses.getPqValidatorRegistrationRequestContractAddress(),
                 RequestType.PQ_VALIDATOR_REGISTRATION))
         .addProcessor(
             RequestType.PQ_BUILDER_REGISTRATION,
             new SystemCallRequestProcessor(
-                "PQ_BUILDER_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS",
+                "BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS",
                 requestContractAddresses.getPqBuilderRegistrationRequestContractAddress(),
                 RequestType.PQ_BUILDER_REGISTRATION))
         .build();

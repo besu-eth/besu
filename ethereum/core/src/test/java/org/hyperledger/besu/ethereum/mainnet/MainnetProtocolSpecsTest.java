@@ -254,17 +254,20 @@ public class MainnetProtocolSpecsTest {
     when(genesisConfigOptions.getDepositContractAddress()).thenReturn(Optional.of(Address.ZERO));
 
     assertThat(bogotaRequestContractConfigs())
-        .containsKeys(
+        .containsOnlyKeys(
             "WITHDRAWAL_REQUEST_PREDEPLOY_ADDRESS",
             "CONSOLIDATION_REQUEST_PREDEPLOY_ADDRESS",
+            "DEPOSIT_CONTRACT_ADDRESS",
             "BUILDER_DEPOSIT_CONTRACT_ADDRESS",
-            "BUILDER_EXIT_CONTRACT_ADDRESS")
+            "BUILDER_EXIT_CONTRACT_ADDRESS",
+            "VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS",
+            "BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS")
         .containsEntry(
-            "PQ_VALIDATOR_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS",
+            "VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS",
             RequestContractAddresses.DEFAULT_PQ_VALIDATOR_REGISTRATION_REQUEST_CONTRACT_ADDRESS
                 .toHexString())
         .containsEntry(
-            "PQ_BUILDER_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS",
+            "BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS",
             RequestContractAddresses.DEFAULT_PQ_BUILDER_REGISTRATION_REQUEST_CONTRACT_ADDRESS
                 .toHexString());
   }
@@ -283,9 +286,9 @@ public class MainnetProtocolSpecsTest {
 
     assertThat(bogotaRequestContractConfigs())
         .containsEntry(
-            "PQ_VALIDATOR_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS", validatorContract.toHexString())
+            "VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS", validatorContract.toHexString())
         .containsEntry(
-            "PQ_BUILDER_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS", builderContract.toHexString());
+            "BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS", builderContract.toHexString());
   }
 
   @Test

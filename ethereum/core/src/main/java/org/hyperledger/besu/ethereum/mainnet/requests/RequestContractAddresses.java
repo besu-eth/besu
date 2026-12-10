@@ -37,14 +37,18 @@ public class RequestContractAddresses {
       Address.fromHexString("0x000064D678505AD48F8CCB093BC65613800E8282");
 
   /**
-   * EIP-8483 validator PQ registration request predeploy. The EIP leaves the address TBD; this is
-   * the provisional one of execution-specs, where the EIP-7997 factory deploys the current sys-asm
-   * init code with a provisional 0x0000-prefixed salt. It changes whenever that init code does.
+   * EIP-8483 validator PQ registration request predeploy. The EIP leaves the address TBD. This is
+   * the provisional address where the EIP-7997 factory deploys the init code of ethereum/sys-asm#60
+   * at a38d73bc with a provisional 0x0000-prefixed salt, as in ethereum/execution-specs#4084 at
+   * 167dd231. It changes whenever that init code does.
    */
   public static final Address DEFAULT_PQ_VALIDATOR_REGISTRATION_REQUEST_CONTRACT_ADDRESS =
       Address.fromHexString("0x00001d5A7FefeD30F9D0C889bC8C7936b6a96258");
 
-  /** EIP-8483 builder PQ registration request predeploy, provisional like the validator one. */
+  /**
+   * EIP-8483 builder PQ registration request predeploy. Provisional, and from the same
+   * ethereum/sys-asm#60 and ethereum/execution-specs#4084 versions as the validator one.
+   */
   public static final Address DEFAULT_PQ_BUILDER_REGISTRATION_REQUEST_CONTRACT_ADDRESS =
       Address.fromHexString("0x00001d225e8c1148b8f9C412a514727f9808ee20");
 
@@ -112,6 +116,19 @@ public class RequestContractAddresses {
       final GenesisConfigOptions genesisConfigOptions) {
     return genesisConfigOptions.getBuilderDepositRequestContractAddress().isEmpty()
         || genesisConfigOptions.getBuilderExitRequestContractAddress().isEmpty();
+  }
+
+  /**
+   * Whether the genesis leaves either EIP-8483 PQ registration request contract address unset, so
+   * that {@link #fromGenesis} falls back to the provisional default for it.
+   *
+   * @param genesisConfigOptions the genesis config options
+   * @return true if the validator or builder PQ registration address is not configured
+   */
+  public static boolean usesDefaultPqRegistrationAddresses(
+      final GenesisConfigOptions genesisConfigOptions) {
+    return genesisConfigOptions.getPqValidatorRegistrationRequestContractAddress().isEmpty()
+        || genesisConfigOptions.getPqBuilderRegistrationRequestContractAddress().isEmpty();
   }
 
   public Address getWithdrawalRequestContractAddress() {

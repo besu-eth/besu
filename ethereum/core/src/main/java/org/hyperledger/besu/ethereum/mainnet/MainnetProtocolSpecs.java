@@ -1395,7 +1395,28 @@ public abstract class MainnetProtocolSpecs {
     if (isPoAConsensus(genesisConfigOptions) && !hasSystemContractAddresses(genesisConfigOptions)) {
       return RequestProcessorCoordinator.noOp();
     }
-    return bogotaRequestsProcessors(RequestContractAddresses.fromGenesis(genesisConfigOptions));
+    if (isPoAConsensus(genesisConfigOptions)
+        && RequestContractAddresses.usesDefaultPqRegistrationAddresses(genesisConfigOptions)) {
+      // As for the EIP-8282 builder contracts in Amsterdam: a PoA chain that opted in to system
+      // calls must have the contracts deployed, and a missing deployment would otherwise only
+      // surface as invalid blocks once Bogota activates. The defaults are provisional, so a
+      // deployment from an older sys-asm init code sits at a different address.
+      LOG.warn(
+          "Bogota on a PoA chain without pqValidatorRegistrationRequestContractAddress and/or "
+              + "pqBuilderRegistrationRequestContractAddress in the genesis: using the provisional "
+              + "EIP-8483 defaults {} (validator PQ registration) and {} (builder PQ "
+              + "registration), which change whenever the sys-asm init code does. Every Bogota "
+              + "block is invalid unless contracts are deployed at these addresses before the "
+              + "fork, for example in the genesis alloc.",
+          RequestContractAddresses.DEFAULT_PQ_VALIDATOR_REGISTRATION_REQUEST_CONTRACT_ADDRESS,
+          RequestContractAddresses.DEFAULT_PQ_BUILDER_REGISTRATION_REQUEST_CONTRACT_ADDRESS);
+    }
+    try {
+      return bogotaRequestsProcessors(RequestContractAddresses.fromGenesis(genesisConfigOptions));
+    } catch (NoSuchElementException nsee) {
+      LOG.warn("Bogota definitions require depositContractAddress in genesis");
+      throw nsee;
+    }
   }
 
   private static ProtocolSpecBuilder applyBlobSchedule(
