@@ -17,7 +17,10 @@ package org.hyperledger.besu.ethereum.trie.pathbased.bonsai;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.hyperledger.besu.ethereum.worldstate.WorldStateQueryParams.withBlockHeaderAndUpdateNodeHead;
-import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
@@ -26,9 +29,9 @@ import org.hyperledger.besu.ethereum.core.Block;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.mainnet.BlockExecutionContext;
 import org.hyperledger.besu.ethereum.trie.MerkleTrieException;
+import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.provider.BonsaiWorldStateProvider;
 import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
 
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -36,9 +39,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.CountDownLatch;
 
-import com.google.common.util.concurrent.Uninterruptibles;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -138,33 +139,14 @@ public class BatchedWorldStateRollTest extends AbstractIsolationTests {
   }
 
   @Test
-  void batchedHeadRollCheckDoesNotWaitForAHeadWorldStateMove() throws InterruptedException {
+  void batchedHeadRollCheckDoesNotTakeTheHeadWorldStateLock() {
     final List<Block> chain = extendCanonicalChain(10);
-    final CountDownLatch lockHeld = new CountDownLatch(1);
-    final CountDownLatch release = new CountDownLatch(1);
-    final Thread headMove =
-        new Thread(
-            () ->
-                archive.withHeadWorldStateLock(
-                    () -> {
-                      lockHeld.countDown();
-                      Uninterruptibles.awaitUninterruptibly(release);
-                      return null;
-                    }));
-    headMove.start();
+    final BonsaiWorldStateProvider spiedArchive = spy(archive);
 
-    try {
-      lockHeld.await();
-      assertTimeoutPreemptively(
-          Duration.ofSeconds(10),
-          () -> {
-            assertThat(archive.requiresBatchedHeadRoll(chain.get(6).getHeader())).isFalse();
-            assertThat(archive.requiresBatchedHeadRoll(chain.get(5).getHeader())).isTrue();
-          });
-    } finally {
-      release.countDown();
-      headMove.join();
-    }
+    assertThat(spiedArchive.requiresBatchedHeadRoll(chain.get(6).getHeader())).isFalse();
+    assertThat(spiedArchive.requiresBatchedHeadRoll(chain.get(5).getHeader())).isTrue();
+
+    verify(spiedArchive, never()).withHeadWorldStateLock(any());
   }
 
   @Test

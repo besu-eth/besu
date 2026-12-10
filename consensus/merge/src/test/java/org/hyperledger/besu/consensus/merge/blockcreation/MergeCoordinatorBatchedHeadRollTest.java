@@ -18,11 +18,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.hyperledger.besu.ethereum.core.InMemoryKeyValueStorageProvider.createBonsaiInMemoryWorldStateArchive;
 import static org.hyperledger.besu.ethereum.core.InMemoryKeyValueStorageProvider.createInMemoryBlockchain;
 import static org.hyperledger.besu.ethereum.worldstate.WorldStateQueryParams.withBlockHeaderAndUpdateNodeHead;
-import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockingDetails;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import org.hyperledger.besu.config.MergeConfiguration;
@@ -53,15 +57,12 @@ import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.code.BonsaiCodeCache;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.provider.BonsaiWorldStateProvider;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.PathBasedWorldState;
 
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicReference;
 
-import com.google.common.util.concurrent.Uninterruptibles;
 import org.apache.tuweni.bytes.Bytes;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -83,8 +84,6 @@ public class MergeCoordinatorBatchedHeadRollTest implements MergeGenesisConfigHe
 
   // blocks moved, in the world state or in the chain, within a fork choice
   private static final int BLOCKS_PER_FORK_CHOICE = 2;
-  // an engine call that does not wait for the move answers far sooner
-  private static final Duration ENGINE_CALL_TIMEOUT = Duration.ofSeconds(10);
 
   @Mock private SyncState syncState;
   @Mock private EthScheduler ethScheduler;
@@ -116,9 +115,9 @@ public class MergeCoordinatorBatchedHeadRollTest implements MergeGenesisConfigHe
     MergeConfiguration.setMergeEnabled(true);
 
     defaultBlockchain = createInMemoryBlockchain(genesisState.getBlock());
-    // lets a test fail a chain head move
+    // lets a test fail a chain head move, or check which calls change the chain
     blockchain = mock(MutableBlockchain.class, delegatesTo(defaultBlockchain));
-    worldStateArchive = createBonsaiInMemoryWorldStateArchive(blockchain);
+    worldStateArchive = spy(createBonsaiInMemoryWorldStateArchive(blockchain));
     worldStateArchive.setTrieLogsPerRollBatch(BLOCKS_PER_FORK_CHOICE);
 
     mergeContext.setTerminalTotalDifficulty(genesisState.getBlock().getHeader().getDifficulty());
@@ -250,63 +249,22 @@ public class MergeCoordinatorBatchedHeadRollTest implements MergeGenesisConfigHe
   }
 
   @Test
-  void engineCallsDoNotWaitForWorldStateMoveInBackground() throws InterruptedException {
+  void engineCallsDoNotWaitForHeadMoveInBackground() {
     final Block child = nextEmptyBlock(longBranchTip.getHeader());
     assertThat(forkChoice(longBranchTip).getStatus()).isEqualTo(ForkchoiceResult.Status.SYNCING);
-    // a long roll holds the head world state lock, so the move stays in its world state phase
-    final CountDownLatch lockHeld = new CountDownLatch(1);
-    final CountDownLatch release = new CountDownLatch(1);
-    final Thread roll =
-        new Thread(
-            () ->
-                worldStateArchive.withHeadWorldStateLock(
-                    () -> {
-                      lockHeld.countDown();
-                      Uninterruptibles.awaitUninterruptibly(release);
-                      return null;
-                    }));
-    roll.start();
-    lockHeld.await();
-    final Thread move = new Thread(serviceTasks.getFirst());
-    move.start();
+    clearInvocations(blockchain, worldStateArchive);
 
-    try {
-      assertEngineCallsAnswerSyncingWithoutWaiting(child);
-    } finally {
-      release.countDown();
-      roll.join();
-      move.join();
-    }
-
-    assertBackgroundMoveCompleted(longBranchTip);
-    assertThat(coordinator.rememberBlock(child).isSuccessful()).isTrue();
-  }
-
-  @Test
-  void engineCallsDoNotWaitForChainHeadMoveInBackground() throws InterruptedException {
-    final Block child = nextEmptyBlock(longBranchTip.getHeader());
     assertThat(forkChoice(longBranchTip).getStatus()).isEqualTo(ForkchoiceResult.Status.SYNCING);
-    final Thread move = new Thread(serviceTasks.getFirst());
-    final CountDownLatch inChainHeadMove = new CountDownLatch(1);
-    final CountDownLatch release = new CountDownLatch(1);
-    // notified within the chain head move, which holds the blockchain until it returns
-    blockchain.observeBlockAdded(
-        event -> {
-          if (Thread.currentThread() == move) {
-            inChainHeadMove.countDown();
-            Uninterruptibles.awaitUninterruptibly(release);
-          }
-        });
-    move.start();
-    inChainHeadMove.await();
+    assertThat(forkChoice(shortBranchTip).getStatus()).isEqualTo(ForkchoiceResult.Status.SYNCING);
+    assertThat(coordinator.rememberBlock(child).isWorldStateUnavailable()).isTrue();
 
-    try {
-      assertEngineCallsAnswerSyncingWithoutWaiting(child);
-    } finally {
-      release.countDown();
-      move.join();
-    }
+    verify(worldStateArchive, never()).withHeadWorldStateLock(any());
+    assertThat(mockingDetails(blockchain).getInvocations())
+        .extracting(invocation -> invocation.getMethod().getName())
+        .doesNotContain("storeBlock", "appendBlock", "rewindToBlock", "forwardToBlock");
+    assertThat(serviceTasks).hasSize(1);
 
+    serviceTasks.getFirst().run();
     assertBackgroundMoveCompleted(longBranchTip);
     assertThat(coordinator.rememberBlock(child).isSuccessful()).isTrue();
   }
@@ -370,20 +328,6 @@ public class MergeCoordinatorBatchedHeadRollTest implements MergeGenesisConfigHe
     }
 
     assertThat(blockchain.getChainHeadHash()).isEqualTo(newHead.getHash());
-  }
-
-  /** A fork choice to any head, and a newPayload, answer SYNCING without waiting for the move. */
-  private void assertEngineCallsAnswerSyncingWithoutWaiting(final Block payload) {
-    assertTimeoutPreemptively(
-        ENGINE_CALL_TIMEOUT,
-        () -> {
-          assertThat(forkChoice(longBranchTip).getStatus())
-              .isEqualTo(ForkchoiceResult.Status.SYNCING);
-          assertThat(forkChoice(shortBranchTip).getStatus())
-              .isEqualTo(ForkchoiceResult.Status.SYNCING);
-          assertThat(coordinator.rememberBlock(payload).isWorldStateUnavailable()).isTrue();
-        });
-    assertThat(serviceTasks).hasSize(1);
   }
 
   private void assertBackgroundMoveCompleted(final Block newHead) {
