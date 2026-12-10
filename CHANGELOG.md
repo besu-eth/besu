@@ -97,6 +97,7 @@
 - Peers syncing from a node with `--snapsync-server-enabled` slow its block import less. Snap requests run on 2 threads of their own (`--Xsnapsync-server-threads`), and a request that waited more than 1 second is answered empty (`snap_service_requests_expired_total`). Only the world states the node already caches are served, without the lock the block import takes; another state root is answered empty. Scans no longer fill the RocksDB block cache, and a range read from a layered world state starts at its first key instead of scanning the whole segment. [#12085](https://github.com/besu-eth/besu/pull/12085)
 - Upgrade graphql-java to 24.5 to resolve CVE-2026-102554 in its bundled Guava, reported by Docker Scout. [#12197](https://github.com/besu-eth/besu/pull/12197)
 - When there are more live SST files than the RocksDB table cache holds, the startup warm-up opens only as many files of the upper levels as it holds, instead of opening every file and evicting most of them again, and logs this at info instead of a warning. [#12089](https://github.com/besu-eth/besu/pull/12089)
+- Limit the snap/2 `GetBlockAccessLists` server to 1024 block access list lookups per request, counting unavailable hashes, in line with `GetByteCodes` and `GetStorageRanges`. [#11487](https://github.com/besu-eth/besu/pull/11487)
 
 ## 26.11.3
 
