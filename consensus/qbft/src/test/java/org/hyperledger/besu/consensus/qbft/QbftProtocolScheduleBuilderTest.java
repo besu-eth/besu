@@ -379,7 +379,7 @@ public class QbftProtocolScheduleBuilderTest {
   public void postParisKeepsQbftBlockPeriodAsSlotDuration() {
     // Regression for #12191: Paris overwrites slot duration with the PoS slot (default 12s).
     // eth_estimateGas / eth_simulateV1 pending headers advance by getSlotDuration(), so QBFT
-    // must restore blockperiodseconds (including transitions).
+    // must restore blockperiodseconds on the adapted post-Paris specs.
     final ObjectNode genesisConfigNode = JsonUtil.createEmptyObjectNode();
     genesisConfigNode.put("shanghaitime", 0);
 
@@ -396,9 +396,47 @@ public class QbftProtocolScheduleBuilderTest {
             List.of(new ForkSpec<>(0, periodTwo), new ForkSpec<>(10, periodFive)));
 
     assertThat(schedule.getByBlockNumberOrTimestamp(1, 0).getSlotDuration()).hasSeconds(2);
-    // After shanghaiTime:0, BFT block-number transitions sit on the timestamp schedule; use a
-    // timestamp at/after the transition key the way a real block would.
+    // With shanghaiTime:0, BFT fork milestones are stored as timestamp milestones. Looking up
+    // milestone 10 therefore needs timestamp >= 10 (a wall-clock chain timestamp such as
+    // 1_700_000_000 already matches that fork). This checks the adapted period on that fork,
+    // not that block-number transitions keep working after Shanghai.
     assertThat(schedule.getByBlockNumberOrTimestamp(10, 10).getSlotDuration()).hasSeconds(5);
+    assertThat(schedule.getByBlockNumberOrTimestamp(1, 1_700_000_000L).getSlotDuration())
+        .hasSeconds(5);
+  }
+
+  @Test
+  public void postParisSubSecondBlockPeriodMillisecondsFloorsSlotDurationToOneSecond() {
+    // Matthew (#12199): xblockperiodmilliseconds is test-only; pending-header RPC uses
+    // Duration.toSeconds(), so floor/ceil the slot to at least 1s and never reuse the head time.
+    final ObjectNode genesisConfigNode = JsonUtil.createEmptyObjectNode();
+    genesisConfigNode.put("shanghaitime", 0);
+
+    final MutableQbftConfigOptions halfSecond =
+        new MutableQbftConfigOptions(JsonQbftConfigOptions.DEFAULT);
+    halfSecond.setBlockPeriodSeconds(1);
+    halfSecond.setBlockPeriodMilliseconds(500);
+
+    final MutableQbftConfigOptions twoAndAHalfSeconds =
+        new MutableQbftConfigOptions(JsonQbftConfigOptions.DEFAULT);
+    twoAndAHalfSeconds.setBlockPeriodSeconds(1);
+    twoAndAHalfSeconds.setBlockPeriodMilliseconds(2500);
+
+    assertThat(
+            createProtocolSchedule(
+                    JsonGenesisConfigOptions.fromJsonObject(genesisConfigNode),
+                    List.of(new ForkSpec<>(0, halfSecond)))
+                .getByBlockNumberOrTimestamp(1, 0)
+                .getSlotDuration())
+        .hasSeconds(1);
+
+    assertThat(
+            createProtocolSchedule(
+                    JsonGenesisConfigOptions.fromJsonObject(genesisConfigNode),
+                    List.of(new ForkSpec<>(0, twoAndAHalfSeconds)))
+                .getByBlockNumberOrTimestamp(1, 0)
+                .getSlotDuration())
+        .hasSeconds(3);
   }
 
   private BftProtocolSchedule createProtocolSchedule(

@@ -168,8 +168,9 @@ public abstract class BaseBftProtocolScheduleBuilder {
         .isPoS(false)
         // Same for slot duration: Paris overwrites the genesis block period with the PoS slot
         // (default 12s). Pending-block RPC (eth_estimateGas, eth_simulateV1, …) advances
-        // timestamps by getSlotDuration(), so keep the BFT block period here — including across
-        // blockperiodseconds transitions.
+        // timestamps by getSlotDuration().toSeconds(), so keep the BFT block period here.
+        // Block production itself still reads blockperiodseconds / xblockperiodmilliseconds
+        // from BftConfigOptions (BlockTimer), not from ProtocolSpec.slotDuration.
         .slotDuration(blockPeriodDuration(configOptions))
         .blockHeaderFunctions(BftBlockHeaderFunctions.forOnchainBlock(bftExtraDataCodec))
         .blockRewardProcessor(BlockRewardProcessor.of(Wei.of(configOptions.getBlockRewardWei())))
@@ -179,10 +180,24 @@ public abstract class BaseBftProtocolScheduleBuilder {
         .gasLimitCalculatorBuilder(createCustomGasCalculator(builder, configOptions));
   }
 
+  /**
+   * Slot duration used by pending-block RPC. Prefer {@code xblockperiodmilliseconds} when set
+   * (test-only); otherwise {@code blockperiodseconds}.
+   *
+   * <p>{@link
+   * org.hyperledger.besu.ethereum.transaction.TransactionSimulator#simulatePendingBlockHeader()}
+   * advances the pending timestamp with {@link Duration#toSeconds()}, which truncates a sub-second
+   * period to 0 and would reuse the head timestamp. Cap the converted period at a minimum of 1
+   * second (ceiling of whole seconds) so estimate/simulate still move forward. Production block
+   * timing is unaffected: {@code BlockTimer} reads the raw config period.
+   */
   private static Duration blockPeriodDuration(final BftConfigOptions configOptions) {
-    return configOptions.getBlockPeriodMilliseconds() > 0
-        ? Duration.ofMillis(configOptions.getBlockPeriodMilliseconds())
-        : Duration.ofSeconds(configOptions.getBlockPeriodSeconds());
+    final long millis = configOptions.getBlockPeriodMilliseconds();
+    if (millis > 0) {
+      final long seconds = Math.max(1L, (millis + 999L) / 1000L);
+      return Duration.ofSeconds(seconds);
+    }
+    return Duration.ofSeconds(configOptions.getBlockPeriodSeconds());
   }
 
   private ProtocolSpecBuilder.GasLimitCalculatorBuilder createCustomGasCalculator(
