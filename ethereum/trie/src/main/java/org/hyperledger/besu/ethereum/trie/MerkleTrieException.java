@@ -20,6 +20,7 @@ import java.util.Optional;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
+import org.jspecify.annotations.Nullable;
 
 /**
  * This exception is thrown when there is an issue retrieving or decoding values from {@link
@@ -27,15 +28,16 @@ import org.apache.tuweni.bytes.Bytes32;
  */
 public class MerkleTrieException extends RuntimeException {
 
-  private Optional<Address> maybeAddress;
-  private Bytes32 hash;
-  private Bytes location;
+  private Optional<Address> maybeAddress = Optional.empty();
+  private @Nullable Bytes32 hash;
+  private @Nullable Bytes location;
 
   public MerkleTrieException(final String message) {
     super(message);
   }
 
-  public MerkleTrieException(final String message, final Bytes32 hash, final Bytes location) {
+  public MerkleTrieException(
+      final String message, final Bytes32 hash, final @Nullable Bytes location) {
     super(message);
     this.hash = hash;
     this.location = location;
@@ -61,11 +63,11 @@ public class MerkleTrieException extends RuntimeException {
     return maybeAddress;
   }
 
-  public Bytes32 getHash() {
+  public @Nullable Bytes32 getHash() {
     return hash;
   }
 
-  public Bytes getLocation() {
+  public @Nullable Bytes getLocation() {
     return location;
   }
 }

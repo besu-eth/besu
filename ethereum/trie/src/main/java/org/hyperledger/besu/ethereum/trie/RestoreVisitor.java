@@ -25,6 +25,7 @@ import java.util.function.Function;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
+import org.jspecify.annotations.Nullable;
 
 public class RestoreVisitor<V> implements PathNodeVisitor<V> {
 
@@ -140,11 +141,11 @@ public class RestoreVisitor<V> implements PathNodeVisitor<V> {
   }
 
   static class PersistedNode<V> implements Node<V> {
-    private final Bytes path;
+    private final @Nullable Bytes path;
     private final Bytes32 hash;
     private final Bytes refRlp;
 
-    PersistedNode(final Bytes path, final Bytes32 hash, final Bytes refRlp) {
+    PersistedNode(final @Nullable Bytes path, final Bytes32 hash, final Bytes refRlp) {
       this.path = path;
       this.hash = hash;
       this.refRlp = refRlp;
@@ -194,7 +195,7 @@ public class RestoreVisitor<V> implements PathNodeVisitor<V> {
 
     @Override
     public Bytes getPath() {
-      return path;
+      return path == null ? Bytes.EMPTY : path;
     }
 
     @Override
