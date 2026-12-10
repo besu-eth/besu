@@ -200,7 +200,7 @@ public class EVM {
   /**
    * Instantiates a new Evm.
    *
-   * @param operations the operations, the EVM v2 ones when the configuration enables EVM v2
+   * @param operations the operations
    * @param gasCalculator the gas calculator
    * @param evmConfiguration the evm configuration
    * @param evmSpecVersion the evm spec version
