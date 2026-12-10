@@ -44,6 +44,8 @@ import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.GasLimitCalculator;
 import org.hyperledger.besu.ethereum.core.BlobTestFixture;
 import org.hyperledger.besu.ethereum.core.ChainId;
+import org.hyperledger.besu.ethereum.core.Frame;
+import org.hyperledger.besu.ethereum.core.FrameGasCapVectors;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.TransactionTestFixture;
 import org.hyperledger.besu.ethereum.core.kzg.Blob;
@@ -58,6 +60,8 @@ import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 
 import java.math.BigInteger;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalInt;
@@ -1187,6 +1191,435 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
         Arguments.of(ValidationParamsVariant.PROCESSING, 4_294_967_296L, false),
         Arguments.of(ValidationParamsVariant.PROCESSING, Long.MIN_VALUE, false),
         Arguments.of(ValidationParamsVariant.SIMULATING, 4_294_967_296L, true));
+  }
+
+  /**
+   * EIP-8141 bounds the running total of frame gas at 2^64, which is more than a signed long can
+   * express, so the validator accumulates it as unsigned. A total of 2^63 is valid even though it
+   * overflows a signed long; 2^64 is not. No fixture covers this range -- such a transaction is
+   * always rejected later by the EIP-7825 gas cap -- so the boundary is only checked here.
+   */
+  @ParameterizedTest
+  @MethodSource("frameGasLimits")
+  void shouldBoundTotalFrameGasAtTwoToThe64(final List<Frame> frames, final boolean withinBound) {
+    final TransactionValidator validator =
+        createTransactionValidator(
+            gasCalculator,
+            GasLimitCalculator.constant(),
+            FeeMarket.london(0L),
+            false,
+            Optional.of(BigInteger.ONE),
+            Set.of(TransactionType.FRAME),
+            Integer.MAX_VALUE);
+
+    final Transaction transaction =
+        Transaction.builder()
+            .type(TransactionType.FRAME)
+            .chainId(BigInteger.ONE)
+            .nonce(0)
+            .sender(Address.fromHexString("0x1111111111111111111111111111111111111111"))
+            .frames(frames)
+            .maxPriorityFeePerGas(Wei.ZERO)
+            .maxFee(Wei.ZERO)
+            .build();
+
+    final ValidationResult<TransactionInvalidReason> result =
+        validator.validate(transaction, Optional.empty(), Optional.empty(), processingBlockParams);
+    // getErrorMessage throws when the result is valid, which is itself a pass for the bound.
+    final String error = result.isValid() ? "" : result.getErrorMessage();
+
+    if (withinBound) {
+      // Within the bound the accumulation must not be what rejects it; later rules, the EIP-7825
+      // cap among them, are another test's business.
+      assertThat(error).doesNotContain("total frame gas exceeds");
+    } else {
+      assertThat(error).contains("total frame gas exceeds 2^64-1");
+    }
+  }
+
+  private static Stream<Arguments> frameGasLimits() {
+    final long twoToThe62 = 1L << 62;
+    return Stream.of(
+        // 2^63 exactly: overflows a signed long, but the EIP allows it.
+        Arguments.of(List.of(frame(twoToThe62, twoToThe62)), true),
+        // 2^64-2, the largest total a single frame can declare.
+        Arguments.of(List.of(frame(Long.MAX_VALUE, Long.MAX_VALUE)), true),
+        // 2^64 exactly: one above the bound, and only reachable across frames.
+        Arguments.of(List.of(frame(Long.MAX_VALUE, Long.MAX_VALUE), frame(2L, 0L)), false));
+  }
+
+  private static Frame frame(final long executionGasLimit, final long stateGasLimit) {
+    return new Frame(
+        Frame.MODE_VERIFY,
+        Frame.APPROVE_SCOPE_MASK,
+        Optional.empty(),
+        executionGasLimit,
+        stateGasLimit,
+        Wei.ZERO,
+        Bytes.EMPTY);
+  }
+
+  /** EIP-8141 defines frame modes 0 to 3; every other mode makes the frames invalid. */
+  @ParameterizedTest(name = "mode {0}")
+  @ValueSource(ints = {4, 255})
+  void shouldRejectUndefinedFrameModes(final int mode) {
+    final Transaction transaction =
+        Transaction.builder()
+            .type(TransactionType.FRAME)
+            .chainId(BigInteger.ONE)
+            .nonce(0)
+            .sender(Address.fromHexString("0x1111111111111111111111111111111111111111"))
+            .frames(
+                List.of(
+                    modeFrame(Frame.MODE_VERIFY, Frame.APPROVE_SCOPE_MASK, Wei.ZERO),
+                    modeFrame(mode, 0, Wei.ZERO)))
+            .maxPriorityFeePerGas(Wei.ZERO)
+            .maxFee(Wei.ZERO)
+            .build();
+
+    final ValidationResult<TransactionInvalidReason> result =
+        frameValidator()
+            .validate(transaction, Optional.empty(), Optional.empty(), processingBlockParams);
+
+    assertThat(result.getInvalidReason()).isEqualTo(TransactionInvalidReason.INVALID_FRAMES);
+    assertThat(result.getErrorMessage()).isEqualTo("unknown frame mode " + mode);
+  }
+
+  private static Frame modeFrame(final int mode, final int flags, final Wei value) {
+    return new Frame(mode, flags, Optional.empty(), 50_000L, 0L, value, Bytes.EMPTY);
+  }
+
+  /**
+   * EIP-8141 statically requires {@code tx.nonce < 2**64 - 1}, so a frame transaction at 2^64-1
+   * overflows and one at 2^64-2 is valid.
+   */
+  @ParameterizedTest(name = "nonce {0}")
+  @ValueSource(longs = {Account.MAX_NONCE, Account.MAX_NONCE - 1})
+  void shouldRejectAFrameTransactionNonceOf2To64Minus1(final long nonce) {
+    final Transaction transaction =
+        Transaction.builder()
+            .type(TransactionType.FRAME)
+            .chainId(BigInteger.ONE)
+            .nonce(nonce)
+            .sender(Address.fromHexString("0x1111111111111111111111111111111111111111"))
+            .frames(List.of(frame(50_000L, 0L)))
+            .maxPriorityFeePerGas(Wei.ZERO)
+            .maxFee(Wei.ZERO)
+            .build();
+
+    final ValidationResult<TransactionInvalidReason> result =
+        frameValidator()
+            .validate(transaction, Optional.empty(), Optional.empty(), processingBlockParams);
+
+    if (nonce == Account.MAX_NONCE) {
+      assertThat(result)
+          .isEqualTo(ValidationResult.invalid(TransactionInvalidReason.NONCE_OVERFLOW));
+    } else {
+      assertThat(result).isEqualTo(ValidationResult.valid());
+    }
+  }
+
+  /**
+   * EIP-8141 caps max(intrinsic + total execution gas, calldata floor) of a frame transaction at
+   * the EIP-7825 limit, whichever of the two binds.
+   */
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("frameGasCapVectors")
+  void shouldCapTheFrameTransactionExecutionBound(
+      final String name, final Transaction transaction, final boolean withinCap) {
+    final var feeMarket = FeeMarket.london(0L);
+    final TransactionValidator validator =
+        createTransactionValidator(
+            gasCalculator,
+            new AmsterdamTargetingGasLimitCalculator(
+                0L, feeMarket, gasCalculator, 6, 3, OptionalInt.of(6), OptionalInt.empty()),
+            feeMarket,
+            false,
+            Optional.of(BigInteger.ONE),
+            Set.of(TransactionType.FRAME),
+            Integer.MAX_VALUE);
+
+    final ValidationResult<TransactionInvalidReason> result =
+        validator.validate(
+            transaction, Optional.of(Wei.of(7)), Optional.empty(), processingBlockParams);
+
+    if (withinCap) {
+      assertThat(result).isEqualTo(ValidationResult.valid());
+    } else {
+      assertThat(result.getInvalidReason())
+          .isEqualTo(TransactionInvalidReason.EXCEEDS_TRANSACTION_GAS_LIMIT);
+      assertThat(result.getErrorMessage())
+          .isEqualTo("Transaction gas limit must be at most " + FrameGasCapVectors.CAP);
+    }
+  }
+
+  private static Stream<Arguments> frameGasCapVectors() {
+    return Stream.of(
+        Arguments.of("at_cap-standard", FrameGasCapVectors.atCapStandard(), true),
+        Arguments.of("above_cap-standard", FrameGasCapVectors.aboveCapStandard(), false),
+        Arguments.of("at_cap-floor", FrameGasCapVectors.atCapFloor(), true),
+        Arguments.of("above_cap-floor", FrameGasCapVectors.aboveCapFloor(), false));
+  }
+
+  /**
+   * EIP-8141: max_fee must cover max_gas at the base fee plus the blob gas at the blob base fee. A
+   * shortfall reuses the base fee message, because the exception mappings match its prefix for
+   * {@code INSUFFICIENT_MAX_FEE_PER_GAS}.
+   */
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("frameFeeBudgets")
+  void shouldRequireTheFrameFeeBudgetToCoverTheBaseFees(
+      final String name, final int blobCount, final long belowRequired) {
+    when(gasCalculator.blobGasCost(anyLong()))
+        .thenAnswer(invocation -> invocation.getArgument(0, Long.class) * 131_072L);
+    final Wei baseFee = Wei.of(7);
+    final Wei blobBaseFee = Wei.of(3);
+    final Transaction unpriced = frameTransaction(Wei.ZERO, Wei.ZERO, blobCount);
+    final Wei requiredMaxFee =
+        baseFee.multiply(unpriced.getGasLimit()).add(blobBaseFee.multiply(blobCount * 131_072L));
+    final Transaction transaction =
+        frameTransaction(requiredMaxFee.subtract(belowRequired), Wei.ONE, blobCount);
+
+    final ValidationResult<TransactionInvalidReason> result =
+        frameValidator()
+            .validate(
+                transaction, Optional.of(baseFee), Optional.of(blobBaseFee), processingBlockParams);
+
+    if (belowRequired == 0) {
+      assertThat(result).isEqualTo(ValidationResult.valid());
+    } else {
+      assertThat(result.getInvalidReason()).isEqualTo(GAS_PRICE_BELOW_CURRENT_BASE_FEE);
+      assertThat(result.getErrorMessage())
+          .isEqualTo(
+              "gasPrice is less than the current BaseFee: max fee %s below the required %s",
+              requiredMaxFee.subtract(belowRequired).toDecimalString(),
+              requiredMaxFee.toDecimalString());
+    }
+  }
+
+  private static Stream<Arguments> frameFeeBudgets() {
+    return Stream.of(
+        Arguments.of("exact, no blobs", 0, 0L),
+        Arguments.of("one below, no blobs", 0, 1L),
+        Arguments.of("exact, one blob", 1, 0L),
+        Arguments.of("one below, one blob", 1, 1L));
+  }
+
+  /**
+   * EIP-8141 drops the per-gas rules for frame transactions: a tip above the budget is capped
+   * rather than rejected, a zero budget passes when there is no base fee, and the simulator's
+   * relaxed parameters skip the budget check.
+   */
+  @Test
+  void shouldNotApplyPerGasFeeRulesToFrameTransactions() {
+    final Transaction maxTip = frameTransaction(Wei.fromEth(1), Wei.MAX_WEI, 0);
+    final Transaction zeroBudget = frameTransaction(Wei.ZERO, Wei.ZERO, 0);
+
+    assertThat(
+            frameValidator()
+                .validate(maxTip, Optional.of(Wei.of(7)), Optional.empty(), processingBlockParams))
+        .isEqualTo(ValidationResult.valid());
+    assertThat(
+            frameValidator()
+                .validate(zeroBudget, Optional.empty(), Optional.empty(), processingBlockParams))
+        .isEqualTo(ValidationResult.valid());
+    assertThat(
+            frameValidator()
+                .validate(
+                    zeroBudget,
+                    Optional.of(Wei.of(7)),
+                    Optional.empty(),
+                    TransactionValidationParams
+                        .transactionSimulatorAllowUnderpricedAndFutureNonce()))
+        .isEqualTo(ValidationResult.valid());
+  }
+
+  /**
+   * EIP-8141: a frame transaction invalid in two ways reports the failure the reference
+   * implementation checks first. It types the frame modes, flags and signature schemes, so it
+   * rejects an undefined one while decoding, before the chain id. It then checks the nonce
+   * overflow, the blobs, the frame count, each signature entry, the frames and, last, the fee
+   * budget.
+   */
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("frameTransactionsWithTwoFaults")
+  void shouldReportTheFirstFrameFaultInTheReferenceOrder(
+      final String name,
+      final Transaction transaction,
+      final TransactionInvalidReason expectedReason,
+      final String expectedError) {
+    when(gasCalculator.blobGasCost(anyLong()))
+        .thenAnswer(invocation -> invocation.getArgument(0, Long.class) * 131_072L);
+
+    final ValidationResult<TransactionInvalidReason> result =
+        frameValidator()
+            .validate(
+                transaction, Optional.of(Wei.of(7)), Optional.of(Wei.ONE), processingBlockParams);
+
+    assertThat(result.getInvalidReason()).isEqualTo(expectedReason);
+    assertThat(result.getErrorMessage()).isEqualTo(expectedError);
+  }
+
+  private static Stream<Arguments> frameTransactionsWithTwoFaults() {
+    final Frame verify = frame(50_000L, 0L);
+    final Frame verifyWithValue =
+        new Frame(
+            Frame.MODE_VERIFY,
+            Frame.APPROVE_SCOPE_MASK,
+            Optional.empty(),
+            50_000L,
+            0L,
+            Wei.ONE,
+            Bytes.EMPTY);
+    final Frame zeroKeyProof = proofFrame(0, 0L, Bytes.wrap(new byte[129]));
+    final List<Frame> tooManyFrames = new ArrayList<>(List.of(zeroKeyProof));
+    tooManyFrames.addAll(Collections.nCopies(64, verify));
+    final String zeroKey = "proof frame 0 has no claim or a zero key";
+    final Bytes claim =
+        Bytes.concatenate(Bytes32.leftPad(Bytes.of(1)), Bytes32.ZERO, Bytes.repeat((byte) 2, 65));
+    return Stream.of(
+        Arguments.of(
+            "undefined frame mode before the nonce overflow",
+            faultyFrameTransaction(Account.MAX_NONCE, List.of(modeFrame(4, 0, Wei.ZERO)), 0),
+            TransactionInvalidReason.INVALID_FRAMES,
+            "unknown frame mode 4"),
+        Arguments.of(
+            "undefined frame flags before the chain id",
+            Transaction.builder()
+                .type(TransactionType.FRAME)
+                .chainId(BigInteger.TWO)
+                .nonce(0)
+                .sender(Address.fromHexString("0x1111111111111111111111111111111111111111"))
+                .frames(List.of(modeFrame(Frame.MODE_VERIFY, 8, Wei.ZERO)))
+                .maxPriorityFeePerGas(Wei.ZERO)
+                .maxFee(Wei.ZERO)
+                .versionedHashes(List.of())
+                .build(),
+            TransactionInvalidReason.INVALID_FRAMES,
+            "frame flags 8 not valid in mode 1"),
+        Arguments.of(
+            "approval scope on a proof frame",
+            faultyFrameTransaction(
+                0, List.of(proofFrame(Frame.FLAG_APPROVE_PAYMENT, 0L, claim)), 0),
+            TransactionInvalidReason.INVALID_FRAMES,
+            "frame flags 1 not valid in mode 3"),
+        Arguments.of(
+            "the removed proof read flag",
+            faultyFrameTransaction(0, List.of(proofFrame(0x10, 0L, claim)), 0),
+            TransactionInvalidReason.INVALID_FRAMES,
+            "frame flags 16 not valid in mode 3"),
+        Arguments.of(
+            "nonce overflow before the blobs",
+            faultyFrameTransaction(Account.MAX_NONCE, List.of(verify), 7),
+            TransactionInvalidReason.NONCE_OVERFLOW,
+            "Nonce must be less than 2^64-1"),
+        Arguments.of(
+            "blobs before the frame count",
+            faultyFrameTransaction(0, tooManyFrames, 7),
+            TransactionInvalidReason.TOTAL_BLOB_GAS_TOO_HIGH,
+            "Blob transaction has too many blobs: 7"),
+        Arguments.of(
+            "frame count before the proof frames",
+            faultyFrameTransaction(0, tooManyFrames, 0),
+            TransactionInvalidReason.INVALID_FRAMES,
+            "frame count must be between 1 and 64"),
+        Arguments.of(
+            "the frames in order",
+            faultyFrameTransaction(0, List.of(zeroKeyProof, verifyWithValue), 0),
+            TransactionInvalidReason.INVALID_FRAMES,
+            zeroKey),
+        Arguments.of(
+            "proof frames before the fee budget",
+            faultyFrameTransaction(0, List.of(zeroKeyProof, verify), 0),
+            TransactionInvalidReason.INVALID_FRAMES,
+            zeroKey),
+        Arguments.of(
+            "a proof frame after another frame",
+            faultyFrameTransaction(0, List.of(verify, proofFrame(0, 0L, claim)), 0),
+            TransactionInvalidReason.INVALID_FRAMES,
+            "proof frame 1 does not lead the frames"),
+        Arguments.of(
+            "a proof frame with a state gas limit",
+            faultyFrameTransaction(0, List.of(proofFrame(0, 1L, claim), verify), 0),
+            TransactionInvalidReason.INVALID_FRAMES,
+            "proof frame 0 has a state gas limit"),
+        Arguments.of(
+            "a proof frame with a flag set",
+            faultyFrameTransaction(0, List.of(proofFrame(0x8, 0L, claim), verify), 0),
+            TransactionInvalidReason.INVALID_FRAMES,
+            "frame flags 8 not valid in mode 3"),
+        Arguments.of(
+            "frames before the fee budget",
+            faultyFrameTransaction(0, List.of(verifyWithValue), 0),
+            TransactionInvalidReason.INVALID_FRAMES,
+            "frame 0 carries value outside SENDER mode"));
+  }
+
+  private static Frame proofFrame(final int flags, final long stateGasLimit, final Bytes data) {
+    return new Frame(
+        Frame.MODE_PROOF,
+        flags,
+        Optional.of(Address.SECP256K1_VERIFIER),
+        3_100L,
+        stateGasLimit,
+        Wei.ZERO,
+        data);
+  }
+
+  /** A frame transaction with a zero fee budget, which any base fee leaves short. */
+  private static Transaction faultyFrameTransaction(
+      final long nonce, final List<Frame> frames, final int blobCount) {
+    return Transaction.builder()
+        .type(TransactionType.FRAME)
+        .chainId(BigInteger.ONE)
+        .nonce(nonce)
+        .sender(Address.fromHexString("0x1111111111111111111111111111111111111111"))
+        .frames(frames)
+        .maxPriorityFeePerGas(Wei.ZERO)
+        .maxFee(Wei.ZERO)
+        .versionedHashes(versionedHashes(blobCount))
+        .build();
+  }
+
+  private static List<VersionedHash> versionedHashes(final int blobCount) {
+    return Stream.generate(
+            () ->
+                new VersionedHash(
+                    Bytes32.wrap(Bytes.concatenate(Bytes.of(1), Bytes.repeat((byte) 5, 31)))))
+        .limit(blobCount)
+        .toList();
+  }
+
+  private TransactionValidator frameValidator() {
+    return createTransactionValidator(
+        gasCalculator,
+        GasLimitCalculator.constant(),
+        FeeMarket.london(0L),
+        false,
+        Optional.of(BigInteger.ONE),
+        Set.of(TransactionType.FRAME),
+        Integer.MAX_VALUE);
+  }
+
+  private static Transaction frameTransaction(
+      final Wei maxFee, final Wei maxPriorityFeePerGas, final int blobCount) {
+    return Transaction.builder()
+        .type(TransactionType.FRAME)
+        .chainId(BigInteger.ONE)
+        .nonce(0)
+        .sender(Address.fromHexString("0x1111111111111111111111111111111111111111"))
+        .frames(List.of(frame(50_000L, 0L)))
+        .maxPriorityFeePerGas(maxPriorityFeePerGas)
+        .maxFee(maxFee)
+        .versionedHashes(
+            Stream.generate(
+                    () ->
+                        new VersionedHash(
+                            Bytes32.wrap(
+                                Bytes.concatenate(Bytes.of(1), Bytes.repeat((byte) 5, 31)))))
+                .limit(blobCount)
+                .toList())
+        .build();
   }
 
   private Account accountWithNonce(final long nonce) {
