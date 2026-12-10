@@ -19,6 +19,7 @@ import static org.hyperledger.besu.evm.v2.operation.StackUtil.readBytes32At;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.evm.EVM;
 import org.hyperledger.besu.evm.account.MutableAccount;
+import org.hyperledger.besu.evm.frame.Eip7928AccessList;
 import org.hyperledger.besu.evm.frame.ExceptionalHaltReason;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
@@ -26,6 +27,7 @@ import org.hyperledger.besu.evm.gascalculator.StateGasCostCalculator;
 import org.hyperledger.besu.evm.gascalculator.StorageTransition;
 import org.hyperledger.besu.evm.v2.worldstate.JournalAccountV2;
 
+import java.util.Optional;
 import java.util.function.Supplier;
 
 import com.google.common.base.Suppliers;
@@ -138,7 +140,11 @@ public class SStoreOperationV2 extends AbstractOperationV2 {
 
     account.setStorageValue(key, newValue);
     frame.storageWasUpdatedV2(key, newValue);
-    frame.getEip7928AccessList().ifPresent(t -> t.addSlotAccessForAccount(address, key));
+    final Optional<Eip7928AccessList> accessList = frame.getEip7928AccessList();
+    if (accessList.isPresent()) {
+      accessList.get().addSlotAccessForAccount(address, key);
+    }
+
     return new OperationResult(cost, null);
   }
 }

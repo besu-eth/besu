@@ -112,7 +112,9 @@ public class CodeDelegationHelper {
     }
 
     final Account targetAccount = worldUpdater.get(targetAddress);
-    eip7928AccessList.ifPresent(t -> t.addTouchedAccount(targetAddress));
+    if (eip7928AccessList.isPresent()) {
+      eip7928AccessList.get().addTouchedAccount(targetAddress);
+    }
 
     if (targetAccount == null || isPrecompile.test(targetAddress)) {
       return EMPTY_CODE;
