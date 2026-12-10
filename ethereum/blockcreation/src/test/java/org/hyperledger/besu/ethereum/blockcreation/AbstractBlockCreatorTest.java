@@ -488,14 +488,16 @@ class AbstractBlockCreatorTest extends TrustedSetupClassLoaderExtension {
                             + "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
                             + "2122232425262728292a2b2c2d2e2f30"
                             + "3132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f50"
-                            + "5152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f70")),
+                            + "5152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f70"
+                            + "71727374")),
                 new Request(
                     RequestType.PQ_BUILDER_REGISTRATION,
                     Bytes.fromHexString(
                         "0x8483000000000000000000000000000000000b11"
                             + "8182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0"
                             + "a1a2a3a4a5a6a7a8a9aaabacadaeafb0"
-                            + "b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0"))));
+                            + "b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0"
+                            + "d1d2d3d4"))));
   }
 
   private static final Address LEANSPHINCS_ACCOUNT =

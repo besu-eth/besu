@@ -39,14 +39,14 @@ public class RequestContractAddresses {
   /**
    * EIP-8483 validator PQ registration request predeploy. The EIP leaves the address TBD; this is
    * the provisional one of execution-specs, where the EIP-7997 factory deploys the current sys-asm
-   * init code with a zero salt.
+   * init code with a provisional 0x0000-prefixed salt. It changes whenever that init code does.
    */
   public static final Address DEFAULT_PQ_VALIDATOR_REGISTRATION_REQUEST_CONTRACT_ADDRESS =
-      Address.fromHexString("0xF9DEEA4E3482CDACF690D97A3E82C555B73BDDCC");
+      Address.fromHexString("0x00001d5A7FefeD30F9D0C889bC8C7936b6a96258");
 
   /** EIP-8483 builder PQ registration request predeploy, provisional like the validator one. */
   public static final Address DEFAULT_PQ_BUILDER_REGISTRATION_REQUEST_CONTRACT_ADDRESS =
-      Address.fromHexString("0x17D2091847C9B8FCD5E91A7CC31AEED4D8E4C8F0");
+      Address.fromHexString("0x00001d225e8c1148b8f9C412a514727f9808ee20");
 
   private final Address withdrawalRequestContractAddress;
   private final Address depositContractAddress;
