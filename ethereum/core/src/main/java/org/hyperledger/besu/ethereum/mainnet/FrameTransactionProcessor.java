@@ -223,7 +223,7 @@ public class FrameTransactionProcessor {
 
     // Gas anchors.
     final long intrinsicGas = FrameTransactionGas.intrinsicGas(frames, senderAddress);
-    final long calldataFloorGas = FrameTransactionGas.calldataFloorGas(frames, senderAddress);
+    final long calldataFloorGas = FrameTransactionGas.calldataFloorGas(frames);
     final long totalExecutionGas = FrameTransactionGas.totalExecutionGasLimit(frames);
     final long totalStateGas = FrameTransactionGas.totalStateGasLimit(frames);
     final long standardGasLimit = intrinsicGas + totalExecutionGas + totalStateGas;

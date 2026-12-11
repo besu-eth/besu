@@ -18,6 +18,7 @@ import static org.hyperledger.besu.evm.internal.Words.clampedAdd;
 import static org.hyperledger.besu.evm.internal.Words.clampedMultiply;
 
 import org.hyperledger.besu.datatypes.Address;
+import org.hyperledger.besu.ethereum.core.encoding.FrameTransactionEncoder;
 
 import java.util.List;
 
@@ -39,8 +40,8 @@ public final class FrameTransactionGas {
   /** EIP-7976 weighted token cost applied to intrinsic calldata. */
   private static final long STANDARD_TOKEN_COST = 4L;
 
-  /** EIP-7976 floor cost per token (a byte counts as 4 tokens on the floor). */
-  private static final long TOTAL_COST_FLOOR_PER_TOKEN = 16L;
+  /** EIP-7976 floor cost of a byte: 16 gas per token, 4 tokens per byte. */
+  private static final long FLOOR_GAS_PER_BYTE = 64L;
 
   /** EIP-2780 cost of a top-level value transfer to an address other than the sender. */
   private static final long TX_VALUE_COST = 6_000L;
@@ -79,22 +80,9 @@ public final class FrameTransactionGas {
   }
 
   /**
-   * The costs a frame transaction pays regardless of execution, anchoring both the intrinsic gas
-   * and the calldata floor: the base cost, the per-frame cost, the value transfer cost of each
-   * value-bearing frame with an explicit target other than the sender.
-   */
-  private static long mandatoryGas(final List<Frame> frames, final Address sender) {
-    long gas = FRAME_TX_INTRINSIC_COST;
-    gas = clampedAdd(gas, clampedMultiply(frames.size(), FRAME_TX_PER_FRAME_COST));
-    for (final Frame frame : frames) {
-      gas = clampedAdd(gas, valueCost(frame, sender));
-    }
-    return gas;
-  }
-
-  /**
    * The intrinsic gas of a frame transaction in the sense of EIP-2780, charged entirely in the
-   * execution dimension.
+   * execution dimension: the base cost, the per-frame cost, the value transfer cost of each
+   * value-bearing frame with an explicit target other than the sender, and the frame data.
    *
    * <p>The proof of a proof frame is priced as if all its bytes were non-zero.
    *
@@ -103,8 +91,11 @@ public final class FrameTransactionGas {
    * @return the intrinsic gas (saturating)
    */
   public static long intrinsicGas(final List<Frame> frames, final Address sender) {
-    long gas = mandatoryGas(frames, sender);
+    long gas =
+        clampedAdd(
+            FRAME_TX_INTRINSIC_COST, clampedMultiply(frames.size(), FRAME_TX_PER_FRAME_COST));
     for (final Frame frame : frames) {
+      gas = clampedAdd(gas, valueCost(frame, sender));
       gas = clampedAdd(gas, clampedMultiply(STANDARD_TOKEN_COST, frameDataTokens(frame)));
     }
     return gas;
@@ -121,29 +112,29 @@ public final class FrameTransactionGas {
   }
 
   /**
-   * The EIP-7623/EIP-7976 calldata floor of a frame transaction.
+   * The calldata floor of a frame transaction: the base cost plus every byte of every frame, as
+   * encoded in the transaction payload, at the floor price. The per-frame and value transfer costs
+   * are not part of it.
    *
    * @param frames the transaction frames
-   * @param sender the declared transaction sender
    * @return the calldata floor gas (saturating)
    */
-  public static long calldataFloorGas(final List<Frame> frames, final Address sender) {
-    long floorTokens = 0L;
+  public static long calldataFloorGas(final List<Frame> frames) {
+    long contentBytes = 0L;
     for (final Frame frame : frames) {
-      floorTokens = clampedAdd(floorTokens, floorTokensIn(frame.data()));
+      contentBytes = clampedAdd(contentBytes, FrameTransactionEncoder.encodedSize(frame));
     }
-    return clampedAdd(
-        mandatoryGas(frames, sender), clampedMultiply(TOTAL_COST_FLOOR_PER_TOKEN, floorTokens));
+    return clampedAdd(FRAME_TX_INTRINSIC_COST, clampedMultiply(FLOOR_GAS_PER_BYTE, contentBytes));
   }
 
   /**
-   * The calldata floor of a frame transaction, see {@link #calldataFloorGas(List, Address)}.
+   * The calldata floor of a frame transaction, see {@link #calldataFloorGas(List)}.
    *
    * @param transaction the frame transaction
    * @return the calldata floor gas (saturating)
    */
   public static long calldataFloorGas(final Transaction transaction) {
-    return calldataFloorGas(transaction.getFrames().orElseThrow(), transaction.getSender());
+    return calldataFloorGas(transaction.getFrames().orElseThrow());
   }
 
   /**
@@ -188,7 +179,7 @@ public final class FrameTransactionGas {
         clampedAdd(
             clampedAdd(intrinsicGas(frames, sender), totalExecutionGasLimit(frames)),
             totalStateGas);
-    final long floorWithStateGas = clampedAdd(calldataFloorGas(frames, sender), totalStateGas);
+    final long floorWithStateGas = clampedAdd(calldataFloorGas(frames), totalStateGas);
     return Math.max(standardGasLimit, floorWithStateGas);
   }
 }

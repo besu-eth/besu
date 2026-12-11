@@ -17,6 +17,7 @@ package org.hyperledger.besu.ethereum.core.encoding;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.ethereum.core.Frame;
 import org.hyperledger.besu.ethereum.core.Transaction;
+import org.hyperledger.besu.ethereum.rlp.RLP;
 import org.hyperledger.besu.ethereum.rlp.RLPOutput;
 
 import java.util.List;
@@ -53,6 +54,16 @@ public class FrameTransactionEncoder {
    */
   public static void encodeForSigning(final Transaction transaction, final RLPOutput out) {
     encode(transaction, out, true);
+  }
+
+  /**
+   * Returns the size of a frame's encoding in the canonical transaction payload.
+   *
+   * @param frame the frame
+   * @return the encoded size in bytes
+   */
+  public static int encodedSize(final Frame frame) {
+    return RLP.encode(out -> encodeFrame(frame, out, false)).size();
   }
 
   private static void encode(

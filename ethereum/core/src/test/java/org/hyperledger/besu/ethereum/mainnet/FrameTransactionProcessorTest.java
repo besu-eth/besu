@@ -253,10 +253,10 @@ class FrameTransactionProcessorTest {
         org.hyperledger.besu.ethereum.core.FrameTransactionGas.intrinsicGas(transaction);
     final long calldataFloorGas =
         org.hyperledger.besu.ethereum.core.FrameTransactionGas.calldataFloorGas(transaction);
-    // The EIP-7623/7976 calldata floor binds the execution dimension when it exceeds the actual
-    // execution gas (the 65 signature bytes price higher on the floor).
-    final long expectedGasUsed =
-        Math.max(intrinsicGas + 100L + 3000L, calldataFloorGas) + NEW_ACCOUNT_STATE_GAS;
+    // The proof frame is charged its full limit, the VERIFY frame a warm access and the SENDER
+    // frame a cold one. The calldata floor binds when it exceeds that execution gas.
+    final long executionGas = intrinsicGas + ProofFrames.SECP256K1_PROOF_GAS + 100L + 3000L;
+    final long expectedGasUsed = Math.max(executionGas, calldataFloorGas) + NEW_ACCOUNT_STATE_GAS;
     assertThat(result.getEstimateGasUsedByTransaction()).isEqualTo(expectedGasUsed);
     assertThat(result.getStateGasUsed()).isEqualTo(NEW_ACCOUNT_STATE_GAS);
 
