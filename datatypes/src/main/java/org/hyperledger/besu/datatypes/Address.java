@@ -25,8 +25,6 @@ import org.hyperledger.besu.ethereum.rlp.RLPInput;
 import java.util.Objects;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
-import com.github.benmanes.caffeine.cache.Cache;
-import com.github.benmanes.caffeine.cache.Caffeine;
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
 import org.jspecify.annotations.Nullable;
@@ -94,8 +92,13 @@ public final class Address extends BytesHolder implements Comparable<Address> {
   /** The constant ZERO. */
   public static final Address ZERO = Address.wrap(Bytes.fromHexStringLenient("0x0", SIZE));
 
-  static final Cache<Address, Hash> hashCache =
-      Caffeine.newBuilder().executor(Runnable::run).maximumSize(4_000).build();
+  private static final int HASH_CACHE_SIZE = 1 << 14;
+
+  // Lossy and direct-mapped: hashing on a miss costs less than the upkeep of an LRU cache, which
+  // the execution, prewarm and state root threads all share.
+  private static final AddressHash[] HASH_CACHE = new AddressHash[HASH_CACHE_SIZE];
+
+  private record AddressHash(Address address, Hash hash) {}
 
   /**
    * Instantiates a new Address.
@@ -230,7 +233,17 @@ public final class Address extends BytesHolder implements Comparable<Address> {
    * @return the hash of the address.
    */
   public Hash addressHash() {
-    return hashCache.get(this, k -> Hash.hash(k.getBytes()));
+    final Bytes bytes = getBytes();
+    final int h = bytes.hashCode();
+    final int index = (h ^ (h >>> 16)) & (HASH_CACHE_SIZE - 1);
+    final AddressHash cached = HASH_CACHE[index];
+    if (cached != null && cached.address.getBytes().equals(bytes)) {
+      return cached.hash;
+    }
+
+    final Hash hash = Hash.hash(bytes);
+    HASH_CACHE[index] = new AddressHash(this, hash);
+    return hash;
   }
 
   /**
