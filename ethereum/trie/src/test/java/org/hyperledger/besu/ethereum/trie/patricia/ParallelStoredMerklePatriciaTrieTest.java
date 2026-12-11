@@ -523,14 +523,24 @@ class ParallelStoredMerklePatriciaTrieTest {
   @ValueSource(booleans = {false, true})
   void shouldStoreEveryNodeOfRandomBatchesOfHashedKeys(final boolean commitFromPoolWorker)
       throws Exception {
+    // out of every 10 operations: 3 remove a key, 1 updates one, 1 updates one through
+    // putDeferred, and the other 5 insert a new key
+    final int operations = 10;
+    final int removeBelow = 3;
+    final int deferredUpdate = 4;
+    final int updateBelow = 5;
+    // a large first batch builds the trie, batches of one update are committed in place, and the
+    // others mix groups of one and several updates under the same branches
+    final int[] batchSizes = {2000, 1, 2, 3, 40, 600, 1, 1500};
     final Random random = new Random(7);
-    final ForkJoinPool pool = new ForkJoinPool(4);
+    // a single worker, so every run takes the same path
+    final ForkJoinPool pool = new ForkJoinPool(1);
     final Map<Bytes32, Bytes> expected = new HashMap<>();
     final List<Bytes32> keys = new ArrayList<>();
     Bytes32 parallelRoot = StoredMerklePatriciaTrie.EMPTY_TRIE_NODE_HASH;
     Bytes32 sequentialRoot = StoredMerklePatriciaTrie.EMPTY_TRIE_NODE_HASH;
     try {
-      for (final int batch : new int[] {2000, 1, 2, 3, 40, 600, 1, 1500}) {
+      for (final int batch : batchSizes) {
         final ParallelStoredMerklePatriciaTrie<Bytes, Bytes> parallel =
             new ParallelStoredMerklePatriciaTrie<>(
                 parallelStorage::get, parallelRoot, Function.identity(), Function.identity(), pool);
@@ -538,8 +548,8 @@ class ParallelStoredMerklePatriciaTrieTest {
             new StoredMerklePatriciaTrie<>(
                 sequentialStorage::get, sequentialRoot, Function.identity(), Function.identity());
         for (int i = 0; i < batch; i++) {
-          final int op = random.nextInt(10);
-          if (op < 3 && !keys.isEmpty()) {
+          final int op = random.nextInt(operations);
+          if (op < removeBelow && !keys.isEmpty()) {
             // removals collapse branches into extensions and leaves
             final Bytes32 key = keys.remove(random.nextInt(keys.size()));
             expected.remove(key);
@@ -547,7 +557,7 @@ class ParallelStoredMerklePatriciaTrieTest {
             sequential.remove(key);
           } else {
             final Bytes32 key =
-                op < 5 && !keys.isEmpty()
+                op < updateBelow && !keys.isEmpty()
                     ? keys.get(random.nextInt(keys.size()))
                     : Bytes32.random(random);
             if (!expected.containsKey(key)) {
@@ -555,7 +565,7 @@ class ParallelStoredMerklePatriciaTrieTest {
             }
             final Bytes value = Bytes.random(1 + random.nextInt(60), random);
             expected.put(key, value);
-            if (op == 4) {
+            if (op == deferredUpdate) {
               parallel.putDeferred(key, existing -> Optional.of(value));
             } else {
               parallel.put(key, value);
