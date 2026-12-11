@@ -15,7 +15,6 @@
 package org.hyperledger.besu.ethereum.api.jsonrpc.internal.filter;
 
 import static com.google.common.base.Preconditions.checkNotNull;
-import static java.util.stream.Collectors.toUnmodifiableList;
 
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.LogsBloomFilter;
@@ -28,11 +27,15 @@ import org.hyperledger.besu.ethereum.chain.BlockAddedEvent;
 import org.hyperledger.besu.ethereum.core.LogWithMetadata;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPool;
+import org.hyperledger.besu.plugin.data.AddedBlockContext.EventType;
 
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.function.Supplier;
 
@@ -146,27 +149,40 @@ public class FilterManager extends AbstractVerticle {
           }
         });
 
-    final List<LogWithMetadata> logsWithMetadata = event.getLogsWithMetadata();
+    // a reorg's logs span many blocks, so the head's number and bloom can't filter them
+    final boolean chainReorg = event.getEventType() == EventType.CHAIN_REORG;
+    final long blockNumber = event.getHeader().getNumber();
     final LogsBloomFilter blockBloom = event.getHeader().getLogsBloom();
+    final Map<LogFilter, List<LogWithMetadata>> matchingLogsByFilter = new HashMap<>();
     filterRepository.getFiltersOfType(LogFilter.class).stream()
         .filter(
-            // Only keep filters where the "to" block could include the block in the event
-            filter -> {
-              final Optional<Long> maybeToBlockNumber = filter.getToBlock().getNumber();
-              return maybeToBlockNumber.isEmpty()
-                  || maybeToBlockNumber.get() >= event.getHeader().getNumber();
-            })
-        .filter(filter -> filter.getLogsQuery().couldMatch(blockBloom))
+            filter ->
+                chainReorg
+                    || (toBlockIncludes(filter, blockNumber)
+                        && filter.getLogsQuery().couldMatch(blockBloom)))
+        .forEach(filter -> matchingLogsByFilter.put(filter, new ArrayList<>()));
+    if (matchingLogsByFilter.isEmpty()) {
+      return;
+    }
+
+    event
+        .streamLogsWithMetadata()
         .forEach(
-            filter -> {
-              final LogsQuery logsQuery = filter.getLogsQuery();
-              filter.addLogs(
-                  // We need to use privacy queries for private log filters but for regular
-                  // log filters we already have all the info in the event
-                  logsWithMetadata.stream()
-                      .filter(logsQuery::matches)
-                      .collect(toUnmodifiableList()));
-            });
+            log ->
+                matchingLogsByFilter.forEach(
+                    (filter, matchingLogs) -> {
+                      if (toBlockIncludes(filter, log.getBlockNumber())
+                          && filter.getLogsQuery().matches(log)) {
+                        matchingLogs.add(log);
+                      }
+                    }));
+    matchingLogsByFilter.forEach(
+        (filter, matchingLogs) -> filter.addLogs(Collections.unmodifiableList(matchingLogs)));
+  }
+
+  private static boolean toBlockIncludes(final LogFilter filter, final long blockNumber) {
+    final Optional<Long> maybeToBlockNumber = filter.getToBlock().getNumber();
+    return maybeToBlockNumber.isEmpty() || maybeToBlockNumber.get() >= blockNumber;
   }
 
   @VisibleForTesting
