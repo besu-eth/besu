@@ -121,17 +121,22 @@ public class EnodeURLImplTest {
     }
   }
 
-  static Stream<InetAddress> linkLocalAnswers() {
+  static Stream<InetAddress> neverAPeerAnswers() {
     return Stream.of(
         InetAddresses.forString("169.254.169.254"),
         InetAddresses.forString("fe80::1"),
-        mapped("169.254.169.254"));
+        mapped("169.254.169.254"),
+        // metadata endpoints outside the link-local ranges
+        InetAddresses.forString("100.100.100.200"),
+        InetAddresses.forString("fd00:ec2::254"),
+        mapped("100.100.100.200"),
+        InetAddresses.forString("224.0.0.1"));
   }
 
   // a null answer is a hostname that doesn't resolve
   static Stream<InetAddress> heldBackFirstAnswers() {
     return Stream.concat(
-        linkLocalAnswers(),
+        neverAPeerAnswers(),
         Stream.of(
             InetAddresses.forString("0.0.0.0"),
             InetAddresses.forString("::"),
@@ -154,8 +159,8 @@ public class EnodeURLImplTest {
   }
 
   @ParameterizedTest
-  @MethodSource("linkLocalAnswers")
-  public void fromString_rejectsLinkLocalFirstAnswerWhenDnsUpdateDisabled(
+  @MethodSource("neverAPeerAnswers")
+  public void fromString_rejectsNeverAPeerFirstAnswerWhenDnsUpdateDisabled(
       final InetAddress firstAnswer) {
     try (final MockedStatic<InetAddress> dns = stubDns(new AtomicReference<>(firstAnswer))) {
       assertThatThrownBy(() -> fromHostname(false)).isInstanceOf(IllegalArgumentException.class);

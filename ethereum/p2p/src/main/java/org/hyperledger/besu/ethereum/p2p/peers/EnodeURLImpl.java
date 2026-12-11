@@ -21,8 +21,6 @@ import org.hyperledger.besu.ethereum.p2p.discovery.NodeIdentifier;
 import org.hyperledger.besu.plugin.data.EnodeURL;
 import org.hyperledger.besu.util.NetworkUtility;
 
-import java.net.Inet4Address;
-import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.UnknownHostException;
@@ -251,14 +249,16 @@ public class EnodeURLImpl implements EnodeURL, NodeIdentifier {
    * the hostname is no longer stored (maybeHostname is empty).
    *
    * <p>A re-resolved address is used only if {@link #isAllowedReResolvedAddress} accepts it;
-   * otherwise the last accepted address is kept. The {@link Builder} also rejects a link-local
-   * first answer. Together these mean whoever controls the hostname's DNS can't steer dials into
-   * 169.254.0.0/16 or fe80::/10, where cloud instance metadata services listen. Under dns-update,
-   * the Builder keeps the hostname and uses 127.0.0.1 until an allowed answer arrives if the first
-   * answer is link-local or unspecified, or if the hostname doesn't resolve. A loopback first
-   * answer is not rejected: under dns-update the Builder replaces it with this machine's own
-   * address and name. Without dns-update, any first answer but a link-local one is used as given.
-   * An IPv4-mapped IPv6 answer is checked and stored as the IPv4 address it maps to.
+   * otherwise the last accepted address is kept. The {@link Builder} also rejects a first answer
+   * that is never a peer (see {@link PeerAddressPolicy#isAllowedPeerAddress}), such as a link-local
+   * address or a cloud instance metadata endpoint. Together these mean whoever controls the
+   * hostname's DNS can't steer dials to where cloud instance metadata services listen. Under
+   * dns-update, the Builder keeps the hostname and uses 127.0.0.1 until an allowed answer arrives
+   * if the first answer is never a peer or is unspecified, or if the hostname doesn't resolve. A
+   * loopback first answer is not rejected: under dns-update the Builder replaces it with this
+   * machine's own address and name. Without dns-update, the first answer is used as given unless it
+   * is never a peer, though an unspecified answer is still used. An IPv4-mapped IPv6 answer is
+   * checked and stored as the IPv4 address it maps to.
    *
    * @return ip
    */
@@ -308,14 +308,24 @@ public class EnodeURLImpl implements EnodeURL, NodeIdentifier {
    */
   static boolean isAllowedReResolvedAddress(
       final InetAddress resolved, final boolean localHostAtConstruction) {
-    if (resolved.isLinkLocalAddress()) {
-      return false;
+    if (isLocalHostAddress(resolved)) {
+      // Re-resolution must not be able to move a remote enode onto this machine
+      return localHostAtConstruction;
     }
-    return localHostAtConstruction || !isLocalHostAddress(resolved);
+    return PeerAddressPolicy.isAllowedPeerAddress(resolved);
+  }
+
+  /**
+   * Whether a first DNS answer is one that is never a peer, such as a link-local address or a cloud
+   * instance metadata endpoint. The unspecified address is left to the Builder's own handling.
+   */
+  private static boolean isNeverAPeer(final InetAddress address) {
+    return !address.isAnyLocalAddress() && !PeerAddressPolicy.isAllowedPeerAddress(address);
   }
 
   private static boolean isLocalHostAddress(final InetAddress address) {
-    return address.isLoopbackAddress() || address.isAnyLocalAddress();
+    final InetAddress checked = PeerAddressPolicy.withoutIpv4Mapping(null, address);
+    return checked.isLoopbackAddress() || checked.isAnyLocalAddress();
   }
 
   /**
@@ -323,13 +333,8 @@ public class EnodeURLImpl implements EnodeURL, NodeIdentifier {
    * A resolver can return such an answer as an Inet6Address that none of the address checks
    * recognize, yet a dual-stack socket dials the IPv4 address.
    */
-  private static InetAddress withoutIpv4Mapping(final String hostname, final InetAddress address)
-      throws UnknownHostException {
-    if (!(address instanceof Inet6Address)) {
-      return address;
-    }
-    final InetAddress converted = InetAddress.getByAddress(hostname, address.getAddress());
-    return converted instanceof Inet4Address ? converted : address;
+  private static InetAddress withoutIpv4Mapping(final String hostname, final InetAddress address) {
+    return PeerAddressPolicy.withoutIpv4Mapping(hostname, address);
   }
 
   @Override
@@ -497,17 +502,17 @@ public class EnodeURLImpl implements EnodeURL, NodeIdentifier {
         try {
           this.ip = withoutIpv4Mapping(hostField, InetAddress.getByName(hostField));
           // An address the operator wrote is used as given; only an answer for a hostname is
-          // checked, so whoever controls its DNS can't steer dials into 169.254.0.0/16
-          if (this.ip.isLinkLocalAddress() && !isIpLiteral(hostField)) {
+          // checked, so whoever controls its DNS can't steer dials to a metadata endpoint
+          if (isNeverAPeer(this.ip) && !isIpLiteral(hostField)) {
             if (!enodeDnsConfiguration.updateEnabled()) {
               LOG.warn(
-                  "Enode hostname {} resolved to link-local address {}",
+                  "Enode hostname {} resolved to address {}, which is never a peer",
                   hostField,
                   this.ip.getHostAddress());
               throw new IllegalArgumentException("Invalid ip address or hostname.");
             }
             LOG.warn(
-                "Enode hostname {} resolved to link-local address {}, using 127.0.0.1 until it resolves to an allowed address",
+                "Enode hostname {} resolved to address {}, which is never a peer, using 127.0.0.1 until it resolves to an allowed address",
                 hostField,
                 this.ip.getHostAddress());
             return awaitAllowedAnswer(hostField);

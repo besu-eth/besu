@@ -97,6 +97,7 @@ public class RlpxAgentTest {
 
   private final Map<String, AtomicLong> attemptCounts = new ConcurrentHashMap<>();
   private final Map<String, AtomicLong> outcomeCounts = new ConcurrentHashMap<>();
+  private final Map<String, AtomicLong> rejectedCounts = new ConcurrentHashMap<>();
 
   @BeforeEach
   public void setup() {
@@ -190,8 +191,8 @@ public class RlpxAgentTest {
     sourceAwareAgent.start();
     localNode.setEnode(enodeBuilder().build());
 
-    sourceAwareAgent.connect(createPeer(), ConnectSource.DISCV5);
-    sourceAwareAgent.connect(createPeer(), ConnectSource.DISCV5);
+    sourceAwareAgent.connect(peerAt("10.0.0.1"), ConnectSource.DISCV5);
+    sourceAwareAgent.connect(peerAt("10.0.0.2"), ConnectSource.DISCV5);
     sourceAwareAgent.connect(createPeer(), ConnectSource.MAINTAIN);
 
     assertThat(attemptCounts.get(ConnectSource.DISCV5.label()).get()).isEqualTo(2);
@@ -207,7 +208,7 @@ public class RlpxAgentTest {
     sourceAwareAgent.start();
     localNode.setEnode(enodeBuilder().build());
 
-    final Peer peer = createPeer();
+    final Peer peer = peerAt("10.0.0.1");
     sourceAwareAgent.connect(peer, ConnectSource.DISCV5);
     sourceAwareAgent.connect(peer, ConnectSource.DISCV5);
 
@@ -226,6 +227,64 @@ public class RlpxAgentTest {
 
     assertThat(attemptCounts.getOrDefault(ConnectSource.DISCV5.label(), new AtomicLong()).get())
         .isZero();
+  }
+
+  @ParameterizedTest
+  @EnumSource(
+      value = ConnectSource.class,
+      names = {"DISCV4", "DISCV5"})
+  public void connectWithDiscoverySource_refusesAddressThatIsNeverAPeer(
+      final ConnectSource source) {
+    final RlpxAgent sourceAwareAgent = agentWithCapturingMetrics();
+    sourceAwareAgent.start();
+    localNode.setEnode(enodeBuilder().build());
+
+    // Whether a loopback or private peer is legitimate was settled when its record was learned;
+    // this agent only refuses the addresses that are never a peer
+    for (final String ip :
+        List.of("169.254.169.254", "fe80::1", "0.0.0.0", "100.100.100.200", "168.63.129.16")) {
+      final CompletableFuture<PeerConnection> connection =
+          sourceAwareAgent.connect(peerAt(ip), source);
+      assertThat(connection).as(ip).isCompletedExceptionally();
+    }
+
+    assertThat(sourceAwareAgent.getMapOfCompletableFutures()).isEmpty();
+    assertThat(attemptCounts.getOrDefault(source.label(), new AtomicLong()).get()).isZero();
+    assertThat(rejectedCounts.get(source.label()).get()).isEqualTo(5);
+  }
+
+  @ParameterizedTest
+  @EnumSource(
+      value = ConnectSource.class,
+      names = {"DISCV4", "DISCV5"})
+  public void connectWithDiscoverySource_allowsLoopbackPrivateAndPublicAddresses(
+      final ConnectSource source) {
+    agent = agent(builder -> builder.maxPeers(10), __ -> {});
+    startAgent();
+
+    for (final String ip :
+        List.of("127.0.0.1", "::1", "10.0.0.1", "192.168.1.1", "203.0.113.7", "fd00::1")) {
+      final CompletableFuture<PeerConnection> connection = agent.connect(peerAt(ip), source);
+      assertThat(connection).as(ip).isDone().isNotCompletedExceptionally();
+    }
+    assertThat(agent.getMapOfCompletableFutures()).hasSize(6);
+  }
+
+  @ParameterizedTest
+  @EnumSource(
+      value = ConnectSource.class,
+      names = {"ADMIN", "MAINTAIN"})
+  public void connectWithConfiguredSource_doesNotCheckAddress(final ConnectSource source) {
+    startAgent();
+
+    final CompletableFuture<PeerConnection> connection = agent.connect(createPeer(), source);
+
+    assertThat(connection).isDone().isNotCompletedExceptionally();
+    assertThat(agent.getMapOfCompletableFutures()).hasSize(1);
+  }
+
+  private static Peer peerAt(final String ip) {
+    return createPeer(enodeBuilder().ipAddress(ip).build());
   }
 
   @Test
@@ -829,6 +888,12 @@ public class RlpxAgentTest {
     when(capturingMetrics.createLabelledCounter(
             eq(BesuMetricCategory.NETWORK), eq("rlpx_connect_outcome_total"), any(), eq("result")))
         .thenReturn(labelledCounterBackedBy(outcomeCounts));
+    when(capturingMetrics.createLabelledCounter(
+            eq(BesuMetricCategory.NETWORK),
+            eq("rlpx_discovered_peer_address_rejected_total"),
+            any(),
+            eq("source")))
+        .thenReturn(labelledCounterBackedBy(rejectedCounts));
     return agent(
         builder -> buildCustomization.apply(builder.metricsSystem(capturingMetrics)), __ -> {});
   }
