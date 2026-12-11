@@ -23,7 +23,6 @@ import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.BlobGas;
 import org.hyperledger.besu.datatypes.GWei;
 import org.hyperledger.besu.datatypes.Hash;
-import org.hyperledger.besu.datatypes.StateOverride;
 import org.hyperledger.besu.datatypes.StateOverrideMap;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.chain.Blockchain;
@@ -61,7 +60,6 @@ import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.provider.PathBasedWor
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.PathBasedWorldState;
 import org.hyperledger.besu.ethereum.worldstate.WorldStateArchive;
 import org.hyperledger.besu.evm.account.Account;
-import org.hyperledger.besu.evm.account.MutableAccount;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
 import org.hyperledger.besu.evm.log.TransferLogEmitter;
 import org.hyperledger.besu.evm.tracing.EthTransferLogOperationTracer;
@@ -293,7 +291,12 @@ public class BlockSimulator {
 
     blockStateCall
         .getStateOverrideMap()
-        .ifPresent(stateOverrideMap -> applyStateOverrides(stateOverrideMap, ws));
+        .ifPresent(
+            stateOverrideMap ->
+                applyStateOverrides(
+                    stateOverrideMap,
+                    ws,
+                    protocolSpec.getTransactionProcessor().getClearEmptyAccounts()));
 
     // Create the transaction processor with precompile address overrides
     MainnetTransactionProcessor transactionProcessor =
@@ -694,27 +697,16 @@ public class BlockSimulator {
    *
    * @param stateOverrideMap The StateOverrideMap containing the state overrides.
    * @param ws The MutableWorldState to apply the overrides to.
+   * @param clearEmptyAccounts Whether EIP-161 is active at the simulated block.
    */
   @VisibleForTesting
   protected void applyStateOverrides(
-      final StateOverrideMap stateOverrideMap, final MutableWorldState ws) {
+      final StateOverrideMap stateOverrideMap,
+      final MutableWorldState ws,
+      final boolean clearEmptyAccounts) {
     var updater = ws.updater();
-    for (Address accountToOverride : stateOverrideMap.keySet()) {
-      final StateOverride override = stateOverrideMap.get(accountToOverride);
-      if (hasAccountStateOverrides(override)) {
-        MutableAccount account = updater.getOrCreate(accountToOverride);
-        TransactionSimulator.applyOverrides(account, override);
-      }
-    }
+    TransactionSimulator.applyStateOverrides(updater, stateOverrideMap, clearEmptyAccounts);
     updater.commit();
-  }
-
-  private boolean hasAccountStateOverrides(final StateOverride override) {
-    return override.getNonce().isPresent()
-        || override.getBalance().isPresent()
-        || override.getCode().isPresent()
-        || override.getState().isPresent()
-        || override.getStateDiff().isPresent();
   }
 
   /**

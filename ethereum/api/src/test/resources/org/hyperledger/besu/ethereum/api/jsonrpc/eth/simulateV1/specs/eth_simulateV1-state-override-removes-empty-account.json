@@ -1,0 +1,109 @@
+{
+  "request": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "eth_simulateV1",
+    "params": [
+      {
+        "blockStateCalls": [
+          {
+            "stateOverrides": {
+              "0xc200000000000000000000000000000000000000": {
+                "balance": "0x0"
+              },
+              "0xc400000000000000000000000000000000000000": {
+                "stateDiff": {
+                  "0x0000000000000000000000000000000000000000000000000000000000000001": "0x0000000000000000000000000000000000000000000000000000000000000001"
+                }
+              }
+            },
+            "calls": [
+              {
+                "from": "0xc000000000000000000000000000000000000000",
+                "to": "0xdd00000000000000000000000000000000000000",
+                "authorizationList": [
+                  {
+                    "chainId": "0xC72DD9D5E883E",
+                    "address": "0xcccccccccccccccccccccccccccccccccccccccc",
+                    "nonce": "0x0",
+                    "authority": "0xc200000000000000000000000000000000000000"
+                  }
+                ]
+              },
+              {
+                "from": "0xc000000000000000000000000000000000000000",
+                "to": "0xdd00000000000000000000000000000000000000",
+                "authorizationList": [
+                  {
+                    "chainId": "0xC72DD9D5E883E",
+                    "address": "0xcccccccccccccccccccccccccccccccccccccccc",
+                    "nonce": "0x0",
+                    "authority": "0xc400000000000000000000000000000000000000"
+                  }
+                ]
+              }
+            ],
+            "blockOverrides": {
+              "baseFeePerGas": "0x0"
+            }
+          }
+        ]
+      },
+      "latest"
+    ]
+  },
+  "response": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "result": [
+      {
+        "baseFeePerGas": "0x0",
+        "blobGasUsed": "0x0",
+        "calls": [
+          {
+            "gasUsed": "0xb3b0",
+            "logs": [],
+            "maxUsedGas": "0xb3b0",
+            "returnData": "0x",
+            "status": "0x1"
+          },
+          {
+            "gasUsed": "0x8fc0",
+            "logs": [],
+            "maxUsedGas": "0xb3b0",
+            "returnData": "0x",
+            "status": "0x1"
+          }
+        ],
+        "difficulty": "0x0",
+        "excessBlobGas": "0x0",
+        "extraData": "0x",
+        "gasLimit": "0x47e7c40",
+        "gasUsed": "0x14370",
+        "hash": "0x5968c5b49be52c3d763ea237eef17a6b32e10803ac3423e823783f825aee7564",
+        "logsBloom": "0x00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        "miner": "0x0000000000000000000000000000000000000000",
+        "mixHash": "0x0000000000000000000000000000000000000000000000000000000000000000",
+        "nonce": "0x0000000000000000",
+        "number": "0x2e",
+        "parentBeaconBlockRoot": "0x0000000000000000000000000000000000000000000000000000000000000000",
+        "parentHash": "0xaf51811799f22260e5b4e1f95504dae760505f102dcb2e9ca7d897d8a40124a1",
+        "receiptsRoot": "0xf792aaed186223d012f21b7f6c66bf5da6df02e5c004a767900e6c9d748aaf33",
+        "requestsHash": "0xe3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "sha3Uncles": "0x1dcc4de8dec75d7aab85b567b6ccd41ad312451b948a7413f0a142fd40d49347",
+        "size": "0x30c",
+        "stateRoot": "0x9536a60da3c62be897c54e9cbae3659817034ca6165f3a2496a55b5849e74876",
+        "timestamp": "0x1ce",
+        "transactions": [
+          "0x10a9c0e7d9f06d1a3547c799bcf6d4b085e3dc6370233d58ee1e6813272c3eb8",
+          "0x13665a771d80ebdb386767f8cb130fcb70f99dfce176e06d455bf9b64473b51a"
+        ],
+        "transactionsRoot": "0x3cc1a0092c9fce07a48d5829f0377f9ab4ccc1580a21472d26734a10799aa3e3",
+        "uncles": [],
+        "withdrawals": [],
+        "withdrawalsRoot": "0x56e81f171bcc55a6ff8345e692c0f86e5b48e01b996cadc001622fb5e363b421"
+      }
+    ]
+  },
+  "statusCode": 200
+}

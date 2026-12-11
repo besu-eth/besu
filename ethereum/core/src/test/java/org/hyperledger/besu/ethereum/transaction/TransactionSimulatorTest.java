@@ -15,6 +15,7 @@
 package org.hyperledger.besu.ethereum.transaction;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hyperledger.besu.ethereum.core.InMemoryKeyValueStorageProvider.createInMemoryWorldState;
 import static org.hyperledger.besu.ethereum.worldstate.WorldStateQueryParams.withBlockHeaderAndNoUpdateNodeHead;
 import static org.hyperledger.besu.evm.tracing.OperationTracer.NO_TRACING;
 import static org.mockito.ArgumentMatchers.any;
@@ -33,6 +34,7 @@ import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.StateOverride;
+import org.hyperledger.besu.datatypes.StateOverrideMap;
 import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.datatypes.VersionedHash;
 import org.hyperledger.besu.datatypes.Wei;
@@ -199,6 +201,105 @@ public class TransactionSimulatorTest extends TrustedSetupClassLoaderExtension {
     verify(mutableAccount)
         .setStorageValue(
             eq(UInt256.fromHexString(storageKey)), eq(UInt256.fromHexString(storageValue)));
+  }
+
+  @Test
+  public void stateOverrides_whenOverrideLeavesMissingAccountEmpty_accountIsNotCreated() {
+    final MutableWorldState worldState = createInMemoryWorldState();
+    final Address address = Address.fromHexString("0x1234");
+
+    applyStateOverrides(
+        worldState, address, new StateOverride.Builder().withBalance(Wei.ZERO).build(), true);
+
+    assertThat(worldState.get(address)).isNull();
+  }
+
+  @Test
+  public void stateOverrides_whenOverrideOnlySetsZeroSlot_accountIsNotCreated() {
+    final MutableWorldState worldState = createInMemoryWorldState();
+    final Address address = Address.fromHexString("0x1234");
+
+    applyStateOverrides(
+        worldState,
+        address,
+        new StateOverride.Builder().withState(Map.of("0x1", "0x0")).build(),
+        true);
+
+    assertThat(worldState.get(address)).isNull();
+  }
+
+  @Test
+  public void stateOverrides_whenOverrideEmptiesExistingAccount_accountAndStorageAreRemoved() {
+    final MutableWorldState worldState = createInMemoryWorldState();
+    final Address address = Address.fromHexString("0x1234");
+    final WorldUpdater setup = worldState.updater();
+    final MutableAccount existing = setup.getOrCreate(address);
+    existing.setBalance(Wei.of(5));
+    existing.setStorageValue(UInt256.ONE, UInt256.valueOf(7));
+    setup.commit();
+
+    applyStateOverrides(
+        worldState,
+        address,
+        new StateOverride.Builder().withBalance(Wei.ZERO).withState(Map.of()).build(),
+        true);
+
+    assertThat(worldState.get(address)).isNull();
+  }
+
+  @Test
+  public void stateOverrides_whenOverrideSetsNonZeroSlot_emptyAccountIsKept() {
+    final MutableWorldState worldState = createInMemoryWorldState();
+    final Address address = Address.fromHexString("0x1234");
+
+    applyStateOverrides(
+        worldState,
+        address,
+        new StateOverride.Builder().withStateDiff(Map.of("0x1", "0x2")).build(),
+        true);
+
+    final Account account = worldState.get(address);
+    assertThat(account).isNotNull();
+    assertThat(account.getStorageValue(UInt256.ONE)).isEqualTo(UInt256.valueOf(2));
+  }
+
+  @Test
+  public void stateOverrides_whenEmptyAccountsAreNotCleared_emptyAccountIsKept() {
+    final MutableWorldState worldState = createInMemoryWorldState();
+    final Address address = Address.fromHexString("0x1234");
+
+    applyStateOverrides(
+        worldState, address, new StateOverride.Builder().withBalance(Wei.ZERO).build(), false);
+
+    assertThat(worldState.get(address)).isNotNull();
+  }
+
+  @Test
+  public void stateOverrides_whenOverrideOnlyMovesPrecompile_accountIsNotCreated() {
+    final MutableWorldState worldState = createInMemoryWorldState();
+    final Address precompile = Address.fromHexString("0x01");
+
+    applyStateOverrides(
+        worldState,
+        precompile,
+        new StateOverride.Builder()
+            .withMovePrecompileToAddress(Address.fromHexString("0x1234"))
+            .build(),
+        false);
+
+    assertThat(worldState.get(precompile)).isNull();
+  }
+
+  private static void applyStateOverrides(
+      final MutableWorldState worldState,
+      final Address address,
+      final StateOverride override,
+      final boolean clearEmptyAccounts) {
+    final StateOverrideMap stateOverrides = new StateOverrideMap();
+    stateOverrides.put(address, override);
+    final WorldUpdater updater = worldState.updater();
+    TransactionSimulator.applyStateOverrides(updater, stateOverrides, clearEmptyAccounts);
+    updater.commit();
   }
 
   @Test
