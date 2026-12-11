@@ -71,6 +71,15 @@ public record Frame(
   public static final int CLAIM_SIZE = 64;
 
   /**
+   * Selector of the default code's set-delegate operation, the first four bytes of {@code
+   * keccak256("setDelegate(address)")}.
+   */
+  public static final Bytes SET_DELEGATE_SELECTOR = Bytes.fromHexString("0xca5eb5e1");
+
+  /** Size of a set-delegate frame's data, {@code SET_DELEGATE_SELECTOR || delegate}. */
+  public static final int SET_DELEGATE_DATA_LENGTH = 24;
+
+  /**
    * The approval scope allowed by this frame's flags.
    *
    * @return flags masked to the approval scope bits

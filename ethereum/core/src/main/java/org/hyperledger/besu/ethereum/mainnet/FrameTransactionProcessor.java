@@ -39,6 +39,7 @@ import org.hyperledger.besu.evm.frame.FrameTransactionContext;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.frame.TxContext;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
+import org.hyperledger.besu.evm.gascalculator.StateGasCostCalculator;
 import org.hyperledger.besu.evm.operation.ApproveOperation;
 import org.hyperledger.besu.evm.precompile.ProtocolVerifier;
 import org.hyperledger.besu.evm.processor.ContractCreationProcessor;
@@ -425,6 +426,19 @@ public class FrameTransactionProcessor {
         // Protocol-defined default code: draws no execution gas of its own.
         nativeDefaultVerify = true;
       }
+      // The default code of a sender without code performs the set-delegate operation when the
+      // data starts with its selector. The value check below still runs first; the entry charge
+      // it runs with is then a no-op, since the target is the sender and has no code.
+      final boolean nativeSetDelegate =
+          prepared
+              && frame.mode() == Frame.MODE_SENDER
+              && resolvedTarget.equals(senderAddress)
+              && hasEmptyCode
+              && frame.data().size() >= Frame.SET_DELEGATE_SELECTOR.size()
+              && frame
+                  .data()
+                  .slice(0, Frame.SET_DELEGATE_SELECTOR.size())
+                  .equals(Frame.SET_DELEGATE_SELECTOR);
 
       boolean valueBalanceFailure = false;
       if (prepared && !nativeDefaultVerify && !nativeProof) {
@@ -479,6 +493,29 @@ public class FrameTransactionProcessor {
           evmFrame.rollback();
           execution.status = FrameReceipt.STATUS_FAILURE;
           execution.executionGasUsed = frame.executionGasLimit();
+          context.recordFrameCompletion(i, execution.status, execution.executionGasUsed, 0L);
+        }
+      } else if (nativeSetDelegate) {
+        final SetDelegateResult outcome =
+            executeSetDelegateCode(evmFrame, context, frame, senderAddress);
+        txContext.messageFrameStack().clear();
+        if (outcome == SetDelegateResult.SUCCESS) {
+          evmFrame.getWorldUpdater().commit();
+          execution.status = FrameReceipt.STATUS_SUCCESS;
+          execution.executionGasUsed = frame.executionGasLimit() - evmFrame.getRemainingGas();
+          context.recordFrameCompletion(
+              i,
+              execution.status,
+              execution.executionGasUsed,
+              frame.stateGasLimit() - evmFrame.getStateGasReservoir());
+        } else {
+          evmFrame.rollback();
+          execution.status = FrameReceipt.STATUS_FAILURE;
+          // A revert keeps the unspent execution gas; a halt consumes the frame's limit.
+          execution.executionGasUsed =
+              outcome == SetDelegateResult.HALT
+                  ? frame.executionGasLimit()
+                  : frame.executionGasLimit() - evmFrame.getRemainingGas();
           context.recordFrameCompletion(i, execution.status, execution.executionGasUsed, 0L);
         }
       } else {
@@ -685,5 +722,63 @@ public class FrameTransactionProcessor {
     return ApproveOperation.attemptApproval(
             evmFrame, context, allowedScope, gasCalculator.stateGasCostCalculator())
         == ApproveOperation.ApprovalResult.SUCCESS;
+  }
+
+  private enum SetDelegateResult {
+    SUCCESS,
+    REVERT,
+    HALT
+  }
+
+  /**
+   * The set-delegate operation of the default code (EIP-8141): gives a sender without code an
+   * EIP-7851 ECDSA-disabled delegation to the address in the frame's data.
+   *
+   * <p>Malformed data, the zero address, or a transaction that does not prove the sender's
+   * secp256k1 signature reverts. A charge that its pool cannot cover halts. The delegate is not
+   * accessed.
+   */
+  private SetDelegateResult executeSetDelegateCode(
+      final MessageFrame evmFrame,
+      final FrameTransactionContext context,
+      final Frame frame,
+      final Address sender) {
+    final Bytes data = frame.data();
+    if (data.size() != Frame.SET_DELEGATE_DATA_LENGTH) {
+      return SetDelegateResult.REVERT;
+    }
+    final Address delegate = Address.wrap(data.slice(Frame.SET_DELEGATE_SELECTOR.size()));
+    if (delegate.equals(Address.ZERO)) {
+      return SetDelegateResult.REVERT;
+    }
+    final boolean signed =
+        context.hasClaim(
+            Bytes32.leftPad(Address.SECP256K1_VERIFIER.getBytes()),
+            Bytes32.leftPad(sender.getBytes()),
+            context.signatureHash());
+    if (!signed) {
+      return SetDelegateResult.REVERT;
+    }
+    final StateGasCostCalculator stateGas = gasCalculator.stateGasCostCalculator();
+    final Account senderAccount = evmFrame.getWorldUpdater().get(sender);
+    // The sender exists unless payment is approved only in a later frame.
+    if ((senderAccount == null || senderAccount.isEmpty())
+        && !evmFrame.consumeStateGas(stateGas.newAccountStateGas())) {
+      return SetDelegateResult.HALT;
+    }
+    // The write cost of SETSELFDELEGATE, which makes the same write for a delegated account.
+    final long writeCost = gasCalculator.getAccountWriteGasCost();
+    if (evmFrame.getRemainingGas() < writeCost
+        || !evmFrame.consumeStateGas(stateGas.authBaseStateGas())) {
+      return SetDelegateResult.HALT;
+    }
+    evmFrame.decrementRemainingGas(writeCost);
+    evmFrame
+        .getWorldUpdater()
+        .getOrCreate(sender)
+        .setCode(
+            Bytes.concatenate(
+                CodeDelegationHelper.ECDSA_DISABLED_CODE_DELEGATION_PREFIX, delegate.getBytes()));
+    return SetDelegateResult.SUCCESS;
   }
 }

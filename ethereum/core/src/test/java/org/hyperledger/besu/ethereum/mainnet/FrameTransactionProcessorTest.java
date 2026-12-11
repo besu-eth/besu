@@ -48,6 +48,7 @@ import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
 
 import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -424,6 +425,241 @@ class FrameTransactionProcessorTest {
             FrameReceipt.STATUS_SUCCESS);
     assertThat(worldState.get(contractAddress).getCode())
         .isEqualTo(delegation("0xef0100", secondContractAddress));
+  }
+
+  private static final long WARM_ACCESS = 100L;
+  private static final long ACCOUNT_WRITE = 9_000L;
+  private static final long AUTH_BASE_STATE_GAS = 23L * 1530L;
+
+  private static Bytes setDelegateData(final Address delegate) {
+    return Bytes.concatenate(Frame.SET_DELEGATE_SELECTOR, delegate.getBytes());
+  }
+
+  /** A SENDER frame at the sender, whose default code runs the set-delegate operation. */
+  private static Frame setDelegateFrame(
+      final int flags, final long executionLimit, final long stateLimit, final Bytes data) {
+    return new Frame(
+        Frame.MODE_SENDER, flags, Optional.empty(), executionLimit, stateLimit, Wei.ZERO, data);
+  }
+
+  @Test
+  void setDelegateSelectorIsTheSelectorOfSetDelegateAddress() {
+    assertThat(Frame.SET_DELEGATE_SELECTOR)
+        .isEqualTo(
+            Hash.hash(Bytes.wrap("setDelegate(address)".getBytes(StandardCharsets.US_ASCII)))
+                .getBytes()
+                .slice(0, 4));
+  }
+
+  /**
+   * The default code of a sender without code writes the ECDSA-disabled delegation when its frame
+   * ends, so the next frame runs the delegate. It charges the write as execution gas, on top of the
+   * warm entry access, and the new indicator as state gas.
+   */
+  @Test
+  void setDelegateWritesTheDelegationAndTheNextFrameRunsIt() {
+    deploy(EIP7851_NEW_DELEGATE, STORE_ONE_CODE);
+    final Transaction transaction =
+        signedFrameTransaction(
+            0,
+            List.of(
+                selfVerifyFrame(),
+                setDelegateFrame(
+                    Frame.ATOMIC_BATCH_FLAG,
+                    EXEC_LIMIT,
+                    STATE_LIMIT,
+                    setDelegateData(EIP7851_NEW_DELEGATE)),
+                bodyFrame(Frame.MODE_SENDER, 0, sender)));
+
+    final TransactionProcessingResult result = process(transaction);
+
+    assertThat(result.isSuccessful()).isTrue();
+    assertThat(statuses(result)).containsOnly(FrameReceipt.STATUS_SUCCESS);
+    // The proof frame that signedFrameTransaction prepends comes first.
+    assertThat(receipt(result, 2).executionGasUsed()).isEqualTo(WARM_ACCESS + ACCOUNT_WRITE);
+    assertThat(receipt(result, 2).stateGasUsed()).isEqualTo(AUTH_BASE_STATE_GAS);
+    assertThat(worldState.get(sender).getCode())
+        .isEqualTo(delegation("0xef0101", EIP7851_NEW_DELEGATE));
+    assertThat(worldState.get(sender).getStorageValue(UInt256.ZERO)).isEqualTo(UInt256.ONE);
+  }
+
+  @Test
+  void setDelegateRecordsTheNewCodeWithoutAccessingTheDelegate() {
+    final Transaction transaction =
+        signedFrameTransaction(
+            0,
+            List.of(
+                selfVerifyFrame(),
+                setDelegateFrame(
+                    0, EXEC_LIMIT, STATE_LIMIT, setDelegateData(EIP7851_NEW_DELEGATE))));
+
+    final TransactionProcessingResult result =
+        process(transaction, Optional.of(new AccessLocationTracker(1, false)));
+
+    assertThat(result.isSuccessful()).isTrue();
+    final List<PartialBlockAccessView.AccountChanges> changes =
+        result.getPartialBlockAccessView().orElseThrow().accountChanges();
+    assertThat(changes)
+        .filteredOn(account -> account.getAddress().equals(sender))
+        .singleElement()
+        .extracting(PartialBlockAccessView.AccountChanges::getNewCode)
+        .isEqualTo(Optional.of(delegation("0xef0101", EIP7851_NEW_DELEGATE)));
+    assertThat(changes)
+        .extracting(PartialBlockAccessView.AccountChanges::getAddress)
+        .doesNotContain(EIP7851_NEW_DELEGATE);
+  }
+
+  static Stream<Arguments> setDelegateRevertsOnMalformedData() {
+    return Stream.of(
+        Arguments.of(
+            "a delegate one byte short",
+            Bytes.concatenate(
+                Frame.SET_DELEGATE_SELECTOR, EIP7851_NEW_DELEGATE.getBytes().slice(1))),
+        Arguments.of(
+            "a byte after the delegate",
+            Bytes.concatenate(setDelegateData(EIP7851_NEW_DELEGATE), Bytes.of(0))),
+        Arguments.of("the zero address", setDelegateData(Address.ZERO)));
+  }
+
+  /** A revert keeps the unspent execution gas: the frame pays only its entry access. */
+  @ParameterizedTest(name = "{0}")
+  @MethodSource
+  void setDelegateRevertsOnMalformedData(final String name, final Bytes data) {
+    final Transaction transaction =
+        signedFrameTransaction(
+            0, List.of(selfVerifyFrame(), setDelegateFrame(0, EXEC_LIMIT, STATE_LIMIT, data)));
+
+    final TransactionProcessingResult result = process(transaction);
+
+    assertThat(result.isSuccessful()).isTrue();
+    assertThat(receipt(result, 2).status()).isEqualTo(FrameReceipt.STATUS_FAILURE);
+    assertThat(receipt(result, 2).executionGasUsed()).isEqualTo(WARM_ACCESS);
+    assertThat(receipt(result, 2).stateGasUsed()).isZero();
+    assertThat(worldState.get(sender).getCode()).isEqualTo(Bytes.EMPTY);
+  }
+
+  /** One gas short of WARM_ACCESS + ACCOUNT_WRITE, or of AUTH_BASE_STATE_GAS. */
+  @ParameterizedTest(name = "execution limit {0}, state limit {1}")
+  @CsvSource({"9099, 200000", "100000, 35189"})
+  void setDelegateHaltsOnAChargeItsPoolCannotCover(
+      final long executionLimit, final long stateLimit) {
+    final Transaction transaction =
+        signedFrameTransaction(
+            0,
+            List.of(
+                selfVerifyFrame(),
+                setDelegateFrame(
+                    0, executionLimit, stateLimit, setDelegateData(EIP7851_NEW_DELEGATE))));
+
+    final TransactionProcessingResult result = process(transaction);
+
+    assertThat(result.isSuccessful()).isTrue();
+    assertThat(receipt(result, 2).status()).isEqualTo(FrameReceipt.STATUS_FAILURE);
+    assertThat(receipt(result, 2).executionGasUsed()).isEqualTo(executionLimit);
+    assertThat(receipt(result, 2).stateGasUsed()).isZero();
+    assertThat(worldState.get(sender).getCode()).isEqualTo(Bytes.EMPTY);
+  }
+
+  /**
+   * A sender approved for execution only does not exist until a later frame approves payment, so
+   * the operation also charges its creation.
+   */
+  @Test
+  void setDelegateChargesTheCreationOfASenderThatDoesNotExistYet() {
+    final WorldUpdater setup = worldState.updater();
+    setup.deleteAccount(sender);
+    setup
+        .createAccount(contractAddress, 0, Wei.of(10).multiply(Wei.of(10).pow(18)))
+        .setCode(PAYMASTER_CODE);
+    setup.commit();
+    final Frame approveExecution =
+        new Frame(
+            Frame.MODE_VERIFY,
+            Frame.FLAG_APPROVE_EXECUTION,
+            Optional.empty(),
+            EXEC_LIMIT,
+            STATE_LIMIT,
+            Wei.ZERO,
+            Bytes.EMPTY);
+    final Frame approvePayment =
+        new Frame(
+            Frame.MODE_VERIFY,
+            Frame.FLAG_APPROVE_PAYMENT,
+            Optional.of(contractAddress),
+            EXEC_LIMIT,
+            STATE_LIMIT,
+            Wei.ZERO,
+            Bytes.EMPTY);
+    final Transaction transaction =
+        signedFrameTransaction(
+            0,
+            List.of(
+                approveExecution,
+                setDelegateFrame(
+                    0,
+                    EXEC_LIMIT,
+                    NEW_ACCOUNT_STATE_GAS + AUTH_BASE_STATE_GAS,
+                    setDelegateData(EIP7851_NEW_DELEGATE)),
+                approvePayment));
+
+    final TransactionProcessingResult result = process(transaction);
+
+    assertThat(result.isSuccessful()).isTrue();
+    assertThat(statuses(result)).containsOnly(FrameReceipt.STATUS_SUCCESS);
+    assertThat(receipt(result, 2).stateGasUsed())
+        .isEqualTo(NEW_ACCOUNT_STATE_GAS + AUTH_BASE_STATE_GAS);
+    assertThat(worldState.get(sender).getCode())
+        .isEqualTo(delegation("0xef0101", EIP7851_NEW_DELEGATE));
+  }
+
+  /** Only a SENDER frame at the sender runs the operation; other frames run the empty code. */
+  @ParameterizedTest(name = "mode {0}, at the sender {1}")
+  @CsvSource({"0, true", "2, false"})
+  void otherFramesWithTheSelectorRunTheEmptyCode(final int mode, final boolean atSender) {
+    final Frame frame =
+        new Frame(
+            mode,
+            0,
+            atSender ? Optional.empty() : Optional.of(recipient),
+            EXEC_LIMIT,
+            STATE_LIMIT,
+            Wei.ZERO,
+            setDelegateData(EIP7851_NEW_DELEGATE));
+    final Transaction transaction = signedFrameTransaction(0, List.of(selfVerifyFrame(), frame));
+
+    final TransactionProcessingResult result = process(transaction);
+
+    assertThat(result.isSuccessful()).isTrue();
+    assertThat(statuses(result)).containsOnly(FrameReceipt.STATUS_SUCCESS);
+    assertThat(receipt(result, 2).stateGasUsed()).isZero();
+    assertThat(worldState.get(sender).getCode()).isEqualTo(Bytes.EMPTY);
+  }
+
+  @Test
+  void setDelegateIsDiscardedWithAnUnrolledAtomicBatch() {
+    deploy(recipient, REVERTING_CODE);
+    final Transaction transaction =
+        signedFrameTransaction(
+            0,
+            List.of(
+                selfVerifyFrame(),
+                setDelegateFrame(
+                    Frame.ATOMIC_BATCH_FLAG,
+                    EXEC_LIMIT,
+                    STATE_LIMIT,
+                    setDelegateData(EIP7851_NEW_DELEGATE)),
+                bodyFrame(Frame.MODE_SENDER, 0, recipient)));
+
+    final TransactionProcessingResult result = process(transaction);
+
+    assertThat(result.isSuccessful()).isTrue();
+    assertThat(statuses(result))
+        .containsExactly(
+            FrameReceipt.STATUS_SUCCESS,
+            FrameReceipt.STATUS_SUCCESS,
+            FrameReceipt.STATUS_SUCCESS,
+            FrameReceipt.STATUS_FAILURE);
+    assertThat(worldState.get(sender).getCode()).isEqualTo(Bytes.EMPTY);
   }
 
   @Test
