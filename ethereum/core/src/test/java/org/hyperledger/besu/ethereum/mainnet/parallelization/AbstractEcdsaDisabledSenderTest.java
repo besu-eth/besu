@@ -34,6 +34,7 @@ import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.mainnet.BlockExecutionContext;
 import org.hyperledger.besu.ethereum.mainnet.BlockProcessor;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
+import org.hyperledger.besu.ethereum.mainnet.requests.RequestContractAddresses;
 import org.hyperledger.besu.ethereum.worldstate.WorldStateQueryParams;
 import org.hyperledger.besu.plugin.services.storage.DataStorageFormat;
 import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
@@ -69,7 +70,8 @@ public abstract class AbstractEcdsaDisabledSenderTest
 
   /**
    * Bogota from genesis. The authority holds an EIP-7702 delegation to a wallet that runs PUSH20
-   * NEW_DELEGATE SETSELFDELEGATE.
+   * NEW_DELEGATE SETSELFDELEGATE. The EIP-8483 predeploys hold code that returns no requests, since
+   * Bogota's end-of-block system calls reject an address without code.
    */
   @Override
   protected ExecutionContextTestFixture createFreshContext() {
@@ -89,6 +91,14 @@ public abstract class AbstractEcdsaDisabledSenderTest
             "code",
             Bytes.concatenate(Bytes.of(0x73), NEW_DELEGATE.getBytes(), Bytes.of(0xa7))
                 .toHexString());
+    for (final Address predeploy :
+        new Address[] {
+          RequestContractAddresses.DEFAULT_PQ_VALIDATOR_REGISTRATION_REQUEST_CONTRACT_ADDRESS,
+          RequestContractAddresses.DEFAULT_PQ_BUILDER_REGISTRATION_REQUEST_CONTRACT_ADDRESS
+        }) {
+      // PUSH0 PUSH0 RETURN: no queued registrations.
+      alloc.putObject(predeploy.toHexString()).put("code", "0x5f5ff3");
+    }
     return ExecutionContextTestFixture.builder(GenesisConfig.fromConfig(genesis))
         .dataStorageFormat(DataStorageFormat.BONSAI)
         .build();
