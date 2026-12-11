@@ -125,6 +125,19 @@ class HeaderBackfillTest {
   }
 
   @Test
+  void asksASegmentByHashToPeersThatReachedIt() {
+    // blocks 40 to 49 are known by hash only
+    sender.serve(chain.subList(0, 40));
+    sender.serve(chain.subList(50, 101));
+    sender.know(chain);
+
+    assertThat(runToEnd(backfill(chain.getFirst(), chain.get(60)))).isCompleted();
+
+    // block 49, then its parent 48, less the 32 blocks an announced height may lag
+    assertThat(sender.minimumHeightsByHash).containsExactly(17L, 16L);
+  }
+
+  @Test
   void failsWhenTheHeadersDoNotLeadToTheFloor() {
     sender.serve(chain);
     final BlockHeader otherFloor = new BlockHeaderTestFixture().number(5).buildHeader();
@@ -280,6 +293,8 @@ class HeaderBackfillTest {
     private Consumer<GetBlockHeadersMessage> beforeAnswer = message -> {};
     // the requests left unanswered, once it stops answering
     private final List<CompletableFuture<?>> unanswered = new ArrayList<>();
+    // the minimum peer height of each request by hash
+    private final List<Long> minimumHeightsByHash = new ArrayList<>();
     private boolean answers = true;
 
     private FakeSender() {
@@ -312,6 +327,7 @@ class HeaderBackfillTest {
     public <T> CompletableFuture<Response<T>> submit(
         final SyncRequest<T> request, final Set<EthPeer> excluded) {
       final GetBlockHeadersMessage message = GetBlockHeadersMessage.readFrom(request.message(peer));
+      message.hash().ifPresent(hash -> minimumHeightsByHash.add(request.minimumPeerHeight()));
       beforeAnswer.accept(message);
       if (!answers) {
         final CompletableFuture<Response<T>> pending = new CompletableFuture<>();
