@@ -1387,7 +1387,7 @@ public class DefaultBlockchain implements MutableBlockchain {
   }
 
   @Override
-  public boolean rewindToBlock(final Hash blockHash) {
+  public synchronized boolean rewindToBlock(final Hash blockHash) {
     final BlockWithReceipts blockWithReceipts;
     final ReorgBranches branches;
     try {
@@ -1422,7 +1422,7 @@ public class DefaultBlockchain implements MutableBlockchain {
   }
 
   @Override
-  public boolean forwardToBlock(final BlockHeader blockHeader) {
+  public synchronized boolean forwardToBlock(final BlockHeader blockHeader) {
     checkArgument(
         chainHeader.getHash().equals(blockHeader.getParentHash()),
         "Supplied block header is not a child of the current chain head.");
