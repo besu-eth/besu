@@ -28,6 +28,7 @@ import static org.mockito.Mockito.verify;
 import org.hyperledger.besu.cli.CommandTestAbstract;
 import org.hyperledger.besu.controller.BesuController;
 import org.hyperledger.besu.ethereum.core.MiningConfiguration;
+import org.hyperledger.besu.ethereum.core.Util;
 import org.hyperledger.besu.util.BesuVersionUtils;
 
 import java.io.File;
@@ -239,6 +240,26 @@ public class BlocksSubCommandTest extends CommandTestAbstract {
 
     assertThat(commandOutput.toString(UTF_8)).isEmpty();
     assertThat(commandErrorOutput.toString(UTF_8)).isEmpty();
+  }
+
+  @Test
+  public void blocksImportCanDisableParallelBlockRoots(final @TempDir File fileToImport)
+      throws Exception {
+    try {
+      parseCommand(
+          "--Xparallel-block-roots-enabled",
+          "false",
+          BLOCK_SUBCOMMAND_NAME,
+          BLOCK_IMPORT_SUBCOMMAND_NAME,
+          "--from",
+          fileToImport.getPath());
+
+      verify(rlpBlockImporter).importBlockchain(any(), any(), anyBoolean(), anyLong(), anyLong());
+      assertThat(Util.isParallelRootHashingEnabled()).isFalse();
+      assertThat(commandErrorOutput.toString(UTF_8)).isEmpty();
+    } finally {
+      Util.setParallelRootHashingEnabled(true);
+    }
   }
 
   @Test
