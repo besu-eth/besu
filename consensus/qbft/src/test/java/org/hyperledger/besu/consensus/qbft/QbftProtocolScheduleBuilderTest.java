@@ -408,8 +408,8 @@ public class QbftProtocolScheduleBuilderTest {
 
   @Test
   public void postParisSubSecondBlockPeriodMillisecondsFloorsSlotDurationToOneSecond() {
-    // Matthew (#12199): xblockperiodmilliseconds is test-only; pending-header RPC uses
-    // Duration.toSeconds(), so floor/ceil the slot to at least 1s and never reuse the head time.
+    // xblockperiodmilliseconds is test-only; pending-header RPC uses Duration.toSeconds(), so
+    // floor/ceil the slot to at least 1s and never reuse the head time.
     final ObjectNode genesisConfigNode = JsonUtil.createEmptyObjectNode();
     genesisConfigNode.put("shanghaitime", 0);
 
@@ -442,8 +442,8 @@ public class QbftProtocolScheduleBuilderTest {
 
   @Test
   public void londonChainHonoursBlockNumberPeriodTransition() {
-    // Matthew (#12199): London (no shanghaiTime) must keep block-number BFT period transitions —
-    // not only the shanghaiTime:0 timestamp-schedule case covered above.
+    // London (no shanghaiTime) must keep block-number BFT period transitions — not only the
+    // shanghaiTime:0 timestamp-schedule case covered above.
     final ObjectNode genesisConfigNode = JsonUtil.createEmptyObjectNode();
     genesisConfigNode.put("londonblock", 0);
 
@@ -469,9 +469,9 @@ public class QbftProtocolScheduleBuilderTest {
 
   @Test
   public void londonChainWithFutureShanghaiHonoursLaterTimestampPeriodTransition() {
-    // Matthew (#12199): London + shanghaiTime = now+2m, then a later timestamp BFT period
-    // transition. Before shanghai keep period 2 on the block schedule; at shanghai keep period 2
-    // (not the PoS 12s overwrite); after the later timestamp transition honour period 5.
+    // London + shanghaiTime = now+2m, then a later timestamp BFT period transition. Before
+    // shanghai keep period 2 on the block schedule; at shanghai keep period 2 (not the PoS 12s
+    // overwrite); after the later timestamp transition honour period 5.
     final long shanghaiTime = Instant.now().getEpochSecond() + 120;
     final long laterPeriodTransition = shanghaiTime + 60;
 
