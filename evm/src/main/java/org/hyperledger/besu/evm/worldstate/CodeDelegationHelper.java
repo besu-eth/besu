@@ -58,7 +58,7 @@ public class CodeDelegationHelper {
    *
    * <p>Only Bogota (EIP-7851) follows the {@code 0xef0101} prefix. Code that decides whether a call
    * runs the delegation target uses {@link
-   * org.hyperledger.besu.evm.gascalculator.GasCalculator#isDelegationIndicator(Bytes)} instead.
+   * org.hyperledger.besu.evm.EVM#isDelegationIndicator(Bytes)} instead.
    *
    * @param code the code to check.
    * @return {@code true} if the code is delegated code, {@code false} otherwise.

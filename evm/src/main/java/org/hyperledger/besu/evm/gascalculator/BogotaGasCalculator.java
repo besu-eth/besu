@@ -15,16 +15,10 @@
 package org.hyperledger.besu.evm.gascalculator;
 
 import org.hyperledger.besu.datatypes.Address;
-import org.hyperledger.besu.evm.worldstate.CodeDelegationHelper;
 
 import java.util.Set;
 
-import org.apache.tuweni.bytes.Bytes;
-
-/**
- * Gas calculator for Bogota, with the EIP-8141 protocol verifiers and the EIP-7851 delegation
- * indicator.
- */
+/** Gas calculator for Bogota, with the EIP-8141 protocol verifiers. */
 public class BogotaGasCalculator extends AmsterdamGasCalculator {
 
   private static final Set<Address> PROTOCOL_VERIFIERS =
@@ -38,10 +32,5 @@ public class BogotaGasCalculator extends AmsterdamGasCalculator {
   @Override
   public boolean isProtocolVerifier(final Address address) {
     return PROTOCOL_VERIFIERS.contains(address);
-  }
-
-  @Override
-  public boolean isDelegationIndicator(final Bytes code) {
-    return CodeDelegationHelper.hasCodeDelegation(code);
   }
 }

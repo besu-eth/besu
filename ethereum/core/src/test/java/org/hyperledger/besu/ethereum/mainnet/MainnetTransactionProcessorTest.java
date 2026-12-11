@@ -17,6 +17,7 @@ package org.hyperledger.besu.ethereum.mainnet;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -411,6 +412,11 @@ class MainnetTransactionProcessorTest {
         Address.fromHexString("0x5555555555555555555555555555555555555555");
 
     when(messageCallProcessor.followsCodeDelegation()).thenReturn(followsCodeDelegation);
+    lenient()
+        .when(messageCallProcessor.isDelegationIndicator(any()))
+        .thenAnswer(
+            invocation ->
+                CodeDelegationHelper.hasEcdsaEnabledCodeDelegation(invocation.getArgument(0)));
     when(transaction.getType()).thenReturn(TransactionType.EIP1559);
     when(transaction.getTo()).thenReturn(Optional.of(toAddress));
     when(transaction.getPayload()).thenReturn(Bytes.EMPTY);

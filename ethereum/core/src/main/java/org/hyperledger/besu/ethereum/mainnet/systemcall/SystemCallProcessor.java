@@ -289,7 +289,7 @@ public class SystemCallProcessor {
       final Optional<AccessLocationTracker> accessLocationTracker) {
     if (contract == null
         || !processor.followsCodeDelegation()
-        || !gasCalculator.isDelegationIndicator(contract.getCode())) {
+        || !processor.isDelegationIndicator(contract.getCode())) {
       return Optional.empty();
     }
     return Optional.of(

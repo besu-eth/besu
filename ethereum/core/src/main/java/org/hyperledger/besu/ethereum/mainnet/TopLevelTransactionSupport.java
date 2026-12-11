@@ -78,7 +78,7 @@ final class TopLevelTransactionSupport {
       return Code.EMPTY_CODE;
     }
 
-    if (followsCodeDelegation && gasCalculator.isDelegationIndicator(account.getCode())) {
+    if (followsCodeDelegation && messageCallProcessor.isDelegationIndicator(account.getCode())) {
       return delegatedCode.apply(account);
     }
 
@@ -149,7 +149,7 @@ final class TopLevelTransactionSupport {
     // EIP-2780: the top-level access to a delegated recipient's target is warm/cold aware.
     if (followsCodeDelegation
         && recipient != null
-        && gasCalculator.isDelegationIndicator(recipient.getCode())
+        && messageCallProcessor.isDelegationIndicator(recipient.getCode())
         && !gasCalculator.isProtocolVerifier(to)) {
       final Address target = CodeDelegationHelper.getTargetAddress(recipient.getCode());
       if (!chargeAccountAccess(frame, target)) {

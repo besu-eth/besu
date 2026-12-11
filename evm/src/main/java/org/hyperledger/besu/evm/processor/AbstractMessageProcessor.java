@@ -108,6 +108,17 @@ public abstract class AbstractMessageProcessor {
   }
 
   /**
+   * Returns whether this code is a delegation indicator on this processor's fork.
+   *
+   * @param code the account's code
+   * @return true if the code is a delegation indicator on this fork
+   * @see EVM#isDelegationIndicator(Bytes)
+   */
+  public boolean isDelegationIndicator(final Bytes code) {
+    return evm.isDelegationIndicator(code);
+  }
+
+  /**
    * Start.
    *
    * @param frame the frame

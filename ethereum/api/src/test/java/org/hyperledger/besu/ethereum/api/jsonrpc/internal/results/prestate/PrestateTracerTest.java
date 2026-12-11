@@ -15,6 +15,7 @@
 package org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.prestate;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doReturn;
@@ -83,6 +84,10 @@ class PrestateTracerTest {
     when(protocolSpec.getEvm()).thenReturn(evm);
     when(evm.getEvmVersion()).thenReturn(EvmSpecVersion.CANCUN);
     when(evm.getMaxInitcodeSize()).thenReturn(0xC000);
+    when(evm.isDelegationIndicator(any()))
+        .thenAnswer(
+            invocation ->
+                CodeDelegationHelper.hasEcdsaEnabledCodeDelegation(invocation.getArgument(0)));
     when(protocolSpec.getGasCalculator()).thenReturn(new CancunGasCalculator());
     world = mock(WorldUpdater.class);
   }
