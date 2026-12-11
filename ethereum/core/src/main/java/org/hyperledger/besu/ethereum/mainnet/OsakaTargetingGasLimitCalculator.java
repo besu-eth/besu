@@ -19,9 +19,9 @@ import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.mainnet.feemarket.BaseFeeMarket;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 
+import java.math.BigInteger;
 import java.util.OptionalInt;
 
-import org.apache.tuweni.units.bigints.UInt256;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -107,9 +107,7 @@ public class OsakaTargetingGasLimitCalculator extends CancunTargetingGasLimitCal
 
   @Override
   public long computeExcessBlobGas(
-      final long parentExcessBlobGas,
-      final long parentBlobGasUsed,
-      final long parentBaseFeePerGas) {
+      final long parentExcessBlobGas, final long parentBlobGasUsed, final Wei parentBaseFeePerGas) {
     final long currentExcessBlobGas = parentExcessBlobGas + parentBlobGasUsed;
 
     // First check if we're below the target
@@ -120,11 +118,11 @@ public class OsakaTargetingGasLimitCalculator extends CancunTargetingGasLimitCal
     // EIP-7918 https://eips.ethereum.org/EIPS/eip-7918
     Wei blobGasBaseFee = feeMarket.blobGasPricePerGas(BlobGas.of(parentExcessBlobGas));
 
-    UInt256 parentBaseFee = UInt256.valueOf(parentBaseFeePerGas);
-    UInt256 blobGasPerBlob = UInt256.valueOf(getBlobGasPerBlob());
-
-    UInt256 baseFeeCostPerBlob = parentBaseFee.multiply(UInt256.valueOf(BLOB_BASE_COST));
-    UInt256 effectiveBlobGasCost = blobGasBaseFee.toUInt256().multiply(blobGasPerBlob);
+    // multiplied as BigInteger, since a product of two 256-bit values can wrap as a UInt256
+    final BigInteger baseFeeCostPerBlob =
+        parentBaseFeePerGas.getAsBigInteger().multiply(BigInteger.valueOf(BLOB_BASE_COST));
+    final BigInteger effectiveBlobGasCost =
+        blobGasBaseFee.getAsBigInteger().multiply(BigInteger.valueOf(getBlobGasPerBlob()));
 
     if (baseFeeCostPerBlob.compareTo(effectiveBlobGasCost) > 0) {
       return parentExcessBlobGas

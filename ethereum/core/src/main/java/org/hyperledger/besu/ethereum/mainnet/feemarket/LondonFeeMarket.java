@@ -19,6 +19,7 @@ import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.feemarket.TransactionPriceCalculator;
 
+import java.math.BigInteger;
 import java.util.Optional;
 
 import org.apache.tuweni.units.bigints.UInt256s;
@@ -101,13 +102,12 @@ public class LondonFeeMarket implements BaseFeeMarket {
       gasDelta = parentBlockGasUsed - targetGasUsed;
       final long denominator = getBasefeeMaxChangeDenominator();
       feeDelta =
-          UInt256s.max(
-              parentBaseFee.multiply(gasDelta).divide(targetGasUsed).divide(denominator), Wei.ONE);
+          UInt256s.max(baseFeeDelta(parentBaseFee, gasDelta, targetGasUsed, denominator), Wei.ONE);
       baseFee = parentBaseFee.add(feeDelta);
     } else {
       gasDelta = targetGasUsed - parentBlockGasUsed;
       final long denominator = getBasefeeMaxChangeDenominator();
-      feeDelta = parentBaseFee.multiply(gasDelta).divide(targetGasUsed).divide(denominator);
+      feeDelta = baseFeeDelta(parentBaseFee, gasDelta, targetGasUsed, denominator);
       baseFee = parentBaseFee.subtract(feeDelta);
     }
     LOG.trace(
@@ -118,6 +118,23 @@ public class LondonFeeMarket implements BaseFeeMarket {
         targetGasUsed,
         baseFee);
     return baseFee;
+  }
+
+  /**
+   * parentBaseFee * gasDelta / targetGasUsed / denominator, as EIP-1559 defines it. The product is
+   * taken as a BigInteger, since it can exceed 256 bits when the parent base fee is large.
+   */
+  private static Wei baseFeeDelta(
+      final Wei parentBaseFee,
+      final long gasDelta,
+      final long targetGasUsed,
+      final long denominator) {
+    return Wei.of(
+        parentBaseFee
+            .getAsBigInteger()
+            .multiply(BigInteger.valueOf(gasDelta))
+            .divide(BigInteger.valueOf(targetGasUsed))
+            .divide(BigInteger.valueOf(denominator)));
   }
 
   @Override

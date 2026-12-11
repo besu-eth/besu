@@ -150,7 +150,7 @@ public class BlockSimulatorTest {
     GasCalculator gasCalculator = mock(GasCalculator.class);
     when(gasCalculator.stateGasCostCalculator()).thenReturn(StateGasCostCalculator.NONE);
     when(protocolSpec.getGasCalculator()).thenReturn(gasCalculator);
-    when(gasLimitCalculator.computeExcessBlobGas(anyLong(), anyLong(), anyLong())).thenReturn(0L);
+    when(gasLimitCalculator.computeExcessBlobGas(anyLong(), anyLong(), any())).thenReturn(0L);
   }
 
   @Test
@@ -615,7 +615,7 @@ public class BlockSimulatorTest {
     // Block gas limit = 30,000. First tx consumes 21,000 (leaving 9,000 remaining).
     // Second tx explicitly requests 10,000 gas, which exceeds the 9,000 remaining.
     BlockHeader header30k = BlockHeaderBuilder.createDefault().gasLimit(30_000L).buildBlockHeader();
-    when(gasLimitCalculator.computeExcessBlobGas(anyLong(), anyLong(), anyLong())).thenReturn(0L);
+    when(gasLimitCalculator.computeExcessBlobGas(anyLong(), anyLong(), any())).thenReturn(0L);
 
     WorldUpdater transactionUpdater = mock(WorldUpdater.class);
     when(mutableWorldState.updater()).thenReturn(updater);
@@ -690,7 +690,7 @@ public class BlockSimulatorTest {
     when(protocolSpec.getGasLimitCalculator()).thenReturn(gasLimitCalculator);
     when(gasLimitCalculator.nextGasLimit(anyLong(), anyLong(), anyLong()))
         .thenReturn(blockGasLimit);
-    when(gasLimitCalculator.computeExcessBlobGas(anyLong(), anyLong(), anyLong())).thenReturn(0L);
+    when(gasLimitCalculator.computeExcessBlobGas(anyLong(), anyLong(), any())).thenReturn(0L);
     when(gasLimitCalculator.transactionGasLimitCap()).thenReturn(txGasLimitCap);
 
     when(mutableWorldState.updater()).thenReturn(updater);
@@ -961,7 +961,7 @@ public class BlockSimulatorTest {
     when(feeMarket.blobGasPricePerGas(any()))
         .thenAnswer(invocation -> Wei.of(invocation.<BlobGas>getArgument(0).toLong() + 1));
     when(protocolSpec.getFeeMarket()).thenReturn(feeMarket);
-    when(gasLimitCalculator.computeExcessBlobGas(anyLong(), anyLong(), anyLong()))
+    when(gasLimitCalculator.computeExcessBlobGas(anyLong(), anyLong(), any()))
         .thenAnswer(
             invocation -> invocation.<Long>getArgument(0) + invocation.<Long>getArgument(1));
     when(protocolSpec.getBlockRewardProcessor()).thenReturn(mock(BlockRewardProcessor.class));

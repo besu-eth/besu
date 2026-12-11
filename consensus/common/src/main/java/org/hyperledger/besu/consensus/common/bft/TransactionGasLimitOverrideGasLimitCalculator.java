@@ -14,6 +14,7 @@
  */
 package org.hyperledger.besu.consensus.common.bft;
 
+import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.GasLimitCalculator;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 
@@ -66,7 +67,7 @@ public final class TransactionGasLimitOverrideGasLimitCalculator implements GasL
 
   @Override
   public long computeExcessBlobGas(
-      final long parentExcessBlobGas, final long blobGasUsed, final long parentBaseFeePerGas) {
+      final long parentExcessBlobGas, final long blobGasUsed, final Wei parentBaseFeePerGas) {
     return delegate.computeExcessBlobGas(parentExcessBlobGas, blobGasUsed, parentBaseFeePerGas);
   }
 

@@ -323,7 +323,7 @@ public class EngineNewPayloadV3Test extends EngineNewPayloadV2Test {
     final GasLimitCalculator gasLimitCalculator = mock(GasLimitCalculator.class);
 
     when(protocolSpec.getGasLimitCalculator()).thenReturn(gasLimitCalculator);
-    when(gasLimitCalculator.computeExcessBlobGas(0L, 0L, 0L)).thenReturn(expected.toLong());
+    when(gasLimitCalculator.computeExcessBlobGas(0L, 0L, Wei.ZERO)).thenReturn(expected.toLong());
     when(header.getExcessBlobGas()).thenReturn(Optional.of(expected));
 
     assertThat(engineNewPayloadV3().validateExcessBlobGas(header, parentHeader, protocolSpec))
@@ -338,7 +338,7 @@ public class EngineNewPayloadV3Test extends EngineNewPayloadV2Test {
     final GasLimitCalculator gasLimitCalculator = mock(GasLimitCalculator.class);
 
     when(protocolSpec.getGasLimitCalculator()).thenReturn(gasLimitCalculator);
-    when(gasLimitCalculator.computeExcessBlobGas(0L, 0L, 0L)).thenReturn(calculated.toLong());
+    when(gasLimitCalculator.computeExcessBlobGas(0L, 0L, Wei.ZERO)).thenReturn(calculated.toLong());
     when(header.getExcessBlobGas()).thenReturn(Optional.of(BlobGas.of(800)));
 
     assertThat(engineNewPayloadV3().validateExcessBlobGas(header, parentHeader, protocolSpec))
@@ -388,7 +388,7 @@ public class EngineNewPayloadV3Test extends EngineNewPayloadV2Test {
     final BlockHeader parentHeader = mockParentHeaderForExcessBlobGas();
     final GasLimitCalculator gasLimitCalculator = mockBlobGasLimitCalculator();
 
-    when(gasLimitCalculator.computeExcessBlobGas(0L, 0L, 0L)).thenReturn(1000L);
+    when(gasLimitCalculator.computeExcessBlobGas(0L, 0L, Wei.ZERO)).thenReturn(1000L);
     when(header.getExcessBlobGas()).thenReturn(Optional.of(BlobGas.of(800)));
 
     var result =

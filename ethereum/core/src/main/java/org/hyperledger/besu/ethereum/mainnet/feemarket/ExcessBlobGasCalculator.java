@@ -37,7 +37,7 @@ public class ExcessBlobGasCalculator {
             .computeExcessBlobGas(
                 parentHeader.getExcessBlobGas().map(BlobGas::toLong).orElse(0L),
                 parentHeader.getBlobGasUsed().orElse(0L),
-                parentHeader.getBaseFee().orElse(Wei.ZERO).toLong());
+                parentHeader.getBaseFee().orElse(Wei.ZERO));
     return BlobGas.of(headerExcess);
   }
 }
