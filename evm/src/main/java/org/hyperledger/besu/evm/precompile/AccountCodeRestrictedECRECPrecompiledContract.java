@@ -14,6 +14,7 @@
  */
 package org.hyperledger.besu.evm.precompile;
 
+import org.hyperledger.besu.crypto.Hash;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.frame.ExceptionalHaltReason;
@@ -25,6 +26,8 @@ import java.util.Optional;
 
 import jakarta.validation.constraints.NotNull;
 import org.apache.tuweni.bytes.Bytes;
+import org.apache.tuweni.bytes.Bytes32;
+import org.apache.tuweni.bytes.MutableBytes;
 
 /**
  * The EIP-8151 account code restricted ECREC precompiled contract.
@@ -32,9 +35,17 @@ import org.apache.tuweni.bytes.Bytes;
  * <p>A successful recovery is charged an account access to the recovered address plus a warm code
  * read, warms the address, records it in the EIP-7928 block access list and reads its code. If the
  * account holds code other than an EIP-7702 delegation designation, the call succeeds with empty
- * output. A failed recovery costs only the base fee and touches no state.
+ * output, unless the account vouches for this input: it holds a non-zero value in its own transient
+ * storage at a slot derived from the input. A failed recovery costs only the base fee and touches
+ * no state.
  */
 public class AccountCodeRestrictedECRECPrecompiledContract extends ECRECPrecompiledContract {
+
+  /** The domain prefix of a vouch slot: keccak256("EIP-8151 vouch"). */
+  static final Bytes32 VOUCH_PREFIX =
+      Bytes32.fromHexString("0x0a49df071b52ad385cf3b868cfb9a22dcb15cf05316eb181a1c94a3b7ef68e19");
+
+  private static final int INPUT_LENGTH = 128;
 
   /**
    * Instantiates a new account code restricted ECREC precompiled contract.
@@ -75,10 +86,31 @@ public class AccountCodeRestrictedECRECPrecompiledContract extends ECRECPrecompi
 
     final Account account = messageFrame.getWorldUpdater().get(address);
     final Bytes code = account == null ? Bytes.EMPTY : account.getCode();
-    if (!code.isEmpty() && !isEip7702Delegation(code)) {
-      return PrecompileContractResult.success(Bytes.EMPTY);
+    if (code.isEmpty() || isEip7702Delegation(code) || vouches(messageFrame, address, input)) {
+      return recovery;
     }
-    return recovery;
+    return PrecompileContractResult.success(Bytes.EMPTY);
+  }
+
+  /**
+   * The transient storage slot at which an account vouches for an input: keccak256(VOUCH_PREFIX ||
+   * hash || v || r || s), over the four 32-byte words that recovery used. A short input is
+   * zero-padded and a long one is cut, as recovery does.
+   *
+   * @param input the input of the call
+   * @return the vouch slot
+   */
+  static Bytes32 vouchSlot(final Bytes input) {
+    final MutableBytes preimage = MutableBytes.create(Bytes32.SIZE + INPUT_LENGTH);
+    VOUCH_PREFIX.copyTo(preimage, 0);
+    input.slice(0, Math.min(input.size(), INPUT_LENGTH)).copyTo(preimage, Bytes32.SIZE);
+    return Hash.keccak256(preimage);
+  }
+
+  // Reading the slot costs no gas, warms nothing and adds nothing to the block access list.
+  private static boolean vouches(
+      final MessageFrame messageFrame, final Address address, final Bytes input) {
+    return !messageFrame.getTransientStorageValue(address, vouchSlot(input)).isZero();
   }
 
   @Override

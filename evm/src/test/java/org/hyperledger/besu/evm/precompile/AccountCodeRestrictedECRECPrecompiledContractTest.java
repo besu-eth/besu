@@ -36,10 +36,12 @@ import org.hyperledger.besu.evm.precompile.PrecompiledContract.PrecompileContrac
 import org.hyperledger.besu.evm.testutils.FakeBlockValues;
 import org.hyperledger.besu.evm.worldstate.CodeDelegationHelper;
 
+import java.nio.charset.StandardCharsets;
 import java.util.stream.Stream;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
+import org.apache.tuweni.bytes.MutableBytes;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -81,6 +83,8 @@ class AccountCodeRestrictedECRECPrecompiledContractTest {
         Arguments.of("delegation designation", DELEGATION, true),
         Arguments.of("contract code", Bytes.fromHexString("0x60006000f3"), false),
         Arguments.of("truncated delegation", DELEGATION.slice(0, 22), false),
+        Arguments.of(
+            "delegation with a trailing byte", Bytes.concatenate(DELEGATION, Bytes.of(0)), false),
         Arguments.of("bare delegation prefix", CodeDelegationHelper.CODE_DELEGATION_PREFIX, false),
         // EIP-8151 permits exactly 0xef0100, so an EIP-7851 ECDSA-disabled delegation is refused.
         Arguments.of(
@@ -169,6 +173,128 @@ class AccountCodeRestrictedECRECPrecompiledContractTest {
         .isEqualTo(SIGNER_WORD);
     assertThat(contract.computePrecompile(INPUT, frame(withCode, INITIAL_GAS)).output())
         .isEqualTo(Bytes.EMPTY);
+  }
+
+  @Test
+  void vouchPrefixIsTheHashOfItsLabel() {
+    assertThat(AccountCodeRestrictedECRECPrecompiledContract.VOUCH_PREFIX)
+        .isEqualTo(
+            org.hyperledger.besu.crypto.Hash.keccak256(
+                Bytes.wrap("EIP-8151 vouch".getBytes(StandardCharsets.UTF_8))));
+  }
+
+  @Test
+  void vouchSlotHashesThePrefixAndTheFourInputWords() {
+    assertThat(AccountCodeRestrictedECRECPrecompiledContract.vouchSlot(INPUT))
+        .isEqualTo(
+            org.hyperledger.besu.crypto.Hash.keccak256(
+                Bytes.concatenate(
+                    AccountCodeRestrictedECRECPrecompiledContract.VOUCH_PREFIX, INPUT)));
+  }
+
+  @Test
+  void vouchSlotPadsAShortInputAndCutsALongOne() {
+    final Bytes shortInput = INPUT.slice(0, 100);
+    final Bytes padded = Bytes.concatenate(shortInput, Bytes.wrap(new byte[28]));
+    assertThat(AccountCodeRestrictedECRECPrecompiledContract.vouchSlot(shortInput))
+        .isEqualTo(AccountCodeRestrictedECRECPrecompiledContract.vouchSlot(padded));
+    assertThat(
+            AccountCodeRestrictedECRECPrecompiledContract.vouchSlot(
+                Bytes.concatenate(INPUT, Bytes.fromHexString("0xdeadbeef"))))
+        .isEqualTo(AccountCodeRestrictedECRECPrecompiledContract.vouchSlot(INPUT));
+  }
+
+  /** A vouch is free: the call costs, warms and records exactly what a refused one does. */
+  @Test
+  void aVouchedSignatureReturnsTheSignerAtTheSameCost() {
+    final MessageFrame frame = frame(worldWithContractSigner(), INITIAL_GAS);
+    frame.setTransientStorageValue(SIGNER, vouchSlot(INPUT), Bytes32.leftPad(Bytes.of(1)));
+
+    final PrecompileContractResult result = contract.computePrecompile(INPUT, frame);
+
+    assertThat(result.isSuccessful()).isTrue();
+    assertThat(result.output()).isEqualTo(SIGNER_WORD);
+    assertThat(frame.getRemainingGas()).isEqualTo(INITIAL_GAS - coldCost);
+    assertThat(frame.isAddressWarm(SIGNER)).isTrue();
+    verify(accessList).addTouchedAccount(SIGNER);
+    verify(accessList, never()).addSlotAccessForAccount(any(), any());
+  }
+
+  @Test
+  void aVouchedSignatureWithExtraInputBytesReturnsTheSigner() {
+    final Bytes longInput = Bytes.concatenate(INPUT, Bytes.fromHexString("0xdeadbeef"));
+    final MessageFrame frame = frame(worldWithContractSigner(), INITIAL_GAS);
+    frame.setTransientStorageValue(SIGNER, vouchSlot(INPUT), Bytes32.leftPad(Bytes.of(1)));
+
+    assertThat(contract.computePrecompile(longInput, frame).output()).isEqualTo(SIGNER_WORD);
+  }
+
+  @Test
+  void aZeroVouchSlotVouchesForNothing() {
+    final MessageFrame frame = frame(worldWithContractSigner(), INITIAL_GAS);
+    frame.setTransientStorageValue(SIGNER, vouchSlot(INPUT), Bytes32.ZERO);
+
+    assertThat(contract.computePrecompile(INPUT, frame).output()).isEqualTo(Bytes.EMPTY);
+  }
+
+  /** Only the recovered account's own transient storage vouches for it. */
+  @Test
+  void anotherAccountCannotVouchForTheSigner() {
+    final MessageFrame frame = frame(worldWithContractSigner(), INITIAL_GAS);
+    frame.setTransientStorageValue(
+        Address.fromHexString("0xbb"), vouchSlot(INPUT), Bytes32.leftPad(Bytes.of(1)));
+
+    assertThat(contract.computePrecompile(INPUT, frame).output()).isEqualTo(Bytes.EMPTY);
+  }
+
+  /** A vouch covers one signature, not every signature over the same hash. */
+  @Test
+  void aVouchDoesNotCoverAnotherSignatureOfTheSameHash() {
+    final SimpleWorld world = new SimpleWorld();
+    final MessageFrame probe = frame(world, INITIAL_GAS);
+    final Bytes otherSignature = otherSignatureOfTheSameHash();
+    final Bytes otherSignerWord = contract.computePrecompile(otherSignature, probe).output();
+    assertThat(otherSignerWord).isNotEqualTo(Bytes.EMPTY).isNotEqualTo(SIGNER_WORD);
+    final Address otherSigner = Address.wrap(otherSignerWord.slice(12));
+    world.createAccount(otherSigner, 1, Wei.ONE).setCode(Bytes.fromHexString("0x60006000f3"));
+
+    // The other signer vouches for INPUT, which shares the hash but not v.
+    final MessageFrame frame = frame(world, INITIAL_GAS);
+    frame.setTransientStorageValue(otherSigner, vouchSlot(INPUT), Bytes32.leftPad(Bytes.of(1)));
+    assertThat(contract.computePrecompile(otherSignature, frame).output()).isEqualTo(Bytes.EMPTY);
+
+    frame.setTransientStorageValue(
+        otherSigner, vouchSlot(otherSignature), Bytes32.leftPad(Bytes.of(1)));
+    assertThat(contract.computePrecompile(otherSignature, frame).output())
+        .isEqualTo(otherSignerWord);
+  }
+
+  @Test
+  void aVouchDoesNotWaiveTheCodeCheckCost() {
+    final MessageFrame frame = frame(worldWithContractSigner(), coldCost - 1);
+    frame.setTransientStorageValue(SIGNER, vouchSlot(INPUT), Bytes32.leftPad(Bytes.of(1)));
+
+    final PrecompileContractResult result = contract.computePrecompile(INPUT, frame);
+
+    assertThat(result.state()).isEqualTo(MessageFrame.State.EXCEPTIONAL_HALT);
+    verify(accessList, never()).addTouchedAccount(any());
+  }
+
+  // INPUT with the other recovery id: the same hash, r and s recover a different address.
+  private static Bytes otherSignatureOfTheSameHash() {
+    final MutableBytes other = INPUT.mutableCopy();
+    other.set(63, (byte) (INPUT.get(63) == 27 ? 28 : 27));
+    return other;
+  }
+
+  private static Bytes32 vouchSlot(final Bytes input) {
+    return AccountCodeRestrictedECRECPrecompiledContract.vouchSlot(input);
+  }
+
+  private static SimpleWorld worldWithContractSigner() {
+    final SimpleWorld world = new SimpleWorld();
+    world.createAccount(SIGNER, 1, Wei.ONE).setCode(Bytes.fromHexString("0x60006000f3"));
+    return world;
   }
 
   private MessageFrame frame(final SimpleWorld world, final long gas) {
