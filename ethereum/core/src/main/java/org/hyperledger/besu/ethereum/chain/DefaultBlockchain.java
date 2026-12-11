@@ -1090,8 +1090,8 @@ public class DefaultBlockchain implements MutableBlockchain {
 
     final boolean deepReorg = branches.isDeep();
 
-    // Unindex the old branch first: the transactions the new branch includes again are then
-    // indexed again by the writes below
+    // Unindex the old branch first, so the writes of the new branch below win where both branches
+    // index the same key
     final List<Transaction> removedTransactions = new ArrayList<>();
     final List<LogWithMetadata> removedLogsWithMetadata = new ArrayList<>();
     forEachBlockWithReceipts(
@@ -1099,14 +1099,9 @@ public class DefaultBlockchain implements MutableBlockchain {
         null,
         !deepReorg,
         blockWithReceipts -> {
-          if (blockWithReceipts.getNumber() > newChainHead.getNumber()) {
-            updater.removeBlockHash(blockWithReceipts.getNumber());
-          }
-          final List<Transaction> transactions =
-              blockWithReceipts.getBlock().getBody().getTransactions();
-          clearIndexedTransactionsForBlock(updater, transactions, !deepReorg);
+          unindexOldBranchBlock(updater, blockWithReceipts, !deepReorg);
           if (!deepReorg) {
-            removedTransactions.addAll(transactions);
+            removedTransactions.addAll(blockWithReceipts.getBlock().getBody().getTransactions());
             removedLogsWithMetadata.addAll(removedLogs(blockWithReceipts));
           }
         });
@@ -1119,17 +1114,10 @@ public class DefaultBlockchain implements MutableBlockchain {
         newChainHeadWithReceipts,
         senderNonceIndexing || !deepReorg,
         blockWithReceipts -> {
-          final Hash blockHash = blockWithReceipts.getHash();
-          final List<Transaction> transactions =
-              blockWithReceipts.getBlock().getBody().getTransactions();
-          updater.putBlockHash(blockWithReceipts.getNumber(), blockHash);
-          indexTransactionsForBlock(updater, blockHash, transactions);
+          indexNewBranchBlock(updater, blockWithReceipts, oldChainHead);
           if (!deepReorg) {
-            addedTransactions.addAll(transactions);
+            addedTransactions.addAll(blockWithReceipts.getBlock().getBody().getTransactions());
             addedLogsByBlock.add(addedLogs(blockWithReceipts));
-          }
-          if (blockWithReceipts.getNumber() > oldChainHead.getNumber()) {
-            notifyChainReorgBlockAdded(blockWithReceipts);
           }
         });
 
@@ -1173,9 +1161,7 @@ public class DefaultBlockchain implements MutableBlockchain {
           parentHeader(chunk.getLast()),
           updater -> {
             for (final BlockWithReceipts blockWithReceipts : loadInParallel(chunk, null, false)) {
-              updater.removeBlockHash(blockWithReceipts.getNumber());
-              clearIndexedTransactionsForBlock(
-                  updater, blockWithReceipts.getBlock().getBody().getTransactions(), false);
+              unindexOldBranchBlock(updater, blockWithReceipts, false);
             }
           });
     }
@@ -1187,13 +1173,7 @@ public class DefaultBlockchain implements MutableBlockchain {
           updater -> {
             for (final BlockWithReceipts blockWithReceipts :
                 loadInParallel(chunk, null, senderNonceIndexing)) {
-              final Hash blockHash = blockWithReceipts.getHash();
-              updater.putBlockHash(blockWithReceipts.getNumber(), blockHash);
-              indexTransactionsForBlock(
-                  updater, blockHash, blockWithReceipts.getBlock().getBody().getTransactions());
-              if (blockWithReceipts.getNumber() > oldChainHead.getNumber()) {
-                notifyChainReorgBlockAdded(blockWithReceipts);
-              }
+              indexNewBranchBlock(updater, blockWithReceipts, oldChainHead);
             }
           });
     }
@@ -1201,6 +1181,31 @@ public class DefaultBlockchain implements MutableBlockchain {
     commitChunk(newChainHead, updater -> updateTrackedForks(updater, oldChainHead, newChainHead));
     maybeLogReorg(newChainHead, oldChainHead, branches.commonAncestor());
     return deepChainReorgEvent(newChainHeadWithReceipts, branches);
+  }
+
+  private void unindexOldBranchBlock(
+      final BlockchainStorage.Updater updater,
+      final BlockWithReceipts blockWithReceipts,
+      final boolean removeSenderNonceEntries) {
+    updater.removeBlockHash(blockWithReceipts.getNumber());
+    clearIndexedTransactionsForBlock(
+        updater,
+        blockWithReceipts.getBlock().getBody().getTransactions(),
+        removeSenderNonceEntries);
+  }
+
+  private void indexNewBranchBlock(
+      final BlockchainStorage.Updater updater,
+      final BlockWithReceipts blockWithReceipts,
+      final BlockHeader oldChainHead) {
+    final Hash blockHash = blockWithReceipts.getHash();
+    updater.putBlockHash(blockWithReceipts.getNumber(), blockHash);
+    indexTransactionsForBlock(
+        updater, blockHash, blockWithReceipts.getBlock().getBody().getTransactions());
+
+    if (blockWithReceipts.getNumber() > oldChainHead.getNumber()) {
+      notifyChainReorgBlockAdded(blockWithReceipts);
+    }
   }
 
   /** Commits the writes of one chunk of a chunked reorg with the chain head they leave. */
