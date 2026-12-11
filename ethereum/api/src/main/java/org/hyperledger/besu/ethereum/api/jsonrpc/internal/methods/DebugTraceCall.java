@@ -38,7 +38,6 @@ import org.hyperledger.besu.ethereum.transaction.PreCloseStateHandler;
 import org.hyperledger.besu.ethereum.transaction.TransactionSimulator;
 
 import java.util.Optional;
-import java.util.OptionalLong;
 
 public class DebugTraceCall extends AbstractTraceCall {
 
@@ -92,18 +91,14 @@ public class DebugTraceCall extends AbstractTraceCall {
   protected Object findResultByParamType(final JsonRpcRequestContext request) {
     final Optional<BlockParameterOrBlockHash> maybeBlockParameter =
         blockParameterOrBlockHash(request);
-    final Optional<Hash> maybeBlockHash =
-        maybeBlockParameter.flatMap(BlockParameterOrBlockHash::getHash);
-    if (maybeBlockHash.isPresent()) {
-      return resultByBlockHash(request, maybeBlockHash.get());
+    // BlockParameter cannot read the EIP-1898 {"blockNumber": ...} object.
+    if (maybeBlockParameter.map(BlockParameterOrBlockHash::isNumeric).orElse(false)) {
+      return resultByBlockNumber(request, maybeBlockParameter.get().getNumber().getAsLong());
     }
-    // BlockParameter cannot read the EIP-1898 {"blockNumber": ...} object, so take the number here.
-    final OptionalLong maybeBlockNumber =
-        maybeBlockParameter.map(BlockParameterOrBlockHash::getNumber).orElse(OptionalLong.empty());
-    if (maybeBlockNumber.isPresent()) {
-      return resultByBlockNumber(request, maybeBlockNumber.getAsLong());
-    }
-    return super.findResultByParamType(request);
+    return maybeBlockParameter
+        .flatMap(BlockParameterOrBlockHash::getHash)
+        .map(blockHash -> resultByBlockHash(request, blockHash))
+        .orElseGet(() -> super.findResultByParamType(request));
   }
 
   private Optional<BlockParameterOrBlockHash> blockParameterOrBlockHash(

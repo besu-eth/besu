@@ -45,7 +45,6 @@ import org.hyperledger.besu.ethereum.transaction.exceptions.BlockStateCallExcept
 import org.hyperledger.besu.evm.tracing.OperationTracer;
 
 import java.util.Optional;
-import java.util.OptionalLong;
 
 import com.google.common.annotations.VisibleForTesting;
 import org.apache.tuweni.bytes.Bytes;
@@ -79,18 +78,13 @@ public abstract class AbstractEstimateGas extends AbstractBlockParameterMethod {
       // value that is not a hash keeps the BlockParameter handling.
       return super.findResultByParamType(requestContext);
     }
+    // BlockParameter cannot read the EIP-1898 {"blockNumber": ...} object.
+    if (maybeBlockParameter.map(BlockParameterOrBlockHash::isNumeric).orElse(false)) {
+      return resultByBlockNumber(requestContext, maybeBlockParameter.get().getNumber().getAsLong());
+    }
     final Optional<Hash> maybeBlockHash =
         maybeBlockParameter.flatMap(BlockParameterOrBlockHash::getHash);
     if (maybeBlockHash.isEmpty()) {
-      // BlockParameter cannot read the EIP-1898 {"blockNumber": ...} object, so take the number
-      // here.
-      final OptionalLong maybeBlockNumber =
-          maybeBlockParameter
-              .map(BlockParameterOrBlockHash::getNumber)
-              .orElse(OptionalLong.empty());
-      if (maybeBlockNumber.isPresent()) {
-        return resultByBlockNumber(requestContext, maybeBlockNumber.getAsLong());
-      }
       return super.findResultByParamType(requestContext);
     }
     final CallParameter callParameter = validateAndGetCallParams(requestContext);
