@@ -18,6 +18,7 @@ import org.hyperledger.besu.metrics.BesuMetricCategory;
 import org.hyperledger.besu.metrics.rocksdb.RocksDBStats;
 import org.hyperledger.besu.plugin.services.MetricsSystem;
 import org.hyperledger.besu.plugin.services.metrics.Counter;
+import org.hyperledger.besu.plugin.services.metrics.Histogram;
 import org.hyperledger.besu.plugin.services.metrics.MetricCategory;
 import org.hyperledger.besu.plugin.services.metrics.OperationTimer;
 import org.hyperledger.besu.plugin.services.storage.rocksdb.configuration.RocksDBConfiguration;
@@ -37,6 +38,17 @@ public class RocksDBMetricsFactory {
           BesuMetricCategory.KVSTORE_ROCKSDB, BesuMetricCategory.KVSTORE_ROCKSDB_STATS);
 
   private static final Logger LOG = LoggerFactory.getLogger(RocksDBMetricsFactory.class);
+
+  /**
+   * Upper bounds, in seconds, of the latency histogram buckets: 5 microseconds to 2.5 seconds. A
+   * read served from the block cache takes a few microseconds, a commit can take seconds.
+   */
+  static final double[] LATENCY_BUCKETS = {
+    0.000005, 0.00001, 0.000025, 0.00005, 0.0001, 0.00025, 0.0005, 0.001, 0.0025, 0.005, 0.01,
+    0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5
+  };
+
+  private static final double NANOS_PER_SECOND = 1_000_000_000d;
 
   private final MetricCategory rocksDbMetricCategory;
   private final MetricCategory statsDbMetricCategory;
@@ -68,45 +80,35 @@ public class RocksDBMetricsFactory {
       final RocksDB db,
       final Statistics stats) {
     final OperationTimer readLatency =
-        metricsSystem
-            .createLabelledTimer(
-                rocksDbMetricCategory,
-                "read_latency_seconds",
-                "Latency for read from RocksDB.",
-                "database")
-            .labels(rocksDbConfiguration.getLabel());
+        latencyTimer(
+            metricsSystem,
+            "read_latency_seconds",
+            "Latency for read from RocksDB.",
+            rocksDbConfiguration.getLabel());
     final OperationTimer multiReadLatency =
-        metricsSystem
-            .createLabelledTimer(
-                rocksDbMetricCategory,
-                "multi_read_latency_seconds",
-                "Latency for multi read from RocksDB.",
-                "database")
-            .labels(rocksDbConfiguration.getLabel());
+        latencyTimer(
+            metricsSystem,
+            "multi_read_latency_seconds",
+            "Latency for multi read from RocksDB.",
+            rocksDbConfiguration.getLabel());
     final OperationTimer removeLatency =
-        metricsSystem
-            .createLabelledTimer(
-                rocksDbMetricCategory,
-                "remove_latency_seconds",
-                "Latency of remove requests from RocksDB.",
-                "database")
-            .labels(rocksDbConfiguration.getLabel());
+        latencyTimer(
+            metricsSystem,
+            "remove_latency_seconds",
+            "Latency of remove requests from RocksDB.",
+            rocksDbConfiguration.getLabel());
     final OperationTimer writeLatency =
-        metricsSystem
-            .createLabelledTimer(
-                rocksDbMetricCategory,
-                "write_latency_seconds",
-                "Latency for write to RocksDB.",
-                "database")
-            .labels(rocksDbConfiguration.getLabel());
+        latencyTimer(
+            metricsSystem,
+            "write_latency_seconds",
+            "Latency for write to RocksDB.",
+            rocksDbConfiguration.getLabel());
     final OperationTimer commitLatency =
-        metricsSystem
-            .createLabelledTimer(
-                rocksDbMetricCategory,
-                "commit_latency_seconds",
-                "Latency for commits to RocksDB.",
-                "database")
-            .labels(rocksDbConfiguration.getLabel());
+        latencyTimer(
+            metricsSystem,
+            "commit_latency_seconds",
+            "Latency for commits to RocksDB.",
+            rocksDbConfiguration.getLabel());
 
     RocksDBStats.registerRocksDBMetrics(stats, metricsSystem, statsDbMetricCategory);
 
@@ -147,5 +149,32 @@ public class RocksDBMetricsFactory {
 
     return new RocksDBMetrics(
         readLatency, multiReadLatency, removeLatency, writeLatency, commitLatency, rollbackCount);
+  }
+
+  /**
+   * Creates a latency timer backed by a histogram.
+   *
+   * <p>Every RocksDB read is timed, from every thread that reads the world state. A timer from
+   * {@link MetricsSystem#createLabelledTimer} is a summary with quantiles, which takes a lock for
+   * each observation, so the block import thread, the parallel transaction workers and the trie
+   * workers queue behind each other on it. A histogram only adds to counters.
+   */
+  private OperationTimer latencyTimer(
+      final MetricsSystem metricsSystem,
+      final String name,
+      final String help,
+      final String databaseLabel) {
+    final Histogram histogram =
+        metricsSystem
+            .createLabelledHistogram(rocksDbMetricCategory, name, help, LATENCY_BUCKETS, "database")
+            .labels(databaseLabel);
+    return () -> {
+      final long start = System.nanoTime();
+      return () -> {
+        final double elapsedSeconds = (System.nanoTime() - start) / NANOS_PER_SECOND;
+        histogram.observe(elapsedSeconds);
+        return elapsedSeconds;
+      };
+    };
   }
 }

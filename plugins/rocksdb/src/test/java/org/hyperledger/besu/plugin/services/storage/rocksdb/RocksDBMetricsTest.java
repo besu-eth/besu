@@ -25,6 +25,7 @@ import static org.mockito.Mockito.when;
 import org.hyperledger.besu.metrics.BesuMetricCategory;
 import org.hyperledger.besu.metrics.ObservableMetricsSystem;
 import org.hyperledger.besu.plugin.services.metrics.Counter;
+import org.hyperledger.besu.plugin.services.metrics.Histogram;
 import org.hyperledger.besu.plugin.services.metrics.LabelledMetric;
 import org.hyperledger.besu.plugin.services.metrics.OperationTimer;
 import org.hyperledger.besu.plugin.services.storage.rocksdb.configuration.RocksDBConfiguration;
@@ -46,9 +47,9 @@ import org.rocksdb.Statistics;
 public class RocksDBMetricsTest {
 
   @Mock private ObservableMetricsSystem metricsSystemMock;
-  @Mock private LabelledMetric<OperationTimer> labelledMetricOperationTimerMock;
+  @Mock private LabelledMetric<Histogram> labelledMetricHistogramMock;
   @Mock private LabelledMetric<Counter> labelledMetricCounterMock;
-  @Mock private OperationTimer operationTimerMock;
+  @Mock private Histogram histogramMock;
   @Mock private OptimisticTransactionDB db;
   @Mock private Statistics stats;
 
@@ -57,10 +58,14 @@ public class RocksDBMetricsTest {
   @Test
   public void createStoreMustCreateMetrics() throws Exception {
     // Prepare mocks
-    when(labelledMetricOperationTimerMock.labels(any())).thenReturn(operationTimerMock);
-    when(metricsSystemMock.createLabelledTimer(
-            eq(BesuMetricCategory.KVSTORE_ROCKSDB), anyString(), anyString(), any()))
-        .thenReturn(labelledMetricOperationTimerMock);
+    when(labelledMetricHistogramMock.labels(any())).thenReturn(histogramMock);
+    when(metricsSystemMock.createLabelledHistogram(
+            eq(BesuMetricCategory.KVSTORE_ROCKSDB),
+            anyString(),
+            anyString(),
+            any(double[].class),
+            any()))
+        .thenReturn(labelledMetricHistogramMock);
     when(metricsSystemMock.createLabelledCounter(
             eq(BesuMetricCategory.KVSTORE_ROCKSDB), anyString(), anyString(), any()))
         .thenReturn(labelledMetricCounterMock);
@@ -77,10 +82,11 @@ public class RocksDBMetricsTest {
     RocksDBMetricsFactory.PUBLIC_ROCKS_DB_METRICS.create(metricsSystemMock, config(), db, stats);
 
     verify(metricsSystemMock, times(5))
-        .createLabelledTimer(
+        .createLabelledHistogram(
             eq(BesuMetricCategory.KVSTORE_ROCKSDB),
             labelledTimersMetricsNameArgs.capture(),
             labelledTimersHelpArgs.capture(),
+            eq(RocksDBMetricsFactory.LATENCY_BUCKETS),
             any());
     assertThat(labelledTimersMetricsNameArgs.getAllValues())
         .containsExactly(
@@ -119,6 +125,42 @@ public class RocksDBMetricsTest {
     assertThat(labelledCountersMetricsNameArgs.getValue()).isEqualTo("rollback_count");
     assertThat(labelledCountersHelpArgs.getValue())
         .isEqualTo("Number of RocksDB transactions rolled back.");
+  }
+
+  @Test
+  public void latencyTimersObserveElapsedSecondsInTheHistogram() throws Exception {
+    when(labelledMetricHistogramMock.labels(any())).thenReturn(histogramMock);
+    when(metricsSystemMock.createLabelledHistogram(
+            eq(BesuMetricCategory.KVSTORE_ROCKSDB),
+            anyString(),
+            anyString(),
+            any(double[].class),
+            any()))
+        .thenReturn(labelledMetricHistogramMock);
+    when(metricsSystemMock.createLabelledCounter(
+            eq(BesuMetricCategory.KVSTORE_ROCKSDB), anyString(), anyString(), any()))
+        .thenReturn(labelledMetricCounterMock);
+
+    final RocksDBMetrics metrics =
+        RocksDBMetricsFactory.PUBLIC_ROCKS_DB_METRICS.create(
+            metricsSystemMock, config(), db, stats);
+
+    try (final OperationTimer.TimingContext ignored = metrics.getReadLatency().startTimer()) {
+      // the operation being timed
+    }
+
+    final ArgumentCaptor<Double> observedSeconds = ArgumentCaptor.forClass(Double.class);
+    verify(histogramMock).observe(observedSeconds.capture());
+    assertThat(observedSeconds.getValue()).isBetween(0d, 1d);
+  }
+
+  @Test
+  public void latencyBucketsAreSortedAndCoverMicrosecondsToSeconds() {
+    assertThat(RocksDBMetricsFactory.LATENCY_BUCKETS).isSorted().doesNotHaveDuplicates();
+    assertThat(RocksDBMetricsFactory.LATENCY_BUCKETS[0]).isLessThanOrEqualTo(0.00001);
+    assertThat(
+            RocksDBMetricsFactory.LATENCY_BUCKETS[RocksDBMetricsFactory.LATENCY_BUCKETS.length - 1])
+        .isGreaterThanOrEqualTo(1.0);
   }
 
   private RocksDBConfiguration config() throws Exception {
