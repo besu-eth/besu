@@ -108,6 +108,7 @@
 - Block import hashes the transactions and receipts roots of a large block in parallel; `--Xparallel-block-roots-enabled=false` turns this off. [#11925](https://github.com/besu-eth/besu/pull/11925)
 - Bonsai rolls the world state of a deep reorg in batches, and a fork choice to a head more than 512 blocks away moves to it in the background instead of timing out, with `engine_forkchoiceUpdated` and `engine_newPayload` answering `SYNCING` until it is done. [#11585](https://github.com/besu-eth/besu/pull/11585)
 - Deep chain reorgs update the chain index in linear time and bounded memory, committed in chunks, and reorgs deeper than 64 blocks no longer return their transactions to the transaction pool. [#11586](https://github.com/besu-eth/besu/pull/11586)
+- The Engine API runs on its own Vert.x instance, so a JSON-RPC load such as `eth_sendRawTransaction` no longer takes the worker threads that Engine API calls need. Its pool metrics are labelled with an `engine-api-` prefix, e.g. `poolName="engine-api-vert.x-worker-thread"`. Hidden options size the pools: `--Xengine-rpc-vertx-worker-pool-size` (default 8) and `--Xengine-rpc-vertx-event-loop-pool-size` (default 2) for the Engine API, and `--Xrpc-vertx-worker-pool-size` (default 20, unchanged) for JSON-RPC. [#11764](https://github.com/besu-eth/besu/pull/11764)
 
 ## 26.11.3
 
