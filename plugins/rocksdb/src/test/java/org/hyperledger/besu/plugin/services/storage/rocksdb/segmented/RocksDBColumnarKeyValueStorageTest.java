@@ -32,8 +32,8 @@ import org.hyperledger.besu.metrics.ObservableMetricsSystem;
 import org.hyperledger.besu.plugin.services.MetricsSystem;
 import org.hyperledger.besu.plugin.services.exception.StorageException;
 import org.hyperledger.besu.plugin.services.metrics.Counter;
+import org.hyperledger.besu.plugin.services.metrics.Histogram;
 import org.hyperledger.besu.plugin.services.metrics.LabelledMetric;
-import org.hyperledger.besu.plugin.services.metrics.OperationTimer;
 import org.hyperledger.besu.plugin.services.storage.KeyValueStorage;
 import org.hyperledger.besu.plugin.services.storage.KeyValueStorageTransaction;
 import org.hyperledger.besu.plugin.services.storage.SegmentBulkLoad;
@@ -81,9 +81,9 @@ import org.rocksdb.WriteOptions;
 public abstract class RocksDBColumnarKeyValueStorageTest extends AbstractKeyValueStorageTest {
 
   @Mock private ObservableMetricsSystem metricsSystemMock;
-  @Mock private LabelledMetric<OperationTimer> labelledMetricOperationTimerMock;
+  @Mock private LabelledMetric<Histogram> labelledMetricHistogramMock;
   @Mock private LabelledMetric<Counter> labelledMetricCounterMock;
-  @Mock private OperationTimer operationTimerMock;
+  @Mock private Histogram histogramMock;
 
   @TempDir public Path folder;
 
@@ -359,10 +359,14 @@ public abstract class RocksDBColumnarKeyValueStorageTest extends AbstractKeyValu
   @Test
   public void createStoreMustCreateMetrics() throws Exception {
     // Prepare mocks
-    when(labelledMetricOperationTimerMock.labels(any())).thenReturn(operationTimerMock);
-    when(metricsSystemMock.createLabelledTimer(
-            eq(BesuMetricCategory.KVSTORE_ROCKSDB), anyString(), anyString(), any()))
-        .thenReturn(labelledMetricOperationTimerMock);
+    when(labelledMetricHistogramMock.labels(any())).thenReturn(histogramMock);
+    when(metricsSystemMock.createLabelledHistogram(
+            eq(BesuMetricCategory.KVSTORE_ROCKSDB),
+            anyString(),
+            anyString(),
+            any(double[].class),
+            any()))
+        .thenReturn(labelledMetricHistogramMock);
     when(metricsSystemMock.createLabelledCounter(
             eq(BesuMetricCategory.KVSTORE_ROCKSDB), anyString(), anyString(), any()))
         .thenReturn(labelledMetricCounterMock);
@@ -390,10 +394,11 @@ public abstract class RocksDBColumnarKeyValueStorageTest extends AbstractKeyValu
       // Assertions
       assertThat(keyValueStorage).isNotNull();
       verify(metricsSystemMock, times(5))
-          .createLabelledTimer(
+          .createLabelledHistogram(
               eq(BesuMetricCategory.KVSTORE_ROCKSDB),
               labelledTimersMetricsNameArgs.capture(),
               labelledTimersHelpArgs.capture(),
+              any(double[].class),
               any());
       assertThat(labelledTimersMetricsNameArgs.getAllValues())
           .containsExactly(
