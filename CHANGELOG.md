@@ -82,6 +82,7 @@
 - Some tracer calls are not controlled by `OperationTracer.isEnabled()`. [#12127](https://github.com/besu-eth/besu/pull/12127)
 - A chain with `fixedBaseFee` in its genesis now keeps `requestsHash` in its block headers from Prague on. Besu used a fee market without blob support for it, so blocks left out the blob gas fields, and the encoded header stops before `requestsHash` without them. Blocks now include the blob gas fields from Cancun on, and the blob base fee stays 0 as before. [#11274](https://github.com/besu-eth/besu/issues/11274)
 - Syncing peers are no longer disconnected for an empty eth/70 receipts answer, and SNAP2 no longer asks peers at the genesis block for later blocks. [#12064](https://github.com/besu-eth/besu/pull/12064)
+- A backward sync started by `engine_newPayload` no longer moves the chain head onto the branch of that payload; only `engine_forkchoiceUpdated` moves it. [#11616](https://github.com/besu-eth/besu/pull/11616)
 
 ### Additions and Improvements
 - Add a `jmhJvmArgs` Gradle property to pass extra JVM args to the forked JMH benchmark JVMs. [#12217](https://github.com/besu-eth/besu/pull/12217)
