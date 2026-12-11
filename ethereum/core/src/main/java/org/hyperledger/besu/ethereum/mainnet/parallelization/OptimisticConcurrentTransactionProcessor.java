@@ -197,6 +197,9 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
             return thread;
           });
 
+  // tests run them on the calling thread, so that block processing finds them done
+  @VisibleForTesting static volatile Executor independentRunExecutor = INDEPENDENT_RUN_EXECUTOR;
+
   // the runs of chain members on the parent state, by transaction, and which of them started
   private volatile AtomicReferenceArray<CompletableFuture<ParallelizedTransactionContext>>
       independentRuns = new AtomicReferenceArray<>(0);
@@ -422,7 +425,7 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
           if (independentChainRuns && canRunIndependently(transactions.get(member))) {
             final CompletableFuture<ParallelizedTransactionContext> run = new CompletableFuture<>();
             independent.set(member, run);
-            INDEPENDENT_RUN_EXECUTOR.execute(
+            independentRunExecutor.execute(
                 () ->
                     runIndependently(
                         protocolContext,

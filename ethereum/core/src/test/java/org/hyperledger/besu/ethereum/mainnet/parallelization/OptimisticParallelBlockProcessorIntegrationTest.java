@@ -72,6 +72,7 @@ import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.Executor;
 import java.util.function.Function;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -789,15 +790,21 @@ class OptimisticParallelBlockProcessorIntegrationTest {
   @DisplayName("Reuse of Speculative Results with Chain Members Run on the Parent State")
   class SpeculativeResultReuseWithIndependentChainRuns extends SpeculativeResultReuse {
     private final Address sender = Address.fromHexStringStrict(ACCOUNT_GENESIS_1);
+    private Executor independentRunExecutor;
 
+    // the runs on the parent state finish before block processing reaches them, as the block's
+    // other runs do in these tests, rather than when a busy test machine gets to them
     @BeforeEach
     void runChainMembersOnTheParentState() {
       OptimisticConcurrentTransactionProcessor.independentChainRuns = true;
+      independentRunExecutor = OptimisticConcurrentTransactionProcessor.independentRunExecutor;
+      OptimisticConcurrentTransactionProcessor.independentRunExecutor = Runnable::run;
     }
 
     @AfterEach
     void runChainMembersOnlyInTheirChain() {
       OptimisticConcurrentTransactionProcessor.independentChainRuns = false;
+      OptimisticConcurrentTransactionProcessor.independentRunExecutor = independentRunExecutor;
     }
 
     private Transaction transfer(final long nonce, final String to) {
