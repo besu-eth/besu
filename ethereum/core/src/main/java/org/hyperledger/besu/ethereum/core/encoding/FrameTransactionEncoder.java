@@ -17,7 +17,7 @@ package org.hyperledger.besu.ethereum.core.encoding;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.ethereum.core.Frame;
 import org.hyperledger.besu.ethereum.core.Transaction;
-import org.hyperledger.besu.ethereum.rlp.RLP;
+import org.hyperledger.besu.ethereum.rlp.BytesValueRLPOutput;
 import org.hyperledger.besu.ethereum.rlp.RLPOutput;
 
 import java.util.List;
@@ -63,7 +63,9 @@ public class FrameTransactionEncoder {
    * @return the encoded size in bytes
    */
   public static int encodedSize(final Frame frame) {
-    return RLP.encode(out -> encodeFrame(frame, out, false)).size();
+    final BytesValueRLPOutput out = new BytesValueRLPOutput();
+    encodeFrame(frame, out, false);
+    return out.encodedSize();
   }
 
   private static void encode(

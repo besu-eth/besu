@@ -1158,7 +1158,8 @@ class FrameTransactionProcessorTest {
                 setDelegateFrame(0, STATE_LIMIT, setDelegateData(contractAddress)),
                 bodyFrame(Frame.MODE_SENDER, 0, sender)));
 
-    final TransactionProcessingResult result = process(transaction);
+    final TransactionProcessingResult result =
+        process(transaction, Optional.of(new AccessLocationTracker(1, false)));
 
     assertThat(result.isSuccessful()).isTrue();
     assertThat(statuses(result)).containsOnly(FrameReceipt.STATUS_SUCCESS);
@@ -1168,6 +1169,49 @@ class FrameTransactionProcessorTest {
     assertThat(worldState.get(sender).getCode()).isEqualTo(delegation("0xef0101", contractAddress));
     // Frame 3 ran the delegate's code in the sender's storage.
     assertThat(worldState.get(sender).getStorageValue(UInt256.ZERO)).isEqualTo(UInt256.ONE);
+    assertThat(result.getPartialBlockAccessView().orElseThrow().accountChanges())
+        .filteredOn(changes -> changes.getAddress().getBytes().equals(sender.getBytes()))
+        .singleElement()
+        .extracting(PartialBlockAccessView.AccountChanges::getNewCode)
+        .isEqualTo(Optional.of(delegation("0xef0101", contractAddress)));
+  }
+
+  /** A sender that does not exist yet also pays for its account, here with a later paymaster. */
+  @Test
+  void setDelegateChargesTheAccountOfANewSender() {
+    final WorldUpdater setup = worldState.updater();
+    setup.deleteAccount(sender);
+    setup
+        .createAccount(contractAddress, 0, Wei.of(10).multiply(Wei.of(10).pow(18)))
+        .setCode(PAYMASTER_CODE);
+    setup.commit();
+    final Frame onlyVerify =
+        new Frame(
+            Frame.MODE_VERIFY,
+            Frame.FLAG_APPROVE_EXECUTION,
+            Optional.empty(),
+            EXEC_LIMIT,
+            STATE_LIMIT,
+            Wei.ZERO,
+            Bytes.EMPTY);
+    final Frame payFrame =
+        bodyFrame(Frame.MODE_VERIFY, Frame.FLAG_APPROVE_PAYMENT, contractAddress);
+    final long stateGas = NEW_ACCOUNT_STATE_GAS + AUTH_BASE_STATE_GAS;
+    final Transaction transaction =
+        signedFrameTransaction(
+            0,
+            List.of(
+                onlyVerify,
+                setDelegateFrame(0, stateGas, setDelegateData(secondContractAddress)),
+                payFrame));
+
+    final TransactionProcessingResult result = process(transaction);
+
+    assertThat(result.isSuccessful()).isTrue();
+    assertThat(statuses(result)).containsOnly(FrameReceipt.STATUS_SUCCESS);
+    assertThat(receipt(result, 2).stateGasUsed()).isEqualTo(stateGas);
+    assertThat(worldState.get(sender).getCode())
+        .isEqualTo(delegation("0xef0101", secondContractAddress));
   }
 
   static Stream<Arguments> invalidSetDelegateData() {
@@ -1195,21 +1239,34 @@ class FrameTransactionProcessorTest {
     assertThat(worldState.get(sender).getCode()).isEqualTo(Bytes.EMPTY);
   }
 
-  /** A state-gas pool that cannot cover the 23 bytes halts the frame and spends its gas. */
-  @Test
-  void setDelegateHaltsWithoutTheStateGas() {
-    final Transaction transaction =
-        signedFrameTransaction(
+  static Stream<Arguments> unaffordableSetDelegateCharges() {
+    return Stream.of(
+        Arguments.of("execution_gas", 100L + 9_000L - 1, STATE_LIMIT),
+        Arguments.of("state_gas", EXEC_LIMIT, AUTH_BASE_STATE_GAS - 1));
+  }
+
+  /** A charge that its pool cannot cover halts the frame and spends its execution gas. */
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("unaffordableSetDelegateCharges")
+  void setDelegateHaltsOnAnUnaffordableCharge(
+      final String name, final long executionLimit, final long stateLimit) {
+    final Frame setDelegate =
+        new Frame(
+            Frame.MODE_SENDER,
             0,
-            List.of(
-                selfVerifyFrame(),
-                setDelegateFrame(0, AUTH_BASE_STATE_GAS - 1, setDelegateData(contractAddress))));
+            Optional.empty(),
+            executionLimit,
+            stateLimit,
+            Wei.ZERO,
+            setDelegateData(contractAddress));
+    final Transaction transaction =
+        signedFrameTransaction(0, List.of(selfVerifyFrame(), setDelegate));
 
     final TransactionProcessingResult result = process(transaction);
 
     assertThat(result.isSuccessful()).isTrue();
     assertThat(receipt(result, 2).status()).isEqualTo(FrameReceipt.STATUS_FAILURE);
-    assertThat(receipt(result, 2).executionGasUsed()).isEqualTo(EXEC_LIMIT);
+    assertThat(receipt(result, 2).executionGasUsed()).isEqualTo(executionLimit);
     assertThat(receipt(result, 2).stateGasUsed()).isZero();
     assertThat(worldState.get(sender).getCode()).isEqualTo(Bytes.EMPTY);
   }
