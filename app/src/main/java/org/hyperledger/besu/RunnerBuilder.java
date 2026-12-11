@@ -708,6 +708,7 @@ public class RunnerBuilder {
   public Runner build() {
 
     Preconditions.checkNotNull(besuController);
+    Preconditions.checkNotNull(engineVertx);
 
     final int effectiveDiscoveryPort =
         p2pDiscoveryListenPort != null ? p2pDiscoveryListenPort : p2pListenPort;

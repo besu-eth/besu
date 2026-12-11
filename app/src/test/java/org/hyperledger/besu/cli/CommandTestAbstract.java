@@ -519,6 +519,7 @@ public abstract class CommandTestAbstract {
     @CommandLine.Spec CommandLine.Model.CommandSpec spec;
     private int exitCode;
     private Vertx vertx;
+    private Vertx engineVertx;
     private VertxOptions vertxOptions;
     private VertxOptions engineVertxOptions;
 
@@ -581,6 +582,12 @@ public abstract class CommandTestAbstract {
       return vertx;
     }
 
+    @Override
+    protected Vertx createEngineVertx(final MetricsSystem metricsSystem) {
+      engineVertx = super.createEngineVertx(metricsSystem);
+      return engineVertx;
+    }
+
     public CommandSpec getSpec() {
       return spec;
     }
@@ -630,6 +637,11 @@ public abstract class CommandTestAbstract {
     }
 
     public void close() {
+      closeAndWait(vertx);
+      closeAndWait(engineVertx);
+    }
+
+    private static void closeAndWait(final Vertx vertx) {
       if (vertx != null) {
         final AtomicBoolean closed = new AtomicBoolean(false);
         vertx.close().onComplete(event -> closed.set(true));
