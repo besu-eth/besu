@@ -32,13 +32,13 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /**
- * Checks the lean-pq wrapper with a signature that lean-pq makes, and lean-pq against EthLib's
- * known answer, described in the README next to it.
+ * Checks the lean-pq wrapper with a signature that lean-pq makes, and lean-pq against a signature
+ * by the reference signer of ethereum/lean-sphincs, described in the README next to it.
  */
 class NativeLeanSphincsVerifierTest {
 
   private static final Bytes32 SEED = Bytes32.fromHexString("0x" + "07".repeat(32));
-  private static final Bytes32 MESSAGE = Bytes32.fromHexString("0x" + "42".repeat(32));
+  private static final Bytes MESSAGE = Bytes.fromHexString("0x" + "42".repeat(36));
 
   private static Bytes publicKey;
   private static Bytes signature;
@@ -60,8 +60,8 @@ class NativeLeanSphincsVerifierTest {
   }
 
   @Test
-  void ethLibKnownAnswerVerifies() throws IOException, URISyntaxException {
-    final Map<String, String> fields = readFields("leansphincs/verify_valid_known_answer.yaml");
+  void referenceSignerVectorVerifies() throws IOException, URISyntaxException {
+    final Map<String, String> fields = readFields("leansphincs/python_key0_0.yaml");
     assertThat(fields).containsEntry("output", "true");
 
     assertThat(

@@ -400,7 +400,7 @@ class AbstractBlockCreatorTest extends TrustedSetupClassLoaderExtension {
   @Test
   public void selectsPooledFrameTransactionOfALeanSphincsAccount() {
     try (SphincsSecretKey key = ProofFrames.leanSphincsKey()) {
-      final Bytes32 publicKey = Bytes32.wrap(key.publicKey());
+      final Bytes publicKey = Bytes.wrap(key.publicKey());
       final CreateOn miningOn =
           createBlockCreator(
               bogotaGenesisWith(LEANSPHINCS_ACCOUNT, ProofFrames.leanSphincsAccountCode(publicKey)),

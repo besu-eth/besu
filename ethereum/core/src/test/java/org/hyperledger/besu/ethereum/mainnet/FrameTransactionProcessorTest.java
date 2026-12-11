@@ -1469,7 +1469,7 @@ class FrameTransactionProcessorTest {
 
   /** A transfer by the leanSPHINCS account, with a zero proof until it is signed. */
   private Transaction leanSphincsTransfer(final SphincsSecretKey key, final long value) {
-    final Bytes32 publicKey = Bytes32.wrap(key.publicKey());
+    final Bytes publicKey = Bytes.wrap(key.publicKey());
     deploy(sender, ProofFrames.leanSphincsAccountCode(publicKey));
     return buildFrameTransaction(
         0,

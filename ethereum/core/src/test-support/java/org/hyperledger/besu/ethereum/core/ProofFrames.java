@@ -14,6 +14,7 @@
  */
 package org.hyperledger.besu.ethereum.core;
 
+import org.hyperledger.besu.crypto.Hash;
 import org.hyperledger.besu.crypto.KeyPair;
 import org.hyperledger.besu.crypto.LeanSphincsVerifier;
 import org.hyperledger.besu.crypto.SECPSignature;
@@ -107,13 +108,14 @@ public final class ProofFrames {
   }
 
   /**
-   * A proof frame for a leanSPHINCS signature by a key over the canonical signature hash, with a
-   * zero proof of the right size until {@link #signLeanSphincs} fills it.
+   * A proof frame for a leanSPHINCS signature by a key over the canonical signature hash, claiming
+   * the hash of the public key, with the public key and a zero signature in the proof until {@link
+   * #signLeanSphincs} fills it.
    *
    * @param publicKey the leanSPHINCS public key
    * @return the proof frame
    */
-  public static Frame leanSphincs(final Bytes32 publicKey) {
+  public static Frame leanSphincs(final Bytes publicKey) {
     return new Frame(
         Frame.MODE_PROOF,
         0,
@@ -122,12 +124,15 @@ public final class ProofFrames {
         0L,
         Wei.ZERO,
         Bytes.concatenate(
-            publicKey, Bytes32.ZERO, Bytes.wrap(new byte[LeanSphincsVerifier.SIGNATURE_SIZE])));
+            Hash.keccak256(publicKey),
+            Bytes32.ZERO,
+            publicKey,
+            Bytes.wrap(new byte[LeanSphincsVerifier.SIGNATURE_SIZE])));
   }
 
   /**
-   * Signs the canonical signature hash with a leanSPHINCS key and puts the signature in a proof
-   * frame.
+   * Signs the canonical signature hash, followed by four zero bytes, with a leanSPHINCS key and
+   * puts the public key and the signature in a proof frame.
    *
    * @param transaction the frame transaction
    * @param proofIndex the index of the proof frame to fill
@@ -136,22 +141,29 @@ public final class ProofFrames {
    */
   public static Transaction signLeanSphincs(
       final Transaction transaction, final int proofIndex, final SphincsSecretKey key) {
-    final byte[] signatureHash = transaction.getFrameSignatureHash().getBytes().toArrayUnsafe();
-    return withProof(transaction, proofIndex, Bytes.wrap(key.sign(signatureHash)));
+    final Bytes message =
+        Bytes.concatenate(
+            transaction.getFrameSignatureHash().getBytes(),
+            Bytes.wrap(new byte[LeanSphincsVerifier.MESSAGE_SIZE - Bytes32.SIZE]));
+    return withProof(
+        transaction,
+        proofIndex,
+        Bytes.concatenate(
+            Bytes.wrap(key.publicKey()), Bytes.wrap(key.sign(message.toArrayUnsafe()))));
   }
 
   /**
    * Code of a leanSPHINCS account: approves the sender and the payment when the transaction proves
-   * {@code HASCLAIM(LEANSPHINCS_VERIFIER, publicKey, TXPARAM(0x08))}; reverts otherwise.
+   * {@code HASCLAIM(LEANSPHINCS_VERIFIER, keccak256(publicKey), TXPARAM(0x08))}; reverts otherwise.
    *
    * @param publicKey the account's leanSPHINCS public key
    * @return the account code
    */
-  public static Bytes leanSphincsAccountCode(final Bytes32 publicKey) {
+  public static Bytes leanSphincsAccountCode(final Bytes publicKey) {
     return Bytes.concatenate(
-        // msg: TXPARAM(0x08), the canonical signature hash; key: PUSH32 publicKey
+        // msg: TXPARAM(0x08), the canonical signature hash; key: PUSH32 keccak256(publicKey)
         Bytes.fromHexString("0x6008b07f"),
-        publicKey,
+        Hash.keccak256(publicKey),
         // verifier: PUSH20 LEANSPHINCS_VERIFIER; HASCLAIM
         Bytes.of(0x73),
         Address.LEANSPHINCS_VERIFIER.getBytes(),
