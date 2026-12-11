@@ -935,10 +935,10 @@ public abstract class BesuControllerBuilder implements MiningConfigurationOverri
             snapMessages,
             scheduler,
             synchronizer);
-    // a SNAP2 node advertises snap/2 from the start, any other once it holds block access lists
-    if (syncConfig.getSyncMode() != SyncMode.SNAP2
-        && syncConfig.getSnapSyncConfiguration().isSnapServerEnabled()
-        && dataStorageConfiguration.getDataStorageFormat().isBonsaiFormat()) {
+    if (startsSnap2Advertiser(
+        syncConfig.getSyncMode(),
+        syncConfig.getSnapSyncConfiguration().isSnapServerEnabled(),
+        dataStorageConfiguration.getDataStorageFormat())) {
       maybeSnapProtocolManager.ifPresent(
           snapProtocolManager -> Snap2Advertiser.start(snapProtocolManager, syncState, blockchain));
     }
@@ -1451,6 +1451,12 @@ public abstract class BesuControllerBuilder implements MiningConfigurationOverri
         .map(protocolSchedule::milestoneFor)
         .flatMap(Optional::stream)
         .min(Long::compareUnsigned);
+  }
+
+  // a SNAP2 node advertises snap/2 from the start, any other once it holds block access lists
+  static boolean startsSnap2Advertiser(
+      final SyncMode syncMode, final boolean snapServerEnabled, final DataStorageFormat format) {
+    return syncMode != SyncMode.SNAP2 && snapServerEnabled && format.isBonsaiFormat();
   }
 
   WorldStateArchive createWorldStateArchive(
