@@ -1176,9 +1176,8 @@ class FrameTransactionProcessorTest {
         .isEqualTo(Optional.of(delegation("0xef0101", contractAddress)));
   }
 
-  /** A sender that does not exist yet also pays for its account, here with a later paymaster. */
-  @Test
-  void setDelegateChargesTheAccountOfANewSender() {
+  /** A sender that does not exist yet sets its delegation, then a paymaster pays. */
+  private Transaction newSenderSetDelegateTransaction(final long setDelegateStateLimit) {
     final WorldUpdater setup = worldState.updater();
     setup.deleteAccount(sender);
     setup
@@ -1196,22 +1195,39 @@ class FrameTransactionProcessorTest {
             Bytes.EMPTY);
     final Frame payFrame =
         bodyFrame(Frame.MODE_VERIFY, Frame.FLAG_APPROVE_PAYMENT, contractAddress);
-    final long stateGas = NEW_ACCOUNT_STATE_GAS + AUTH_BASE_STATE_GAS;
-    final Transaction transaction =
-        signedFrameTransaction(
-            0,
-            List.of(
-                onlyVerify,
-                setDelegateFrame(0, stateGas, setDelegateData(secondContractAddress)),
-                payFrame));
+    return signedFrameTransaction(
+        0,
+        List.of(
+            onlyVerify,
+            setDelegateFrame(0, setDelegateStateLimit, setDelegateData(secondContractAddress)),
+            payFrame));
+  }
 
-    final TransactionProcessingResult result = process(transaction);
+  /** A sender that does not exist yet also pays for its account, here with a later paymaster. */
+  @Test
+  void setDelegateChargesTheAccountOfANewSender() {
+    final long stateGas = NEW_ACCOUNT_STATE_GAS + AUTH_BASE_STATE_GAS;
+
+    final TransactionProcessingResult result = process(newSenderSetDelegateTransaction(stateGas));
 
     assertThat(result.isSuccessful()).isTrue();
     assertThat(statuses(result)).containsOnly(FrameReceipt.STATUS_SUCCESS);
     assertThat(receipt(result, 2).stateGasUsed()).isEqualTo(stateGas);
     assertThat(worldState.get(sender).getCode())
         .isEqualTo(delegation("0xef0101", secondContractAddress));
+  }
+
+  /** A new sender whose pool cannot cover its account halts and writes nothing. */
+  @Test
+  void setDelegateHaltsWithoutTheStateGasOfANewSender() {
+    final TransactionProcessingResult result =
+        process(newSenderSetDelegateTransaction(NEW_ACCOUNT_STATE_GAS - 1));
+
+    assertThat(result.isSuccessful()).isTrue();
+    assertThat(receipt(result, 2).status()).isEqualTo(FrameReceipt.STATUS_FAILURE);
+    assertThat(receipt(result, 2).executionGasUsed()).isEqualTo(EXEC_LIMIT);
+    assertThat(receipt(result, 2).stateGasUsed()).isZero();
+    assertThat(worldState.get(sender).getCode()).isEqualTo(Bytes.EMPTY);
   }
 
   static Stream<Arguments> invalidSetDelegateData() {
