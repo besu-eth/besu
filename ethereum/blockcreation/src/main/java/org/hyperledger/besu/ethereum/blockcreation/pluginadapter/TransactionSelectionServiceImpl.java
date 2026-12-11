@@ -213,6 +213,13 @@ public class TransactionSelectionServiceImpl implements TransactionSelectionServ
     }
 
     @Override
+    public void tracePrecompileAccountRead(final MessageFrame frame, final Address address) {
+      blockAwareOperationTracers.forEach(
+          blockAwareOperationTracer ->
+              blockAwareOperationTracer.tracePrecompileAccountRead(frame, address));
+    }
+
+    @Override
     public void traceAccountCreationResult(
         final MessageFrame frame, final Optional<ExceptionalHaltReason> haltReason) {
       blockAwareOperationTracers.forEach(

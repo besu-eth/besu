@@ -61,11 +61,22 @@ public interface OperationTracer {
    * Trace precompile call.
    *
    * @param frame the frame
-   * @param gasRequirement the gas requirement
+   * @param gasRequirement the gas requirement plus any gas the precompile charged while executing
    * @param output the output
    */
   default void tracePrecompileCall(
       final MessageFrame frame, final long gasRequirement, final Bytes output) {}
+
+  /**
+   * Trace an account whose state a precompile reads while it executes, such as the account EIP-8151
+   * {@code ecRecover} recovers. It fires after the precompile paid for the access and before it
+   * reads the account, and before {@link #tracePrecompileCall} for the same call. No opcode reports
+   * such a read, so this is the only way a tracer learns of it.
+   *
+   * @param frame the precompile's frame
+   * @param address the account the precompile reads
+   */
+  default void tracePrecompileAccountRead(final MessageFrame frame, final Address address) {}
 
   /**
    * Trace account creation result.

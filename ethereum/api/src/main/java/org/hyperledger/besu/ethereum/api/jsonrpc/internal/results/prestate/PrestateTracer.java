@@ -269,6 +269,17 @@ public class PrestateTracer implements OperationTracer {
     }
   }
 
+  /**
+   * Snapshots an account a precompile reads, such as the signer EIP-8151 {@code ecRecover} checks
+   * the code of. Its output depends on that code even when it rejects the signer, so a replay of
+   * the prestate needs the account. The precompile has paid for the read by now, so the snapshot is
+   * installed at once.
+   */
+  @Override
+  public void tracePrecompileAccountRead(final MessageFrame frame, final Address address) {
+    lookupAccount(frame.getWorldUpdater(), address);
+  }
+
   @Override
   public void traceEndTransaction(
       final WorldView worldView,
