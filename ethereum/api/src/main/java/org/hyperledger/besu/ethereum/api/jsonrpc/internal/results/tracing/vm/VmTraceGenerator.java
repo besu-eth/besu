@@ -267,23 +267,45 @@ public class VmTraceGenerator {
 
   private void generateTracingMemory(final VmOperationExecutionReport report) {
     switch (currentOperation) {
-      case "CALLDATACOPY":
-      case "CODECOPY":
-      case "EXTCODECOPY":
       case "MLOAD":
       case "MSTORE":
       case "MSTORE8":
+        addUpdatedMemory(report);
+        break;
+      case "CALLDATACOPY":
+      case "CODECOPY":
+      case "EXTCODECOPY":
       case "RETURNDATACOPY":
-        currentTraceFrame
-            .getMaybeUpdatedMemory()
-            .map(
-                updatedMemory ->
-                    new Mem(updatedMemory.getValue().toHexString(), updatedMemory.getOffset()))
-            .ifPresent(report::setMem);
+      case "MCOPY":
+        if (copyWroteMemory()) {
+          addUpdatedMemory(report);
+        }
         break;
       default:
         break;
     }
+  }
+
+  private void addUpdatedMemory(final VmOperationExecutionReport report) {
+    currentTraceFrame
+        .getMaybeUpdatedMemory()
+        .map(
+            updatedMemory ->
+                new Mem(updatedMemory.getValue().toHexString(), updatedMemory.getOffset()))
+        .ifPresent(report::setMem);
+  }
+
+  /**
+   * A zero-length copy leaves the preceding CALL's return data in the frame's memory update. Check
+   * the length on the pre-execution stack before attributing that write to the copy.
+   */
+  private boolean copyWroteMemory() {
+    // The stack holds [..., length, src, dst] with an extra address on top for EXTCODECOPY.
+    final int depth = currentOperation.equals("EXTCODECOPY") ? 4 : 3;
+    return currentTraceFrame
+        .getStack()
+        .map(stack -> stack.length >= depth && !stack[stack.length - depth].isZero())
+        .orElse(true);
   }
 
   private void generateTracingPush(final VmOperationExecutionReport report) {
