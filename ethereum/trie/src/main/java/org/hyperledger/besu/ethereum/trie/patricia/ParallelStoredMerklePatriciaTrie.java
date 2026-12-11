@@ -616,18 +616,18 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
   }
 
   /**
-   * Groups updates by their nibble at the specified depth.
+   * Groups updates by their nibble at the given position.
    *
    * @param updates the updates to group
-   * @param depth the depth at which to extract the nibble
+   * @param nibbleIndex the position of the nibble in the keys, the length of the branch's location
    * @return the updates of each nibble, indexed by nibble, null where there are none
    */
   @SuppressWarnings("unchecked")
   private List<UpdateEntry<V>>[] groupUpdatesByNibble(
-      final List<UpdateEntry<V>> updates, final int depth) {
+      final List<UpdateEntry<V>> updates, final int nibbleIndex) {
     final List<UpdateEntry<V>>[] groups = new List[NB_CHILD];
     for (final UpdateEntry<V> update : updates) {
-      final int nibble = update.getNibble(depth);
+      final int nibble = update.getNibble(nibbleIndex);
       if (groups[nibble] == null) {
         groups[nibble] = new ArrayList<>();
       }
