@@ -21,6 +21,7 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.internal.exception.RejectedPara
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.JsonRpcParameter.JsonRpcParameterException;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
+import org.hyperledger.besu.ethereum.mainnet.ImmutableTransactionValidationParams;
 import org.hyperledger.besu.ethereum.mainnet.TransactionValidationParams;
 import org.hyperledger.besu.ethereum.transaction.CallParameter;
 
@@ -131,7 +132,8 @@ public class CallParameterUtil {
    * Returns the validation parameters eth_call uses for a call. When {@link
    * #isAllowExceedingBalance} holds, the call runs with a zero gas price and base fee and without
    * execution gas fees; otherwise it is validated against the block's base fee and the sender's
-   * balance and pays for its gas.
+   * balance and pays for its gas. After Amsterdam, the whole gas limit of the call is execution
+   * gas: the EIP-8037 cap of TX_MAX_GAS_LIMIT on execution gas does not apply.
    *
    * @param header the header of the block the call runs on
    * @param callParams the call parameters
@@ -139,8 +141,13 @@ public class CallParameterUtil {
    */
   public static TransactionValidationParams getTransactionValidationParams(
       final BlockHeader header, final CallParameter callParams) {
-    return isAllowExceedingBalance(header, callParams)
-        ? TransactionValidationParams.transactionSimulatorAllowExceedingBalanceAndFutureNonce()
-        : TransactionValidationParams.transactionSimulatorAllowFutureNonce();
+    return ImmutableTransactionValidationParams.builder()
+        .from(
+            isAllowExceedingBalance(header, callParams)
+                ? TransactionValidationParams
+                    .transactionSimulatorAllowExceedingBalanceAndFutureNonce()
+                : TransactionValidationParams.transactionSimulatorAllowFutureNonce())
+        .isAllowExceedingExecutionGasLimit(true)
+        .build();
   }
 }
