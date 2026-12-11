@@ -66,6 +66,10 @@ public interface ExceptionalHaltReason {
   ExceptionalHaltReason SELF_DELEGATE_WITHOUT_DELEGATION =
       DefaultExceptionalHaltReason.SELF_DELEGATE_WITHOUT_DELEGATION;
 
+  /** EIP-7851 SETSELFDELEGATE named the zero address as the delegate. */
+  ExceptionalHaltReason SELF_DELEGATE_TO_ZERO_ADDRESS =
+      DefaultExceptionalHaltReason.SELF_DELEGATE_TO_ZERO_ADDRESS;
+
   /**
    * Name string.
    *
@@ -138,7 +142,9 @@ public interface ExceptionalHaltReason {
     /** Nonce overflow. */
     NONCE_OVERFLOW("Nonce overflow"),
     /** SETSELFDELEGATE without a delegation indicator. */
-    SELF_DELEGATE_WITHOUT_DELEGATION("Account code is not a delegation indicator");
+    SELF_DELEGATE_WITHOUT_DELEGATION("Account code is not a delegation indicator"),
+    /** SETSELFDELEGATE to the zero address. */
+    SELF_DELEGATE_TO_ZERO_ADDRESS("Delegate is the zero address");
 
     /** The Description. */
     final String description;

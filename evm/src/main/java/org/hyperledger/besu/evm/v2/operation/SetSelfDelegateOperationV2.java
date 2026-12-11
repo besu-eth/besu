@@ -15,23 +15,22 @@
 package org.hyperledger.besu.evm.v2.operation;
 
 import static org.hyperledger.besu.evm.v2.operation.StackUtil.readAddressAt;
-import static org.hyperledger.besu.evm.v2.operation.StackUtil.setLong;
 
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.evm.EVM;
+import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.frame.ExceptionalHaltReason;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 import org.hyperledger.besu.evm.operation.SetSelfDelegateOperation;
 
+import org.apache.tuweni.bytes.Bytes;
+
 /**
- * The EIP-7851 SETSELFDELEGATE operation (0xA7). The delegation check is shared with {@link
- * SetSelfDelegateOperation}.
+ * The EIP-7851 SETSELFDELEGATE operation (0xA7). The delegation check and the cost are shared with
+ * {@link SetSelfDelegateOperation}.
  */
 public class SetSelfDelegateOperationV2 extends AbstractOperationV2 {
-
-  private static final OperationResult SUCCESS =
-      new OperationResult(SetSelfDelegateOperation.GAS_COST, null);
 
   /**
    * Instantiates the operation.
@@ -39,7 +38,7 @@ public class SetSelfDelegateOperationV2 extends AbstractOperationV2 {
    * @param gasCalculator the gas calculator
    */
   public SetSelfDelegateOperationV2(final GasCalculator gasCalculator) {
-    super(SetSelfDelegateOperation.OPCODE, "SETSELFDELEGATE", 1, 1, gasCalculator);
+    super(SetSelfDelegateOperation.OPCODE, "SETSELFDELEGATE", 1, 0, gasCalculator);
   }
 
   @Override
@@ -49,30 +48,35 @@ public class SetSelfDelegateOperationV2 extends AbstractOperationV2 {
       return haltPopping(
           frame, 1, new OperationResult(0, ExceptionalHaltReason.ILLEGAL_STATE_CHANGE));
     }
-    final long[] stack = frame.stackDataV2();
     final int top = frame.stackTopV2();
-    final Address delegate = readAddressAt(stack, top, 0);
-    if (frame.getRemainingGas() < SetSelfDelegateOperation.GAS_COST) {
+    final Address delegate = readAddressAt(frame.stackDataV2(), top, 0);
+    final long accessCost = gasCalculator().getWarmStorageReadCost();
+    if (frame.getRemainingGas() < accessCost) {
       return haltPopping(
-          frame,
-          1,
-          new OperationResult(
-              SetSelfDelegateOperation.GAS_COST, ExceptionalHaltReason.INSUFFICIENT_GAS));
+          frame, 1, new OperationResult(accessCost, ExceptionalHaltReason.INSUFFICIENT_GAS));
     }
-    if (!SetSelfDelegateOperation.holdsDelegation(getAccount(frame.getRecipientAddress(), frame))) {
+    final Account authority = getAccount(frame.getRecipientAddress(), frame);
+    if (!SetSelfDelegateOperation.holdsDelegation(authority)) {
       return haltPopping(
           frame,
           1,
-          new OperationResult(
-              SetSelfDelegateOperation.GAS_COST,
-              ExceptionalHaltReason.SELF_DELEGATE_WITHOUT_DELEGATION));
+          new OperationResult(accessCost, ExceptionalHaltReason.SELF_DELEGATE_WITHOUT_DELEGATION));
     }
     if (delegate.equals(Address.ZERO)) {
-      setLong(0L, stack, top - 1);
-    } else {
-      frame.setPendingDelegation(delegate);
-      setLong(1L, stack, top - 1);
+      return haltPopping(
+          frame,
+          1,
+          new OperationResult(accessCost, ExceptionalHaltReason.SELF_DELEGATE_TO_ZERO_ADDRESS));
     }
-    return SUCCESS;
+    final long cost = SetSelfDelegateOperation.cost(gasCalculator(), frame, authority, delegate);
+    if (frame.getRemainingGas() < cost) {
+      return haltPopping(
+          frame, 1, new OperationResult(cost, ExceptionalHaltReason.INSUFFICIENT_GAS));
+    }
+    frame.setTopV2(top - 1);
+    frame.setPendingDelegation(delegate);
+    frame.setOutputData(Bytes.EMPTY);
+    frame.setState(MessageFrame.State.CODE_SUCCESS);
+    return new OperationResult(cost, null);
   }
 }

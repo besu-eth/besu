@@ -160,8 +160,8 @@ class FrameValidationPrefixSimulationTest {
         // BALANCE(ADDRESS) POP
         Arguments.of("reading its BALANCE", "303150", "uses BALANCE"),
         Arguments.of("reading SELFBALANCE", "4750", "uses SELFBALANCE"),
-        // PUSH0 SETSELFDELEGATE POP
-        Arguments.of("setting its own delegation", "5fa750", "uses SETSELFDELEGATE"),
+        // PUSH0 SETSELFDELEGATE
+        Arguments.of("setting its own delegation", "5fa7", "uses SETSELFDELEGATE"),
         Arguments.of(
             "calling a contract that reads its own storage",
             staticCall(STORAGE_READER),

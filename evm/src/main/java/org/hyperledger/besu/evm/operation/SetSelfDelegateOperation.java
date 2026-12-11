@@ -23,27 +23,28 @@ import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 import org.hyperledger.besu.evm.internal.Words;
 import org.hyperledger.besu.evm.worldstate.CodeDelegationHelper;
 
+import java.util.Optional;
+
 import org.apache.tuweni.bytes.Bytes;
 
 /**
  * The EIP-7851 SETSELFDELEGATE operation, with which a delegated account sets its own delegate and
  * disables its ECDSA key.
  *
- * <p>It halts in a static context, or when the raw code of the executing account is not a
- * delegation indicator. For the zero address it pushes 0 and changes nothing. Otherwise it records
- * {@code 0xef0101 || delegate} as the account's pending delegation and pushes 1. The pending
- * delegation is written when the top-level frame ends successfully, so until then every observer,
- * including later calls into the account, sees the code it holds now.
+ * <p>It halts in a static context, when the raw code of the executing account is not a delegation
+ * indicator, or for the zero address. Otherwise it records {@code 0xef0101 || delegate} as the
+ * account's pending delegation and ends the frame successfully with empty output, as {@code RETURN}
+ * of an empty region does. The pending delegation is written when the top-level frame ends
+ * successfully, so until then every observer, including later calls into the account, sees the code
+ * it holds now.
+ *
+ * <p>Every attempt costs a warm access. Recording an indicator that differs from the pending one,
+ * or from the account's code if none is pending, also costs an account write (EIP-8038).
  */
 public class SetSelfDelegateOperation extends AbstractOperation {
 
-  /** The SETSELFDELEGATE opcode, provisional in EIP-7851. */
+  /** The SETSELFDELEGATE opcode. */
   public static final int OPCODE = 0xA7;
-
-  /** The cost of every execution attempt: EIP-7702 PER_AUTH_BASE_COST less ECDSA recovery. */
-  public static final long GAS_COST = 9_500L;
-
-  private static final OperationResult SUCCESS = new OperationResult(GAS_COST, null);
 
   /**
    * Instantiates the operation.
@@ -51,7 +52,7 @@ public class SetSelfDelegateOperation extends AbstractOperation {
    * @param gasCalculator the gas calculator
    */
   public SetSelfDelegateOperation(final GasCalculator gasCalculator) {
-    super(OPCODE, "SETSELFDELEGATE", 1, 1, gasCalculator);
+    super(OPCODE, "SETSELFDELEGATE", 1, 0, gasCalculator);
   }
 
   @Override
@@ -60,19 +61,26 @@ public class SetSelfDelegateOperation extends AbstractOperation {
     if (frame.isStatic()) {
       return new OperationResult(0, ExceptionalHaltReason.ILLEGAL_STATE_CHANGE);
     }
-    if (frame.getRemainingGas() < GAS_COST) {
-      return new OperationResult(GAS_COST, ExceptionalHaltReason.INSUFFICIENT_GAS);
+    final long accessCost = gasCalculator().getWarmStorageReadCost();
+    if (frame.getRemainingGas() < accessCost) {
+      return new OperationResult(accessCost, ExceptionalHaltReason.INSUFFICIENT_GAS);
     }
-    if (!holdsDelegation(getAccount(frame.getRecipientAddress(), frame))) {
-      return new OperationResult(GAS_COST, ExceptionalHaltReason.SELF_DELEGATE_WITHOUT_DELEGATION);
+    final Account authority = getAccount(frame.getRecipientAddress(), frame);
+    if (!holdsDelegation(authority)) {
+      return new OperationResult(
+          accessCost, ExceptionalHaltReason.SELF_DELEGATE_WITHOUT_DELEGATION);
     }
     if (delegate.equals(Address.ZERO)) {
-      frame.pushStackItem(Bytes.EMPTY);
-    } else {
-      frame.setPendingDelegation(delegate);
-      frame.pushStackItem(BYTES_ONE);
+      return new OperationResult(accessCost, ExceptionalHaltReason.SELF_DELEGATE_TO_ZERO_ADDRESS);
     }
-    return SUCCESS;
+    final long cost = cost(gasCalculator(), frame, authority, delegate);
+    if (frame.getRemainingGas() < cost) {
+      return new OperationResult(cost, ExceptionalHaltReason.INSUFFICIENT_GAS);
+    }
+    frame.setPendingDelegation(delegate);
+    frame.setOutputData(Bytes.EMPTY);
+    frame.setState(MessageFrame.State.CODE_SUCCESS);
+    return new OperationResult(cost, null);
   }
 
   /**
@@ -84,5 +92,34 @@ public class SetSelfDelegateOperation extends AbstractOperation {
    */
   public static boolean holdsDelegation(final Account account) {
     return account != null && CodeDelegationHelper.hasCodeDelegation(account.getCode());
+  }
+
+  /**
+   * Returns the gas that recording the delegate costs: a warm access, plus an account write if the
+   * indicator differs from the pending one, or from the account's code if none is pending.
+   *
+   * @param gasCalculator the gas calculator
+   * @param frame the executing frame
+   * @param authority the executing account, which holds a delegation indicator
+   * @param delegate the new delegate
+   * @return the gas cost
+   */
+  public static long cost(
+      final GasCalculator gasCalculator,
+      final MessageFrame frame,
+      final Account authority,
+      final Address delegate) {
+    final long accessCost = gasCalculator.getWarmStorageReadCost();
+    final Optional<Address> pending = frame.getPendingDelegation();
+    final boolean changesIndicator =
+        pending.isPresent()
+            ? !pending.get().equals(delegate)
+            : !authority
+                .getCode()
+                .equals(
+                    Bytes.concatenate(
+                        CodeDelegationHelper.ECDSA_DISABLED_CODE_DELEGATION_PREFIX,
+                        delegate.getBytes()));
+    return changesIndicator ? accessCost + gasCalculator.getAccountWriteGasCost() : accessCost;
   }
 }

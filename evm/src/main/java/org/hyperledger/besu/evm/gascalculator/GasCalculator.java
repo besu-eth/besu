@@ -530,8 +530,8 @@ public interface GasCalculator {
 
   /**
    * Returns the execution gas charged for the first write to an account leaf (EIP-2780
-   * ACCOUNT_WRITE), used for the top-frame EIP-7702 authorization charge. Zero for forks without
-   * state-gas metering.
+   * ACCOUNT_WRITE), used for the top-frame EIP-7702 authorization charge and for an EIP-7851
+   * SETSELFDELEGATE that records a new indicator. Zero for forks without state-gas metering.
    *
    * @return the ACCOUNT_WRITE execution gas cost
    */

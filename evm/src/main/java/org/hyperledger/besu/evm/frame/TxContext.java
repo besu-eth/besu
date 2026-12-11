@@ -196,6 +196,17 @@ public class TxContext {
   }
 
   /**
+   * Returns the delegate that an EIP-7851 SETSELFDELEGATE recorded for the account and that is not
+   * yet written.
+   *
+   * @param authority the account
+   * @return the pending delegate, or empty if none is pending
+   */
+  public Optional<Address> getPendingDelegation(final Address authority) {
+    return Optional.ofNullable(pendingDelegations.get(authority));
+  }
+
+  /**
    * Writes every pending EIP-7851 delegation as {@code 0xef0101 || delegate} and clears them, as
    * EIP-7851 does when a top-level frame, or a frame of an EIP-8141 frame transaction, ends without
    * reverting or halting.

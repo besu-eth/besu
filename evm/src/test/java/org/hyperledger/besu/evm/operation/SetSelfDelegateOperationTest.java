@@ -16,7 +16,6 @@ package org.hyperledger.besu.evm.operation;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.hyperledger.besu.evm.v2.testutils.TestMessageFrameBuilderV2.getV2StackItem;
 import static org.hyperledger.besu.evm.worldstate.CodeDelegationHelper.CODE_DELEGATION_PREFIX;
 import static org.hyperledger.besu.evm.worldstate.CodeDelegationHelper.ECDSA_DISABLED_CODE_DELEGATION_PREFIX;
 
@@ -57,6 +56,9 @@ class SetSelfDelegateOperationTest {
   private static final Bytes DISABLED =
       delegation(ECDSA_DISABLED_CODE_DELEGATION_PREFIX, OLD_DELEGATE);
   private static final long GAS = 1_000_000L;
+  // EIP-8038 WARM_ACCESS and ACCOUNT_WRITE.
+  private static final long WARM_ACCESS = 100L;
+  private static final long ACCOUNT_WRITE = 9_000L;
 
   private static final GasCalculator GAS_CALCULATOR = new BogotaGasCalculator();
 
@@ -97,7 +99,7 @@ class SetSelfDelegateOperationTest {
 
   @ParameterizedTest(name = "{0} {1}")
   @MethodSource("delegations")
-  void defersAnEcdsaDisabledDelegation(
+  void defersAnEcdsaDisabledDelegationAndEndsTheFrame(
       final Interpreter interpreter, final String name, final Bytes code) {
     worldUpdater.getOrCreate(AUTHORITY).setCode(code);
     final MessageFrame frame = frame(interpreter, NEW_DELEGATE, GAS, false);
@@ -105,8 +107,9 @@ class SetSelfDelegateOperationTest {
     final Operation.OperationResult result = operation(interpreter).execute(frame, null);
 
     assertThat(result.getHaltReason()).isNull();
-    assertThat(result.getGasCost()).isEqualTo(9_500L);
-    assertThat(pushed(interpreter, frame)).isEqualTo(1);
+    assertThat(result.getGasCost()).isEqualTo(WARM_ACCESS + ACCOUNT_WRITE);
+    assertEndsTheFrame(interpreter, frame);
+    assertThat(frame.getPendingDelegation()).contains(NEW_DELEGATE);
     assertThat(worldUpdater.get(AUTHORITY).getCode()).isEqualTo(code);
 
     frame.writePendingDelegations(worldUpdater);
@@ -115,19 +118,54 @@ class SetSelfDelegateOperationTest {
         .isEqualTo(delegation(ECDSA_DISABLED_CODE_DELEGATION_PREFIX, NEW_DELEGATE));
   }
 
-  @ParameterizedTest
-  @EnumSource(Interpreter.class)
-  void theZeroAddressChangesNothing(final Interpreter interpreter) {
-    worldUpdater.getOrCreate(AUTHORITY).setCode(ENABLED);
-    final MessageFrame frame = frame(interpreter, Address.ZERO, GAS, false);
+  static Stream<Arguments> writeCharges() {
+    final Bytes newDisabled = delegation(ECDSA_DISABLED_CODE_DELEGATION_PREFIX, NEW_DELEGATE);
+    final Bytes newEnabled = delegation(CODE_DELEGATION_PREFIX, NEW_DELEGATE);
+    return Stream.of(Interpreter.values())
+        .flatMap(
+            interpreter ->
+                Stream.of(
+                    Arguments.of(
+                        interpreter, "the code already holds it", newDisabled, null, WARM_ACCESS),
+                    Arguments.of(
+                        interpreter,
+                        "the code holds the delegate under 0xef0100",
+                        newEnabled,
+                        null,
+                        WARM_ACCESS + ACCOUNT_WRITE),
+                    Arguments.of(
+                        interpreter, "it is already pending", ENABLED, NEW_DELEGATE, WARM_ACCESS),
+                    Arguments.of(
+                        interpreter,
+                        "another delegate is pending, though the code holds it",
+                        newDisabled,
+                        OLD_DELEGATE,
+                        WARM_ACCESS + ACCOUNT_WRITE)));
+  }
+
+  /**
+   * EIP-7851 charges the account write only when the indicator differs from the pending one, or
+   * from the code if none is pending.
+   */
+  @ParameterizedTest(name = "{0} {1}")
+  @MethodSource("writeCharges")
+  void chargesTheWriteOnlyForANewIndicator(
+      final Interpreter interpreter,
+      final String name,
+      final Bytes code,
+      final Address pending,
+      final long expectedCost) {
+    worldUpdater.getOrCreate(AUTHORITY).setCode(code);
+    final MessageFrame frame = frame(interpreter, NEW_DELEGATE, GAS, false);
+    if (pending != null) {
+      frame.setPendingDelegation(pending);
+    }
 
     final Operation.OperationResult result = operation(interpreter).execute(frame, null);
 
     assertThat(result.getHaltReason()).isNull();
-    assertThat(result.getGasCost()).isEqualTo(9_500L);
-    assertThat(pushed(interpreter, frame)).isZero();
-    frame.writePendingDelegations(worldUpdater);
-    assertThat(worldUpdater.get(AUTHORITY).getCode()).isEqualTo(ENABLED);
+    assertThat(result.getGasCost()).isEqualTo(expectedCost);
+    assertThat(frame.getPendingDelegation()).contains(NEW_DELEGATE);
   }
 
   @ParameterizedTest
@@ -155,10 +193,7 @@ class SetSelfDelegateOperationTest {
     final Operation.OperationResult result = operation(interpreter).execute(frame, null);
 
     assertThat(result.getHaltReason()).isNull();
-    assertThat(pushed(interpreter, frame)).isEqualTo(1);
-    frame.writePendingDelegations(worldUpdater);
-    assertThat(worldUpdater.get(AUTHORITY).getCode())
-        .isEqualTo(delegation(ECDSA_DISABLED_CODE_DELEGATION_PREFIX, NEW_DELEGATE));
+    assertThat(frame.getPendingDelegation()).contains(NEW_DELEGATE);
   }
 
   /** Stack underflow takes precedence over the static-context halt, as for SSTORE and LOG. */
@@ -206,11 +241,8 @@ class SetSelfDelegateOperationTest {
 
     assertThat(result.getHaltReason())
         .isEqualTo(ExceptionalHaltReason.SELF_DELEGATE_WITHOUT_DELEGATION);
-    assertThat(result.getGasCost()).isEqualTo(9_500L);
-    frame.writePendingDelegations(worldUpdater);
-    if (code != null) {
-      assertThat(worldUpdater.get(AUTHORITY).getCode()).isEqualTo(code);
-    }
+    assertThat(result.getGasCost()).isEqualTo(WARM_ACCESS);
+    assertThat(frame.getPendingDelegation()).isEmpty();
   }
 
   static Stream<Arguments> haltsBeforeRecording() {
@@ -221,13 +253,29 @@ class SetSelfDelegateOperationTest {
                     Arguments.of(
                         interpreter,
                         "static context",
+                        NEW_DELEGATE,
                         GAS,
                         true,
                         ExceptionalHaltReason.ILLEGAL_STATE_CHANGE),
                     Arguments.of(
                         interpreter,
-                        "one gas short",
-                        9_499L,
+                        "zero address",
+                        Address.ZERO,
+                        GAS,
+                        false,
+                        ExceptionalHaltReason.SELF_DELEGATE_TO_ZERO_ADDRESS),
+                    Arguments.of(
+                        interpreter,
+                        "one gas short of the access",
+                        NEW_DELEGATE,
+                        WARM_ACCESS - 1,
+                        false,
+                        ExceptionalHaltReason.INSUFFICIENT_GAS),
+                    Arguments.of(
+                        interpreter,
+                        "one gas short of the write",
+                        NEW_DELEGATE,
+                        WARM_ACCESS + ACCOUNT_WRITE - 1,
                         false,
                         ExceptionalHaltReason.INSUFFICIENT_GAS)));
   }
@@ -237,17 +285,17 @@ class SetSelfDelegateOperationTest {
   void haltsBeforeRecording(
       final Interpreter interpreter,
       final String name,
+      final Address delegate,
       final long gas,
       final boolean isStatic,
       final ExceptionalHaltReason expectedHalt) {
     worldUpdater.getOrCreate(AUTHORITY).setCode(ENABLED);
-    final MessageFrame frame = frame(interpreter, NEW_DELEGATE, gas, isStatic);
+    final MessageFrame frame = frame(interpreter, delegate, gas, isStatic);
 
     final Operation.OperationResult result = operation(interpreter).execute(frame, null);
 
     assertThat(result.getHaltReason()).isEqualTo(expectedHalt);
-    frame.writePendingDelegations(worldUpdater);
-    assertThat(worldUpdater.get(AUTHORITY).getCode()).isEqualTo(ENABLED);
+    assertThat(frame.getPendingDelegation()).isEmpty();
   }
 
   private static Bytes delegation(final Bytes prefix, final Address delegate) {
@@ -297,11 +345,13 @@ class SetSelfDelegateOperationTest {
     };
   }
 
-  private static int pushed(final Interpreter interpreter, final MessageFrame frame) {
-    return switch (interpreter) {
-      case V1 -> frame.getStackItem(0).toInt();
-      case V2 -> getV2StackItem(frame, 0).intValue();
-    };
+  private static void assertEndsTheFrame(final Interpreter interpreter, final MessageFrame frame) {
+    assertThat(frame.getState()).isEqualTo(MessageFrame.State.CODE_SUCCESS);
+    assertThat(frame.getOutputData()).isEqualTo(Bytes.EMPTY);
+    switch (interpreter) {
+      case V1 -> assertThat(frame.stackSize()).isZero();
+      case V2 -> assertThat(frame.stackTopV2()).isZero();
+    }
   }
 
   private static Operation operation(final Interpreter interpreter) {

@@ -68,8 +68,12 @@ class Eip7851CodeControlledDelegationTest {
   private static final Address COINBASE =
       Address.fromHexString("0x4200000000000000000000000000000000000042");
 
+  private static final Address OTHER_DELEGATE =
+      Address.fromHexString("0x3000000000000000000000000000000000000003");
+
   // PUSH1 1 PUSH0 SSTORE STOP: stores 1 in slot 0.
   private static final Bytes STORE_ONE_CODE = Bytes.fromHexString("0x60015f5500");
+  private static final Bytes STOP = Bytes.of(0x00);
 
   private final KeyPair senderKeys = ALGO.generateKeyPair();
   private final Address sender = Address.extract(senderKeys.getPublicKey());
@@ -116,28 +120,25 @@ class Eip7851CodeControlledDelegationTest {
             new NoOpMetricsSystem());
   }
 
+  /** The wallet the authority delegates to: PUSH0 CALLDATALOAD SETSELFDELEGATE. */
+  private static final Bytes FORWARDING_WALLET = Bytes.fromHexString("0x5f35a7");
+
   /**
-   * The wallet the authority delegates to. Called from outside, it sets NEW_DELEGATE, then calls
-   * the authority again; called by the authority itself, it stores 2 in slot 1.
+   * Calls {@code target} with {@code delegate} as a 32-byte word of call data and ignores the
+   * result.
    *
    * <pre>
-   * 00 CALLER ADDRESS EQ PUSH1 0x27 JUMPI
-   * 06 PUSH20 NEW_DELEGATE SETSELFDELEGATE POP
-   * 1d PUSH0 PUSH0 PUSH0 PUSH0 PUSH0 ADDRESS GAS CALL POP STOP
-   * 27 JUMPDEST PUSH1 2 PUSH1 1 SSTORE STOP
+   * PUSH20 delegate PUSH0 MSTORE
+   * PUSH0 PUSH0 PUSH1 0x20 PUSH0 PUSH0 PUSH20 target GAS CALL POP
    * </pre>
    */
-  private static Bytes walletCode() {
+  private static Bytes callWith(final Address target, final Address delegate) {
     return Bytes.concatenate(
-        Bytes.fromHexString("0x33301460275773"),
-        NEW_DELEGATE.getBytes(),
-        Bytes.fromHexString("0xa7505f5f5f5f5f305af150005b600260015500"));
-  }
-
-  /** PUSH20 NEW_DELEGATE SETSELFDELEGATE POP PUSH0 PUSH0 REVERT */
-  private static Bytes revertingWalletCode() {
-    return Bytes.concatenate(
-        Bytes.of(0x73), NEW_DELEGATE.getBytes(), Bytes.fromHexString("0xa7505f5ffd"));
+        Bytes.of(0x73),
+        delegate.getBytes(),
+        Bytes.fromHexString("0x5f525f5f60205f5f73"),
+        target.getBytes(),
+        Bytes.fromHexString("0x5af150"));
   }
 
   private static Bytes delegation(final String prefix, final Address delegate) {
@@ -149,24 +150,28 @@ class Eip7851CodeControlledDelegationTest {
   void writesTheDelegationWhenTheTransactionEndsAndNotBefore(final boolean evmV2) {
     useEvm(evmV2);
     deploy(authority, delegation("0xef0100", AUTHORITY_WALLET));
-    deploy(AUTHORITY_WALLET, walletCode());
+    deploy(AUTHORITY_WALLET, FORWARDING_WALLET);
     deploy(NEW_DELEGATE, STORE_ONE_CODE);
+    deploy(
+        CALLER_CONTRACT,
+        Bytes.concatenate(
+            callWith(authority, NEW_DELEGATE), callWith(authority, OTHER_DELEGATE), STOP));
 
     final TransactionProcessingResult result =
-        process(callFromSender(0, authority), Optional.of(new AccessLocationTracker(1, false)));
+        process(
+            callFromSender(0, CALLER_CONTRACT), Optional.of(new AccessLocationTracker(1, false)));
 
     assertThat(result.isSuccessful()).isTrue();
-    assertThat(worldState.get(authority).getCode()).isEqualTo(delegation("0xef0101", NEW_DELEGATE));
-    // The call back into the authority ran the wallet again, not the pending delegate.
-    assertThat(worldState.get(authority).getStorageValue(UInt256.ONE))
-        .isEqualTo(UInt256.valueOf(2));
+    // The second call ran the wallet again, not the pending delegate, and replaced the delegate.
+    assertThat(worldState.get(authority).getCode())
+        .isEqualTo(delegation("0xef0101", OTHER_DELEGATE));
     assertThat(worldState.get(authority).getStorageValue(UInt256.ZERO)).isEqualTo(UInt256.ZERO);
     // The block access list records the deferred write as the authority's new code.
     assertThat(result.getPartialBlockAccessView().orElseThrow().accountChanges())
         .filteredOn(changes -> changes.getAddress().equals(authority))
         .singleElement()
         .extracting(PartialBlockAccessView.AccountChanges::getNewCode)
-        .isEqualTo(Optional.of(delegation("0xef0101", NEW_DELEGATE)));
+        .isEqualTo(Optional.of(delegation("0xef0101", OTHER_DELEGATE)));
   }
 
   @ParameterizedTest(name = "evmV2={0}")
@@ -174,9 +179,13 @@ class Eip7851CodeControlledDelegationTest {
   void aRevertedTransactionDropsTheDelegation(final boolean evmV2) {
     useEvm(evmV2);
     deploy(authority, delegation("0xef0100", AUTHORITY_WALLET));
-    deploy(AUTHORITY_WALLET, revertingWalletCode());
+    deploy(AUTHORITY_WALLET, FORWARDING_WALLET);
+    // The call records the delegation; then the transaction's frame reverts.
+    deploy(
+        CALLER_CONTRACT,
+        Bytes.concatenate(callWith(authority, NEW_DELEGATE), Bytes.fromHexString("0x5f5ffd")));
 
-    final TransactionProcessingResult result = process(callFromSender(0, authority));
+    final TransactionProcessingResult result = process(callFromSender(0, CALLER_CONTRACT));
 
     assertThat(result.isFailed()).isTrue();
     assertThat(worldState.get(authority).getCode())
@@ -188,10 +197,11 @@ class Eip7851CodeControlledDelegationTest {
   void theNextTransactionRunsTheNewDelegate(final boolean evmV2) {
     useEvm(evmV2);
     deploy(authority, delegation("0xef0100", AUTHORITY_WALLET));
-    deploy(AUTHORITY_WALLET, walletCode());
+    deploy(AUTHORITY_WALLET, FORWARDING_WALLET);
     deploy(NEW_DELEGATE, STORE_ONE_CODE);
+    deploy(CALLER_CONTRACT, Bytes.concatenate(callWith(authority, NEW_DELEGATE), STOP));
 
-    assertThat(process(callFromSender(0, authority)).isSuccessful()).isTrue();
+    assertThat(process(callFromSender(0, CALLER_CONTRACT)).isSuccessful()).isTrue();
     assertThat(process(callFromSender(1, authority)).isSuccessful()).isTrue();
 
     assertThat(worldState.get(authority).getStorageValue(UInt256.ZERO)).isEqualTo(UInt256.ONE);
@@ -244,35 +254,11 @@ class Eip7851CodeControlledDelegationTest {
     assertThat(worldState.get(authority).getNonce()).isZero();
   }
 
-  private static final Address OTHER_DELEGATE =
-      Address.fromHexString("0x3000000000000000000000000000000000000003");
-
-  /** PUSH20 delegate SETSELFDELEGATE POP */
-  private static Bytes setSelfDelegate(final Address delegate) {
-    return Bytes.concatenate(Bytes.of(0x73), delegate.getBytes(), Bytes.fromHexString("0xa750"));
-  }
-
-  /**
-   * Sets NEW_DELEGATE, then calls the authority again, which sets OTHER_DELEGATE and reverts.
-   *
-   * <pre>
-   * 00 CALLER ADDRESS EQ PUSH1 0x27 JUMPI
-   * 06 PUSH20 NEW_DELEGATE SETSELFDELEGATE POP
-   * 1d PUSH0 PUSH0 PUSH0 PUSH0 PUSH0 ADDRESS GAS CALL POP STOP
-   * 27 JUMPDEST PUSH20 OTHER_DELEGATE SETSELFDELEGATE POP PUSH0 PUSH0 REVERT
-   * </pre>
-   */
-  private static Bytes innerRevertWalletCode() {
-    return Bytes.concatenate(
-        Bytes.fromHexString("0x333014602757"),
-        setSelfDelegate(NEW_DELEGATE),
-        Bytes.fromHexString("0x5f5f5f5f5f305af150005b"),
-        setSelfDelegate(OTHER_DELEGATE),
-        Bytes.fromHexString("0x5f5ffd"));
-  }
+  /** Records {@code OTHER_DELEGATE} for the authority, then reverts. */
+  private static final Address REVERTER =
+      Address.fromHexString("0x6000000000000000000000000000000000000006");
 
   static Stream<Arguments> pendingDelegationSequences() {
-    final Bytes stop = Bytes.of(0x00);
     return Stream.of(false, true)
         .flatMap(
             evmV2 ->
@@ -280,38 +266,51 @@ class Eip7851CodeControlledDelegationTest {
                     Arguments.of(
                         evmV2,
                         "a second call replaces the first",
-                        Bytes.concatenate(
-                            setSelfDelegate(NEW_DELEGATE), setSelfDelegate(OTHER_DELEGATE), stop),
+                        List.of(NEW_DELEGATE, OTHER_DELEGATE),
                         OTHER_DELEGATE),
                     Arguments.of(
                         evmV2,
-                        "the zero address keeps the pending delegation",
-                        Bytes.concatenate(
-                            setSelfDelegate(NEW_DELEGATE), setSelfDelegate(Address.ZERO), stop),
+                        "a zero delegate halts and keeps the pending delegation",
+                        List.of(NEW_DELEGATE, Address.ZERO),
                         NEW_DELEGATE),
                     Arguments.of(
                         evmV2,
-                        "a reverted inner call restores the outer delegation",
-                        innerRevertWalletCode(),
+                        "a reverted call restores the earlier delegation",
+                        List.of(NEW_DELEGATE, REVERTER),
                         NEW_DELEGATE)));
   }
 
   @ParameterizedTest(name = "evmV2={0}: {1}")
   @MethodSource("pendingDelegationSequences")
   void writesTheDelegationPendingWhenTheTransactionEnds(
-      final boolean evmV2, final String name, final Bytes wallet, final Address expectedDelegate) {
+      final boolean evmV2,
+      final String name,
+      final List<Address> calls,
+      final Address expectedDelegate) {
     useEvm(evmV2);
     deploy(authority, delegation("0xef0100", AUTHORITY_WALLET));
-    deploy(AUTHORITY_WALLET, wallet);
+    deploy(AUTHORITY_WALLET, FORWARDING_WALLET);
+    deploy(
+        REVERTER,
+        Bytes.concatenate(callWith(authority, OTHER_DELEGATE), Bytes.fromHexString("0x5f5ffd")));
+    // REVERTER stands for a call through it; any other address for a call to the authority.
+    final Bytes[] program = new Bytes[calls.size() + 1];
+    for (int i = 0; i < calls.size(); i++) {
+      final Address call = calls.get(i);
+      program[i] =
+          call.equals(REVERTER) ? callWith(REVERTER, OTHER_DELEGATE) : callWith(authority, call);
+    }
+    program[calls.size()] = STOP;
+    deploy(CALLER_CONTRACT, Bytes.concatenate(program));
 
-    assertThat(process(callFromSender(0, authority)).isSuccessful()).isTrue();
+    assertThat(process(callFromSender(0, CALLER_CONTRACT)).isSuccessful()).isTrue();
 
     assertThat(worldState.get(authority).getCode())
         .isEqualTo(delegation("0xef0101", expectedDelegate));
   }
 
   private static final Address CALLER_CONTRACT =
-      Address.fromHexString("0x3000000000000000000000000000000000000003");
+      Address.fromHexString("0x5000000000000000000000000000000000000005");
 
   /** PUSH0 PUSH0 PUSH0 PUSH0 PUSH0 PUSH20 target GAS CALL PUSH0 SSTORE STOP */
   private static Bytes callAndStoreSuccess(final Address target) {

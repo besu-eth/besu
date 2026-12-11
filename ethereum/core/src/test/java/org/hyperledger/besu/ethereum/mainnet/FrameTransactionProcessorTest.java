@@ -320,9 +320,9 @@ class FrameTransactionProcessorTest {
   private static final Address EIP7851_EMPTY_TARGET =
       Address.fromHexString("0x6000000000000000000000000000000000000006");
 
-  /** PUSH20 delegate SETSELFDELEGATE POP STOP */
+  /** PUSH20 delegate SETSELFDELEGATE */
   private static Bytes setSelfDelegate(final Address delegate) {
-    return Bytes.concatenate(Bytes.of(0x73), delegate.getBytes(), Bytes.fromHexString("0xa75000"));
+    return Bytes.concatenate(Bytes.of(0x73), delegate.getBytes(), Bytes.of(0xa7));
   }
 
   private static Bytes delegation(final String prefix, final Address delegate) {

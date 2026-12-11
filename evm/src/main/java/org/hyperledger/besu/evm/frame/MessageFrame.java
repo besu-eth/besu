@@ -1455,6 +1455,16 @@ public class MessageFrame {
   }
 
   /**
+   * Returns the delegate that an EIP-7851 SETSELFDELEGATE recorded for this frame's recipient and
+   * that is not yet written.
+   *
+   * @return the pending delegate, or empty if none is pending
+   */
+  public Optional<Address> getPendingDelegation() {
+    return txContext.getPendingDelegation(recipient);
+  }
+
+  /**
    * Writes the EIP-7851 delegations pending in this transaction and clears them. Called when a
    * top-level frame ends successfully.
    *
