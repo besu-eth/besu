@@ -27,6 +27,7 @@ import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.when;
 
 import org.hyperledger.besu.datatypes.Hash;
+import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.ethereum.GasLimitCalculator;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.Difficulty;
@@ -34,7 +35,7 @@ import org.hyperledger.besu.ethereum.core.SyncBlock;
 import org.hyperledger.besu.ethereum.core.SyncBlockBody;
 import org.hyperledger.besu.ethereum.core.SyncTransactionReceipt;
 import org.hyperledger.besu.ethereum.core.TransactionReceipt;
-import org.hyperledger.besu.ethereum.core.encoding.receipt.BogotaDevnet1FrameReceipts;
+import org.hyperledger.besu.ethereum.core.encoding.receipt.FrameTransactionReceiptVector;
 import org.hyperledger.besu.ethereum.core.encoding.receipt.SyncTransactionReceiptDecoder;
 import org.hyperledger.besu.ethereum.core.encoding.receipt.SyncTransactionReceiptEncoder;
 import org.hyperledger.besu.ethereum.core.encoding.receipt.TransactionReceiptEncoder;
@@ -64,7 +65,6 @@ import org.hyperledger.besu.ethereum.p2p.rlpx.wire.MessageData;
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.RawMessage;
 import org.hyperledger.besu.ethereum.rlp.BytesValueRLPOutput;
 import org.hyperledger.besu.ethereum.rlp.RLP;
-import org.hyperledger.besu.ethereum.rlp.RLPOutput;
 import org.hyperledger.besu.ethereum.rlp.SimpleNoCopyRlpEncoder;
 
 import java.util.HashMap;
@@ -72,7 +72,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.function.BiConsumer;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
@@ -91,6 +90,13 @@ public class GetSyncReceiptsFromPeerTaskTest {
   private static final Set<Capability> AGREED_CAPABILITIES_ETH69 =
       Set.of(EthProtocolVersion.V69.getCapability());
   private static final Set<Capability> AGREED_CAPABILITIES_LATEST = Set.of(EthProtocol.LATEST);
+
+  /** The receipts of a block with an EIP-8141 frame transaction after another transaction. */
+  private static final List<TransactionReceipt> FRAME_BLOCK_RECEIPTS =
+      List.of(
+          new TransactionReceipt(TransactionType.EIP1559, 1, 21_000L, List.of(), Optional.empty()),
+          FrameTransactionReceiptVector.RECEIPT);
+
   private static ProtocolSchedule protocolSchedule;
 
   @BeforeAll
@@ -480,15 +486,15 @@ public class GetSyncReceiptsFromPeerTaskTest {
   }
 
   /**
-   * The EIP-8141 frame receipts of a bogota-devnet-1 block, in each form that peers send them,
-   * decode and match the receipts root of the block header.
+   * The receipts of a block with an EIP-8141 frame transaction, in each form that peers can send
+   * them, decode and match the receipts root of the block header.
    */
   @ParameterizedTest(name = "{0}")
   @MethodSource("frameReceiptResponses")
   public void frameReceiptsFromPeersMatchTheHeaderReceiptsRoot(
-      final String sender, final Set<Capability> agreedCapabilities, final Bytes messageData)
+      final String form, final Set<Capability> agreedCapabilities, final Bytes messageData)
       throws InvalidPeerTaskResponseException, MalformedRlpFromPeerException {
-    final SyncBlock block = frameReceiptsBlock(BogotaDevnet1FrameReceipts.BLOCK_0X843A);
+    final SyncBlock block = frameReceiptsBlock();
     final GetSyncReceiptsFromPeerTask task =
         createTask(new Request(List.of(block), List.of()), protocolSchedule);
 
@@ -501,29 +507,37 @@ public class GetSyncReceiptsFromPeerTaskTest {
   }
 
   static Stream<Arguments> frameReceiptResponses() {
-    final BogotaDevnet1FrameReceipts receipts = BogotaDevnet1FrameReceipts.BLOCK_0X843A;
     final Bytes eth69Form =
-        receiptsMessageData(receipts.eth69Receipts(), (r, out) -> out.writeRaw(r));
+        receiptsMessageData(
+            List.of(
+                encode(
+                    FRAME_BLOCK_RECEIPTS.getFirst(),
+                    TransactionReceiptEncodingConfiguration.ETH69_RECEIPT_CONFIGURATION),
+                FrameTransactionReceiptVector.ETH69_ENTRY));
     final Bytes typedForm =
-        receiptsMessageData(receipts.typedReceipts(), (r, out) -> out.writeBytes(r));
+        receiptsMessageData(
+            List.of(
+                encode(
+                    FRAME_BLOCK_RECEIPTS.getFirst(),
+                    TransactionReceiptEncodingConfiguration.DEFAULT_NETWORK_CONFIGURATION),
+                FrameTransactionReceiptVector.ETH68_ENTRY));
     return Stream.of(
-        Arguments.of("geth and ethrex, eth/69", AGREED_CAPABILITIES_ETH69, eth69Form),
-        Arguments.of("geth and ethrex, eth/70+", AGREED_CAPABILITIES_LATEST, paginated(eth69Form)),
-        Arguments.of("reth, eth/69", AGREED_CAPABILITIES_ETH69, typedForm),
-        Arguments.of("reth, eth/70+", AGREED_CAPABILITIES_LATEST, paginated(typedForm)),
+        Arguments.of("eth/69 entries, eth/69", AGREED_CAPABILITIES_ETH69, eth69Form),
+        Arguments.of("eth/69 entries, eth/70+", AGREED_CAPABILITIES_LATEST, paginated(eth69Form)),
+        Arguments.of("eth/68 entries, eth/69", AGREED_CAPABILITIES_ETH69, typedForm),
+        Arguments.of("eth/68 entries, eth/70+", AGREED_CAPABILITIES_LATEST, paginated(typedForm)),
         Arguments.of(
             "besu, eth/69",
             AGREED_CAPABILITIES_ETH69,
             serializeReceiptsList(
-                List.of(receipts.receipts()),
+                List.of(FRAME_BLOCK_RECEIPTS),
                 TransactionReceiptEncodingConfiguration.ETH69_RECEIPT_CONFIGURATION)));
   }
 
   @Test
   public void frameReceiptsInTheWrongOrderDoNotMatchTheHeaderReceiptsRoot()
       throws InvalidPeerTaskResponseException, MalformedRlpFromPeerException {
-    final BogotaDevnet1FrameReceipts receipts = BogotaDevnet1FrameReceipts.BLOCK_0X843A;
-    final SyncBlock block = frameReceiptsBlock(receipts);
+    final SyncBlock block = frameReceiptsBlock();
     final GetSyncReceiptsFromPeerTask task =
         createTask(new Request(List.of(block), List.of()), protocolSchedule);
 
@@ -531,22 +545,55 @@ public class GetSyncReceiptsFromPeerTaskTest {
         task.processResponse(
             new RawMessage(
                 EthProtocolMessages.RECEIPTS,
-                receiptsMessageData(
-                    receipts.eth69Receipts().reversed(), (r, out) -> out.writeRaw(r))),
+                serializeReceiptsList(
+                    List.of(FRAME_BLOCK_RECEIPTS.reversed()),
+                    TransactionReceiptEncodingConfiguration.ETH69_RECEIPT_CONFIGURATION)),
             AGREED_CAPABILITIES_ETH69);
 
     assertEquals(
         PeerTaskValidationResponse.RESULTS_DO_NOT_MATCH_QUERY, task.validateResult(response));
   }
 
-  /** A {@code Receipts} message holding the receipts of a single block. */
-  private static Bytes receiptsMessageData(
-      final List<Bytes> receipts, final BiConsumer<Bytes, RLPOutput> receiptWriter) {
+  static Stream<Arguments> malformedFrameReceiptResponses() {
+    // An eth/69 frame receipt whose payload has a byte after the receipt's serialization.
+    final Bytes messageData =
+        receiptsMessageData(
+            List.of(
+                RLP.encode(
+                    out -> {
+                      out.startList();
+                      out.writeLongScalar(TransactionType.FRAME.getEthSerializedType());
+                      out.writeBytes(
+                          Bytes.concatenate(FrameTransactionReceiptVector.PAYLOAD, Bytes.of(0)));
+                      out.endList();
+                    })));
+    return Stream.of(
+        Arguments.of("eth/69", AGREED_CAPABILITIES_ETH69, messageData),
+        Arguments.of("eth/70+", AGREED_CAPABILITIES_LATEST, paginated(messageData)));
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("malformedFrameReceiptResponses")
+  public void malformedFrameReceiptFromPeerIsRejectedAsMalformed(
+      final String protocol, final Set<Capability> agreedCapabilities, final Bytes messageData) {
+    final GetSyncReceiptsFromPeerTask task =
+        createTask(new Request(List.of(frameReceiptsBlock()), List.of()), protocolSchedule);
+
+    assertThatThrownBy(
+            () ->
+                task.processResponse(
+                    new RawMessage(EthProtocolMessages.RECEIPTS, messageData), agreedCapabilities))
+        .isInstanceOf(MalformedRlpFromPeerException.class);
+  }
+
+  /** A {@code Receipts} message holding the receipts of a single block, each already encoded. */
+  private static Bytes receiptsMessageData(final List<Bytes> receipts) {
     return RLP.encode(
         out ->
             out.writeList(
                 List.of(receipts),
-                (blockReceipts, blockOut) -> blockOut.writeList(blockReceipts, receiptWriter)));
+                (blockReceipts, blockOut) ->
+                    blockOut.writeList(blockReceipts, (receipt, rOut) -> rOut.writeRaw(receipt))));
   }
 
   /** The eth/70 {@code Receipts} message for the same receipts, with the last block complete. */
@@ -554,13 +601,19 @@ public class GetSyncReceiptsFromPeerTaskTest {
     return Bytes.concatenate(RLP.encode(out -> out.writeLongScalar(0)), receiptsMessageData);
   }
 
-  private static SyncBlock frameReceiptsBlock(final BogotaDevnet1FrameReceipts receipts) {
+  private static Bytes encode(
+      final TransactionReceipt receipt,
+      final TransactionReceiptEncodingConfiguration configuration) {
+    return RLP.encode(out -> TransactionReceiptEncoder.writeTo(receipt, out, configuration));
+  }
+
+  private static SyncBlock frameReceiptsBlock() {
     final BlockHeader header = mock(BlockHeader.class);
-    when(header.getNumber()).thenReturn(Long.decode(receipts.blockNumber()));
-    when(header.getReceiptsRoot()).thenReturn(receipts.receiptsRoot());
+    when(header.getNumber()).thenReturn(1L);
+    when(header.getReceiptsRoot()).thenReturn(BodyValidation.receiptsRoot(FRAME_BLOCK_RECEIPTS));
     when(header.getGasLimit()).thenReturn(200_000_000L);
     final SyncBlockBody body = mock(SyncBlockBody.class);
-    when(body.getTransactionCount()).thenReturn(receipts.typedReceipts().size());
+    when(body.getTransactionCount()).thenReturn(FRAME_BLOCK_RECEIPTS.size());
     return new SyncBlock(header, body);
   }
 

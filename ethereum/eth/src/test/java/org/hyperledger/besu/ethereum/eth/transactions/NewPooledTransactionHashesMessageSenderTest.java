@@ -26,12 +26,13 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
-import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
+import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.ethereum.core.BlockDataGenerator;
 import org.hyperledger.besu.ethereum.core.CellsOnlyBlobTransactionFixture;
 import org.hyperledger.besu.ethereum.core.Transaction;
-import org.hyperledger.besu.ethereum.core.TransactionTestFixture;
+import org.hyperledger.besu.ethereum.core.encoding.EncodingContext;
+import org.hyperledger.besu.ethereum.core.encoding.TransactionDecoder;
 import org.hyperledger.besu.ethereum.core.kzg.CellMask;
 import org.hyperledger.besu.ethereum.eth.EthProtocol;
 import org.hyperledger.besu.ethereum.eth.EthProtocolConfiguration;
@@ -61,6 +62,25 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 public class NewPooledTransactionHashesMessageSenderTest {
+  // The "empty-proof" vector of EIP-8141 (ethereum/EIPs#12845 at f3d69cfa,
+  // assets/eip-8141/transaction-hash-vectors.json): 0x06 || serialize(tx), and its hash.
+  private static final Bytes FRAME_TRANSACTION =
+      Bytes.fromHexString(
+          "0x0608000000c9010000010100000000000000000000000000000000000000000000000000000000"
+              + "00000088000000070000000000000011111111111111111111111111111111111111118800000000"
+              + "0064a7b3b6e00d00000000000000000000000000000000000000000000000000ca9a3b0000000000"
+              + "0000000000000000000000000000000000000000000000c00100000c0000009b000000ea00000001"
+              + "03002222222222222222222222222222222222222222401f00000000000000000000000000000000"
+              + "0000000000000000000000000000000000000000000000000000000000004a000000000000000000"
+              + "00000000000000000000000000000000000000000000000000010000000000000000000000000000"
+              + "00000000000000000000000000000000000000000000010103000000000000000000000000000000"
+              + "00000000008038010000000000000000000000000000000000000000000000000000000000000000"
+              + "000000000000000000000000004a0000001234567801020033333333333333333333333333333333"
+              + "33333333307500000000000000000000000000000000000000000000000000000000000000000000"
+              + "0000000000000000000000004a0000000080ff04000000");
+  private static final Hash FRAME_TRANSACTION_HASH =
+      Hash.fromHexString("0x04040c08d92add30100eff024623410bfa992b061219ec748193bd0757f5b5c9");
+
   private final EthPeers ethPeers = mock(EthPeers.class);
   private final EthScheduler ethScheduler = new DeterministicEthScheduler();
 
@@ -239,10 +259,13 @@ public class NewPooledTransactionHashesMessageSenderTest {
 
   @Test
   public void shouldAnnounceAFrameTransactionWithoutBlobsToAPreEth72Peer() throws Exception {
+    // Rebuilt from its fields, so that its hash and size are computed, not read from the bytes.
     final Transaction frameTransaction =
-        new TransactionTestFixture()
-            .type(TransactionType.FRAME)
-            .createTransaction(SignatureAlgorithmFactory.getInstance().generateKeyPair());
+        Transaction.builder()
+            .copiedFrom(
+                TransactionDecoder.decodeOpaqueBytes(
+                    FRAME_TRANSACTION, EncodingContext.POOLED_TRANSACTION))
+            .build();
 
     transactionTracker.addToPeerAnnouncementsSendQueue(peer1, List.of(frameTransaction));
 
@@ -254,10 +277,10 @@ public class NewPooledTransactionHashesMessageSenderTest {
         .singleElement()
         .satisfies(
             announcement -> {
-              assertThat(announcement.hash()).isEqualTo(frameTransaction.getHash());
+              // EIP-8141: keccak256(0x06 || hash_tree_root(tx)), not keccak256 of the served bytes
+              assertThat(announcement.hash()).isEqualTo(FRAME_TRANSACTION_HASH);
               assertThat(announcement.type()).isEqualTo(TransactionType.FRAME);
-              assertThat(announcement.size())
-                  .isEqualTo((long) frameTransaction.getSizeForAnnouncement());
+              assertThat(announcement.size()).isEqualTo((long) FRAME_TRANSACTION.size());
             });
   }
 

@@ -17,6 +17,7 @@ package org.hyperledger.besu.ethereum.mainnet;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import org.hyperledger.besu.crypto.KeyPair;
+import org.hyperledger.besu.crypto.SECPSignature;
 import org.hyperledger.besu.crypto.SignatureAlgorithm;
 import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
 import org.hyperledger.besu.datatypes.Address;
@@ -64,6 +65,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** End-to-end EIP-8141 frame transaction execution against a real Bogota protocol spec. */
 class FrameTransactionProcessorTest {
@@ -164,6 +166,7 @@ class FrameTransactionProcessorTest {
     return result;
   }
 
+  /** Builds a frame transaction with a zero proof of the declared length for each proof frame. */
   private Transaction buildFrameTransaction(
       final long nonce,
       final List<Frame> frames,
@@ -175,6 +178,7 @@ class FrameTransactionProcessorTest {
         .nonce(nonce)
         .sender(sender)
         .frames(frames)
+        .proofs(ProofFrames.placeholderProofs(frames))
         .maxPriorityFeePerGas(maxPriorityFeePerGas)
         .maxFee(maxFee)
         .build();
@@ -763,8 +767,16 @@ class FrameTransactionProcessorTest {
   private static final Address DELEGATE =
       Address.fromHexString("0x5000000000000000000000000000000000000005");
 
-  /** A proof frame proving a claim over the canonical signature hash with the given verifier. */
+  /**
+   * A proof frame proving a claim over the canonical signature hash with the given verifier, and a
+   * one-byte proof.
+   */
   private static Frame proofFrame(final Address verifier, final long executionGasLimit) {
+    return proofFrame(verifier, executionGasLimit, 1);
+  }
+
+  private static Frame proofFrame(
+      final Address verifier, final long executionGasLimit, final long proofLength) {
     return new Frame(
         Frame.MODE_PROOF,
         0,
@@ -772,7 +784,84 @@ class FrameTransactionProcessorTest {
         executionGasLimit,
         0L,
         Wei.ZERO,
-        Bytes.concatenate(CLAIM_KEY, Bytes32.ZERO, Bytes.of(0x99)));
+        ProofFrames.proofData(CLAIM_KEY, Bytes32.ZERO, proofLength));
+  }
+
+  /**
+   * FRAMEPARAM(0x04) of a proof frame is the length of its verifier input, key || msg || proof: 64
+   * plus the length of its proof, not the 68 bytes of its data.
+   */
+  @ParameterizedTest(name = "proof length {0}")
+  @ValueSource(ints = {0, 1, ProofFrames.SECP256K1_PROOF_SIZE})
+  void frameParamDataLengthOfAProofFrameCountsItsProof(final int proofLength) {
+    deploy(contractAddress, ACCEPT_CODE);
+    // SSTORE(0, FRAMEPARAM(0, 0x04)); SSTORE(1, FRAMEPARAM(1, 0x04)); STOP
+    deploy(secondContractAddress, Bytes.fromHexString("0x60045fb35f5560046001b360015500"));
+    final Transaction transaction =
+        signedFrameTransaction(
+            0,
+            List.of(
+                proofFrame(contractAddress, EXEC_LIMIT, proofLength),
+                selfVerifyFrame(),
+                bodyFrame(Frame.MODE_DEFAULT, 0, secondContractAddress)));
+
+    final TransactionProcessingResult result = process(transaction);
+
+    assertThat(result.isSuccessful()).isTrue();
+    final var storage = worldState.get(secondContractAddress);
+    // Frame 0 proves the sender's secp256k1 signature.
+    assertThat(storage.getStorageValue(UInt256.ZERO))
+        .isEqualTo(UInt256.valueOf(Frame.CLAIM_SIZE + ProofFrames.SECP256K1_PROOF_SIZE));
+    assertThat(storage.getStorageValue(UInt256.ONE))
+        .isEqualTo(UInt256.valueOf(Frame.CLAIM_SIZE + proofLength));
+  }
+
+  private static final Bytes32 EXPLICIT_MSG = Bytes32.leftPad(Bytes.fromHexString("0x8141"));
+
+  /**
+   * A proof frame with a non-zero msg claims a signature over that msg: its verifier input is key
+   * || msg || proof, and the canonical signature hash stands in only for a zero msg.
+   */
+  @ParameterizedTest(name = "signed over the explicit msg: {0}")
+  @ValueSource(booleans = {true, false})
+  void aProofFrameWithAnExplicitMsgHoldsOnlyForASignatureOverIt(final boolean overTheMsg) {
+    deploy(sender, APPROVE_BOTH_CODE);
+    final Frame explicitMsgProof =
+        new Frame(
+            Frame.MODE_PROOF,
+            0,
+            Optional.of(Address.SECP256K1_VERIFIER),
+            ProofFrames.SECP256K1_PROOF_GAS,
+            0L,
+            Wei.ZERO,
+            ProofFrames.proofData(
+                Bytes32.leftPad(sender.getBytes()),
+                EXPLICIT_MSG,
+                ProofFrames.SECP256K1_PROOF_SIZE));
+    final Transaction unsigned =
+        buildFrameTransaction(
+            0, List.of(explicitMsgProof, selfVerifyFrame()), MAX_FEE, PRIORITY_FEE);
+    final Bytes32 signedDigest =
+        overTheMsg ? EXPLICIT_MSG : Bytes32.wrap(unsigned.getFrameSignatureHash().getBytes());
+
+    final TransactionProcessingResult result =
+        process(ProofFrames.withProof(unsigned, 0, secp256k1Proof(signedDigest)));
+
+    if (overTheMsg) {
+      assertThat(result.isSuccessful()).isTrue();
+      assertThat(statuses(result)).containsExactly(1, 1);
+    } else {
+      assertClaimOfFrameZeroDoesNotHold(result);
+    }
+  }
+
+  /** The sender's secp256k1 signature of a digest, as a proof: {@code v || r || s}. */
+  private Bytes secp256k1Proof(final Bytes32 digest) {
+    final SECPSignature signature = ALGO.sign(digest, senderKeys);
+    return Bytes.concatenate(
+        Bytes.of(signature.getRecId()),
+        UInt256.valueOf(signature.getR()),
+        UInt256.valueOf(signature.getS()));
   }
 
   @Test
@@ -1133,7 +1222,7 @@ class FrameTransactionProcessorTest {
     try (SphincsSecretKey key = ProofFrames.leanSphincsKey()) {
       final Transaction signed =
           ProofFrames.signLeanSphincs(leanSphincsTransfer(key, 1000), 0, key);
-      final byte[] proof = signed.getFrames().orElseThrow().getFirst().proof().toArray();
+      final byte[] proof = signed.getProofs().orElseThrow().getFirst().toArray();
       proof[0] ^= 0x01;
 
       assertClaimOfFrameZeroDoesNotHold(
@@ -1146,7 +1235,7 @@ class FrameTransactionProcessorTest {
     try (SphincsSecretKey key = ProofFrames.leanSphincsKey()) {
       final Transaction signed =
           ProofFrames.signLeanSphincs(leanSphincsTransfer(key, 1000), 0, key);
-      final Bytes proofOfAnother = signed.getFrames().orElseThrow().getFirst().proof();
+      final Bytes proofOfAnother = signed.getProofs().orElseThrow().getFirst();
 
       assertClaimOfFrameZeroDoesNotHold(
           process(ProofFrames.withProof(leanSphincsTransfer(key, 2000), 0, proofOfAnother)));

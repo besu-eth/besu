@@ -45,10 +45,12 @@ import org.apache.tuweni.bytes.Bytes;
  * <h3>Frame Transaction Receipt (EIP-8141, Bogota+)</h3>
  *
  * <pre>
- * 0x06 || rlp([cumulativeGasUsed, payer, [[status, [executionGasUsed, stateGasUsed], logs], ...]])
+ * 0x06 || serialize(receipt)
  * </pre>
  *
- * <p>eth/69 and later send it flat, as {@code [0x06, cumulativeGasUsed, payer, [...]]}.
+ * <p>Its payload is SSZ, see {@link FrameTransactionReceiptSsz}. eth/69 and later send it as {@code
+ * [0x06, serialize(receipt)]}, and the receipts trie holds {@code 0x06 || hash_tree_root(receipt)},
+ * see {@link #encodeTrieValue}.
  *
  * <h3>Field Descriptions</h3>
  *
@@ -80,16 +82,16 @@ public class TransactionReceiptEncoder {
       final RLPOutput rlpOutput,
       final TransactionReceiptEncodingConfiguration options) {
 
-    // EIP-8141 frame receipts have their own payload. eth/69 and later carry it flat after the
-    // type, as the EIP-8141 Networking section defines; otherwise it is stored and exchanged in
-    // the typed envelope, like any other typed receipt.
+    // EIP-8141 frame receipts have an SSZ payload. eth/69 and later carry it after the type, as
+    // the EIP-8141 Networking section defines; otherwise it is stored and exchanged in the typed
+    // envelope, like any other typed receipt.
     if (receipt.getTransactionType().supportsFrames()) {
       if (options.isWithEth69Receipt()) {
         writeEth69FrameReceipt(receipt, rlpOutput);
       } else if (options.isWithOpaqueBytes()) {
-        rlpOutput.writeBytes(RLP.encode(out -> writeFrameReceipt(receipt, out)));
+        rlpOutput.writeBytes(typedFrameReceipt(receipt));
       } else {
-        writeFrameReceipt(receipt, rlpOutput);
+        rlpOutput.writeRaw(typedFrameReceipt(receipt));
       }
       return;
     }
@@ -108,25 +110,39 @@ public class TransactionReceiptEncoder {
   }
 
   /**
-   * Writes an EIP-8141 frame transaction receipt: {@code type || rlp([cumulative_gas_used, payer,
-   * [[status, [execution, state], logs], ...]])}. There is no bloom filter and no transaction-level
-   * status in the payload.
+   * Encodes a receipt as its value in a block's receipts trie: its EIP-2718 encoding, or for an
+   * EIP-8141 frame transaction receipt, whose root derives from its fields rather than its bytes,
+   * {@code 0x06 || hash_tree_root(receipt)}.
    *
-   * @param receipt the frame transaction receipt
-   * @param rlpOutput the RLP output
+   * @param receipt the receipt to encode
+   * @return the receipts trie value
    */
-  private static void writeFrameReceipt(
-      final TransactionReceipt receipt, final RLPOutput rlpOutput) {
-    rlpOutput.writeByte(receipt.getTransactionType().getSerializedType());
-    rlpOutput.startList();
-    writeFrameReceiptFields(receipt, rlpOutput);
-    rlpOutput.endList();
+  public static Bytes encodeTrieValue(final TransactionReceipt receipt) {
+    if (receipt.getTransactionType().supportsFrames()) {
+      return FrameTransactionReceiptSsz.trieValue(receipt);
+    }
+    return RLP.encode(
+        out -> writeTo(receipt, out, TransactionReceiptEncodingConfiguration.TRIE_ROOT));
   }
 
   /**
-   * Writes an EIP-8141 frame transaction receipt in the eth/69 network form, {@code [type,
-   * cumulative_gas_used, payer, [[status, [execution, state], logs], ...]]}: the fields of the
-   * consensus payload, flattened after the type as for the other eth/69 receipts.
+   * An EIP-8141 frame transaction receipt in its EIP-2718 encoding, {@code type ||
+   * serialize(receipt)}. There is no bloom filter, no revert reason and no transaction-level status
+   * in the payload.
+   *
+   * @param receipt the frame transaction receipt
+   * @return the typed receipt
+   */
+  private static Bytes typedFrameReceipt(final TransactionReceipt receipt) {
+    return Bytes.concatenate(
+        Bytes.of(receipt.getTransactionType().getSerializedType()),
+        FrameTransactionReceiptSsz.encode(receipt));
+  }
+
+  /**
+   * Writes an EIP-8141 frame transaction receipt in the eth/69 network form of the EIP-8141
+   * Networking section, {@code [type, serialize(receipt)]}: the type as for the other eth/69
+   * receipts, then the receipt payload as a byte string.
    *
    * @param receipt the frame transaction receipt
    * @param rlpOutput the RLP output
@@ -136,33 +152,8 @@ public class TransactionReceiptEncoder {
     rlpOutput.startList();
     rlpOutput.writeLongScalar(
         Byte.toUnsignedInt(receipt.getTransactionType().getEthSerializedType()));
-    writeFrameReceiptFields(receipt, rlpOutput);
+    rlpOutput.writeBytes(FrameTransactionReceiptSsz.encode(receipt));
     rlpOutput.endList();
-  }
-
-  /**
-   * Writes the fields of an EIP-8141 frame receipt payload, {@code cumulative_gas_used, payer,
-   * [[status, [execution, state], logs], ...]}, into the current list.
-   *
-   * @param receipt the frame transaction receipt
-   * @param rlpOutput the RLP output
-   */
-  private static void writeFrameReceiptFields(
-      final TransactionReceipt receipt, final RLPOutput rlpOutput) {
-    rlpOutput.writeLongScalar(receipt.getCumulativeGasUsed());
-    rlpOutput.writeBytes(receipt.getPayer().orElseThrow().getBytes());
-    rlpOutput.writeList(
-        receipt.getFrameReceipts().orElseThrow(),
-        (frameReceipt, out) -> {
-          out.startList();
-          out.writeIntScalar(frameReceipt.status());
-          out.startList();
-          out.writeLongScalar(frameReceipt.executionGasUsed());
-          out.writeLongScalar(frameReceipt.stateGasUsed());
-          out.endList();
-          out.writeList(frameReceipt.logs(), (log, logOut) -> log.writeTo(logOut, false));
-          out.endList();
-        });
   }
 
   private static boolean shouldEncodeOpaqueBytes(

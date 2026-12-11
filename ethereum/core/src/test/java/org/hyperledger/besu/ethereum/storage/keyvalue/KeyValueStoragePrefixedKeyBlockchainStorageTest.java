@@ -40,6 +40,7 @@ import org.hyperledger.besu.ethereum.core.BlockDataGenerator;
 import org.hyperledger.besu.ethereum.core.BlockHeaderFunctions;
 import org.hyperledger.besu.ethereum.core.SyncTransactionReceipt;
 import org.hyperledger.besu.ethereum.core.TransactionReceipt;
+import org.hyperledger.besu.ethereum.core.encoding.receipt.FrameTransactionReceiptVector;
 import org.hyperledger.besu.ethereum.core.encoding.receipt.SyncTransactionReceiptDecoder;
 import org.hyperledger.besu.ethereum.core.encoding.receipt.TransactionReceiptEncoder;
 import org.hyperledger.besu.ethereum.core.encoding.receipt.TransactionReceiptEncodingConfiguration;
@@ -55,11 +56,16 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.BiConsumer;
+import java.util.stream.Stream;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 public class KeyValueStoragePrefixedKeyBlockchainStorageTest {
   private final BlockHeaderFunctions blockHeaderFunctions = mock(BlockHeaderFunctions.class);
@@ -255,6 +261,62 @@ public class KeyValueStoragePrefixedKeyBlockchainStorageTest {
         blockchainStorage.getTransactionReceipts(blockHash).get();
     Assertions.assertEquals(2, loadedReceipts.size());
     Assertions.assertTrue(loadedReceipts.containsAll(transactionReceipts));
+  }
+
+  static Stream<Arguments> frameTransactionReceiptWrites() {
+    final SyncTransactionReceiptDecoder syncReceiptDecoder = new SyncTransactionReceiptDecoder();
+    final BiConsumer<Updater, Hash> executed =
+        (updater, blockHash) ->
+            updater.putTransactionReceipts(
+                blockHash, List.of(FrameTransactionReceiptVector.RECEIPT));
+    final BiConsumer<Updater, Hash> syncedFromAnEth69Entry =
+        (updater, blockHash) ->
+            updater.putSyncTransactionReceipts(
+                blockHash,
+                List.of(syncReceiptDecoder.decode(FrameTransactionReceiptVector.ETH69_ENTRY)));
+    final BiConsumer<Updater, Hash> syncedFromAnEth68Entry =
+        (updater, blockHash) ->
+            updater.putSyncTransactionReceipts(
+                blockHash, List.of(syncReceiptDecoder.decode(FrameTransactionReceiptVector.TYPED)));
+    return Stream.of(false, true)
+        .flatMap(
+            receiptCompaction ->
+                Stream.of(
+                    Arguments.of("executed", receiptCompaction, executed),
+                    Arguments.of(
+                        "synced from an eth/69 entry", receiptCompaction, syncedFromAnEth69Entry),
+                    Arguments.of(
+                        "synced from an eth/68 entry", receiptCompaction, syncedFromAnEth68Entry)));
+  }
+
+  /**
+   * An EIP-8141 frame transaction receipt is stored as any other typed receipt is, as an RLP string
+   * holding its EIP-2718 encoding, whether it was executed or synced.
+   */
+  @ParameterizedTest(name = "{0}, receipt compaction {1}")
+  @MethodSource("frameTransactionReceiptWrites")
+  public void frameTransactionReceiptIsStoredInItsEip2718Encoding(
+      final String write,
+      final boolean receiptCompaction,
+      final BiConsumer<Updater, Hash> putReceipts) {
+    final var blockchainStorage =
+        new KeyValueStoragePrefixedKeyBlockchainStorage(
+            kvBlockchain, variablesStorage, blockHeaderFunctions, receiptCompaction);
+    final Hash blockHash = Hash.hash(Bytes.of(1));
+
+    final Updater updater = blockchainStorage.updater();
+    putReceipts.accept(updater, blockHash);
+    updater.commit();
+
+    assertThat(kvBlockchain.getAllValuesFromKeysThat(key -> true).stream().map(Bytes::wrap))
+        .containsExactly(
+            RLP.encode(
+                out ->
+                    out.writeList(
+                        List.of(FrameTransactionReceiptVector.TYPED),
+                        (receipt, receiptOut) -> receiptOut.writeBytes(receipt))));
+    assertThat(blockchainStorage.getTransactionReceipts(blockHash))
+        .contains(List.of(FrameTransactionReceiptVector.RECEIPT));
   }
 
   @Test

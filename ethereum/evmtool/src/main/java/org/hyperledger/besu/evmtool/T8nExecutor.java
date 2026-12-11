@@ -55,6 +55,8 @@ import org.hyperledger.besu.ethereum.referencetests.ReferenceTestWorldState;
 import org.hyperledger.besu.ethereum.rlp.BytesValueRLPInput;
 import org.hyperledger.besu.ethereum.rlp.BytesValueRLPOutput;
 import org.hyperledger.besu.ethereum.rlp.RLP;
+import org.hyperledger.besu.ethereum.rlp.RLPException;
+import org.hyperledger.besu.ethereum.rlp.RLPInput;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.account.BonsaiAccount;
 import org.hyperledger.besu.ethereum.vm.BlockchainBasedBlockHashLookup;
 import org.hyperledger.besu.evm.account.Account;
@@ -67,7 +69,6 @@ import org.hyperledger.besu.evmtool.exception.UnsupportedForkException;
 import org.hyperledger.besu.evmtool.t8n.T8nBlockchain;
 
 import java.io.IOException;
-import java.io.PrintWriter;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -80,6 +81,8 @@ import java.util.Set;
 import java.util.Spliterator;
 import java.util.Spliterators;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.StreamSupport;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -124,16 +127,14 @@ public class T8nExecutor {
   /**
    * Extracts transactions from a given JSON iterator and adds them to the provided transactions
    * list. If a transaction cannot be parsed or is invalid, it is added to the rejections list with
-   * its index and error message.
+   * its index in the input, where each transaction of an RLP list counts, and its error message.
    *
-   * @param out PrintWriter used for outputting information or errors.
    * @param it Iterator over JSON nodes, each representing a transaction.
    * @param transactions List of transactions to which parsed transactions are added.
    * @param rejections List of RejectedTransaction records to which rejected transactions are added.
    * @return The updated list of transactions after parsing and validation.
    */
   protected static List<Transaction> extractTransactions(
-      final PrintWriter out,
       final Iterator<JsonNode> it,
       final List<Transaction> transactions,
       final List<RejectedTransaction> rejections) {
@@ -146,9 +147,16 @@ public class T8nExecutor {
               new BytesValueRLPInput(Bytes.fromHexString(txNode.asText()), false);
           rlpInput.enterList();
           while (!rlpInput.isEndOfCurrentList()) {
-            Transaction tx = Transaction.readFrom(rlpInput);
-            transactions.add(tx);
+            final RLPInput txRlp = rlpInput.readAsRlp();
+            try {
+              transactions.add(Transaction.readFrom(txRlp));
+            } catch (final IllegalArgumentException | ArithmeticException | RLPException e) {
+              rejections.add(rejection(i, e));
+            }
+            i++;
           }
+          // The list's transactions took their indices, and the list takes none.
+          continue;
         } else if (txNode.isObject()) {
           if (txNode.has("txBytes")) {
             Transaction tx =
@@ -200,9 +208,8 @@ public class T8nExecutor {
             if (txNode.has("accessList")) {
               JsonNode accessList = txNode.get("accessList");
               if (!accessList.isArray()) {
-                out.printf(
-                    "TX json node unparseable: expected accessList to be an array - %s%n", txNode);
-                continue;
+                throw new IllegalArgumentException(
+                    "TX json node unparseable: expected accessList to be an array");
               }
               List<AccessListEntry> entries = new ArrayList<>(accessList.size());
               for (JsonNode entryAsJson : accessList) {
@@ -225,10 +232,8 @@ public class T8nExecutor {
               JsonNode authorizationList = txNode.get("authorizationList");
 
               if (!authorizationList.isArray()) {
-                out.printf(
-                    "TX json node unparseable: expected authorizationList to be an array - %s%n",
-                    txNode);
-                continue;
+                throw new IllegalArgumentException(
+                    "TX json node unparseable: expected authorizationList to be an array");
               }
 
               List<CodeDelegation> codeDelegations = new ArrayList<>(authorizationList.size());
@@ -274,10 +279,8 @@ public class T8nExecutor {
             if (txNode.has("blobVersionedHashes")) {
               JsonNode blobVersionedHashes = txNode.get("blobVersionedHashes");
               if (!blobVersionedHashes.isArray()) {
-                out.printf(
-                    "TX json node unparseable: expected blobVersionedHashes to be an array - %s%n",
-                    txNode);
-                continue;
+                throw new IllegalArgumentException(
+                    "TX json node unparseable: expected blobVersionedHashes to be an array");
               }
 
               List<VersionedHash> entries = new ArrayList<>(blobVersionedHashes.size());
@@ -321,16 +324,19 @@ public class T8nExecutor {
             }
           }
         } else {
-          out.printf("TX json node unparseable: %s%n", txNode);
+          throw new IllegalArgumentException("TX json node unparseable: " + txNode);
         }
-      } catch (IllegalArgumentException | ArithmeticException e) {
-        rejections.add(
-            new RejectedTransaction(
-                i, requireNonNullElse(e.getMessage(), e.getClass().getSimpleName())));
+      } catch (final IllegalArgumentException | ArithmeticException | RLPException e) {
+        rejections.add(rejection(i, e));
       }
       i++;
     }
     return transactions;
+  }
+
+  private static RejectedTransaction rejection(final int index, final RuntimeException e) {
+    return new RejectedTransaction(
+        index, requireNonNullElse(e.getMessage(), e.getClass().getSimpleName()));
   }
 
   static T8nResult runTest(
@@ -389,6 +395,16 @@ public class T8nExecutor {
     final WorldUpdater rootWorldStateUpdater = worldState.updater();
     List<TransactionReceipt> receipts = new ArrayList<>();
     List<RejectedTransaction> invalidTransactions = new ArrayList<>(rejections);
+    // A rejection gives a transaction's index in the input, where the transactions rejected so far,
+    // which failed to decode, took indices too.
+    final Set<Integer> undecoded =
+        rejections.stream().map(RejectedTransaction::index).collect(Collectors.toSet());
+    final List<Integer> inputIndices =
+        IntStream.iterate(0, index -> index + 1)
+            .filter(index -> !undecoded.contains(index))
+            .limit(transactions.size())
+            .boxed()
+            .toList();
     List<Transaction> validTransactions = new ArrayList<>();
     ArrayNode receiptsArray = objectMapper.createArrayNode();
     long gasUsed = 0;
@@ -405,7 +421,7 @@ public class T8nExecutor {
       if (blobGasUsed > blobGasLimit) {
         invalidTransactions.add(
             new RejectedTransaction(
-                transactionIndex,
+                inputIndices.get(transactionIndex),
                 String.format(
                     "blob gas (%d) would exceed block maximum %d", blobGasUsed, blobGasLimit)));
         continue;
@@ -455,7 +471,8 @@ public class T8nExecutor {
       if (result.isInvalid()) {
         invalidTransactions.add(
             new RejectedTransaction(
-                transactionIndex, result.getValidationResult().getErrorMessage()));
+                inputIndices.get(transactionIndex),
+                result.getValidationResult().getErrorMessage()));
         continue;
       }
       validTransactions.add(transaction);

@@ -46,6 +46,7 @@ import org.hyperledger.besu.ethereum.core.BlobTestFixture;
 import org.hyperledger.besu.ethereum.core.ChainId;
 import org.hyperledger.besu.ethereum.core.Frame;
 import org.hyperledger.besu.ethereum.core.FrameGasCapVectors;
+import org.hyperledger.besu.ethereum.core.ProofFrames;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.TransactionTestFixture;
 import org.hyperledger.besu.ethereum.core.kzg.Blob;
@@ -1464,8 +1465,7 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
    * EIP-8141: a frame transaction invalid in two ways reports the failure the reference
    * implementation checks first. It types the frame modes, flags and signature schemes, so it
    * rejects an undefined one while decoding, before the chain id. It then checks the nonce
-   * overflow, the blobs, the frame count, each signature entry, the frames and, last, the fee
-   * budget.
+   * overflow, the blobs, the frame count, the proof count, the frames and, last, the fee budget.
    */
   @ParameterizedTest(name = "{0}")
   @MethodSource("frameTransactionsWithTwoFaults")
@@ -1497,12 +1497,17 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
             0L,
             Wei.ONE,
             Bytes.EMPTY);
-    final Frame zeroKeyProof = proofFrame(0, 0L, Bytes.wrap(new byte[129]));
+    final Frame zeroKeyProof =
+        proofFrame(
+            0,
+            0L,
+            ProofFrames.proofData(Bytes32.ZERO, Bytes32.ZERO, ProofFrames.SECP256K1_PROOF_SIZE));
     final List<Frame> tooManyFrames = new ArrayList<>(List.of(zeroKeyProof));
     tooManyFrames.addAll(Collections.nCopies(64, verify));
-    final String zeroKey = "proof frame 0 has no claim or a zero key";
+    final String zeroKey = "proof frame 0 has a zero key";
     final Bytes claim =
-        Bytes.concatenate(Bytes32.leftPad(Bytes.of(1)), Bytes32.ZERO, Bytes.repeat((byte) 2, 65));
+        ProofFrames.proofData(
+            Bytes32.leftPad(Bytes.of(1)), Bytes32.ZERO, ProofFrames.SECP256K1_PROOF_SIZE);
     return Stream.of(
         Arguments.of(
             "undefined frame mode before the nonce overflow",
@@ -1550,6 +1555,16 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
             TransactionInvalidReason.INVALID_FRAMES,
             "frame count must be between 1 and 64"),
         Arguments.of(
+            "frame count before the proof count",
+            faultyFrameTransaction(0, tooManyFrames, List.of(), 0),
+            TransactionInvalidReason.INVALID_FRAMES,
+            "frame count must be between 1 and 64"),
+        Arguments.of(
+            "proof count before the frames",
+            faultyFrameTransaction(0, List.of(verifyWithValue), List.of(Bytes.EMPTY), 0),
+            TransactionInvalidReason.INVALID_FRAMES,
+            "proof count 1 does not match proof frame count 0"),
+        Arguments.of(
             "the frames in order",
             faultyFrameTransaction(0, List.of(zeroKeyProof, verifyWithValue), 0),
             TransactionInvalidReason.INVALID_FRAMES,
@@ -1592,15 +1607,25 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
         data);
   }
 
-  /** A frame transaction with a zero fee budget, which any base fee leaves short. */
+  /**
+   * A frame transaction with a zero fee budget, which any base fee leaves short, and zero proofs of
+   * the declared lengths.
+   */
   private static Transaction faultyFrameTransaction(
       final long nonce, final List<Frame> frames, final int blobCount) {
+    return faultyFrameTransaction(nonce, frames, ProofFrames.placeholderProofs(frames), blobCount);
+  }
+
+  /** A frame transaction with a zero fee budget, which any base fee leaves short. */
+  private static Transaction faultyFrameTransaction(
+      final long nonce, final List<Frame> frames, final List<Bytes> proofs, final int blobCount) {
     return Transaction.builder()
         .type(TransactionType.FRAME)
         .chainId(BigInteger.ONE)
         .nonce(nonce)
         .sender(Address.fromHexString("0x1111111111111111111111111111111111111111"))
         .frames(frames)
+        .proofs(proofs)
         .maxPriorityFeePerGas(Wei.ZERO)
         .maxFee(Wei.ZERO)
         .versionedHashes(versionedHashes(blobCount))
@@ -1614,6 +1639,199 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
                     Bytes32.wrap(Bytes.concatenate(Bytes.of(1), Bytes.repeat((byte) 5, 31)))))
         .limit(blobCount)
         .toList();
+  }
+
+  /** The claim, key 1 and msg 3, and the proof that the reference {@code test_ssz_form} uses. */
+  private static final Bytes SSZ_FORM_CLAIM =
+      Bytes.concatenate(Bytes32.leftPad(Bytes.of(1)), Bytes32.leftPad(Bytes.of(3)));
+
+  private static final Bytes SSZ_FORM_PROOF = Bytes.fromHexString("0x0001");
+
+  private static final Bytes SSZ_FORM_PROOF_LENGTH = Bytes.ofUnsignedInt(SSZ_FORM_PROOF.size());
+
+  /**
+   * EIP-8141 binds each proof to the proof frame at its index: proof frames lead the frames, and
+   * each declares the length of its proof. The target may be any non-zero address, and the proof
+   * any bytes of the declared length. The shapes follow the reference {@code test_ssz_form}.
+   */
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("framesWithBoundProofs")
+  void shouldAcceptProofsBoundToTheirProofFrames(
+      final String name, final List<Frame> frames, final List<Bytes> proofs) {
+    assertThat(validateWithoutBaseFee(frames, proofs)).isEqualTo(ValidationResult.valid());
+  }
+
+  private static Stream<Arguments> framesWithBoundProofs() {
+    final Frame bound = sszFormProofFrame(Address.SECP256K1_VERIFIER, Wei.ZERO);
+    final Frame verify = frame(50_000L, 0L);
+    return Stream.of(
+        Arguments.of("one proof frame", List.of(bound, verify), List.of(SSZ_FORM_PROOF)),
+        Arguments.of(
+            "two proof frames",
+            List.of(bound, bound, verify),
+            List.of(SSZ_FORM_PROOF, Bytes.fromHexString("0x0002"))),
+        Arguments.of(
+            "a target other than a verifier",
+            List.of(sszFormProofFrame(Address.fromHexString("0x81a1"), Wei.ZERO), verify),
+            List.of(SSZ_FORM_PROOF)),
+        Arguments.of(
+            "an empty proof",
+            List.of(
+                proofFrame(0, 0L, Bytes.concatenate(SSZ_FORM_CLAIM, Bytes.ofUnsignedInt(0))),
+                verify),
+            List.of(Bytes.EMPTY)));
+  }
+
+  /**
+   * EIP-8141 rejects a frame transaction whose proofs do not match its proof frames in number or
+   * length, or whose proof frame carries value, follows a non-proof frame, has no target, or has a
+   * data length other than 68 or a zero key. The cases follow the reference {@code test_ssz_form},
+   * plus the zero key and a declared length above 2^31.
+   */
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("framesWithUnboundProofs")
+  void shouldRejectProofsNotBoundToTheirProofFrames(
+      final String name,
+      final List<Frame> frames,
+      final List<Bytes> proofs,
+      final String expectedError) {
+    final ValidationResult<TransactionInvalidReason> result =
+        validateWithoutBaseFee(frames, proofs);
+
+    assertThat(result.getInvalidReason()).isEqualTo(TransactionInvalidReason.INVALID_FRAMES);
+    assertThat(result.getErrorMessage()).isEqualTo(expectedError);
+  }
+
+  private static Stream<Arguments> framesWithUnboundProofs() {
+    final Frame bound = sszFormProofFrame(Address.SECP256K1_VERIFIER, Wei.ZERO);
+    final Frame verify = frame(50_000L, 0L);
+    final List<Frame> twoProofFrames = List.of(bound, bound, verify);
+    final List<Bytes> oneProof = List.of(SSZ_FORM_PROOF);
+    return Stream.of(
+        Arguments.of(
+            "fewer proofs than proof frames",
+            twoProofFrames,
+            oneProof,
+            "proof count 1 does not match proof frame count 2"),
+        Arguments.of(
+            "more proofs than proof frames",
+            twoProofFrames,
+            List.of(SSZ_FORM_PROOF, SSZ_FORM_PROOF, SSZ_FORM_PROOF),
+            "proof count 3 does not match proof frame count 2"),
+        Arguments.of(
+            "value on a proof frame",
+            List.of(sszFormProofFrame(Address.SECP256K1_VERIFIER, Wei.ONE), verify),
+            oneProof,
+            "frame 0 carries value outside SENDER mode"),
+        Arguments.of(
+            "a proof frame after a non-proof frame",
+            List.of(bound, verify, bound, modeFrame(Frame.MODE_SENDER, 0, Wei.ZERO)),
+            List.of(SSZ_FORM_PROOF, SSZ_FORM_PROOF),
+            "proof frame 2 does not lead the frames"),
+        Arguments.of(
+            "the zero address as target",
+            List.of(sszFormProofFrame(Address.ZERO, Wei.ZERO), verify),
+            oneProof,
+            "proof frame 0 has no target"),
+        Arguments.of(
+            "a claim without a proof length",
+            List.of(proofFrame(0, 0L, SSZ_FORM_CLAIM), verify),
+            oneProof,
+            "proof frame 0 data length 64 is not 68"),
+        Arguments.of(
+            "the proof in the frame data",
+            List.of(proofFrame(0, 0L, Bytes.concatenate(SSZ_FORM_CLAIM, SSZ_FORM_PROOF)), verify),
+            oneProof,
+            "proof frame 0 data length 66 is not 68"),
+        Arguments.of(
+            "a 3-byte proof length",
+            List.of(
+                proofFrame(
+                    0, 0L, Bytes.concatenate(SSZ_FORM_CLAIM, SSZ_FORM_PROOF_LENGTH.slice(1))),
+                verify),
+            oneProof,
+            "proof frame 0 data length 67 is not 68"),
+        Arguments.of(
+            "a byte after the proof length",
+            List.of(
+                proofFrame(
+                    0, 0L, Bytes.concatenate(SSZ_FORM_CLAIM, SSZ_FORM_PROOF_LENGTH, Bytes.of(0))),
+                verify),
+            oneProof,
+            "proof frame 0 data length 69 is not 68"),
+        Arguments.of(
+            "a zero key",
+            List.of(
+                proofFrame(
+                    0,
+                    0L,
+                    Bytes.concatenate(
+                        Bytes32.ZERO, SSZ_FORM_CLAIM.slice(Bytes32.SIZE), SSZ_FORM_PROOF_LENGTH)),
+                verify),
+            oneProof,
+            "proof frame 0 has a zero key"),
+        Arguments.of(
+            "a little-endian proof length",
+            List.of(
+                proofFrame(
+                    0, 0L, Bytes.concatenate(SSZ_FORM_CLAIM, Bytes.fromHexString("0x02000000"))),
+                verify),
+            oneProof,
+            "proof 0 length 2 does not match declared length 33554432"),
+        Arguments.of(
+            "a proof length with its high byte set",
+            List.of(
+                proofFrame(
+                    0, 0L, Bytes.concatenate(SSZ_FORM_CLAIM, Bytes.fromHexString("0x01000002"))),
+                verify),
+            oneProof,
+            "proof 0 length 2 does not match declared length 16777218"),
+        Arguments.of(
+            "a declared length of 2^32-1",
+            List.of(
+                proofFrame(
+                    0, 0L, Bytes.concatenate(SSZ_FORM_CLAIM, Bytes.fromHexString("0xffffffff"))),
+                verify),
+            oneProof,
+            "proof 0 length 2 does not match declared length 4294967295"),
+        Arguments.of(
+            "a longer first proof",
+            twoProofFrames,
+            List.of(Bytes.concatenate(SSZ_FORM_PROOF, Bytes.of(0)), SSZ_FORM_PROOF),
+            "proof 0 length 3 does not match declared length 2"),
+        Arguments.of(
+            "a shorter first proof",
+            twoProofFrames,
+            List.of(SSZ_FORM_PROOF.slice(0, 1), SSZ_FORM_PROOF),
+            "proof 0 length 1 does not match declared length 2"),
+        Arguments.of(
+            "a longer second proof",
+            twoProofFrames,
+            List.of(SSZ_FORM_PROOF, Bytes.concatenate(SSZ_FORM_PROOF, Bytes.of(0))),
+            "proof 1 length 3 does not match declared length 2"));
+  }
+
+  /** Validates at no base fee, where the zero fee budget of a faulty frame transaction passes. */
+  private ValidationResult<TransactionInvalidReason> validateWithoutBaseFee(
+      final List<Frame> frames, final List<Bytes> proofs) {
+    return frameValidator()
+        .validate(
+            faultyFrameTransaction(0, frames, proofs, 0),
+            Optional.empty(),
+            Optional.empty(),
+            processingBlockParams);
+  }
+
+  /** A proof frame with the reference claim, declaring the length of the reference proof. */
+  private static Frame sszFormProofFrame(final Address target, final Wei value) {
+    return new Frame(
+        Frame.MODE_PROOF,
+        0,
+        Optional.of(target),
+        3_100L,
+        0L,
+        value,
+        Bytes.concatenate(SSZ_FORM_CLAIM, SSZ_FORM_PROOF_LENGTH));
   }
 
   private TransactionValidator frameValidator() {

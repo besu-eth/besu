@@ -15,16 +15,24 @@
 package org.hyperledger.besu.ethereum.mainnet;
 
 import org.hyperledger.besu.datatypes.Hash;
+import org.hyperledger.besu.datatypes.LogsBloomFilter;
 import org.hyperledger.besu.datatypes.RequestType;
+import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.ethereum.core.BlockBody;
 import org.hyperledger.besu.ethereum.core.BlockDataGenerator;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.Request;
+import org.hyperledger.besu.ethereum.core.TransactionReceipt;
+import org.hyperledger.besu.ethereum.core.encoding.receipt.FrameTransactionReceiptVector;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
+import org.hyperledger.besu.ethereum.rlp.RLP;
+import org.hyperledger.besu.ethereum.trie.MerkleTrie;
+import org.hyperledger.besu.ethereum.trie.patricia.SimpleMerklePatriciaTrie;
 
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Optional;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
@@ -62,6 +70,35 @@ public final class BodyValidationTest {
       final Hash withdrawalsRoot = BodyValidation.withdrawalsRoot(body.getWithdrawals().get());
       Assertions.assertThat(header.getWithdrawalsRoot()).hasValue(withdrawalsRoot);
     }
+  }
+
+  /**
+   * The receipts trie holds the EIP-2718 encoding of a receipt, and {@code 0x06 ||
+   * hash_tree_root(receipt)} for an EIP-8141 frame transaction receipt.
+   */
+  @Test
+  public void calculateReceiptsRootWithAFrameTransactionReceipt() {
+    final TransactionReceipt receipt =
+        new TransactionReceipt(TransactionType.EIP1559, 1, 21_000L, List.of(), Optional.empty());
+    final MerkleTrie<Bytes, Bytes> trie = new SimpleMerklePatriciaTrie<>(value -> value);
+    trie.put(
+        RLP.encode(out -> out.writeIntScalar(0)),
+        Bytes.concatenate(
+            Bytes.of(TransactionType.EIP1559.getSerializedType()),
+            RLP.encode(
+                out -> {
+                  out.startList();
+                  out.writeLongScalar(1);
+                  out.writeLongScalar(21_000L);
+                  out.writeBytes(Bytes.wrap(new byte[LogsBloomFilter.BYTE_SIZE]));
+                  out.writeEmptyList();
+                  out.endList();
+                })));
+    trie.put(RLP.encode(out -> out.writeIntScalar(1)), FrameTransactionReceiptVector.TRIE_VALUE);
+
+    Assertions.assertThat(
+            BodyValidation.receiptsRoot(List.of(receipt, FrameTransactionReceiptVector.RECEIPT)))
+        .isEqualTo(Hash.wrap(trie.getRootHash()));
   }
 
   @Test

@@ -55,8 +55,9 @@ public final class ProofFrames {
   private ProofFrames() {}
 
   /**
-   * A proof frame for a secp256k1 signature by an account over the canonical signature hash, with a
-   * zero proof of the right size until {@link #sign} fills it.
+   * A proof frame for a secp256k1 signature by an account over the canonical signature hash. Its
+   * proof, which {@link #sign} fills, goes in the transaction's proofs: see {@link
+   * #placeholderProofs}.
    *
    * @param account the signing account
    * @return the proof frame
@@ -69,10 +70,34 @@ public final class ProofFrames {
         SECP256K1_PROOF_GAS,
         0L,
         Wei.ZERO,
-        Bytes.concatenate(
-            Bytes32.leftPad(account.getBytes()),
-            Bytes32.ZERO,
-            Bytes.wrap(new byte[SECP256K1_PROOF_SIZE])));
+        proofData(Bytes32.leftPad(account.getBytes()), Bytes32.ZERO, SECP256K1_PROOF_SIZE));
+  }
+
+  /**
+   * The data of a proof frame: its claim, {@code key || msg}, and the length of its proof as a
+   * 4-byte big-endian integer.
+   *
+   * @param key the claim's key
+   * @param msg the claim's msg, zero for the canonical signature hash
+   * @param proofLength the length of the frame's proof
+   * @return the proof frame data
+   */
+  public static Bytes proofData(final Bytes32 key, final Bytes32 msg, final long proofLength) {
+    return Bytes.concatenate(key, msg, Bytes.ofUnsignedInt(proofLength));
+  }
+
+  /**
+   * Zero proofs of the lengths the proof frames declare, in frame order: the proofs of a
+   * transaction until {@link #sign}, {@link #signLeanSphincs} or {@link #withProof} fill them.
+   *
+   * @param frames the transaction's frames
+   * @return a zero proof for each proof frame
+   */
+  public static List<Bytes> placeholderProofs(final List<Frame> frames) {
+    return frames.stream()
+        .filter(Frame::isProof)
+        .map(frame -> Bytes.wrap(new byte[Math.toIntExact(frame.proofLength())]))
+        .toList();
   }
 
   /**
@@ -107,8 +132,9 @@ public final class ProofFrames {
   }
 
   /**
-   * A proof frame for a leanSPHINCS signature by a key over the canonical signature hash, with a
-   * zero proof of the right size until {@link #signLeanSphincs} fills it.
+   * A proof frame for a leanSPHINCS signature by a key over the canonical signature hash. Its
+   * proof, which {@link #signLeanSphincs} fills, goes in the transaction's proofs: see {@link
+   * #placeholderProofs}.
    *
    * @param publicKey the leanSPHINCS public key
    * @return the proof frame
@@ -121,8 +147,7 @@ public final class ProofFrames {
         LEANSPHINCS_PROOF_GAS,
         0L,
         Wei.ZERO,
-        Bytes.concatenate(
-            publicKey, Bytes32.ZERO, Bytes.wrap(new byte[LeanSphincsVerifier.SIGNATURE_SIZE])));
+        proofData(publicKey, Bytes32.ZERO, LeanSphincsVerifier.SIGNATURE_SIZE));
   }
 
   /**
@@ -161,15 +186,21 @@ public final class ProofFrames {
   }
 
   /**
-   * Replaces the proof of a proof frame, keeping its claim.
+   * Replaces the proof of a proof frame, keeping its claim. A proof of another length also changes
+   * the length the frame declares, and with it the canonical signature hash and, if the transaction
+   * has the gas limit {@link Transaction.Builder#build} derives, the gas limit.
    *
    * @param transaction the frame transaction
-   * @param proofIndex the index of the proof frame
+   * @param proofIndex the index of the proof frame, which is also the index of its proof
    * @param proof the new proof
    * @return the transaction with the new proof
    */
   public static Transaction withProof(
       final Transaction transaction, final int proofIndex, final Bytes proof) {
+    final boolean derivedGasLimit =
+        transaction.getGasLimit()
+            == FrameTransactionGas.maxGas(
+                transaction.getFrames().orElseThrow(), transaction.getSender());
     final List<Frame> frames = new ArrayList<>(transaction.getFrames().orElseThrow());
     final Frame unsigned = frames.get(proofIndex);
     frames.set(
@@ -181,7 +212,15 @@ public final class ProofFrames {
             unsigned.executionGasLimit(),
             unsigned.stateGasLimit(),
             unsigned.value(),
-            Bytes.concatenate(unsigned.claim(), proof)));
-    return Transaction.builder().copiedFrom(transaction).frames(frames).build();
+            Bytes.concatenate(unsigned.claim(), Bytes.ofUnsignedInt(proof.size()))));
+    final List<Bytes> proofs = new ArrayList<>(transaction.getProofs().orElseThrow());
+    proofs.set(proofIndex, proof);
+    final Transaction.Builder builder =
+        Transaction.builder().copiedFrom(transaction).frames(frames).proofs(proofs);
+    if (derivedGasLimit) {
+      // The gas limit prices the declared proof lengths, so build derives it again.
+      builder.gasLimit(-1L);
+    }
+    return builder.build();
   }
 }

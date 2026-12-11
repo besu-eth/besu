@@ -15,6 +15,7 @@
 package org.hyperledger.besu.ethereum.blockcreation;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.entry;
 import static org.hyperledger.besu.ethereum.worldstate.WorldStateQueryParams.withBlockHeaderAndNoUpdateNodeHead;
 import static org.hyperledger.besu.ethereum.worldstate.WorldStateQueryParams.withBlockHeaderAndUpdateNodeHead;
 import static org.hyperledger.besu.plugin.data.TransactionSelectionResult.SELECTED;
@@ -47,9 +48,11 @@ import org.hyperledger.besu.datatypes.RequestType;
 import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.datatypes.VersionedHash;
 import org.hyperledger.besu.datatypes.Wei;
+import org.hyperledger.besu.ethereum.BlockProcessingResult;
 import org.hyperledger.besu.ethereum.ProtocolContext;
 import org.hyperledger.besu.ethereum.blockcreation.BlockCreator.BlockCreationResult;
 import org.hyperledger.besu.ethereum.blockcreation.pluginadapter.TransactionSelectionServiceImpl;
+import org.hyperledger.besu.ethereum.blockcreation.txselection.TransactionSelectionResults;
 import org.hyperledger.besu.ethereum.chain.BadBlockManager;
 import org.hyperledger.besu.ethereum.chain.MutableBlockchain;
 import org.hyperledger.besu.ethereum.core.BlobTestFixture;
@@ -70,6 +73,9 @@ import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.TransactionReceipt;
 import org.hyperledger.besu.ethereum.core.TransactionTestFixture;
 import org.hyperledger.besu.ethereum.core.Withdrawal;
+import org.hyperledger.besu.ethereum.core.encoding.EncodingContext;
+import org.hyperledger.besu.ethereum.core.encoding.TransactionDecoder;
+import org.hyperledger.besu.ethereum.core.encoding.TransactionEncoder;
 import org.hyperledger.besu.ethereum.core.kzg.BlobsWithCommitments;
 import org.hyperledger.besu.ethereum.eth.EthProtocolConfiguration;
 import org.hyperledger.besu.ethereum.eth.manager.EthContext;
@@ -135,7 +141,9 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
+import java.util.function.Function;
 import java.util.function.UnaryOperator;
+import java.util.stream.Stream;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.google.common.base.Suppliers;
@@ -146,6 +154,9 @@ import org.apache.tuweni.units.bigints.UInt64;
 import org.ethereum.leanpq.SphincsSecretKey;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -358,7 +369,7 @@ class AbstractBlockCreatorTest extends TrustedSetupClassLoaderExtension {
   }
 
   @Test
-  public void selectsPooledDirectlyEvaluableFrameTransaction() {
+  public void selectsPooledDirectlyEvaluableFrameTransaction() throws Exception {
     final CreateOn miningOn =
         createBlockCreator(
             GenesisConfig.fromResource("/block-creation-bogota-genesis.json"),
@@ -391,6 +402,62 @@ class AbstractBlockCreatorTest extends TrustedSetupClassLoaderExtension {
         .containsExactly(frameTransaction);
     assertThat(blockCreationResult.getTransactionSelectionResults().getSelectedTransactions())
         .containsExactly(frameTransaction);
+    assertRootsAreTheOnesAValidatorComputes(miningOn, blockCreationResult.getBlock());
+  }
+
+  static Stream<Arguments> proofsNotMatchingTheProofFrame() {
+    return Stream.of(
+        proofsOf("a proof one byte short", signature -> List.of(signature.slice(1))),
+        proofsOf(
+            "a proof one byte long",
+            signature -> List.of(Bytes.concatenate(signature, Bytes.of(0)))),
+        proofsOf("no proof", signature -> List.of()),
+        proofsOf("an extra proof", signature -> List.of(signature, Bytes.EMPTY)));
+  }
+
+  private static Arguments proofsOf(
+      final String name, final Function<Bytes, List<Bytes>> proofsOfSignature) {
+    return Arguments.of(name, proofsOfSignature);
+  }
+
+  /**
+   * EIP-8141 static validity: a transaction has one proof per proof frame, of the length the frame
+   * declares. The transaction validator rejects a transaction with other proofs, in the pool and in
+   * a block.
+   */
+  @ParameterizedTest(name = "{index}: {0}")
+  @MethodSource("proofsNotMatchingTheProofFrame")
+  public void rejectsFrameTransactionWhoseProofsDoNotMatchItsProofFrames(
+      final String name, final Function<Bytes, List<Bytes>> proofsOfSignature) {
+    final CreateOn miningOn =
+        createBlockCreator(
+            GenesisConfig.fromResource("/block-creation-bogota-genesis.json"),
+            ProtocolSpecAdapters.create(
+                0, specBuilder -> specBuilder.requestProcessorCoordinator(null)),
+            AbstractBlockCreatorTest::layeredTransactionPool);
+    final Transaction signed =
+        signedFrameTransaction(KEYS1, List.of(selfVerifyFrame(5_000L)), List.of());
+    final Transaction frameTransaction =
+        Transaction.builder()
+            .copiedFrom(signed)
+            .proofs(proofsOfSignature.apply(signed.getProofs().orElseThrow().getFirst()))
+            .build();
+
+    assertThat(miningOn.transactionPool.addTransactionViaApi(frameTransaction).getInvalidReason())
+        .isEqualTo(TransactionInvalidReason.INVALID_FRAMES);
+    final TransactionSelectionResults selectionResults =
+        miningOn
+            .blockCreator
+            .createBlock(
+                Optional.of(List.of(frameTransaction)), Optional.empty(), 1L, miningOn.parentHeader)
+            .getTransactionSelectionResults();
+    assertThat(selectionResults.getSelectedTransactions()).isEmpty();
+    assertThat(selectionResults.getNotSelectedTransactions())
+        .containsOnly(
+            entry(
+                frameTransaction,
+                TransactionSelectionResult.invalid(
+                    TransactionInvalidReason.INVALID_FRAMES.name())));
   }
 
   /**
@@ -407,25 +474,26 @@ class AbstractBlockCreatorTest extends TrustedSetupClassLoaderExtension {
               ProtocolSpecAdapters.create(
                   0, specBuilder -> specBuilder.requestProcessorCoordinator(null)),
               AbstractBlockCreatorTest::layeredTransactionPool);
+      final List<Frame> frames =
+          List.of(
+              ProofFrames.leanSphincs(publicKey),
+              selfVerifyFrame(5_000L),
+              new Frame(
+                  Frame.MODE_SENDER,
+                  0,
+                  Optional.of(Address.fromHexString("0x2000000000000000000000000000000000000002")),
+                  50_000L,
+                  0L,
+                  Wei.ONE,
+                  Bytes.EMPTY));
       final Transaction unsigned =
           Transaction.builder()
               .type(TransactionType.FRAME)
               .chainId(BigInteger.valueOf(42))
               .nonce(0)
               .sender(LEANSPHINCS_ACCOUNT)
-              .frames(
-                  List.of(
-                      ProofFrames.leanSphincs(publicKey),
-                      selfVerifyFrame(5_000L),
-                      new Frame(
-                          Frame.MODE_SENDER,
-                          0,
-                          Optional.of(
-                              Address.fromHexString("0x2000000000000000000000000000000000000002")),
-                          50_000L,
-                          0L,
-                          Wei.ONE,
-                          Bytes.EMPTY)))
+              .frames(frames)
+              .proofs(ProofFrames.placeholderProofs(frames))
               .maxPriorityFeePerGas(Wei.ONE)
               .maxFee(Wei.fromEth(1))
               .build();
@@ -542,11 +610,56 @@ class AbstractBlockCreatorTest extends TrustedSetupClassLoaderExtension {
             .nonce(0)
             .sender(sender)
             .frames(withProof)
+            .proofs(ProofFrames.placeholderProofs(withProof))
             .maxPriorityFeePerGas(Wei.ONE)
             .maxFee(Wei.fromEth(1))
             .versionedHashes(versionedHashes)
             .build();
     return ProofFrames.sign(unsigned, 0, keys);
+  }
+
+  /**
+   * Asserts that the roots of a created block are the ones a validator recomputes with {@link
+   * BodyValidation}: over the block's transactions as it decodes them from the block body, and over
+   * the receipts of processing the block on its parent's state.
+   */
+  private static void assertRootsAreTheOnesAValidatorComputes(
+      final CreateOn miningOn, final Block block) throws Exception {
+    final ProtocolContext protocolContext = miningOn.blockCreator.protocolContext;
+    final BlockProcessingResult processingResult;
+    try (MutableWorldState worldState =
+        protocolContext
+            .getWorldStateArchive()
+            .getWorldState(withBlockHeaderAndNoUpdateNodeHead(miningOn.parentHeader))
+            .orElseThrow()) {
+      processingResult =
+          miningOn
+              .blockCreator
+              .protocolSchedule
+              .getByBlockHeader(block.getHeader())
+              .getBlockProcessor()
+              .processBlock(
+                  BlockExecutionContext.builder()
+                      .protocolContext(protocolContext)
+                      .worldState(worldState)
+                      .block(block)
+                      .blockAccessList(Optional.empty())
+                      .build());
+    }
+    assertThat(processingResult.isSuccessful()).isTrue();
+    final List<Transaction> decodedTransactions =
+        block.getBody().getTransactions().stream()
+            .map(
+                transaction ->
+                    TransactionDecoder.decodeOpaqueBytes(
+                        TransactionEncoder.encodeOpaqueBytes(
+                            transaction, EncodingContext.BLOCK_BODY),
+                        EncodingContext.BLOCK_BODY))
+            .toList();
+    assertThat(block.getHeader().getTransactionsRoot())
+        .isEqualTo(BodyValidation.transactionsRoot(decodedTransactions));
+    assertThat(block.getHeader().getReceiptsRoot())
+        .isEqualTo(BodyValidation.receiptsRoot(processingResult.getReceipts()));
   }
 
   private CreateOn blockCreatorWithBlobGasSupport() {

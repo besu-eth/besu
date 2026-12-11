@@ -31,12 +31,11 @@ import org.hyperledger.besu.ethereum.core.kzg.BlobsWithCommitments;
 import org.hyperledger.besu.ethereum.core.kzg.KZGCommitment;
 import org.hyperledger.besu.ethereum.core.kzg.KZGProof;
 import org.hyperledger.besu.ethereum.rlp.BytesValueRLPOutput;
-import org.hyperledger.besu.ethereum.rlp.RLP;
 import org.hyperledger.besu.ethereum.rlp.RLPException;
-import org.hyperledger.besu.ethereum.rlp.RLPInput;
 import org.hyperledger.besu.ethereum.util.TrustedSetupClassLoaderExtension;
 
 import java.math.BigInteger;
+import java.nio.ByteOrder;
 import java.util.List;
 import java.util.Optional;
 import java.util.stream.IntStream;
@@ -67,8 +66,16 @@ class FramePooledTransactionCodecTest extends TrustedSetupClassLoaderExtension {
 
     final Transaction decoded =
         TransactionDecoder.decodeOpaqueBytes(pooled, EncodingContext.POOLED_TRANSACTION);
+    final BlobsWithCommitments sidecar = transaction.getBlobsWithCommitments().orElseThrow();
 
-    assertThat(isWrapped(pooled)).isTrue();
+    assertThat(pooled)
+        .isEqualTo(
+            wrapped(
+                canonical.slice(1),
+                KZG_CELL_PROOFS.getVersionId(),
+                sidecar.getBlobs(),
+                sidecar.getKzgCommitments(),
+                sidecar.getKzgProofs()));
     assertThat(decoded.getBlobsWithCommitments()).isEqualTo(transaction.getBlobsWithCommitments());
     assertThat(decoded.getBlobsWithCommitments().orElseThrow().getBlobType())
         .isEqualTo(KZG_CELL_PROOFS);
@@ -93,6 +100,8 @@ class FramePooledTransactionCodecTest extends TrustedSetupClassLoaderExtension {
         TransactionDecoder.decodeOpaqueBytes(pooled, EncodingContext.POOLED_TRANSACTION);
 
     assertThat(pooled).isEqualTo(canonical);
+    // The SSZ payload starts with its first offset, 8, which no RLP list prefix can be.
+    assertThat(pooled.get(1)).isEqualTo((byte) 0x08);
     assertThat(decoded.getBlobsWithCommitments()).isEmpty();
     assertThat(decoded.getHash()).isEqualTo(transaction.getHash());
     assertThat(decoded.getSizeForAnnouncement()).isEqualTo(canonical.size());
@@ -168,7 +177,25 @@ class FramePooledTransactionCodecTest extends TrustedSetupClassLoaderExtension {
         Arguments.of(
             "versioned hashes without the sidecar",
             TransactionEncoder.encodeOpaqueBytes(body, EncodingContext.BLOCK_BODY),
-            "missing its blob sidecar"));
+            "missing its blob sidecar"),
+        Arguments.of(
+            "wrapped payload not in canonical SSZ",
+            wrapped(paddedPayload(body), 1, blobs, commitments, proofs),
+            "Invalid SSZ frame transaction"));
+  }
+
+  /**
+   * The SSZ payload of a transaction with a padding byte before the payload union, which its offset
+   * skips, as in tests.py of EIP-8141.
+   */
+  private static Bytes paddedPayload(final Transaction body) {
+    final Bytes ssz = FrameTransactionEncoder.encode(body);
+    return Bytes.concatenate(
+        Bytes.ofUnsignedInt(
+            ssz.slice(0, 4).toInt(ByteOrder.LITTLE_ENDIAN) + 1, ByteOrder.LITTLE_ENDIAN),
+        ssz.slice(4, 4),
+        Bytes.of(0),
+        ssz.slice(8));
   }
 
   private static Transaction frameTransactionWithBlobs(final int blobCount) {
@@ -220,20 +247,28 @@ class FramePooledTransactionCodecTest extends TrustedSetupClassLoaderExtension {
       final List<Blob> blobs,
       final List<KZGCommitment> commitments,
       final List<KZGProof> proofs) {
+    return wrapped(
+        FrameTransactionEncoder.encode(body), wrapperVersion, blobs, commitments, proofs);
+  }
+
+  /**
+   * Encodes {@code type || rlp([tx_payload_body, wrapper_version, blobs, commitments,
+   * cell_proofs])} around a payload that need not be a valid one.
+   */
+  private static Bytes wrapped(
+      final Bytes payload,
+      final int wrapperVersion,
+      final List<Blob> blobs,
+      final List<KZGCommitment> commitments,
+      final List<KZGProof> proofs) {
     final BytesValueRLPOutput out = new BytesValueRLPOutput();
     out.startList();
-    FrameTransactionEncoder.encode(body, out);
+    out.writeBytes(payload);
     out.writeIntScalar(wrapperVersion);
     out.writeList(blobs, Blob::writeTo);
     out.writeList(commitments, KZGCommitment::writeTo);
     out.writeList(proofs, KZGProof::writeTo);
     out.endList();
     return Bytes.concatenate(Bytes.of(TransactionType.FRAME.getSerializedType()), out.encoded());
-  }
-
-  private static boolean isWrapped(final Bytes pooled) {
-    final RLPInput input = RLP.input(pooled.slice(1));
-    input.enterList();
-    return input.nextIsList();
   }
 }

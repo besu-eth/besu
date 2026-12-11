@@ -14,6 +14,7 @@
  */
 package org.hyperledger.besu.ethereum.eth.manager.peertask;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.hyperledger.besu.ethereum.core.encoding.receipt.TransactionReceiptEncodingConfiguration.ETH69_RECEIPT_CONFIGURATION;
 import static org.hyperledger.besu.ethereum.eth.core.Utils.serializeReceiptsList;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -27,16 +28,25 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
+import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.BlockHeaderTestFixture;
+import org.hyperledger.besu.ethereum.core.ProtocolScheduleFixture;
 import org.hyperledger.besu.ethereum.core.SyncBlock;
 import org.hyperledger.besu.ethereum.core.SyncBlockBody;
+import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.TransactionReceipt;
+import org.hyperledger.besu.ethereum.core.TransactionTestFixture;
+import org.hyperledger.besu.ethereum.core.encoding.EncodingContext;
+import org.hyperledger.besu.ethereum.core.encoding.TransactionEncoder;
 import org.hyperledger.besu.ethereum.core.encoding.receipt.SyncTransactionReceiptEncoder;
 import org.hyperledger.besu.ethereum.eth.EthProtocol;
 import org.hyperledger.besu.ethereum.eth.EthProtocolVersion;
 import org.hyperledger.besu.ethereum.eth.manager.EthPeer;
+import org.hyperledger.besu.ethereum.eth.manager.peertask.task.GetSyncBlockBodiesFromPeerTask;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.task.GetSyncReceiptsFromPeerTask;
+import org.hyperledger.besu.ethereum.eth.messages.BlockBodiesMessage;
 import org.hyperledger.besu.ethereum.eth.messages.ReceiptsMessage;
 import org.hyperledger.besu.ethereum.mainnet.BodyValidation;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
@@ -46,6 +56,7 @@ import org.hyperledger.besu.ethereum.p2p.rlpx.wire.MessageData;
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.SubProtocol;
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.messages.DisconnectMessage;
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.messages.DisconnectMessage.DisconnectReason;
+import org.hyperledger.besu.ethereum.rlp.BytesValueRLPOutput;
 import org.hyperledger.besu.ethereum.rlp.RLPException;
 import org.hyperledger.besu.ethereum.rlp.SimpleNoCopyRlpEncoder;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
@@ -208,6 +219,43 @@ public class PeerTaskExecutorTest {
     assertNotNull(result);
     assertFalse(result.result().isPresent());
     assertEquals(PeerTaskExecutorResponseCode.PEER_DISCONNECTED, result.responseCode());
+  }
+
+  @Test
+  public void testExecuteAgainstPeerDisconnectsAPeerSendingANonCanonicalFrameTransactionInABody()
+      throws PeerConnection.PeerNotConnected,
+          ExecutionException,
+          InterruptedException,
+          TimeoutException {
+    final Transaction frameTransaction =
+        new TransactionTestFixture()
+            .type(TransactionType.FRAME)
+            .createTransaction(SignatureAlgorithmFactory.getInstance().generateKeyPair());
+    // EIP-8141: no encoding of a frame transaction without proofs has a trailing byte
+    final Bytes nonCanonical =
+        Bytes.concatenate(
+            TransactionEncoder.encodeOpaqueBytes(frameTransaction, EncodingContext.BLOCK_BODY),
+            Bytes.of(0));
+    final BytesValueRLPOutput bodies = new BytesValueRLPOutput();
+    bodies.startList();
+    bodies.startList();
+    bodies.writeList(List.of(nonCanonical), (transaction, out) -> out.writeBytes(transaction));
+    bodies.writeEmptyList();
+    bodies.endList();
+    bodies.endList();
+    when(requestSender.sendRequest(any(), any(), eq(ethPeer)))
+        .thenReturn(BlockBodiesMessage.createUnsafe(bodies.encoded()));
+
+    final PeerTaskExecutorResult<List<SyncBlock>> result =
+        peerTaskExecutor.executeAgainstPeer(
+            new GetSyncBlockBodiesFromPeerTask(
+                List.of(new BlockHeaderTestFixture().buildHeader()),
+                ProtocolScheduleFixture.MAINNET),
+            ethPeer);
+
+    verify(ethPeer).disconnect(DisconnectReason.BREACH_OF_PROTOCOL_MALFORMED_MESSAGE_RECEIVED);
+    assertThat(result.responseCode()).isEqualTo(PeerTaskExecutorResponseCode.PEER_DISCONNECTED);
+    assertThat(result.result()).isEmpty();
   }
 
   @Test

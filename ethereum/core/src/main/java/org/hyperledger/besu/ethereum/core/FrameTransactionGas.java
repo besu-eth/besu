@@ -27,6 +27,10 @@ import org.apache.tuweni.bytes.Bytes;
  * The EIP-8141 gas schedule: intrinsic cost, calldata floor and maximum gas of a frame transaction.
  * All values are pure functions of the transaction payload; state-dependent costs are charged at
  * runtime inside frame budgets.
+ *
+ * <p>A proof is priced by the length its proof frame declares, which the canonical signature hash
+ * commits to. In a statically valid transaction that is the length of the proof itself, so these
+ * values never depend on a proof's bytes.
  */
 public final class FrameTransactionGas {
 
@@ -39,8 +43,18 @@ public final class FrameTransactionGas {
   /** EIP-7976 weighted token cost applied to intrinsic calldata. */
   private static final long STANDARD_TOKEN_COST = 4L;
 
-  /** EIP-7976 floor cost per token (a byte counts as 4 tokens on the floor). */
-  private static final long TOTAL_COST_FLOOR_PER_TOKEN = 16L;
+  /** Floor cost per byte of the frames and proofs as serialized, 4 EIP-7976 floor tokens. */
+  private static final long FLOOR_GAS_PER_BYTE = 64L;
+
+  /**
+   * Serialized bytes of a frame other than its data: its offset in the frames list (4), its union
+   * selector (1) and the fixed part of a {@code BasicFrame} (mode 1, flags 1, target 20, limits 16,
+   * value 32 and the offset of its data 4).
+   */
+  private static final long FRAME_FIXED_BYTES = 79L;
+
+  /** Serialized bytes of a proof other than the proof itself: its offset in the proofs list. */
+  private static final long PROOF_OFFSET_BYTES = 4L;
 
   /** EIP-2780 cost of a top-level value transfer to an address other than the sender. */
   private static final long TX_VALUE_COST = 6_000L;
@@ -58,13 +72,9 @@ public final class FrameTransactionGas {
     return zeroBytes + nonZeroBytes * 4;
   }
 
-  private static long floorTokensIn(final Bytes data) {
-    return data.size() * 4L;
-  }
-
   private static long frameDataTokens(final Frame frame) {
     if (frame.isProof()) {
-      return clampedAdd(tokensIn(frame.claim()), floorTokensIn(frame.proof()));
+      return clampedAdd(tokensIn(frame.claim()), clampedMultiply(4L, frame.proofLength()));
     }
     return tokensIn(frame.data());
   }
@@ -79,22 +89,9 @@ public final class FrameTransactionGas {
   }
 
   /**
-   * The costs a frame transaction pays regardless of execution, anchoring both the intrinsic gas
-   * and the calldata floor: the base cost, the per-frame cost, the value transfer cost of each
-   * value-bearing frame with an explicit target other than the sender.
-   */
-  private static long mandatoryGas(final List<Frame> frames, final Address sender) {
-    long gas = FRAME_TX_INTRINSIC_COST;
-    gas = clampedAdd(gas, clampedMultiply(frames.size(), FRAME_TX_PER_FRAME_COST));
-    for (final Frame frame : frames) {
-      gas = clampedAdd(gas, valueCost(frame, sender));
-    }
-    return gas;
-  }
-
-  /**
    * The intrinsic gas of a frame transaction in the sense of EIP-2780, charged entirely in the
-   * execution dimension.
+   * execution dimension: the base cost, the per-frame cost, the weighted cost of the frame data and
+   * the value transfer cost of each value-bearing frame with a target other than the sender.
    *
    * <p>The proof of a proof frame is priced as if all its bytes were non-zero.
    *
@@ -103,9 +100,12 @@ public final class FrameTransactionGas {
    * @return the intrinsic gas (saturating)
    */
   public static long intrinsicGas(final List<Frame> frames, final Address sender) {
-    long gas = mandatoryGas(frames, sender);
+    long gas =
+        clampedAdd(
+            FRAME_TX_INTRINSIC_COST, clampedMultiply(frames.size(), FRAME_TX_PER_FRAME_COST));
     for (final Frame frame : frames) {
       gas = clampedAdd(gas, clampedMultiply(STANDARD_TOKEN_COST, frameDataTokens(frame)));
+      gas = clampedAdd(gas, valueCost(frame, sender));
     }
     return gas;
   }
@@ -121,29 +121,34 @@ public final class FrameTransactionGas {
   }
 
   /**
-   * The EIP-7623/EIP-7976 calldata floor of a frame transaction.
+   * The calldata floor of a frame transaction, as ethereum/EIPs#12559 defines it over the SSZ
+   * encoding: the base cost plus {@code FLOOR_GAS_PER_BYTE} for every serialized byte of the frames
+   * and the proofs, list offsets and union selectors included. Blob versioned hashes, the per-frame
+   * cost and value transfer costs are not part of it.
    *
    * @param frames the transaction frames
-   * @param sender the declared transaction sender
    * @return the calldata floor gas (saturating)
    */
-  public static long calldataFloorGas(final List<Frame> frames, final Address sender) {
-    long floorTokens = 0L;
+  public static long calldataFloorGas(final List<Frame> frames) {
+    long contentBytes = 0L;
     for (final Frame frame : frames) {
-      floorTokens = clampedAdd(floorTokens, floorTokensIn(frame.data()));
+      contentBytes = clampedAdd(contentBytes, FRAME_FIXED_BYTES + frame.data().size());
+      if (frame.isProof()) {
+        contentBytes =
+            clampedAdd(contentBytes, clampedAdd(PROOF_OFFSET_BYTES, frame.proofLength()));
+      }
     }
-    return clampedAdd(
-        mandatoryGas(frames, sender), clampedMultiply(TOTAL_COST_FLOOR_PER_TOKEN, floorTokens));
+    return clampedAdd(FRAME_TX_INTRINSIC_COST, clampedMultiply(FLOOR_GAS_PER_BYTE, contentBytes));
   }
 
   /**
-   * The calldata floor of a frame transaction, see {@link #calldataFloorGas(List, Address)}.
+   * The calldata floor of a frame transaction, see {@link #calldataFloorGas(List)}.
    *
    * @param transaction the frame transaction
    * @return the calldata floor gas (saturating)
    */
   public static long calldataFloorGas(final Transaction transaction) {
-    return calldataFloorGas(transaction.getFrames().orElseThrow(), transaction.getSender());
+    return calldataFloorGas(transaction.getFrames().orElseThrow());
   }
 
   /**
@@ -188,7 +193,7 @@ public final class FrameTransactionGas {
         clampedAdd(
             clampedAdd(intrinsicGas(frames, sender), totalExecutionGasLimit(frames)),
             totalStateGas);
-    final long floorWithStateGas = clampedAdd(calldataFloorGas(frames, sender), totalStateGas);
+    final long floorWithStateGas = clampedAdd(calldataFloorGas(frames), totalStateGas);
     return Math.max(standardGasLimit, floorWithStateGas);
   }
 }

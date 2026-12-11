@@ -15,6 +15,7 @@
 package org.hyperledger.besu.ethereum.core;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import org.hyperledger.besu.crypto.SignatureAlgorithm;
 import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
@@ -23,6 +24,8 @@ import org.hyperledger.besu.datatypes.GWei;
 import org.hyperledger.besu.datatypes.HardforkId;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.ethereum.GasLimitCalculator;
+import org.hyperledger.besu.ethereum.core.encoding.EncodingContext;
+import org.hyperledger.besu.ethereum.core.encoding.TransactionDecoder;
 import org.hyperledger.besu.ethereum.mainnet.BalConfiguration;
 import org.hyperledger.besu.ethereum.mainnet.BlockAccessListValidator;
 import org.hyperledger.besu.ethereum.mainnet.BlockGasAccountingStrategy;
@@ -35,20 +38,42 @@ import org.hyperledger.besu.ethereum.mainnet.feemarket.FeeMarket;
 import org.hyperledger.besu.ethereum.mainnet.staterootcommitter.StateRootCommitterFactory;
 import org.hyperledger.besu.ethereum.rlp.BytesValueRLPInput;
 import org.hyperledger.besu.ethereum.rlp.BytesValueRLPOutput;
+import org.hyperledger.besu.ethereum.rlp.RLPException;
 import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
 
 import java.time.Duration;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import java.util.stream.Stream;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
+import org.apache.tuweni.bytes.MutableBytes;
 import org.apache.tuweni.units.bigints.UInt64;
 import org.bouncycastle.jcajce.provider.digest.Keccak;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 public class SyncBlockBodyTest {
+
+  // the "no-proofs" vector of EIP-8141's transaction-hash-vectors.json
+  private static final Bytes FRAME_TRANSACTION =
+      Bytes.fromHexString(
+          "0x06080000003601000001010000000000000000000000000000000000000000000000000000000000"
+              + "00008800000007000000000000001111111111111111111111111111111111111111880000000000"
+              + "64a7b3b6e00d00000000000000000000000000000000000000000000000000ca9a3b000000000000"
+              + "000000000000000000000000000000000000000000002d0100000800000057000000010103000000"
+              + "00000000000000000000000000000000008038010000000000000000000000000000000000000000"
+              + "000000000000000000000000000000000000000000000000004a0000001234567801020033333333"
+              + "33333333333333333333333333333333307500000000000000000000000000000000000000000000"
+              + "0000000000000000000000000000000000000000000000004a0000000080ff");
+  private static final Hash FRAME_TRANSACTION_HASH =
+      Hash.fromHexString("0x08a3f63e94cf90f051b9d311968c8fb764e2212642cc9cb8aa2b43a0be756e71");
+  // the selector of the TransactionPayload union, after the type and the two offsets of Transaction
+  private static final int PAYLOAD_SELECTOR_INDEX = 9;
 
   private static final ChainId CHAIN_ID = ChainId.of(1);
   public static final DefaultProtocolSchedule DEFAULT_PROTOCOL_SCHEDULE =
@@ -85,10 +110,79 @@ public class SyncBlockBodyTest {
 
     assertThat(syncBlockBody.getTransactionsRoot())
         .isEqualTo(BodyValidation.transactionsRoot(block.getBody().getTransactions()));
+    assertThat(syncBlockBody.getTransactionHashes())
+        .isEqualTo(block.getBody().getTransactions().stream().map(Transaction::getHash).toList());
     assertThat(syncBlockBody.getWithdrawalsRoot())
         .isEqualTo(BodyValidation.withdrawalsRoot(block.getBody().getWithdrawals().get()));
     assertThat(syncBlockBody.getOmmersHash())
         .isEqualTo(BodyValidation.ommersHash(block.getBody().getOmmers()));
+  }
+
+  @Test
+  public void frameTransactionIsInTheRootAndHashedByItsTrieValue() {
+    final Bytes body = wrappedBodyOf(FRAME_TRANSACTION);
+    final SyncBlockBody syncBlockBody =
+        SyncBlockBody.readWrappedBodyFrom(
+            new BytesValueRLPInput(body, false), false, DEFAULT_PROTOCOL_SCHEDULE);
+    final BlockBody decodedBody =
+        BlockBody.readWrappedBodyFrom(
+            new BytesValueRLPInput(body, false), new MainnetBlockHeaderFunctions());
+
+    assertThat(syncBlockBody.getTransactionsRoot())
+        .isEqualTo(BodyValidation.transactionsRoot(decodedBody.getTransactions()));
+    assertThat(syncBlockBody.getTransactionHashes()).containsExactly(FRAME_TRANSACTION_HASH);
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("nonCanonicalFrameTransactions")
+  public void rejectsAFrameTransactionNotInItsCanonicalEncoding(
+      final String encoding, final Bytes frameTransaction) {
+    final Bytes body = wrappedBodyOf(frameTransaction);
+
+    assertThatThrownBy(
+            () ->
+                SyncBlockBody.readWrappedBodyFrom(
+                    new BytesValueRLPInput(body, false), false, DEFAULT_PROTOCOL_SCHEDULE))
+        .isInstanceOf(RLPException.class);
+    // nor could the body be read back once stored
+    assertThatThrownBy(
+            () ->
+                BlockBody.readWrappedBodyFrom(
+                    new BytesValueRLPInput(body, false), new MainnetBlockHeaderFunctions()))
+        .isInstanceOf(RLPException.class);
+  }
+
+  // the form violations of EIP-8141's test_ssz_form that a decoder catches
+  static Stream<Arguments> nonCanonicalFrameTransactions() {
+    final Bytes payload = FRAME_TRANSACTION.slice(1);
+    return Stream.of(
+        Arguments.of("trailing byte", Bytes.concatenate(FRAME_TRANSACTION, Bytes.of(0))),
+        Arguments.of(
+            "gap after the offsets",
+            Bytes.concatenate(
+                FRAME_TRANSACTION.slice(0, 1),
+                Bytes.fromHexString("0x09000000"),
+                payload.slice(4, 4),
+                Bytes.of(0),
+                payload.slice(8))),
+        Arguments.of("payload selector 0", withPayloadSelector(0)),
+        Arguments.of("payload selector 2", withPayloadSelector(2)));
+  }
+
+  private static Bytes withPayloadSelector(final int selector) {
+    final MutableBytes transaction = FRAME_TRANSACTION.mutableCopy();
+    transaction.set(PAYLOAD_SELECTOR_INDEX, (byte) selector);
+    return transaction;
+  }
+
+  // a body holding only this typed transaction
+  private static Bytes wrappedBodyOf(final Bytes typedTransaction) {
+    final BytesValueRLPOutput output = new BytesValueRLPOutput();
+    output.startList();
+    output.writeList(List.of(typedTransaction), (transaction, out) -> out.writeBytes(transaction));
+    output.writeEmptyList();
+    output.endList();
+    return output.encoded();
   }
 
   @Test
@@ -108,7 +202,7 @@ public class SyncBlockBodyTest {
         .isEqualTo(Hash.wrap(Bytes32.wrap(keccak.digest(Bytes.EMPTY.toArray()))));
     assertThat(syncBlockBody.getTransactionsRoot()).isEqualTo(Hash.EMPTY_TRIE_HASH);
     assertThat(syncBlockBody.getWithdrawalsRoot()).isEqualTo(Hash.EMPTY_TRIE_HASH);
-    assertThat(syncBlockBody.getEncodedTransactions()).isEqualTo(Collections.emptyList());
+    assertThat(syncBlockBody.getTransactionHashes()).isEqualTo(Collections.emptyList());
   }
 
   @Test
@@ -123,7 +217,7 @@ public class SyncBlockBodyTest {
         .isEqualTo(Hash.wrap(Bytes32.wrap(keccak.digest(Bytes.EMPTY.toArray()))));
     assertThat(emptySBB.getTransactionsRoot()).isEqualTo(Hash.EMPTY_TRIE_HASH);
     assertThat(emptySBB.getWithdrawalsRoot()).isNull();
-    assertThat(emptySBB.getEncodedTransactions()).isEqualTo(Collections.emptyList());
+    assertThat(emptySBB.getTransactionHashes()).isEqualTo(Collections.emptyList());
   }
 
   @Test
@@ -138,7 +232,7 @@ public class SyncBlockBodyTest {
         .isEqualTo(Hash.wrap(Bytes32.wrap(keccak.digest(Bytes.EMPTY.toArray()))));
     assertThat(emptySBB.getTransactionsRoot()).isEqualTo(Hash.EMPTY_TRIE_HASH);
     assertThat(emptySBB.getWithdrawalsRoot()).isEqualTo(Hash.EMPTY_TRIE_HASH);
-    assertThat(emptySBB.getEncodedTransactions()).isEqualTo(Collections.emptyList());
+    assertThat(emptySBB.getTransactionHashes()).isEqualTo(Collections.emptyList());
   }
 
   @Test
@@ -187,6 +281,9 @@ public class SyncBlockBodyTest {
         transactionTestFixture.createTransaction(signatureAlgorithm.generateKeyPair()));
     options.addTransaction(
         transactionTestFixture.createTransaction(signatureAlgorithm.generateKeyPair()));
+    // its trie value is not its encoding (EIP-8141)
+    options.addTransaction(
+        TransactionDecoder.decodeOpaqueBytes(FRAME_TRANSACTION, EncodingContext.BLOCK_BODY));
     final Block block = generator.block(options);
     return block;
   }

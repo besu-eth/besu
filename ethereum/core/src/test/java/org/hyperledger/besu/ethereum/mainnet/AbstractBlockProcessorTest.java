@@ -42,13 +42,18 @@ import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.BlockHeaderTestFixture;
 import org.hyperledger.besu.ethereum.core.ChainId;
 import org.hyperledger.besu.ethereum.core.Frame;
+import org.hyperledger.besu.ethereum.core.ProofFrames;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.Withdrawal;
+import org.hyperledger.besu.ethereum.core.encoding.EncodingContext;
+import org.hyperledger.besu.ethereum.core.encoding.TransactionDecoder;
+import org.hyperledger.besu.ethereum.core.encoding.TransactionEncoder;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessListFactory;
 import org.hyperledger.besu.ethereum.mainnet.blockhash.FrontierPreExecutionProcessor;
 import org.hyperledger.besu.ethereum.mainnet.feemarket.FeeMarket;
 import org.hyperledger.besu.ethereum.mainnet.staterootcommitter.StateRootCommitterFactory;
 import org.hyperledger.besu.ethereum.referencetests.ReferenceTestWorldState;
+import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 import org.hyperledger.besu.evm.gascalculator.StateGasCostCalculator;
 import org.hyperledger.besu.plugin.ServiceManager;
@@ -64,6 +69,7 @@ import java.util.Set;
 import java.util.stream.Stream;
 
 import org.apache.tuweni.bytes.Bytes;
+import org.apache.tuweni.bytes.Bytes32;
 import org.apache.tuweni.units.bigints.UInt64;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -271,7 +277,7 @@ abstract class AbstractBlockProcessorTest {
   @ParameterizedTest(name = "{0}")
   @MethodSource("frameTransactionsOverTheBlockCapacity")
   void frameTransactionFailuresAreReportedInTheReferenceOrder(
-      final String name, final List<Frame> proofFrames, final String expectedError) {
+      final String name, final Transaction transaction, final String expectedError) {
     final GasCalculator gasCalculator = mock(GasCalculator.class);
     final StateGasCostCalculator stateGasCalc = mock(StateGasCostCalculator.class);
     lenient().when(gasCalculator.stateGasCostCalculator()).thenReturn(stateGasCalc);
@@ -290,27 +296,6 @@ abstract class AbstractBlockProcessorTest {
                 ChainId.of(1),
                 Set.of(TransactionType.FRAME),
                 Integer.MAX_VALUE));
-    // A zero fee budget is short of any base fee, and one frame's gas exceeds the block's.
-    final List<Frame> frames = new ArrayList<>(proofFrames);
-    frames.add(
-        new Frame(
-            Frame.MODE_VERIFY,
-            Frame.APPROVE_SCOPE_MASK,
-            Optional.empty(),
-            50_000L,
-            0L,
-            Wei.ZERO,
-            Bytes.EMPTY));
-    final Transaction transaction =
-        Transaction.builder()
-            .type(TransactionType.FRAME)
-            .chainId(BigInteger.ONE)
-            .nonce(0)
-            .sender(Address.fromHexString("0x1111111111111111111111111111111111111111"))
-            .frames(frames)
-            .maxPriorityFeePerGas(Wei.ZERO)
-            .maxFee(Wei.ZERO)
-            .build();
     final Block block =
         new Block(
             new BlockHeaderTestFixture().gasLimit(20_000L).baseFeePerGas(Wei.of(7)).buildHeader(),
@@ -331,25 +316,91 @@ abstract class AbstractBlockProcessorTest {
   }
 
   private static Stream<Arguments> frameTransactionsOverTheBlockCapacity() {
-    // A zero key fails the static rules of a proof frame.
-    final Frame zeroKey =
-        new Frame(
-            Frame.MODE_PROOF,
-            0,
-            Optional.of(Address.SECP256K1_VERIFIER),
-            3_100L,
-            0L,
-            Wei.ZERO,
-            Bytes.wrap(new byte[129]));
+    final Bytes32 key = Bytes32.leftPad(Bytes.of(1));
+    final Bytes proof = Bytes.wrap(new byte[ProofFrames.SECP256K1_PROOF_SIZE]);
+    final Frame proofFrame =
+        proofFrame(
+            Address.SECP256K1_VERIFIER,
+            ProofFrames.proofData(key, Bytes32.ZERO, ProofFrames.SECP256K1_PROOF_SIZE));
+    // The nonce passes through the block body encoding, where 2^64-1 is a valid uint64.
+    final Transaction nonceOverflow =
+        TransactionDecoder.decodeOpaqueBytes(
+            TransactionEncoder.encodeOpaqueBytes(
+                overTheBlockCapacity(Account.MAX_NONCE, List.of(), List.of()),
+                EncodingContext.BLOCK_BODY),
+            EncodingContext.BLOCK_BODY);
     return Stream.of(
         Arguments.of(
             "block capacity before the fee budget",
-            List.of(),
+            overTheBlockCapacity(0, List.of(), List.of()),
             BlockProcessingResult.INSUFFICIENT_BLOCK_GAS.errorMessage.orElseThrow()),
         Arguments.of(
-            "proof frame before the block capacity",
-            List.of(zeroKey),
-            "proof frame 0 has no claim or a zero key"));
+            "nonce overflow before the block capacity",
+            nonceOverflow,
+            "Nonce must be less than 2^64-1"),
+        Arguments.of(
+            "proof count before the block capacity",
+            overTheBlockCapacity(0, List.of(proofFrame), List.of()),
+            "proof count 0 does not match proof frame count 1"),
+        Arguments.of(
+            "proof frame target before the block capacity",
+            overTheBlockCapacity(
+                0, List.of(proofFrame(Address.ZERO, proofFrame.data())), List.of(proof)),
+            "proof frame 0 has no target"),
+        Arguments.of(
+            "proof frame data length before the block capacity",
+            overTheBlockCapacity(
+                0,
+                List.of(proofFrame(Address.SECP256K1_VERIFIER, proofFrame.claim())),
+                List.of(proof)),
+            "proof frame 0 data length 64 is not 68"),
+        Arguments.of(
+            "proof frame key before the block capacity",
+            overTheBlockCapacity(
+                0,
+                List.of(
+                    proofFrame(
+                        Address.SECP256K1_VERIFIER,
+                        ProofFrames.proofData(
+                            Bytes32.ZERO, Bytes32.ZERO, ProofFrames.SECP256K1_PROOF_SIZE))),
+                List.of(proof)),
+            "proof frame 0 has a zero key"),
+        Arguments.of(
+            "proof length before the block capacity",
+            overTheBlockCapacity(0, List.of(proofFrame), List.of(proof.slice(1))),
+            "proof 0 length 64 does not match declared length 65"));
+  }
+
+  /**
+   * A frame transaction behind the given proof frames, whose zero fee budget is short of any base
+   * fee and whose last frame's gas exceeds the block's.
+   */
+  private static Transaction overTheBlockCapacity(
+      final long nonce, final List<Frame> proofFrames, final List<Bytes> proofs) {
+    final List<Frame> frames = new ArrayList<>(proofFrames);
+    frames.add(
+        new Frame(
+            Frame.MODE_VERIFY,
+            Frame.APPROVE_SCOPE_MASK,
+            Optional.empty(),
+            50_000L,
+            0L,
+            Wei.ZERO,
+            Bytes.EMPTY));
+    return Transaction.builder()
+        .type(TransactionType.FRAME)
+        .chainId(BigInteger.ONE)
+        .nonce(nonce)
+        .sender(Address.fromHexString("0x1111111111111111111111111111111111111111"))
+        .frames(frames)
+        .proofs(proofs)
+        .maxPriorityFeePerGas(Wei.ZERO)
+        .maxFee(Wei.ZERO)
+        .build();
+  }
+
+  private static Frame proofFrame(final Address target, final Bytes data) {
+    return new Frame(Frame.MODE_PROOF, 0, Optional.of(target), 3_100L, 0L, Wei.ZERO, data);
   }
 
   private static class TestBlockProcessor extends AbstractBlockProcessor {

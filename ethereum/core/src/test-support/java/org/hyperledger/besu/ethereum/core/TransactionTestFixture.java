@@ -73,6 +73,7 @@ public class TransactionTestFixture {
   private Optional<List<org.hyperledger.besu.datatypes.CodeDelegation>> codeDelegations =
       Optional.empty();
   private Optional<List<Frame>> frames = Optional.empty();
+  private Optional<List<Bytes>> proofs = Optional.empty();
 
   public Transaction createTransaction(final KeyPair keys) {
     final Transaction.Builder builder = Transaction.builder();
@@ -127,7 +128,7 @@ public class TransactionTestFixture {
       case FRAME:
         builder.maxPriorityFeePerGas(maxPriorityFeePerGas.orElse(Wei.of(500)));
         builder.maxFee(maxFee.orElse(Wei.fromEth(1)));
-        builder.frames(
+        final List<Frame> theFrames =
             frames.orElse(
                 List.of(
                     new Frame(
@@ -137,7 +138,9 @@ public class TransactionTestFixture {
                         100_000L,
                         0L,
                         Wei.ZERO,
-                        Bytes.EMPTY))));
+                        Bytes.EMPTY)));
+        builder.frames(theFrames);
+        builder.proofs(proofs.orElseGet(() -> ProofFrames.placeholderProofs(theFrames)));
         versionedHashes.ifPresent(builder::versionedHashes);
         break;
     }
@@ -244,6 +247,18 @@ public class TransactionTestFixture {
 
   public TransactionTestFixture frames(final List<Frame> frames) {
     this.frames = Optional.ofNullable(frames);
+    return this;
+  }
+
+  /**
+   * Sets the proofs of a frame transaction. Without them, each proof frame gets a zero proof of the
+   * length it declares.
+   *
+   * @param proofs the proofs, one per proof frame in frame order
+   * @return this fixture
+   */
+  public TransactionTestFixture proofs(final List<Bytes> proofs) {
+    this.proofs = Optional.ofNullable(proofs);
     return this;
   }
 
