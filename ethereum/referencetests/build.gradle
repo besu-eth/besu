@@ -520,7 +520,7 @@ dependencies {
     'ethereum:execution-specs:tests-glamsterdam-devnet@v8.1.4:fixtures_glamsterdam-devnet@tar.gz'
     )
   zkevmTarConfig(
-    'ethereum:execution-specs-zkevm:tests-zkevm@v21.0.6:fixtures_zkevm@tar.gz'
+    'ethereum:execution-specs-zkevm:tests-zkevm@v21.0.7:fixtures_zkevm@tar.gz'
     )
   referenceTestImplementation 'com.fasterxml.jackson.core:jackson-databind'
   referenceTestImplementation 'com.google.guava:guava'

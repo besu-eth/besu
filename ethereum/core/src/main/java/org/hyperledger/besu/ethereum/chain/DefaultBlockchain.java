@@ -790,12 +790,13 @@ public class DefaultBlockchain implements MutableBlockchain {
       blockAddedEvent = handleStoreOnly(blockWithReceipts);
     } else {
       blockAddedEvent = updateCanonicalChainData(updater, blockWithReceipts, transactionIndexing);
-      if (blockAddedEvent.isNewCanonicalHead()) {
-        updateCacheForNewCanonicalHead(block, td);
-      }
     }
 
     updater.commit();
+    // once committed, so that a reader that sees the new head can also read its block by hash
+    if (blockAddedEvent.isNewCanonicalHead()) {
+      updateCacheForNewCanonicalHead(block, td);
+    }
     blockAccessListRlp.ifPresent(
         rlp -> blockAccessListCache.ifPresent(cache -> cache.put(hash, rlp)));
     blockAddedObservers.forEach(observer -> observer.onBlockAdded(blockAddedEvent));
@@ -846,7 +847,7 @@ public class DefaultBlockchain implements MutableBlockchain {
   @Override
   public void unsafeStoreSyncBodiesAndReceipts(
       final List<SyncBlockWithReceipts> blocksAndReceipts, final boolean indexTransactions) {
-    final BlockchainStorage.Updater updater = blockchainStorage.batchUpdater();
+    final BlockchainStorage.Updater updater = blockchainStorage.unloggedBatchUpdater();
     blocksAndReceipts.forEach(block -> putSyncBlock(updater, block, indexTransactions));
     updater.commit();
   }
@@ -908,9 +909,16 @@ public class DefaultBlockchain implements MutableBlockchain {
 
   @Override
   public void unsafeSetBodiesFrom(final long blockNumber) {
+    // the bodies skipped the write-ahead log, so they are on disk before the record that they are
+    blockchainStorage.flush();
     final BlockchainStorage.Updater updater = blockchainStorage.updater();
     updater.setBodiesFrom(blockNumber);
     updater.commit();
+  }
+
+  @Override
+  public boolean isBlockStorageBehindOnWrites() {
+    return blockchainStorage.isBehindOnWrites();
   }
 
   @Override
@@ -1222,9 +1230,10 @@ public class DefaultBlockchain implements MutableBlockchain {
       final BlockWithReceipts blockWithReceipts = getBlockWithReceipts(blockHeader).get();
 
       BlockAddedEvent newHeadEvent = handleNewHead(updater, blockWithReceipts, true);
-      updateCacheForNewCanonicalHead(
-          blockWithReceipts.getBlock(), calculateTotalDifficulty(blockHeader));
+      final Difficulty totalDifficulty = calculateTotalDifficulty(blockHeader);
       updater.commit();
+      // once committed, so that a reader that sees the new head can also read its block by hash
+      updateCacheForNewCanonicalHead(blockWithReceipts.getBlock(), totalDifficulty);
       blockAddedObservers.forEach(observer -> observer.onBlockAdded(newHeadEvent));
       return true;
     } catch (final NoSuchElementException e) {

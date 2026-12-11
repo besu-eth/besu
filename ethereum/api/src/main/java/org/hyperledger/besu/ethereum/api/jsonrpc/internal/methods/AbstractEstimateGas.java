@@ -18,6 +18,7 @@ import static org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods.CallPar
 import static org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods.CallParameterUtil.validateAndGetCallParams;
 
 import org.hyperledger.besu.datatypes.Hash;
+import org.hyperledger.besu.datatypes.StateOverride;
 import org.hyperledger.besu.datatypes.StateOverrideMap;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.api.jsonrpc.JsonRpcErrorConverter;
@@ -123,7 +124,8 @@ public abstract class AbstractEstimateGas extends AbstractBlockParameterMethod {
     final var maybeStateOverrides = getAddressStateOverrideMap(requestContext);
     final var pendingBlockHeader = transactionSimulator.simulatePendingBlockHeader();
     final var minTxCost = getBlockchainQueries().getMinimumTransactionCost(pendingBlockHeader);
-    final var gasLimitUpperBound = calculateGasLimitUpperBound(callParameter, pendingBlockHeader);
+    final var gasLimitUpperBound =
+        calculateGasLimitUpperBound(callParameter, pendingBlockHeader, maybeStateOverrides);
     if (gasLimitUpperBound < minTxCost) {
       return errorResponse(
           requestContext, RpcErrorType.TRANSACTION_UPFRONT_GAS_COST_EXCEEDS_BALANCE);
@@ -161,7 +163,8 @@ public abstract class AbstractEstimateGas extends AbstractBlockParameterMethod {
     final var validationParams = getTransactionValidationParams(callParameter);
     final var maybeStateOverrides = getAddressStateOverrideMap(requestContext);
     final var minTxCost = getBlockchainQueries().getMinimumTransactionCost(blockHeader);
-    final var gasLimitUpperBound = calculateGasLimitUpperBound(callParameter, blockHeader);
+    final var gasLimitUpperBound =
+        calculateGasLimitUpperBound(callParameter, blockHeader, maybeStateOverrides);
     if (gasLimitUpperBound < minTxCost) {
       return errorResponse(
           requestContext, RpcErrorType.TRANSACTION_UPFRONT_GAS_COST_EXCEEDS_BALANCE);
@@ -302,7 +305,9 @@ public abstract class AbstractEstimateGas extends AbstractBlockParameterMethod {
   }
 
   private long calculateGasLimitUpperBound(
-      final CallParameter callParameters, final ProcessableBlockHeader blockHeader) {
+      final CallParameter callParameters,
+      final ProcessableBlockHeader blockHeader,
+      final Optional<StateOverrideMap> maybeStateOverrides) {
 
     final var maxTxGasLimit =
         Math.min(
@@ -318,7 +323,13 @@ public abstract class AbstractEstimateGas extends AbstractBlockParameterMethod {
         // does not exist yet, so the correct state is the parent's (chain-head) state.
         final Hash balanceBlockHash =
             (blockHeader instanceof BlockHeader bh) ? bh.getHash() : blockHeader.getParentHash();
-        final var maybeBalance = getBlockchainQueries().accountBalance(sender, balanceBlockHash);
+        // A balance in the request's state override replaces the chain balance, as it does in
+        // the simulation itself.
+        final var maybeBalance =
+            maybeStateOverrides
+                .map(overrides -> overrides.get(sender))
+                .flatMap(StateOverride::getBalance)
+                .or(() -> getBlockchainQueries().accountBalance(sender, balanceBlockHash));
         if (maybeBalance.isEmpty() || maybeBalance.get().equals(Wei.ZERO)) {
           return 0;
         }

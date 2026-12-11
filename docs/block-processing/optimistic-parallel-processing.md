@@ -151,7 +151,9 @@ Block access lists and trie logs describe similar changes. The writers side of t
 
 **Reports from block processing.** Block processing reports each transaction it takes or executes (`reportTaken`, `reportExecuted`). The writes of the read/write set it took, or of the transaction it executed, replace what was indexed for the position, which can be a refresh stored after the take. Neither is invalidated again, and its read/write set is dropped. The reports are queued and `applyReported` indexes them on another thread, so block processing never waits for the index's lock.
 
-**Seeds.** `takeInvalidated` returns the invalidated positions after a given one, in block order. `seedsFor` returns the values the read/write sets before such a position leave in the slots its run read. These **seeds** are the values a refresh starts from. `refreshStarts` counts a refresh once it starts running.
+**Seeds.** `takeInvalidated` returns the first invalidated position after the one block processing reaches next, with the values the read/write sets before it leave in the slots its run read. These **seeds** are the values a refresh starts from. A position whose reads all hold again is no longer invalidated, and the take moves on. `seedFor` returns that value for any slot, so that a refresh that reads a slot its run did not can start it from there too. The take counts each refresh it returns, and returns none once the block has no refreshes left.
+
+**Settled first.** `takeInvalidated` skips a position that is not **settled**: one where the latest writer before it of a slot it read is invalidated or being refreshed itself, and block processing's report of that writer is not indexed yet. A refresh seeded with such a writer's value would read a value about to change, and would be invalidated again. This holds for the transaction block processing reaches next, and for one it has reached, too: when block processing executes it itself, its writes change. A position counts as being refreshed from `takeInvalidated` until `refreshEnds`, which comes after its new read/write set is stored and wakes the workers. `takeInvalidated` skips a position being refreshed, so that two workers never refresh the same position; one invalidated again meanwhile is taken again after `refreshEnds`. It also skips a position a refresh can't help: a chain member, one that cleared storage, and one that read a slot no longer tracked, which gets no seed. Such a position stays invalidated, so its readers wait for block processing's report of it. The take checks a position, computes its seeds and counts its refresh in one section under the lock, which also reads the position block processing has reached, so that every position it returns is refreshed.
 
 A few limits keep the index cheap:
 
@@ -168,11 +170,13 @@ The system calls before the block's first transaction (EIP-4788 beacon roots, EI
 
 **Storing read/write sets.** Each run that finishes with a valid result stores its read/write set (`onRunFinished`), runs alone and chained runs alike.
 
-**The refresh worker.** One refresh worker per block (`refreshInvalidated`) indexes the reports from block processing and takes the invalidated positions nearest to block processing first. It leaves the transaction block processing reaches next to block processing. A refresh (`runSeeded`) runs the transaction on the parent state with its seeds set and committed first, so that the transaction starts from them as their original values. Its read/write set replaces the old one and is checked like any other, so a refresh whose seeds change in turn is invalidated again. A chain member after the first is not refreshed: it ran on its predecessor's result, which a refresh on the parent state lacks. Without a refresh executor, which the tests use, block processing runs the refreshes the worker would itself before each transaction (`nextInvalidated`, then `refresh`), so that the tests know which results are taken.
+**The refresh workers.** Three refresh workers per block (`refreshInvalidated`) index the reports from block processing and take the settled invalidated positions nearest to block processing first. They leave the transaction block processing reaches next to block processing. A worker with nothing to take waits until an invalidation, the end of a refresh, a report of an executed transaction or the end of the block (`waitForWork`), which wakes every waiting worker, or for at most 2 ms. A refresh (`runSeeded`) runs the transaction on the parent state, with each slot it loads started from its seed, which the transaction sees as the slot's original value. Its read/write set replaces the old one and is checked like any other, so a refresh whose seeds change in turn is invalidated again. A chain member after the first is not refreshed: it ran on its predecessor's result, which a refresh on the parent state lacks. Without a refresh executor, which the tests use, block processing runs the refreshes the workers would itself before each transaction (`nextInvalidated`, then `refresh`), so that the tests know which results are taken.
+
+**Seeds on load.** The refresh's world state has a `RefreshAccumulator`, which sets a slot's seed when it loads the slot (`onStorageValueLoaded`), as the BAL accumulator applies its overlay. A slot the refresh reads beyond its seeds starts from the value the read/write sets before it leave there (`moreSeeds`), if any writes it. The accumulator records the values it set, so that the refresh's read/write set reads those slots at them, and a seed of a slot the refresh doesn't load is no read. It loads the parent's value at once as the slot's prior, since the run's world state is closed by the time the take reads it.
 
 **Taking a refreshed result.** When block processing reaches a transaction whose latest read/write set is a refresh, it takes the transaction's runs over (`takeOverRuns`) and checks the refreshed result first (`takeOrRejectRefresh`). Its storage is checked against its read/write set (`carryOverRefreshIfNoCollision`): for each slot the refresh read, the block must hold at the transaction's turn the value the refresh started from, its seed or the parent's value. A refresh that cleared storage is not taken. Accounts collide, and balance and nonce changes are carried over, as for any run. If the refresh is rejected, block processing checks the transaction's run as the optimistic processor does. The run can hold when its refresh doesn't: a refresh starts from the writes the runs before it predict, and when the transaction right before it is executed and doesn't make its predicted write, it is too late for another refresh, while the block may still hold the value the run read.
 
-**Block processing never waits for a refresh.** If no refresh of a transaction has finished when block processing gets there, block processing takes or rejects the transaction's earlier run as the optimistic processor does. When it executes a transaction itself, `onExecutedSequentially` reports the transaction's writes before they are committed, and the refresh worker indexes them.
+**Block processing never waits for a refresh.** If no refresh of a transaction has finished when block processing gets there, block processing takes or rejects the transaction's earlier run as the optimistic processor does. When it executes a transaction itself, `onExecutedSequentially` reports the transaction's writes before they are committed, and a refresh worker indexes them.
 
 In the example block, tx 7, 11 and 12 read pool prices that earlier transactions of the block change. Their refreshes run on those prices, and block processing takes the ones that hold when it gets there instead of executing the transactions.
 
@@ -183,7 +187,7 @@ In the example block, tx 7, 11 and 12 read pool prices that earlier transactions
 | block processing | 1 | the transaction loop: takes results and executes the rest |
 | `besu-block-cpu-N` | one per core | runs, chains, late chains, sender recovery |
 | `besu-block-io-N` | two per core | warm-ups of chain members |
-| `besu-block-refresh-N` | one per block | the refreshes of a block |
+| `besu-block-refresh-N` | three per block | the refreshes of a block |
 
 The system properties `besu.block.cpuThreads` and `besu.block.ioThreads` change the counts.
 
@@ -191,8 +195,9 @@ The system properties `besu.block.cpuThreads` and `besu.block.ioThreads` change 
 
 - `TransactionCollisionDetectorTest` tests the collision rules, for runs alone, chained runs and refreshes, and when a balance change is carried over.
 - `BalanceObservationTest` in the `evm` module tests that the operations report the balances they depend on.
-- `OptimisticTransactionProcessorUnitTest` tests chains, where they stop, sender recovery, late chains and warm-ups.
-- `BlockReadWriteSetsTest` tests what a read/write set records, the slot index, invalidation, reports and seeds.
+- `OptimisticTransactionProcessorUnitTest` tests chains, where they stop, sender recovery, late chains, warm-ups and the seeds a refresh starts the slots it loads from.
+- `RefreshAccumulatorTest` tests which value a slot a refresh loads starts from, and that its prior stays the parent's.
+- `BlockReadWriteSetsTest` tests what a read/write set records, the slot index, invalidation, reports, seeds and which positions are settled.
 - `HandoffParallelBlockProcessorIntegrationTest` imports blocks on EVM v1 and v2, before Amsterdam and from Amsterdam on while they build their block access list, with refreshes on their worker and before each transaction, and compares the outcome with sequential execution.
 - `OptimisticParallelBlockProcessorIntegrationTest` imports blocks on a genesis built at runtime and compares the outcome with sequential execution. Its reuse tests run on both processors, the handoff processor with its refreshes before each transaction.
 
@@ -207,7 +212,7 @@ The system properties `besu.block.cpuThreads` and `besu.block.ioThreads` change 
 3. `OptimisticConcurrentTransactionProcessor`: runs, chains, late chains, warm-ups and takes.
 4. `TransactionCollisionDetector`: what counts as a collision, for runs alone and chained runs, and which balance changes are carried over.
 5. `BlockReadWriteSets`: read/write sets, the slot index and seeds.
-6. `HandoffTransactionProcessor`: storing read/write sets, the refresh worker and taking refreshed results.
+6. `HandoffTransactionProcessor`: storing read/write sets, the refresh workers and taking refreshed results.
 
 ## Glossary
 
