@@ -67,9 +67,12 @@ public abstract class AbstractEcdsaDisabledSenderTest
   private static final Bytes DISABLED =
       Bytes.concatenate(Bytes.fromHexString("0xef0101"), NEW_DELEGATE.getBytes());
 
+  private static final String PQ_REGISTRATION_PREDEPLOYS =
+      "/org/hyperledger/besu/ethereum/mainnet/parallelization/bogota-pq-registration-predeploys.json";
+
   /**
-   * Bogota from genesis. The authority holds an EIP-7702 delegation to a wallet that runs PUSH20
-   * NEW_DELEGATE SETSELFDELEGATE.
+   * Bogota from genesis, with the EIP-8483 predeploys that a Bogota block calls. The authority
+   * holds an EIP-7702 delegation to a wallet that runs PUSH20 NEW_DELEGATE SETSELFDELEGATE.
    */
   @Override
   protected ExecutionContextTestFixture createFreshContext() {
@@ -77,6 +80,9 @@ public abstract class AbstractEcdsaDisabledSenderTest
         JsonUtil.objectNodeFromURL(GenesisConfig.class.getResource(GENESIS_CONFIG), false);
     ((ObjectNode) genesis.get("config")).put("bogotaTime", 0);
     final ObjectNode alloc = (ObjectNode) genesis.get("alloc");
+    alloc.setAll(
+        JsonUtil.objectNodeFromURL(
+            AbstractEcdsaDisabledSenderTest.class.getResource(PQ_REGISTRATION_PREDEPLOYS), false));
     alloc
         .putObject(AUTHORITY.toHexString())
         .put("balance", "0x3635c9adc5dea00000")

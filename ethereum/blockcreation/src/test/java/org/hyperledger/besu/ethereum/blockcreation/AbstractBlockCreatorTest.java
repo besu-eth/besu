@@ -489,7 +489,7 @@ class AbstractBlockCreatorTest extends TrustedSetupClassLoaderExtension {
                             + "2122232425262728292a2b2c2d2e2f30"
                             + "3132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f50"
                             + "5152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f70"
-                            + "71727374")),
+                            + "7172737475767778")),
                 new Request(
                     RequestType.PQ_BUILDER_REGISTRATION,
                     Bytes.fromHexString(
