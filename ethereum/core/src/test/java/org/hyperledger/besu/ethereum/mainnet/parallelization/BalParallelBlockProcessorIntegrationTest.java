@@ -366,4 +366,19 @@ class BalParallelBlockProcessorIntegrationTest {
       return new BalTestBase() {}.executeAndCompare(baseFee, txs);
     }
   }
+
+  @Nested
+  @DisplayName("ECDSA-Disabled Sender")
+  class EcdsaDisabledSender extends AbstractEcdsaDisabledSenderTest {
+    @Override
+    protected String getVariantName() {
+      return getVariant();
+    }
+
+    @Override
+    protected BlockProcessor parallelProcessor(
+        final ExecutionContextTestFixture ctx, final Transaction... balSource) {
+      return new ParallelExecutionWithPrecomputedBal(ctx, sequentialBlockAccessList(balSource));
+    }
+  }
 }

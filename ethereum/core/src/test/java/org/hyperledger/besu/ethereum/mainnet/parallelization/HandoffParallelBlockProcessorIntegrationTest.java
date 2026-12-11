@@ -542,4 +542,32 @@ class HandoffParallelBlockProcessorIntegrationTest {
       return true;
     }
   }
+
+  @Nested
+  @DisplayName("ECDSA-Disabled Sender, refreshed on the worker")
+  class EcdsaDisabledSender extends AbstractEcdsaDisabledSenderTest {
+    @Override
+    protected String getVariantName() {
+      return variant(true, false, "refreshed on the worker");
+    }
+
+    @Override
+    protected BalConfiguration getBalConfiguration() {
+      return CONFIG;
+    }
+  }
+
+  @Nested
+  @DisplayName("ECDSA-Disabled Sender, refreshed in order")
+  class EcdsaDisabledSenderRefreshedInOrder extends EcdsaDisabledSender {
+    @Override
+    protected String getVariantName() {
+      return variant(true, false, "refreshed in order");
+    }
+
+    @Override
+    protected BlockProcessor createParallelProcessor(final ExecutionContextTestFixture ctx) {
+      return refreshingInOrder(ctx, getBalConfiguration());
+    }
+  }
 }

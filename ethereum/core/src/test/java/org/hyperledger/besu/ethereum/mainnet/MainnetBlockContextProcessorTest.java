@@ -62,6 +62,7 @@ import java.util.stream.Stream;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.units.bigints.UInt256;
+import org.assertj.core.api.InstanceOfAssertFactories;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -332,6 +333,37 @@ public class MainnetBlockContextProcessorTest {
     assertThat(balBuilder.build().accountChanges())
         .extracting(AccountChanges::address)
         .containsExactlyInAnyOrder(CALL_ADDRESS, DELEGATION_TARGET);
+  }
+
+  /**
+   * EIP-7851: a system call is a top-level frame, so the delegation its delegated system contract
+   * sets is written when it succeeds, and the block access list records it as the new code.
+   */
+  @Test
+  void uncheckedSystemCallWritesTheDelegationItsTargetSets() {
+    useRealMessageCallProcessor(MainnetEVMs.bogota(EvmConfiguration.DEFAULT));
+    final Address newDelegate = Address.fromHexString("0x5678");
+    final Bytes newIndicator =
+        Bytes.concatenate(Bytes.fromHexString("0xef0101"), newDelegate.getBytes());
+    final MutableWorldState worldState =
+        createWorldState(CALL_ADDRESS, delegationTo(DELEGATION_TARGET));
+    // PUSH20 newDelegate SETSELFDELEGATE
+    setCode(
+        worldState,
+        DELEGATION_TARGET,
+        Bytes.concatenate(Bytes.of(0x73), newDelegate.getBytes(), Bytes.of(0xa7)));
+    final BlockAccessListBuilder balBuilder = BlockAccessList.builder();
+
+    processUncheckedSystemCall(worldState, balBuilder);
+
+    assertThat(worldState.get(CALL_ADDRESS).getCode()).isEqualTo(newIndicator);
+    assertThat(balBuilder.build().accountChanges())
+        .filteredOn(changes -> changes.address().equals(CALL_ADDRESS))
+        .singleElement()
+        .extracting(AccountChanges::codeChanges)
+        .asInstanceOf(InstanceOfAssertFactories.LIST)
+        .extracting("newCode")
+        .containsExactly(newIndicator);
   }
 
   static Stream<Arguments> delegationTargetAccessCharges() {

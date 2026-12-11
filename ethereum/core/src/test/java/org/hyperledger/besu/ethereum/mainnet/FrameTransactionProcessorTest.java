@@ -387,6 +387,45 @@ class FrameTransactionProcessorTest {
         .isEqualTo(delegation("0xef0100", secondContractAddress));
   }
 
+  private static final Address EIP7851_REVERTER =
+      Address.fromHexString("0x7000000000000000000000000000000000000007");
+
+  /**
+   * A frame outside any batch calls the wallet, which records a delegation, and then reverts. The
+   * frame's revert drops the record, so the successful frame after it writes nothing.
+   */
+  @Test
+  void eip7851ARevertedFrameDropsItsDelegation() {
+    deployEip7851Wallet();
+    // PUSH0 PUSH0 PUSH0 PUSH0 PUSH0 PUSH20 contractAddress GAS CALL POP PUSH0 PUSH0 REVERT
+    deploy(
+        EIP7851_REVERTER,
+        Bytes.concatenate(
+            Bytes.fromHexString("0x5f5f5f5f5f73"),
+            contractAddress.getBytes(),
+            Bytes.fromHexString("0x5af1505f5ffd")));
+    final Transaction transaction =
+        signedFrameTransaction(
+            0,
+            List.of(
+                selfVerifyFrame(),
+                bodyFrame(Frame.MODE_SENDER, 0, EIP7851_REVERTER),
+                bodyFrame(Frame.MODE_SENDER, 0, EIP7851_EMPTY_TARGET)));
+
+    final TransactionProcessingResult result = process(transaction);
+
+    assertThat(result.isSuccessful()).isTrue();
+    // The proof frame that signedFrameTransaction prepends comes first.
+    assertThat(statuses(result))
+        .containsExactly(
+            FrameReceipt.STATUS_SUCCESS,
+            FrameReceipt.STATUS_SUCCESS,
+            FrameReceipt.STATUS_FAILURE,
+            FrameReceipt.STATUS_SUCCESS);
+    assertThat(worldState.get(contractAddress).getCode())
+        .isEqualTo(delegation("0xef0100", secondContractAddress));
+  }
+
   @Test
   void atomicBatchFailureRollsBackExecutedFramesAndSkipsRemaining() {
     final WorldUpdater setup = worldState.updater();
