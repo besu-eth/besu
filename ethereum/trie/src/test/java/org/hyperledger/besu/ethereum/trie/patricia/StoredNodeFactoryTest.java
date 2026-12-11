@@ -106,8 +106,9 @@ class StoredNodeFactoryTest {
     final Random random = new Random(2);
     final Bytes32 hash = Bytes32.random(random);
     return Stream.of(
-        // a branch holding a value
+        // a branch holding a value, of several bytes or of one written without a prefix
         Arguments.of(branch(random, 4, Bytes.of(1, 2, 3), false)),
+        Arguments.of(branch(random, 4, Bytes.of(1), false)),
         // a branch with a child embedded in it
         Arguments.of(branch(random, 4, null, true)),
         // a leaf
@@ -154,6 +155,13 @@ class StoredNodeFactoryTest {
         Arguments.of(Bytes.concatenate(valid, Bytes.of(0x80))),
         Arguments.of(valid.slice(0, valid.size() - 1)),
         Arguments.of(shortValid.slice(0, shortValid.size() - 1)),
+        // a list size one too large or too small, in each form of the list header
+        Arguments.of(withListSize(shortValid, 1)),
+        Arguments.of(withListSize(shortValid, -1)),
+        Arguments.of(withListSize(fourHashes, 1)),
+        Arguments.of(withListSize(fourHashes, -1)),
+        Arguments.of(withListSize(valid, 1)),
+        Arguments.of(withListSize(valid, -1)),
         // a list size with a leading zero, in two or three bytes, or written long while under 56
         Arguments.of(Bytes.concatenate(Bytes.of(0xf9, 0x00), fourHashes.slice(1))),
         Arguments.of(Bytes.concatenate(Bytes.of(0xfa, 0x00), valid.slice(1))),
@@ -272,6 +280,18 @@ class StoredNodeFactoryTest {
     }
     out.endList();
     return out.encoded();
+  }
+
+  // the same list, with the size in its header changed by delta and written in as many bytes
+  private static Bytes withListSize(final Bytes list, final int delta) {
+    final int prefix = list.get(0) & 0xFF;
+    if (prefix <= 0xf7) {
+      return Bytes.concatenate(Bytes.of(prefix + delta), list.slice(1));
+    }
+    final int sizeBytes = prefix - 0xf7;
+    final int size = list.slice(1, sizeBytes).toInt();
+    final Bytes newSize = Bytes.ofUnsignedInt(size + delta).slice(4 - sizeBytes);
+    return Bytes.concatenate(list.slice(0, 1), newSize, list.slice(1 + sizeBytes));
   }
 
   private static Bytes list(final Bytes... items) {
