@@ -243,29 +243,6 @@ public class SyncTransactionReceiptDecoderTest {
   }
 
   /**
-   * A typed frame receipt whose payload is short a field is rejected, even when an item follows the
-   * payload list that would otherwise be read in place of the missing field.
-   */
-  @Test
-  public void typedFrameReceiptMissingAPayloadFieldIsRejected() {
-    final Bytes payload =
-        RLP.encode(
-            (out) -> {
-              out.startList();
-              out.writeLongScalar(21_000);
-              out.writeBytes(Address.fromHexString("03").getBytes());
-              out.endList();
-            });
-    final Bytes trailingFrameReceipts = RLP.encode((out) -> out.writeEmptyList());
-    final Bytes encodedReceipt =
-        Bytes.concatenate(
-            Bytes.of(TransactionType.FRAME.getSerializedType()), payload, trailingFrameReceipts);
-
-    Assertions.assertThrows(
-        RLPException.class, () -> syncTransactionReceiptDecoder.decode(encodedReceipt));
-  }
-
-  /**
    * Hand-builds the eth/69 flat shape {@code [type, statusOrStateRoot, cumulativeGasUsed, logs]}
    * with an arbitrary type field, so the field can be set to values the encoder would never emit.
    * The encoder writes it as an RLP scalar, so a legacy receipt's type arrives as the empty string.
@@ -490,9 +467,9 @@ public class SyncTransactionReceiptDecoderTest {
   }
 
   /**
-   * An eth/69 frame receipt is {@code [0x06, cumulative_gas_used, payer, frame_receipts]}, so the
-   * {@code [type, statusOrStateRoot, cumulativeGasUsed, logs]} shape of the other types is rejected
-   * with the frame type.
+   * An eth/69 frame receipt is {@code [0x06, serialize(receipt)]}, so the {@code [type,
+   * statusOrStateRoot, cumulativeGasUsed, logs]} shape of the other types is rejected with the
+   * frame type.
    */
   @Test
   public void eth69ReceiptWithFrameTypeFieldNeedsTheFrameReceiptShape() {

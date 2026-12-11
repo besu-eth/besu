@@ -258,7 +258,7 @@ public class T8nSubCommand implements Runnable {
         it = List.of(node).iterator();
       }
 
-      T8nExecutor.extractTransactions(parentCommand.out, it, transactions, rejections);
+      T8nExecutor.extractTransactions(it, transactions, rejections);
       if (!outDir.toString().isBlank()) {
         outDir.toFile().mkdirs();
       }

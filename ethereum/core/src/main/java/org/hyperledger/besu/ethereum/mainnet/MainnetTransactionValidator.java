@@ -190,8 +190,6 @@ public class MainnetTransactionValidator implements TransactionValidator {
       org.hyperledger.besu.datatypes.Address.fromHexString(
           "0x81413f0cF12e9b6a49B1D0439E081c577D57FfFf");
 
-  private static final int MAX_FRAMES = 64;
-
   private static final int PROOF_FRAME_FLAGS = 0;
   private static final int OTHER_FRAME_FLAGS =
       org.hyperledger.besu.ethereum.core.Frame.APPROVE_SCOPE_MASK
@@ -214,7 +212,7 @@ public class MainnetTransactionValidator implements TransactionValidator {
 
   /**
    * EIP-8141 static validity constraints, in the order the reference implementation checks them:
-   * the blobs, the frame count, then the frames.
+   * the blobs, the frame count, the proof count, then the frames.
    */
   private ValidationResult<TransactionInvalidReason> validateFrameFields(
       final Transaction transaction,
@@ -228,8 +226,17 @@ public class MainnetTransactionValidator implements TransactionValidator {
       }
     }
     final var frames = transaction.getFrames().orElseThrow();
-    if (frames.isEmpty() || frames.size() > MAX_FRAMES) {
-      return frameInvalid("frame count must be between 1 and " + MAX_FRAMES);
+    if (frames.isEmpty() || frames.size() > org.hyperledger.besu.ethereum.core.Frame.MAX_FRAMES) {
+      return frameInvalid(
+          "frame count must be between 1 and "
+              + org.hyperledger.besu.ethereum.core.Frame.MAX_FRAMES);
+    }
+    final List<Bytes> proofs = transaction.getProofs().orElseThrow();
+    final long proofFrames =
+        frames.stream().filter(org.hyperledger.besu.ethereum.core.Frame::isProof).count();
+    if (proofs.size() != proofFrames) {
+      return frameInvalid(
+          "proof count " + proofs.size() + " does not match proof frame count " + proofFrames);
     }
 
     long totalFrameGas = 0L;
@@ -259,7 +266,7 @@ public class MainnetTransactionValidator implements TransactionValidator {
       }
       if (frame.isProof()) {
         final ValidationResult<TransactionInvalidReason> proofResult =
-            validateProofFrame(frames, i);
+            validateProofFrame(frames, proofs, i);
         if (!proofResult.isValid()) {
           return proofResult;
         }
@@ -304,20 +311,45 @@ public class MainnetTransactionValidator implements TransactionValidator {
     return ValidationResult.valid();
   }
 
-  /** EIP-8141 static rules of a proof frame. */
+  /** EIP-8141 static rules of a proof frame. Its flags are checked with every frame's flags. */
   private static ValidationResult<TransactionInvalidReason> validateProofFrame(
-      final List<org.hyperledger.besu.ethereum.core.Frame> frames, final int i) {
+      final List<org.hyperledger.besu.ethereum.core.Frame> frames,
+      final List<Bytes> proofs,
+      final int i) {
     final var frame = frames.get(i);
     if (i > 0 && !frames.get(i - 1).isProof()) {
       return frameInvalid("proof frame " + i + " does not lead the frames");
     }
+    if (frame.target().isEmpty()) {
+      return frameInvalid("proof frame " + i + " has no target");
+    }
     if (frame.stateGasLimit() != 0) {
       return frameInvalid("proof frame " + i + " has a state gas limit");
     }
-    final Bytes claim = frame.claim();
-    if (claim.size() < org.hyperledger.besu.ethereum.core.Frame.CLAIM_SIZE
-        || claim.slice(0, Bytes32.SIZE).isZero()) {
-      return frameInvalid("proof frame " + i + " has no claim or a zero key");
+    final Bytes data = frame.data();
+    if (data.size() != org.hyperledger.besu.ethereum.core.Frame.PROOF_DATA_SIZE) {
+      return frameInvalid(
+          "proof frame "
+              + i
+              + " data length "
+              + data.size()
+              + " is not "
+              + org.hyperledger.besu.ethereum.core.Frame.PROOF_DATA_SIZE);
+    }
+    if (data.slice(0, Bytes32.SIZE).isZero()) {
+      return frameInvalid("proof frame " + i + " has a zero key");
+    }
+    // Every frame before this one is a proof frame, and there are as many proofs as proof frames,
+    // so the frame's proof is at its own index.
+    final Bytes proof = proofs.get(i);
+    if (proof.size() != frame.proofLength()) {
+      return frameInvalid(
+          "proof "
+              + i
+              + " length "
+              + proof.size()
+              + " does not match declared length "
+              + frame.proofLength());
     }
     return ValidationResult.valid();
   }

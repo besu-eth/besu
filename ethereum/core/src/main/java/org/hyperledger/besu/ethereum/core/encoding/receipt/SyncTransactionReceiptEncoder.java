@@ -21,6 +21,7 @@ import org.hyperledger.besu.ethereum.rlp.SimpleNoCopyRlpEncoder;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 import org.apache.tuweni.bytes.Bytes;
 
@@ -33,6 +34,12 @@ public class SyncTransactionReceiptEncoder {
   }
 
   public Bytes encodeForRootCalculation(final SyncTransactionReceipt receipt) {
+    // An EIP-8141 frame transaction receipt's trie value derives from its fields, not its bytes,
+    // and was computed when it was decoded.
+    final Optional<Bytes> frameTrieValue = receipt.getFrameTrieValue();
+    if (frameTrieValue.isPresent()) {
+      return frameTrieValue.get();
+    }
     final Bytes typeCode = receipt.getTransactionTypeCode();
     final boolean isFrontier = isFrontier(typeCode);
 

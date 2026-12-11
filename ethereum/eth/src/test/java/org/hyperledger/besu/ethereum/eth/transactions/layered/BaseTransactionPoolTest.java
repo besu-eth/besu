@@ -342,6 +342,7 @@ public class BaseTransactionPoolTest extends TrustedSetupClassLoaderExtension {
         .nonce(nonce)
         .sender(sender)
         .frames(frames)
+        .proofs(ProofFrames.placeholderProofs(frames))
         .maxPriorityFeePerGas(maxPriorityFeePerGas)
         .maxFee(maxGasPrice.multiply(gasLimit))
         .build();

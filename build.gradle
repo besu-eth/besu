@@ -186,6 +186,13 @@ configure(allprojects - project(':platform')) {
       url = 'https://splunk.jfrog.io/splunk/ext-releases-local'
       content { includeGroupByRegex('com\\.splunk\\..*') }
     }
+    // Teku's SSZ library, for EIP-8141 frame transactions. It is published only to Teku's repository.
+    exclusiveContent {
+      forRepository {
+        maven { url = 'https://artifacts.consensys.net/public/teku/maven/' }
+      }
+      filter { includeGroup('tech.pegasys.teku.internal') }
+    }
 
     mavenCentral()
 
@@ -247,6 +254,11 @@ configure(allprojects - project(':platform')) {
 
     // discovery library coordinates moved to io.consensys.protocols
     exclude group: 'tech.pegasys.discovery', module: 'discovery'
+
+    // Teku's SSZ library brings the SLF4J 1 binding, which cannot share the class path with the
+    // log4j-slf4j2-impl binding Besu uses, and all of fastutil, where fastutil-core covers it.
+    exclude group: 'org.apache.logging.log4j', module: 'log4j-slf4j-impl'
+    exclude group: 'it.unimi.dsi', module: 'fastutil'
   }
 
 

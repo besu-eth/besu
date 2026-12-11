@@ -16,7 +16,6 @@ package org.hyperledger.besu.ethereum.core.encoding;
 
 import org.hyperledger.besu.crypto.Hash;
 import org.hyperledger.besu.datatypes.BlobType;
-import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.datatypes.VersionedHash;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.kzg.Blob;
@@ -35,11 +34,13 @@ import org.apache.tuweni.bytes.Bytes;
  * and {@code eth_sendRawTransaction} carry.
  *
  * <p>A frame transaction with blobs travels with its sidecar, its EIP-2718 TransactionPayload
- * wrapped as {@code rlp([tx_payload_body, wrapper_version, blobs, commitments, cell_proofs])},
- * exactly as an EIP-4844 blob transaction is. A frame transaction without blobs uses the plain
- * TransactionPayload.
+ * wrapped as {@code rlp([tx_payload_body, wrapper_version, blobs, commitments, cell_proofs])}, with
+ * {@code tx_payload_body} the SSZ payload as a byte string, exactly as an EIP-4844 blob transaction
+ * is. A frame transaction without blobs uses the plain TransactionPayload.
  */
 public class FramePooledTransactionDecoder {
+
+  private static final int RLP_LIST_PREFIX = 0xc0;
 
   private FramePooledTransactionDecoder() {
     // no instances
@@ -54,11 +55,10 @@ public class FramePooledTransactionDecoder {
    *     sidecar, or if the sidecar does not match the transaction's versioned hashes
    */
   public static Transaction decode(final Bytes input) {
-    final RLPInput txRlp = RLP.input(input.slice(1)); // Skip the transaction type byte
-    txRlp.enterList();
-    // The plain payload starts with chain_id, a scalar, so a leading list is the wrapped payload.
-    if (txRlp.nextIsList()) {
-      return decodeWrapped(input, txRlp);
+    // The plain payload starts with the 4-byte offset of its first field, which is 8, so an RLP
+    // list prefix there is the wrapped payload.
+    if (input.size() > 1 && Byte.toUnsignedInt(input.get(1)) >= RLP_LIST_PREFIX) {
+      return decodeWrapped(input);
     }
     final Transaction transaction = FrameTransactionDecoder.decode(input);
     if (transaction.getBlobCount() > 0) {
@@ -67,12 +67,11 @@ public class FramePooledTransactionDecoder {
     return transaction;
   }
 
-  private static Transaction decodeWrapped(final Bytes input, final RLPInput txRlp) {
-    final RLPInput payloadRlp = txRlp.readAsRlp();
-    final Bytes canonicalBytes =
-        Bytes.concatenate(Bytes.of(TransactionType.FRAME.getSerializedType()), payloadRlp.raw());
-    final Transaction.Builder builder = Transaction.builder();
-    FrameTransactionDecoder.readTransactionPayloadInner(builder, payloadRlp);
+  private static Transaction decodeWrapped(final Bytes input) {
+    final RLPInput txRlp = RLP.input(input.slice(1)); // Skip the transaction type byte
+    txRlp.enterList();
+    final Bytes payload = txRlp.readBytes();
+    final Transaction.Builder builder = FrameTransactionDecoder.decodePayload(payload);
 
     int versionId = 0;
     final boolean hasVersionId = !txRlp.nextIsList();
@@ -92,10 +91,7 @@ public class FramePooledTransactionDecoder {
       throw new RLPException("Invalid frame transaction blob sidecar: " + e.getMessage());
     }
     final Transaction transaction =
-        builder
-            .sizeForAnnouncement(input.size())
-            .sizeForBlockInclusion(canonicalBytes.size())
-            .build();
+        builder.sizeForAnnouncement(input.size()).sizeForBlockInclusion(1 + payload.size()).build();
 
     final List<VersionedHash> versionedHashes = transaction.getVersionedHashes().orElseThrow();
     for (int i = 0; i < commitments.size(); i++) {

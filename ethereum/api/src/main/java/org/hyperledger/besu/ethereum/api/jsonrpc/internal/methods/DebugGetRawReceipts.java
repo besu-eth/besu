@@ -76,7 +76,8 @@ public class DebugGetRawReceipts extends AbstractBlockParameterOrBlockHashMethod
                                 // the type byte inline, so typed receipts encode as
                                 // type||rlp(payload)
                                 // rather than the double-wrapped rlp(type||rlp(payload)) from
-                                // DEFAULT.
+                                // DEFAULT. An EIP-8141 frame receipt, whose payload is SSZ,
+                                // encodes as 0x06||serialize(receipt).
                                 TransactionReceiptEncodingConfiguration.TRIE_ROOT))
                     .toHexString())
         .toArray(String[]::new);

@@ -68,6 +68,7 @@ class FrameTransactionProofsTest {
                 ProofFrames.secp256k1(SENDER),
                 new Frame(
                     Frame.MODE_VERIFY, 0, Optional.empty(), 50_000L, 0L, Wei.ZERO, Bytes.EMPTY)))
+        .proofs(List.of(Bytes.wrap(new byte[ProofFrames.SECP256K1_PROOF_SIZE])))
         .maxPriorityFeePerGas(Wei.ONE)
         .maxFee(Wei.of(10))
         .build();

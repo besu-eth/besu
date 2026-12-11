@@ -68,6 +68,16 @@ dependencies {
   implementation 'io.consensys.protocols:jc-kzg-4844'
 
   implementation 'org.xerial.snappy:snappy-java'
+  // Teku's SSZ library, for EIP-8141. The jackson-databind and commons-lang3 Besu already uses serve
+  // it as well, so it does not raise their versions.
+  implementation('tech.pegasys.teku.internal:ssz') {
+    exclude group: 'com.fasterxml.jackson.core', module: 'jackson-databind'
+    exclude group: 'org.apache.commons', module: 'commons-lang3'
+  }
+  implementation('tech.pegasys.teku.internal:unsigned') {
+    exclude group: 'org.apache.commons', module: 'commons-lang3'
+  }
+  runtimeOnly 'it.unimi.dsi:fastutil-core'
 
   annotationProcessor 'org.immutables:value'
 

@@ -25,11 +25,9 @@ import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.TransactionReceipt;
 import org.hyperledger.besu.ethereum.core.Util;
 import org.hyperledger.besu.ethereum.core.Withdrawal;
-import org.hyperledger.besu.ethereum.core.encoding.EncodingContext;
 import org.hyperledger.besu.ethereum.core.encoding.TransactionEncoder;
 import org.hyperledger.besu.ethereum.core.encoding.WithdrawalEncoder;
 import org.hyperledger.besu.ethereum.core.encoding.receipt.TransactionReceiptEncoder;
-import org.hyperledger.besu.ethereum.core.encoding.receipt.TransactionReceiptEncodingConfiguration;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
 import org.hyperledger.besu.ethereum.rlp.RLP;
 
@@ -46,15 +44,15 @@ public final class BodyValidation {
   }
 
   /**
-   * Generates the transaction root for a list of transactions
+   * Generates the transaction root for a list of transactions. The trie holds each transaction's
+   * trie value, which is not its encoding for an EIP-8141 frame transaction.
    *
    * @param transactions the transactions
    * @return the transaction root
    */
   public static Hash transactionsRoot(final List<Transaction> transactions) {
     final ArrayList<Bytes> bytesList = new ArrayList<>(transactions.size());
-    transactions.forEach(
-        t -> bytesList.add(TransactionEncoder.encodeOpaqueBytes(t, EncodingContext.BLOCK_BODY)));
+    transactions.forEach(t -> bytesList.add(TransactionEncoder.encodeTrieValue(t)));
 
     return Util.getRootFromListOfBytes(bytesList);
   }
@@ -92,22 +90,15 @@ public final class BodyValidation {
   }
 
   /**
-   * Generates the receipt root for a list of receipts
+   * Generates the receipt root for a list of receipts. The trie holds each receipt's trie value,
+   * which is not its encoding for an EIP-8141 frame transaction receipt.
    *
    * @param receipts the receipts
    * @return the receipt root
    */
   public static Hash receiptsRoot(final List<TransactionReceipt> receipts) {
     final ArrayList<Bytes> bytesList = new ArrayList<>(receipts.size());
-    receipts.forEach(
-        receipt ->
-            bytesList.add(
-                RLP.encode(
-                    rlpOutput ->
-                        TransactionReceiptEncoder.writeTo(
-                            receipt,
-                            rlpOutput,
-                            TransactionReceiptEncodingConfiguration.TRIE_ROOT))));
+    receipts.forEach(receipt -> bytesList.add(TransactionReceiptEncoder.encodeTrieValue(receipt)));
 
     return Util.getRootFromListOfBytes(bytesList);
   }

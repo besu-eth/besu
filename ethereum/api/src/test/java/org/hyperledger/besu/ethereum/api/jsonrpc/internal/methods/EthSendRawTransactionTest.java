@@ -47,6 +47,18 @@ public class EthSendRawTransactionTest {
   private static final String VALID_TRANSACTION =
       "0xf86d0485174876e800830222e0945aae326516b4f8fe08074b7e972e40a713048d62880de0b6b3a7640000801ba05d4e7998757264daab67df2ce6f7e7a0ae36910778a406ca73898c9899a32b9ea0674700d5c3d1d27f2e6b4469957dfd1a1c49bf92383d80717afc84eb05695d5b";
 
+  // The "no-proofs" vector of EIP-8141 (ethereum/EIPs#12845 at f3d69cfa,
+  // assets/eip-8141/transaction-hash-vectors.json): 0x06 || serialize(tx).
+  private static final String FRAME_TRANSACTION =
+      "0x06080000003601000001010000000000000000000000000000000000000000000000000000000000"
+          + "00008800000007000000000000001111111111111111111111111111111111111111880000000000"
+          + "64a7b3b6e00d00000000000000000000000000000000000000000000000000ca9a3b000000000000"
+          + "000000000000000000000000000000000000000000002d0100000800000057000000010103000000"
+          + "00000000000000000000000000000000008038010000000000000000000000000000000000000000"
+          + "000000000000000000000000000000000000000000000000004a0000001234567801020033333333"
+          + "33333333333333333333333333333333307500000000000000000000000000000000000000000000"
+          + "0000000000000000000000000000000000000000000000004a0000000080ff";
+
   @Mock private TransactionPool transactionPool;
   private EthSendRawTransaction method;
 
@@ -124,6 +136,7 @@ public class EthSendRawTransactionTest {
         "0xf90180", // RLP length-prefix overflow - invalid for transaction
         "0xZZZZ", // non-hex characters in payload - invalid hex
         "deadbeef", // unprefixed hex bytes - accepted as hex, but not a valid transaction
+        FRAME_TRANSACTION + "00", // frame transaction with a trailing byte - non-canonical SSZ
       })
   public void malformedRawTransactionReturnsInvalidParams(final String rawTransaction) {
     final JsonRpcRequestContext request =
@@ -139,19 +152,23 @@ public class EthSendRawTransactionTest {
     verifyNoInteractions(transactionPool);
   }
 
-  @Test
-  public void validTransactionIsSentToTransactionPool() {
+  @ParameterizedTest
+  @CsvSource({
+    VALID_TRANSACTION + ", 0xbaabcc1bd699e7378451e4ce5969edb9bdcae76cb79bdacae793525c31e423c7",
+    // the "no-proofs" vector's txHash, keccak256(0x06 || hash_tree_root(tx))
+    FRAME_TRANSACTION + ", 0x08a3f63e94cf90f051b9d311968c8fb764e2212642cc9cb8aa2b43a0be756e71"
+  })
+  public void validTransactionIsSentToTransactionPool(
+      final String rawTransaction, final String expectedHash) {
     when(transactionPool.addTransactionViaApi(any(Transaction.class)))
         .thenReturn(ValidationResult.valid());
 
     final JsonRpcRequestContext request =
         new JsonRpcRequestContext(
-            new JsonRpcRequest("2.0", "eth_sendRawTransaction", new String[] {VALID_TRANSACTION}));
+            new JsonRpcRequest("2.0", "eth_sendRawTransaction", new String[] {rawTransaction}));
 
     final JsonRpcResponse expectedResponse =
-        new JsonRpcSuccessResponse(
-            request.getRequest().getId(),
-            "0xbaabcc1bd699e7378451e4ce5969edb9bdcae76cb79bdacae793525c31e423c7");
+        new JsonRpcSuccessResponse(request.getRequest().getId(), expectedHash);
 
     final JsonRpcResponse actualResponse = method.response(request);
 

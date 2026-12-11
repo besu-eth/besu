@@ -93,6 +93,9 @@ dependencies {
 
     api 'com.google.auto.service:auto-service:1.1.1'
 
+    // Teku's SSZ library declares it for compilation without a version. The runtime gets it from gRPC.
+    api 'com.google.code.findbugs:jsr305:3.0.2'
+
     api 'com.google.dagger:dagger-compiler:2.59.2'
     api 'com.google.dagger:dagger:2.59.2'
 
@@ -145,6 +148,8 @@ dependencies {
     api 'io.consensys.tuweni:tuweni-rlp:2.8.0'
     api 'io.consensys.tuweni:tuweni-toml:2.8.0'
     api 'io.consensys.tuweni:tuweni-units:2.8.0'
+
+    api 'it.unimi.dsi:fastutil-core:8.5.19'
 
     api 'jakarta.validation:jakarta.validation-api:3.1.1'
 
@@ -205,6 +210,9 @@ dependencies {
     api 'org.web3j:crypto:5.0.3'
 
     api 'org.xerial.snappy:snappy-java:1.1.10.12'
+
+    api 'tech.pegasys.teku.internal:ssz:26.11.1'
+    api 'tech.pegasys.teku.internal:unsigned:26.11.1'
 
     api 'io.consensys.protocols:jc-kzg-4844:2.1.8'
 
