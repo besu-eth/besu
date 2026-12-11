@@ -29,6 +29,7 @@ import org.hyperledger.besu.plugin.services.storage.SegmentedKeyValueStorageTran
 import org.hyperledger.besu.services.kvstore.SegmentedInMemoryKeyValueStorage;
 
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.IntFunction;
@@ -254,6 +255,63 @@ class ArchiveTrieNodeWriterTest {
     tx.rollback();
 
     assertThat(historyStore.getLatestBefore(nk, 0L)).isEmpty();
+  }
+
+  @Test
+  void interruptDuringFlushStillWritesTheBlocksEntries() throws Exception {
+    // A sync pipeline restart interrupts the import thread mid commit; failing the commit then
+    // leaves the block to a state roll, which the archive can't capture, ending proof history.
+    final ExecutorService pool = Executors.newSingleThreadExecutor();
+    final CountDownLatch release = new CountDownLatch(1);
+    pool.submit(
+        () -> {
+          release.await();
+          return null;
+        });
+    final ArchiveTrieNodeWriter writer =
+        new ArchiveTrieNodeWriter(
+            historyStore,
+            pool,
+            DEFAULT_BONSAI_ARCHIVE_SHALLOW_CHECKPOINT_INTERVAL,
+            DEFAULT_BONSAI_ARCHIVE_DEEP_CHECKPOINT_INTERVAL);
+    final Bytes nk = ArchiveNodeKey.account(LOCATION);
+    final SegmentedKeyValueStorageTransaction tx = storage.startTransaction();
+    writer.beginBlock(tx, header(0L));
+    writer.capture(nk, LOCATION, branchNode(0), null, tx);
+
+    final Thread importThread = Thread.currentThread();
+    final Thread interrupter =
+        new Thread(
+            () -> {
+              // interrupt while the import thread waits for the captures to encode
+              while (importThread.getState() != Thread.State.WAITING) {
+                Thread.onSpinWait();
+              }
+              importThread.interrupt();
+              // let the interrupt land before the captures can finish
+              try {
+                Thread.sleep(200);
+              } catch (final InterruptedException e) {
+                Thread.currentThread().interrupt();
+              }
+              release.countDown();
+            });
+    interrupter.start();
+    try {
+      writer.onBeforeCommit(tx);
+      tx.commit();
+      assertThat(Thread.currentThread().isInterrupted()).isTrue();
+    } finally {
+      // clear the flag first, or the join itself throws
+      Thread.interrupted();
+      interrupter.join();
+      writer.close();
+    }
+
+    assertThat(historyStore.getLatestBefore(nk, 0L)).isPresent();
+    assertThat(historyStore.getArchivedBlock())
+        .map(ArchiveNodeHistoryStore.ArchivedBlock::number)
+        .contains(0L);
   }
 
   @Test
