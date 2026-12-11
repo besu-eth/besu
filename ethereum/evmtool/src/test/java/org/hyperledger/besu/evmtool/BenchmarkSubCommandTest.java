@@ -12,25 +12,18 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
-package org.hyperledger.besu.ethereum.blockcreation.txselection;
+package org.hyperledger.besu.evmtool;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import org.hyperledger.besu.evm.tracing.OperationTracer;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
-import org.junit.jupiter.api.Test;
+class BenchmarkSubCommandTest {
 
-class InterruptibleOperationTracerTest {
-
-  @Test
-  void allowsTheJournalWhenTheWrappedTracerDoes() {
-    assertThat(new InterruptibleOperationTracer(OperationTracer.NO_TRACING).allowsJournal())
-        .isTrue();
-  }
-
-  @Test
-  void keepsTheJournalOffWhenTheWrappedTracerDoes() {
-    final OperationTracer worldStateTracer = new OperationTracer() {};
-    assertThat(new InterruptibleOperationTracer(worldStateTracer).allowsJournal()).isFalse();
+  @ParameterizedTest
+  @CsvSource({"4000000000, 4000 MHz", "2500000000, 2500 MHz", "-1, unknown"})
+  void formatsMaxCpuFrequency(final long frequencyHz, final String expected) {
+    assertThat(BenchmarkSubCommand.formatMaxCpuFrequency(frequencyHz)).isEqualTo(expected);
   }
 }

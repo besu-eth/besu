@@ -103,6 +103,12 @@ public class DisabledPendingTransactions implements PendingTransactions {
       final FeeMarket feeMarket) {}
 
   @Override
+  public void manageDeepChainReorg(
+      final BlockHeader blockHeader,
+      final Map<Address, Long> senderNonces,
+      final FeeMarket feeMarket) {}
+
+  @Override
   public String toTraceLog() {
     return "Disabled";
   }

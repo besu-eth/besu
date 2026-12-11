@@ -28,6 +28,7 @@ import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.internal.Words;
 import org.hyperledger.besu.evm.testutils.FakeBlockValues;
 import org.hyperledger.besu.evm.toy.ToyWorld;
+import org.hyperledger.besu.evm.tracing.OperationTracer;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 
 import java.util.ArrayList;
@@ -61,6 +62,7 @@ public class TestMessageFrameBuilderV2 {
   private boolean isStatic = false;
   private Address miningBeneficiary = Address.ZERO;
   private Optional<List<VersionedHash>> versionedHashes = Optional.empty();
+  private OperationTracer operationTracer = OperationTracer.NO_TRACING;
 
   public TestMessageFrameBuilderV2 parentMessageFrame(final MessageFrame parentMessageFrame) {
     this.parentMessageFrame = parentMessageFrame;
@@ -163,6 +165,11 @@ public class TestMessageFrameBuilderV2 {
     return this;
   }
 
+  public TestMessageFrameBuilderV2 operationTracer(final OperationTracer operationTracer) {
+    this.operationTracer = operationTracer;
+    return this;
+  }
+
   public MessageFrame build() {
     final MessageFrame frame =
         MessageFrame.builder()
@@ -189,6 +196,7 @@ public class TestMessageFrameBuilderV2 {
             .maxStackSize(maxStackSize)
             .isStatic(isStatic)
             .enableEvmV2(true)
+            .operationTracer(operationTracer)
             .build();
     frame.setPC(pc);
     stackItems.forEach(

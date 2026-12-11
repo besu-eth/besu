@@ -199,7 +199,11 @@ public class BlockSimulator {
         fillBlockStateCalls(simulationParameter.getBlockStateCalls(), blockHeader);
 
     BlockHeader currentBlockHeader = blockHeader;
-    HashMap<Long, Hash> blockHashCache = HashMap.newHashMap(countStateCalls);
+    HashMap<Long, Hash> blockHashCache = HashMap.newHashMap(countStateCalls + 1);
+    // A lookup from a simulated block's header cannot walk back past the simulated blocks, and a
+    // lookup from the chain head finds only the blocks below the head, so neither returns the hash
+    // of a base block that is the head.
+    blockHashCache.put(blockHeader.getNumber(), blockHeader.getHash());
     long simulationCumulativeGasUsed = 0;
     for (BlockStateCall stateCall : blockStateCalls) {
       BlockSimulationResult result =
@@ -310,6 +314,7 @@ public class BlockSimulator {
         blockAccessListBuilder.map(
             b -> BlockAccessListBuilder.createPreExecutionAccessLocationTracker());
 
+    // The system calls see the same COINBASE and BLOBBASEFEE as the simulated transactions
     final BlockProcessingContext blockProcessingContext =
         new BlockProcessingContext(
             overridenBaseBlockHeader,
@@ -317,7 +322,12 @@ public class BlockSimulator {
             protocolSpec,
             blockHashLookup,
             operationTracer,
-            blockAccessListBuilder);
+            blockAccessListBuilder,
+            miningBeneficiaryCalculator(blockOverrides, protocolSpec)
+                .calculateBeneficiary(overridenBaseBlockHeader),
+            getBlobGasPricePerGasSupplier(
+                    blockOverrides, validationParams, overridenBaseBlockHeader)
+                .apply(protocolSpec, Optional.empty()));
 
     // if operationTracer is block-aware, traceStart and hold onto the option ref for traceEnd
     var maybeBlockAwareOperationTracer =
@@ -397,18 +407,22 @@ public class BlockSimulator {
                   .process(requestProcessingContext, postExecutionAccessLocationTracker));
     }
 
+    // Apply rewards before finalizing the block access list.
+    protocolSpec
+        .getBlockRewardProcessor()
+        .rewardBeneficiaries(
+            ws,
+            overridenBaseBlockHeader,
+            List.of(),
+            overridenBaseBlockHeader.getCoinbase(),
+            postExecutionAccessLocationTracker,
+            blockAccessListBuilder);
+
     postExecutionAccessLocationTracker.ifPresent(
         tracker ->
             blockAccessListBuilder.ifPresent(
                 builder -> builder.apply(tracker, ws.updater().updater())));
     blockAccessListBuilder.ifPresent(b -> blockStateCallSimulationResult.set(b.build()));
-
-    // Apply block reward for PoW blocks, matching geth's FinalizeAndAssemble behaviour.
-    // Post-merge specs use BlockRewardProcessor.NO_REWARDS, so no reward is applied for them.
-    protocolSpec
-        .getBlockRewardProcessor()
-        .rewardBeneficiaries(
-            ws, overridenBaseBlockHeader, List.of(), overridenBaseBlockHeader.getCoinbase());
 
     var finalBlock =
         createFinalBlock(
@@ -447,11 +461,7 @@ public class BlockSimulator {
             validationParams.isAllowExceedingExecutionGasLimit());
 
     MiningBeneficiaryCalculator miningBeneficiaryCalculator =
-        blockStateCall
-            .getBlockOverrides()
-            .getFeeRecipient()
-            .<MiningBeneficiaryCalculator>map(feeRecipient -> header -> feeRecipient)
-            .orElseGet(protocolSpec::getMiningBeneficiaryCalculator);
+        miningBeneficiaryCalculator(blockStateCall.getBlockOverrides(), protocolSpec);
 
     final WorldUpdater blockUpdater = ws.updater();
     for (int transactionLocation = 0;
@@ -512,7 +522,8 @@ public class BlockSimulator {
       }
 
       BiFunction<ProtocolSpec, Optional<BlockHeader>, Wei> blobGasPricePerGasSupplier =
-          getBlobGasPricePerGasSupplier(blockStateCall.getBlockOverrides(), validationParams);
+          getBlobGasPricePerGasSupplier(
+              blockStateCall.getBlockOverrides(), validationParams, blockHeader);
 
       final Optional<AccessLocationTracker> transactionLocationTracker =
           createTransactionAccessLocationTracker(blockAccessListBuilder, transactionLocation);
@@ -781,21 +792,31 @@ public class BlockSimulator {
         .buildBlockHeader();
   }
 
+  private static MiningBeneficiaryCalculator miningBeneficiaryCalculator(
+      final BlockOverrides blockOverrides, final ProtocolSpec protocolSpec) {
+    return blockOverrides
+        .getFeeRecipient()
+        .<MiningBeneficiaryCalculator>map(feeRecipient -> header -> feeRecipient)
+        .orElseGet(protocolSpec::getMiningBeneficiaryCalculator);
+  }
+
   private BiFunction<ProtocolSpec, Optional<BlockHeader>, Wei> getBlobGasPricePerGasSupplier(
-      final BlockOverrides blockOverrides, final TransactionValidationParams validationParams) {
+      final BlockOverrides blockOverrides,
+      final TransactionValidationParams validationParams,
+      final BlockHeader blockHeader) {
     if (blockOverrides.getBlobBaseFee().isPresent()) {
-      return (protocolSchedule, blockHeader) -> blockOverrides.getBlobBaseFee().get();
+      return (protocolSchedule, maybeParentHeader) -> blockOverrides.getBlobBaseFee().get();
     }
+    // The parent of a later simulated block is not in the blockchain, so the price comes from the
+    // excess blob gas of the simulated header, which overrideBlockHeader computed from its parent.
+    // maybeParentHeader is unused: the function keeps the shape TransactionSimulator expects.
     return (protocolSpec, maybeParentHeader) -> {
       if (validationParams.isAllowExceedingBalance()) {
         return Wei.ZERO;
       }
       return protocolSpec
           .getFeeMarket()
-          .blobGasPricePerGas(
-              maybeParentHeader
-                  .map(parent -> calculateExcessBlobGasForParent(protocolSpec, parent))
-                  .orElse(BlobGas.ZERO));
+          .blobGasPricePerGas(blockHeader.getExcessBlobGas().orElse(BlobGas.ZERO));
     };
   }
 
