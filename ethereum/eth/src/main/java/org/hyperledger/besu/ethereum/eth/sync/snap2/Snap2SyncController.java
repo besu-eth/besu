@@ -323,7 +323,8 @@ final class Snap2SyncController implements SnapSyncController {
     }
     final BlockHeader pivot = chain.getFirst();
     final BlockHeader next = chain.size() > 1 ? chain.get(1) : pivot;
-    if (next.getBalHash().isEmpty()) {
+    // the moves of a heal need no block access lists
+    if (!context.moveSettings().heals() && next.getBalHash().isEmpty()) {
       LOG.info(
           "SNAP2 waiting for the fork that adds block access lists, block {} has none",
           block(next.getNumber()));

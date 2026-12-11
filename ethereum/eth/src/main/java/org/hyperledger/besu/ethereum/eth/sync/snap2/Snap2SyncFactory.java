@@ -74,7 +74,8 @@ public final class Snap2SyncFactory {
    * Returns the sync configuration with SNAP in place of SNAP2 until the fork that adds block
    * access lists, which the SNAP2 sync moves its pivot with, and while a SNAP sync from an earlier
    * start is unfinished. Started past the fork, SNAP2 waits for a pivot with a block access list
-   * after it.
+   * after it. A SNAP sync from an earlier start that is unfinished also keeps the SNAP sync off the
+   * SNAP2 engine.
    *
    * @param syncConfig the configured sync
    * @param forkTime the time of the fork that adds block access lists, unsigned, if scheduled
@@ -83,6 +84,25 @@ public final class Snap2SyncFactory {
    * @return the sync configuration the node runs
    */
   public static SynchronizerConfiguration snap2OrSnap(
+      final SynchronizerConfiguration syncConfig,
+      final Optional<Long> forkTime,
+      final Clock clock,
+      final Path dataDirectory) {
+    final SynchronizerConfiguration config =
+        snapBeforeTheFork(syncConfig, forkTime, clock, dataDirectory);
+    if (config.getSyncMode() == SyncMode.SNAP
+        && config.usesSnap2Engine()
+        && SnapDownloaderFactory.isSyncInProgress(dataDirectory)) {
+      // the SNAP2 engine cannot resume it, and would take the chain it imported for a finished sync
+      LOG.info(
+          "Syncing with SNAP without the SNAP2 engine: a SNAP sync from an earlier start did not"
+              + " finish");
+      return config.withoutSnap2Engine();
+    }
+    return config;
+  }
+
+  private static SynchronizerConfiguration snapBeforeTheFork(
       final SynchronizerConfiguration syncConfig,
       final Optional<Long> forkTime,
       final Clock clock,
@@ -154,12 +174,18 @@ public final class Snap2SyncFactory {
     final SyncStateStorage storage =
         syncStorage(
             worldStateStorageCoordinator, storageProvider, syncConfig.getSnapSyncConfiguration());
+    // the SNAP sync on this engine has no block access lists, it heals from the nodes of snap/1
+    final boolean heals = syncConfig.getSyncMode() != SyncMode.SNAP2;
+    if (heals) {
+      LOG.info("SNAP sync on the SNAP2 engine, healing the state at each pivot move");
+    }
     final Snap2Configuration config =
         Snap2Configuration.create(
             syncConfig.getDownloaderHeaderRequestSize(),
             syncConfig.isSnapSyncHeadersToCheckpointOnly(),
             syncConfig.getSnapSyncConfiguration().isSnapSyncTransactionIndexingEnabled(),
-            terminalTotalDifficulty);
+            terminalTotalDifficulty,
+            heals);
     final RequestScheduler scheduler =
         RequestScheduler.forSync(ethPeers, metricsSystem, config.workerThreads());
     // without a consensus client, the head the best peer announced

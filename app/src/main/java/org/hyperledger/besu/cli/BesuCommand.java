@@ -1644,11 +1644,13 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
     // the SNAP2 sync storage is on Bonsai and Forest, not on an archive
     final DataStorageConfiguration storageConfig = dataStorageOptions.toDomainObject();
     final DataStorageFormat format = storageConfig.getDataStorageFormat();
-    if (getDefaultSyncModeIfNotSet() == SyncMode.SNAP2
-        && format == DataStorageFormat.X_BONSAI_ARCHIVE) {
+    if (usesSnap2Engine() && format == DataStorageFormat.X_BONSAI_ARCHIVE) {
+      final String option =
+          getDefaultSyncModeIfNotSet() == SyncMode.SNAP2
+              ? "--sync-mode=SNAP2"
+              : "--Xsnapsync-snap2-engine-enabled";
       throw new ParameterException(
-          commandLine,
-          "--sync-mode=SNAP2 needs --data-storage-format=BONSAI or FOREST, not " + format);
+          commandLine, option + " needs --data-storage-format=BONSAI or FOREST, not " + format);
     }
     // proof history starts at genesis, which snap sync skips
     if (getDefaultSyncModeIfNotSet() == SyncMode.SNAP
@@ -1675,6 +1677,13 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
     if (numberOfBlockHeadersToCache < 0) {
       throw new ParameterException(this.commandLine, "--cache-last-block-headers must be >= 0");
     }
+  }
+
+  // the SNAP2 sync, or the SNAP sync on its engine
+  private boolean usesSnap2Engine() {
+    final SyncMode mode = getDefaultSyncModeIfNotSet();
+    return mode == SyncMode.SNAP2
+        || (mode == SyncMode.SNAP && unstableSynchronizerOptions.isSnap2EngineEnabled());
   }
 
   private void validateMiningParams() {
@@ -3113,8 +3122,8 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
         && !getDataStorageConfiguration().getHistoryExpiryPruneEnabled()) {
       rocksDBPlugin.addIgnorableSegmentIdentifier(KeyValueSegmentIdentifier.CHAIN_PRUNER_STATE);
     }
-    // the flat state the SNAP2 sync stages on Forest, created only for that sync
-    if (getDefaultSyncModeIfNotSet() != SyncMode.SNAP2
+    // the flat state the SNAP2 engine stages on Forest, created only for its syncs
+    if (!usesSnap2Engine()
         || getDataStorageConfiguration().getDataStorageFormat() != DataStorageFormat.FOREST) {
       rocksDBPlugin.addIgnorableSegmentIdentifier(KeyValueSegmentIdentifier.SNAPSYNC_FLAT_ACCOUNTS);
       rocksDBPlugin.addIgnorableSegmentIdentifier(KeyValueSegmentIdentifier.SNAPSYNC_FLAT_STORAGE);
