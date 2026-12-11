@@ -28,6 +28,7 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.internal.exception.InvalidJsonR
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.exception.RejectedParametersException;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
+import org.hyperledger.besu.ethereum.mainnet.TransactionValidationParams;
 import org.hyperledger.besu.ethereum.transaction.ImmutableCallParameter;
 
 import java.util.List;
@@ -213,6 +214,29 @@ class CallParameterUtilTest {
   @Test
   void strictFlagWinsOverZeroFees() {
     assertThat(isAllowExceedingBalance(params -> params.strict(true))).isFalse();
+  }
+
+  // eth_call and the trace call methods simulate a call, not a transaction bound for a block, so
+  // the EIP-7825 / EIP-8037 execution gas cap must not apply, whether or not the call is priced
+  @Test
+  void callValidationParamsAllowExceedingExecutionGasLimitWhenCallIsUnpriced() {
+    assertThat(validationParams(params -> params).isAllowExceedingExecutionGasLimit()).isTrue();
+  }
+
+  @Test
+  void callValidationParamsAllowExceedingExecutionGasLimitWhenCallIsPriced() {
+    final TransactionValidationParams params =
+        validationParams(builder -> builder.maxFeePerGas(Wei.ONE));
+    assertThat(params.isAllowExceedingBalance()).isFalse();
+    assertThat(params.isAllowExceedingExecutionGasLimit()).isTrue();
+  }
+
+  private TransactionValidationParams validationParams(
+      final UnaryOperator<ImmutableCallParameter.Builder> customise) {
+    final BlockHeader header = mock(BlockHeader.class);
+    when(header.getBaseFee()).thenReturn(Optional.of(Wei.of(11)));
+    return CallParameterUtil.getTransactionValidationParams(
+        header, customise.apply(ImmutableCallParameter.builder()).build());
   }
 
   private boolean isAllowExceedingBalance(
