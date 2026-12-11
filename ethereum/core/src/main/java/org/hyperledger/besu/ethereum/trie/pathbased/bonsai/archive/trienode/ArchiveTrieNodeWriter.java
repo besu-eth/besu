@@ -32,6 +32,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.util.concurrent.Uninterruptibles;
 import org.apache.tuweni.bytes.Bytes;
 
 /**
@@ -174,13 +175,12 @@ public class ArchiveTrieNodeWriter implements Closeable {
       }
       try {
         for (final Future<List<EncodedEntry>> future : buf.inFlight) {
-          for (final EncodedEntry entry : future.get()) {
+          // An interrupt here (a sync pipeline restart) must not fail the commit: the block would
+          // then be applied by a state roll, which the archive can't capture.
+          for (final EncodedEntry entry : Uninterruptibles.getUninterruptibly(future)) {
             historyStore.putEncoded(transaction, entry.historyKey(), entry.storedValue());
           }
         }
-      } catch (final InterruptedException e) {
-        Thread.currentThread().interrupt();
-        throw new RuntimeException("interrupted while flushing trie-node captures", e);
       } catch (final ExecutionException e) {
         throw new RuntimeException("trie-node capture failed", e.getCause());
       }
