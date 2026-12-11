@@ -1025,7 +1025,9 @@ class FrameTransactionProcessorTest {
   void aBodyFrameTargetingAProtocolVerifierHalts() {
     final Transaction transaction =
         signedFrameTransaction(
-            0, List.of(selfVerifyFrame(), bodyFrame(Frame.MODE_DEFAULT, 0, Address.P256_VERIFIER)));
+            0,
+            List.of(
+                selfVerifyFrame(), bodyFrame(Frame.MODE_DEFAULT, 0, Address.LEANSPHINCS_VERIFIER)));
 
     final TransactionProcessingResult result = process(transaction);
 
@@ -1037,10 +1039,11 @@ class FrameTransactionProcessorTest {
   /** A delegation to a protocol verifier runs no code, even with code stored at the verifier. */
   @Test
   void aFrameTargetingADelegationToAProtocolVerifierRunsNoCode() {
-    deploy(Address.P256_VERIFIER, STORE_ONE_CODE);
+    deploy(Address.LEANSPHINCS_VERIFIER, STORE_ONE_CODE);
     deploy(
         contractAddress,
-        Bytes.concatenate(Bytes.fromHexString("0xef0100"), Address.P256_VERIFIER.getBytes()));
+        Bytes.concatenate(
+            Bytes.fromHexString("0xef0100"), Address.LEANSPHINCS_VERIFIER.getBytes()));
 
     final TransactionProcessingResult result =
         process(

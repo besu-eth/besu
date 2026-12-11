@@ -29,7 +29,6 @@ import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 import org.hyperledger.besu.evm.precompile.LeanSphincsProtocolVerifier;
-import org.hyperledger.besu.evm.precompile.P256ProtocolVerifier;
 import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
 import org.hyperledger.besu.evm.precompile.Secp256k1ProtocolVerifier;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
@@ -84,7 +83,6 @@ public final class FrameTransactionPoolPolicy {
   private static final Map<Address, Long> VERIFIER_GAS =
       Map.of(
           Address.SECP256K1_VERIFIER, Secp256k1ProtocolVerifier.GAS_COST,
-          Address.P256_VERIFIER, P256ProtocolVerifier.GAS_COST,
           Address.LEANSPHINCS_VERIFIER, LeanSphincsProtocolVerifier.GAS_COST);
 
   private FrameTransactionPoolPolicy() {}

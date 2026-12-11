@@ -25,7 +25,7 @@ import org.junit.jupiter.api.Test;
 class BogotaGasCalculatorTest {
 
   private static final List<Address> VERIFIERS =
-      List.of(Address.SECP256K1_VERIFIER, Address.P256_VERIFIER, Address.LEANSPHINCS_VERIFIER);
+      List.of(Address.SECP256K1_VERIFIER, Address.LEANSPHINCS_VERIFIER);
 
   private final GasCalculator bogota = new BogotaGasCalculator();
 
@@ -35,6 +35,8 @@ class BogotaGasCalculatorTest {
     assertThat(
             List.of(
                 Address.fromHexString("0x81a0"),
+                // the removed P-256 verifier
+                Address.fromHexString("0x81a2"),
                 Address.fromHexString("0x81a4"),
                 Address.ECREC,
                 Address.P256_VERIFY,

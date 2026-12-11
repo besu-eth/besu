@@ -20,7 +20,6 @@ import static org.mockito.Mockito.mock;
 import org.hyperledger.besu.crypto.Hash;
 import org.hyperledger.besu.crypto.KeyPair;
 import org.hyperledger.besu.crypto.LeanSphincsVerifier;
-import org.hyperledger.besu.crypto.SECP256R1;
 import org.hyperledger.besu.crypto.SECPSignature;
 import org.hyperledger.besu.crypto.SignatureAlgorithm;
 import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
@@ -115,53 +114,6 @@ class ProtocolVerifiersTest {
         .isFalse();
     assertThat(secp256k1Verifier.verify(input(signer.getBytes(), MSG, secp256k1Proof(v + 2, r, s))))
         .isFalse();
-  }
-
-  // P-256
-
-  private static final SECP256R1 P256 = new SECP256R1();
-  private static final BigInteger P256N = P256.getCurve().getN();
-  private final KeyPair p256Keys =
-      P256.createKeyPair(P256.createPrivateKey(BigInteger.valueOf(0x8143)));
-  private final Bytes p256PublicKey = p256Keys.getPublicKey().getEncodedBytes();
-  private final Bytes p256Key = Hash.keccak256(p256PublicKey).slice(12);
-  private final P256ProtocolVerifier p256Verifier = new P256ProtocolVerifier(GAS_CALCULATOR);
-
-  private Bytes p256Proof(final boolean lowS) {
-    final SECPSignature signature = P256.sign(MSG, p256Keys);
-    final BigInteger s = signature.getS();
-    final boolean isLow = s.compareTo(P256N.shiftRight(1)) <= 0;
-    final BigInteger chosen = isLow == lowS ? s : P256N.subtract(s);
-    return Bytes.concatenate(
-        UInt256.valueOf(signature.getR()), UInt256.valueOf(chosen), p256PublicKey);
-  }
-
-  @Test
-  void p256SignatureOfTheKeyAddressHolds() {
-    assertThat(p256Verifier.verify(input(p256Key, MSG, p256Proof(true)))).isTrue();
-    assertThat(p256Verifier.gasCost()).isEqualTo(6_900L);
-  }
-
-  @Test
-  void p256ClaimFailsForHighSAnotherKeyOrMessage() {
-    assertThat(p256Verifier.verify(input(p256Key, MSG, p256Proof(false)))).isFalse();
-    assertThat(p256Verifier.verify(input(signer.getBytes(), MSG, p256Proof(true)))).isFalse();
-    assertThat(p256Verifier.verify(input(p256Key, OTHER_MSG, p256Proof(true)))).isFalse();
-  }
-
-  private Bytes p256InputFor(final Bytes publicKey) {
-    final Bytes signature = p256Proof(true).slice(0, 64);
-    return input(Hash.keccak256(publicKey).slice(12), MSG, Bytes.concatenate(signature, publicKey));
-  }
-
-  @Test
-  void p256ClaimFailsForAPublicKeyOffTheCurveOrAtInfinity() {
-    final Bytes offCurve =
-        Bytes.concatenate(p256PublicKey.slice(0, 63), Bytes.of((byte) (p256PublicKey.get(63) ^ 1)));
-
-    assertThat(p256Verifier.verify(p256InputFor(p256PublicKey))).isTrue();
-    assertThat(p256Verifier.verify(p256InputFor(offCurve))).isFalse();
-    assertThat(p256Verifier.verify(p256InputFor(Bytes.wrap(new byte[64])))).isFalse();
   }
 
   // leanSPHINCS, through a verifier that accepts one public key, message and signature

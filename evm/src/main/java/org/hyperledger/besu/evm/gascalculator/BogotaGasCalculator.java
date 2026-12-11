@@ -22,7 +22,7 @@ import java.util.Set;
 public class BogotaGasCalculator extends AmsterdamGasCalculator {
 
   private static final Set<Address> PROTOCOL_VERIFIERS =
-      Set.of(Address.SECP256K1_VERIFIER, Address.P256_VERIFIER, Address.LEANSPHINCS_VERIFIER);
+      Set.of(Address.SECP256K1_VERIFIER, Address.LEANSPHINCS_VERIFIER);
 
   /** Instantiates a new Bogota gas calculator. */
   public BogotaGasCalculator() {
