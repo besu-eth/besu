@@ -153,7 +153,10 @@ public class SystemCallProcessor {
     WorldUpdater systemCallUpdater = blockUpdater.updater();
     // EIP-7928: the account is read before we can know whether there is code to run, so an absent
     // system contract still belongs in the access list.
-    accessLocationTracker.ifPresent(tracker -> tracker.addTouchedAccount(callAddress));
+    if (accessLocationTracker.isPresent()) {
+      accessLocationTracker.get().addTouchedAccount(callAddress);
+    }
+
     final Account maybeContract = systemCallUpdater.get(callAddress);
     if (maybeContract == null || maybeContract.getCode().isEmpty()) {
       applyAccessLocationTracker(accessLocationTracker, context, systemCallUpdater);
@@ -173,6 +176,8 @@ public class SystemCallProcessor {
             callAddress,
             systemCallUpdater.updater(),
             context.getBlockHeader(),
+            context.getMiningBeneficiary(),
+            context.getBlobGasPrice(),
             context.getBlockHashLookup(),
             inputData,
             accessLocationTracker,
@@ -220,6 +225,8 @@ public class SystemCallProcessor {
       final Address callAddress,
       final WorldUpdater worldUpdater,
       final ProcessableBlockHeader blockHeader,
+      final Address miningBeneficiary,
+      final Wei blobGasPrice,
       final BlockHashLookup blockHashLookup,
       final Bytes inputData,
       final Optional<AccessLocationTracker> maybeAccessLocationTracker,
@@ -240,12 +247,12 @@ public class SystemCallProcessor {
             .initialGas(SYSTEM_CALL_GAS_LIMIT)
             .originator(SYSTEM_ADDRESS)
             .gasPrice(Wei.ZERO)
-            .blobGasPrice(Wei.ZERO)
+            .blobGasPrice(blobGasPrice)
             .value(Wei.ZERO)
             .apparentValue(Wei.ZERO)
             .blockValues(blockHeader)
             .completer(__ -> {})
-            .miningBeneficiary(Address.ZERO) // Confirm this
+            .miningBeneficiary(miningBeneficiary)
             .type(MessageFrame.Type.MESSAGE_CALL)
             .address(callAddress)
             .contract(callAddress)
@@ -268,14 +275,13 @@ public class SystemCallProcessor {
     // From Amsterdam the system call runs as a top-level transaction, and execution-specs
     // create_evm warms the block's coinbase for it. Before that the coinbase stays cold.
     if (gasCalculator.stateGasCostCalculator().isActive()) {
-      builder.eip2930AccessListWarmAddresses(Set.of(blockHeader.getCoinbase()));
+      builder.eip2930AccessListWarmAddresses(Set.of(miningBeneficiary));
     }
 
-    maybeAccessLocationTracker.ifPresent(
-        tracker -> {
-          builder.eip7928AccessList(tracker);
-          tracker.addTouchedAccount(callAddress);
-        });
+    if (maybeAccessLocationTracker.isPresent()) {
+      builder.eip7928AccessList(maybeAccessLocationTracker.get());
+      maybeAccessLocationTracker.get().addTouchedAccount(callAddress);
+    }
 
     final MessageFrame frame = builder.build();
     delegationTarget.ifPresent(

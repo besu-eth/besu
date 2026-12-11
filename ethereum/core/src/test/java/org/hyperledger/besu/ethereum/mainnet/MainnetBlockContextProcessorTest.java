@@ -63,6 +63,7 @@ import java.util.Optional;
 import java.util.stream.Stream;
 
 import org.apache.tuweni.bytes.Bytes;
+import org.apache.tuweni.bytes.Bytes32;
 import org.apache.tuweni.units.bigints.UInt256;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -82,6 +83,9 @@ public class MainnetBlockContextProcessorTest {
   private static final Address SYSTEM_ADDRESS =
       Address.fromHexString("0xfffffffffffffffffffffffffffffffffffffffe");
   private static final Address COINBASE = Address.fromHexString("0xc0ffee");
+  // On a PoA network the beneficiary can differ from the header coinbase
+  private static final Address MINING_BENEFICIARY =
+      Address.fromHexString("0x2adc25665018aa1fe0e6bc666dac8fc2697ff9ba");
   // PUSH1 1 PUSH1 0 SSTORE PUSH1 1 PUSH1 0 MSTORE8 PUSH1 1 PUSH1 0 RETURN
   private static final Bytes STORE_AND_RETURN_ONE =
       Bytes.fromHexString("0x6001600055600160005360016000f3");
@@ -447,15 +451,16 @@ public class MainnetBlockContextProcessorTest {
   void coinbaseIsWarmOnlyWhenStateGasIsActive(final boolean stateGasActive) {
     stubStateGas(stateGasActive);
     useRealMessageCallProcessor();
-    // GAS PUSH20 <coinbase> BALANCE POP GAS SWAP1 SUB PUSH1 0 SSTORE STOP
-    final Bytes measureCoinbaseBalance =
+    // GAS PUSH20 <beneficiary> BALANCE POP GAS SWAP1 SUB PUSH1 0 SSTORE STOP
+    final Bytes measureBeneficiaryBalance =
         Bytes.concatenate(
             Bytes.fromHexString("0x5a73"),
-            COINBASE.getBytes(),
+            MINING_BENEFICIARY.getBytes(),
             Bytes.fromHexString("0x31505a900360005500"));
-    final MutableWorldState worldState = createWorldState(CALL_ADDRESS, measureCoinbaseBalance);
+    final MutableWorldState worldState = createWorldState(CALL_ADDRESS, measureBeneficiaryBalance);
 
-    processUncheckedSystemCall(worldState, BlockAccessList.builder());
+    // The beneficiary differs from the header coinbase, so warming the header coinbase fails here.
+    processUncheckedSystemCall(worldState, BlockAccessList.builder(), MINING_BENEFICIARY);
 
     // PUSH20, POP and GAS cost 7 on top of the BALANCE access.
     final long expectedAccessCost =
@@ -470,6 +475,33 @@ public class MainnetBlockContextProcessorTest {
     when(mockGasCalculator.stateGasCostCalculator()).thenReturn(stateGasCostCalculator);
     when(mockGasCalculator.getColdAccountAccessCost()).thenReturn(COLD_ACCOUNT_ACCESS_COST);
     when(mockGasCalculator.getWarmStorageReadCost()).thenReturn(WARM_STORAGE_READ_COST);
+  }
+
+  @Test
+  void systemCallSeesTheMiningBeneficiaryAsCoinbase() {
+    useRealMessageCallProcessor();
+    // COINBASE PUSH1 0 SSTORE STOP
+    final MutableWorldState worldState =
+        createWorldState(CALL_ADDRESS, Bytes.fromHexString("0x4160005500"));
+
+    processSystemCall(
+        worldState, BlockAwareOperationTracer.NO_TRACING, MINING_BENEFICIARY, Wei.ZERO);
+
+    assertThat(worldState.get(CALL_ADDRESS).getStorageValue(UInt256.ZERO))
+        .isEqualTo(UInt256.fromBytes(Bytes32.leftPad(MINING_BENEFICIARY.getBytes())));
+  }
+
+  @Test
+  void systemCallSeesTheBlockBlobGasPrice() {
+    useRealMessageCallProcessor();
+    // BLOBBASEFEE PUSH1 0 SSTORE STOP
+    final MutableWorldState worldState =
+        createWorldState(CALL_ADDRESS, Bytes.fromHexString("0x4a60005500"));
+
+    processSystemCall(worldState, BlockAwareOperationTracer.NO_TRACING, COINBASE, Wei.of(0x18f));
+
+    assertThat(worldState.get(CALL_ADDRESS).getStorageValue(UInt256.ZERO))
+        .isEqualTo(UInt256.valueOf(0x18f));
   }
 
   private void useRealMessageCallProcessor() {
@@ -496,6 +528,13 @@ public class MainnetBlockContextProcessorTest {
 
   private void processUncheckedSystemCall(
       final MutableWorldState worldState, final BlockAccessListBuilder balBuilder) {
+    processUncheckedSystemCall(worldState, balBuilder, COINBASE);
+  }
+
+  private void processUncheckedSystemCall(
+      final MutableWorldState worldState,
+      final BlockAccessListBuilder balBuilder,
+      final Address miningBeneficiary) {
     final BlockProcessingContext blockProcessingContext =
         new BlockProcessingContext(
             mockBlockHeader,
@@ -503,7 +542,9 @@ public class MainnetBlockContextProcessorTest {
             mock(ProtocolSpec.class),
             mockBlockHashLookup,
             BlockAwareOperationTracer.NO_TRACING,
-            Optional.of(balBuilder));
+            Optional.of(balBuilder),
+            miningBeneficiary,
+            Wei.ZERO);
     new SystemCallProcessor(mockTransactionProcessor)
         .processUnchecked(
             CALL_ADDRESS,
@@ -538,6 +579,14 @@ public class MainnetBlockContextProcessorTest {
 
   Bytes processSystemCallWithTracer(
       final MutableWorldState worldState, final BlockAwareOperationTracer tracer) {
+    return processSystemCall(worldState, tracer, COINBASE, Wei.ZERO);
+  }
+
+  Bytes processSystemCall(
+      final MutableWorldState worldState,
+      final BlockAwareOperationTracer tracer,
+      final Address miningBeneficiary,
+      final Wei blobGasPrice) {
     SystemCallProcessor systemCallProcessor = new SystemCallProcessor(mockTransactionProcessor);
 
     BlockProcessingContext blockProcessingContext =
@@ -547,7 +596,9 @@ public class MainnetBlockContextProcessorTest {
             mock(ProtocolSpec.class),
             mockBlockHashLookup,
             tracer,
-            Optional.empty());
+            Optional.empty(),
+            miningBeneficiary,
+            blobGasPrice);
 
     when(mockBlockHashLookup.apply(any(), any())).thenReturn(Hash.EMPTY);
     return systemCallProcessor.process(

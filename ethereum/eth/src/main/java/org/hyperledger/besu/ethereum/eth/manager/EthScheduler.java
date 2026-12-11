@@ -17,6 +17,7 @@ package org.hyperledger.besu.ethereum.eth.manager;
 import static org.hyperledger.besu.util.FutureUtils.propagateResult;
 
 import org.hyperledger.besu.ethereum.eth.manager.task.EthTask;
+import org.hyperledger.besu.evm.internal.EvmKillSwitch;
 import org.hyperledger.besu.plugin.services.MetricsSystem;
 import org.hyperledger.besu.services.pipeline.Pipeline;
 import org.hyperledger.besu.util.ExceptionUtils;
@@ -310,9 +311,17 @@ public class EthScheduler {
     return future.applyToEither(timeout, Function.identity());
   }
 
+  // the kill switch arm of stop(), published to awaitStop() by the shutdown latch
+  private long shutdownKillToken;
+
   public void stop() {
     if (stopped.compareAndSet(false, true)) {
       LOG.atTrace().setMessage("Stopping {}").addArgument(getClass().getSimpleName()).log();
+      // shutdownNow() interrupts every worker, also those executing EVM code without an
+      // InterruptibleExecution to arm the kill switch for them, like a block being built on the
+      // block creation executor, and the EVM ignores an interrupt the switch is not armed for.
+      // Released once awaitStop() sees the executors terminated, or stale after its period.
+      shutdownKillToken = EvmKillSwitch.armScoped();
       syncWorkerExecutor.shutdownNow();
       txWorkerExecutor.shutdownNow();
       scheduler.shutdownNow();
@@ -359,6 +368,7 @@ public class EthScheduler {
       LOG.error(
           "{} snap server executor did not shutdown cleanly.", this.getClass().getSimpleName());
     }
+    EvmKillSwitch.release(shutdownKillToken);
     LOG.trace("{} stopped.", this.getClass().getSimpleName());
   }
 
