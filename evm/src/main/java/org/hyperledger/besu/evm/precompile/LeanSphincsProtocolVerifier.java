@@ -14,21 +14,31 @@
  */
 package org.hyperledger.besu.evm.precompile;
 
+import org.hyperledger.besu.crypto.Hash;
 import org.hyperledger.besu.crypto.LeanSphincsVerifier;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 
 import org.apache.tuweni.bytes.Bytes;
 
 /**
- * The EIP-8141 {@code LEANSPHINCS_VERIFIER} protocol verifier: the key is a leanSPHINCS public key,
- * {@code PK.seed || PK.root}, and the proof is a 7740-byte leanSPHINCS signature.
+ * The EIP-8141 {@code LEANSPHINCS_VERIFIER} protocol verifier: the key is the hash of a leanSPHINCS
+ * public key, {@code keccak256(pk)}, and the proof is {@code pk || signature}, the 36-byte public
+ * key {@code PK.seed || PK.root} then a 5646-byte leanSPHINCS signature of {@code msg} followed by
+ * four zero bytes.
  */
 public class LeanSphincsProtocolVerifier extends ProtocolVerifier {
 
   /** Gas a proof frame must cover. */
-  public static final long GAS_COST = 13_200L;
+  public static final long GAS_COST = 21_200L;
 
-  private static final int INPUT_SIZE = KEY_SIZE + MSG_SIZE + LeanSphincsVerifier.SIGNATURE_SIZE;
+  private static final int PUBLIC_KEY_OFFSET = KEY_SIZE + MSG_SIZE;
+  private static final int SIGNATURE_OFFSET =
+      PUBLIC_KEY_OFFSET + LeanSphincsVerifier.PUBLIC_KEY_SIZE;
+  private static final int INPUT_SIZE = SIGNATURE_OFFSET + LeanSphincsVerifier.SIGNATURE_SIZE;
+
+  // The scheme signs 36-byte messages: msg followed by these zero bytes.
+  private static final Bytes MESSAGE_PADDING =
+      Bytes.wrap(new byte[LeanSphincsVerifier.MESSAGE_SIZE - MSG_SIZE]);
 
   private final LeanSphincsVerifier verifier;
 
@@ -49,9 +59,13 @@ public class LeanSphincsProtocolVerifier extends ProtocolVerifier {
     if (input.size() != INPUT_SIZE) {
       return false;
     }
+    final Bytes publicKey = input.slice(PUBLIC_KEY_OFFSET, LeanSphincsVerifier.PUBLIC_KEY_SIZE);
+    if (!Hash.keccak256(publicKey).equals(input.slice(0, KEY_SIZE))) {
+      return false;
+    }
     return verifier.verify(
-        input.slice(0, KEY_SIZE),
-        input.slice(KEY_SIZE, MSG_SIZE),
-        input.slice(KEY_SIZE + MSG_SIZE));
+        publicKey,
+        Bytes.concatenate(input.slice(KEY_SIZE, MSG_SIZE), MESSAGE_PADDING),
+        input.slice(SIGNATURE_OFFSET));
   }
 }
