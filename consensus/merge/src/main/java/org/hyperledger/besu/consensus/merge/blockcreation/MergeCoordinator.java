@@ -44,8 +44,10 @@ import org.hyperledger.besu.ethereum.eth.sync.backwardsync.BackwardSyncContext;
 import org.hyperledger.besu.ethereum.eth.sync.backwardsync.BadChainListener;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPool;
 import org.hyperledger.besu.ethereum.mainnet.AbstractGasLimitSpecification;
+import org.hyperledger.besu.ethereum.mainnet.BlockAccessListValidationError;
 import org.hyperledger.besu.ethereum.mainnet.HeaderValidationMode;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
+import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
 import org.hyperledger.besu.ethereum.mainnet.inclusionlist.InclusionListTransactions;
 import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
@@ -360,31 +362,14 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
             preparePayloadArgs.targetGasLimit(),
             preparePayloadArgs.parentHeader(),
             inclusionListTransactions);
-    final Block minimalBlock = minimalBlockResult.getBlock();
+    // the minimal block is the payload until a better one is built; publishProposal logs a
+    // rejection
+    publishProposal(payloadIdentifier, minimalBlockResult);
 
-    BlockProcessingResult result =
-        validateProposedBlock(minimalBlock, minimalBlockResult.getBlockAccessList());
-    if (result.isSuccessful()) {
-      mergeContext.putPayloadById(
-          new PayloadWrapper(
-              payloadIdentifier,
-              new BlockWithReceipts(minimalBlock, result.getReceipts()),
-              minimalBlockResult.getBlockAccessList(),
-              result.getRequests(),
-              minimalBlockResult.getBlockCreationTimings()));
-      LOG.info(
-          "Start building proposals for block {} identified by {}",
-          minimalBlock.getHeader().getNumber(),
-          payloadIdentifier);
-    } else {
-      LOG.warn(
-          "failed to validate minimal block proposal {}, reason {}",
-          minimalBlock.getHash(),
-          result.errorMessage);
-      if (result.causedBy().isPresent()) {
-        LOG.warn("caused by", result.causedBy().get());
-      }
-    }
+    LOG.info(
+        "Start building proposals for block {} identified by {}",
+        preparePayloadArgs.parentHeader().getNumber() + 1,
+        payloadIdentifier);
 
     // Create the async block building task and store it
     tryToBuildBetterBlock(
@@ -678,17 +663,7 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
       final PayloadIdentifier payloadIdentifier,
       final long startedAt) {
     final var bestBlock = blockCreationResult.getBlock();
-    final var resultBest =
-        validateProposedBlock(bestBlock, blockCreationResult.getBlockAccessList());
-    if (resultBest.isSuccessful()) {
-
-      mergeContext.putPayloadById(
-          new PayloadWrapper(
-              payloadIdentifier,
-              new BlockWithReceipts(bestBlock, resultBest.getReceipts()),
-              blockCreationResult.getBlockAccessList(),
-              resultBest.getRequests(),
-              blockCreationResult.getBlockCreationTimings()));
+    if (publishProposal(payloadIdentifier, blockCreationResult)) {
       LOG.atDebug()
           .setMessage(
               "Successfully built block {} for proposal identified by {}, with {} transactions, in {}ms")
@@ -697,16 +672,131 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
           .addArgument(bestBlock.getBody().getTransactions()::size)
           .addArgument(() -> System.currentTimeMillis() - startedAt)
           .log();
-    } else {
-      LOG.warn(
-          "Block {} built for proposal identified by {}, is not valid reason {}",
-          bestBlock.getHash(),
-          payloadIdentifier.toString(),
-          resultBest.errorMessage);
-      if (resultBest.causedBy().isPresent()) {
-        LOG.warn("caused by", resultBest.cause.get());
-      }
     }
+  }
+
+  /**
+   * Publishes a block built for a proposal as a candidate payload. Its receipts, requests, block
+   * access list and state root come from the execution that built it. By default it is validated
+   * with {@link #validateProposalLight}, which costs no execution: executing it again would delay
+   * the candidate by about as long as building it took, and a cancelled build that getPayload is
+   * waiting for could not be returned in time. When {@code
+   * --Xpos-block-proposal-validate-execution} is set, the block is instead executed again with
+   * {@link #validateProposal}, which includes the checks of the light validation.
+   *
+   * @param payloadIdentifier the payload the block was built for
+   * @param blockCreationResult the built block, with the results of its execution
+   * @return whether the block was published
+   */
+  private boolean publishProposal(
+      final PayloadIdentifier payloadIdentifier, final BlockCreationResult blockCreationResult) {
+    final Block block = blockCreationResult.getBlock();
+    if (miningConfiguration.getUnstable().getPosBlockProposalValidateExecution()) {
+      final BlockProcessingResult result =
+          validateProposal(block, blockCreationResult.getBlockAccessList());
+      if (!result.isSuccessful()) {
+        LOG.warn(
+            "Block {} built for proposal identified by {} is not published, its execution is not valid, reason {}",
+            block.toLogString(),
+            payloadIdentifier,
+            result.errorMessage);
+        result.causedBy().ifPresent(cause -> LOG.warn("caused by", cause));
+        return false;
+      }
+    } else if (!validateProposalLight(payloadIdentifier, blockCreationResult)) {
+      return false;
+    }
+
+    mergeContext.putPayloadById(
+        new PayloadWrapper(
+            payloadIdentifier,
+            new BlockWithReceipts(
+                block, blockCreationResult.getTransactionSelectionResults().getReceipts()),
+            blockCreationResult.getBlockAccessList(),
+            blockCreationResult.getRequests(),
+            blockCreationResult.getBlockCreationTimings()));
+    return true;
+  }
+
+  /**
+   * Validates a block built for a proposal without executing it: its parent is on the chain, its
+   * header is valid against that parent, and its block access list is within the item budget of the
+   * block. The transaction selection keeps the block access list within the budget, but the
+   * accesses of withdrawals and of the request system calls are added after it.
+   *
+   * @param payloadIdentifier the payload the block was built for
+   * @param blockCreationResult the built block, with the results of its execution
+   * @return whether the block is valid
+   */
+  private boolean validateProposalLight(
+      final PayloadIdentifier payloadIdentifier, final BlockCreationResult blockCreationResult) {
+    final Block block = blockCreationResult.getBlock();
+    final BlockHeader header = block.getHeader();
+    final Optional<BlockHeader> parentHeader =
+        protocolContext.getBlockchain().getBlockHeader(header.getParentHash());
+    if (parentHeader.isEmpty()) {
+      LOG.warn(
+          "Block {} built for proposal identified by {} is not published, its parent {} is not on the chain",
+          block.toLogString(),
+          payloadIdentifier,
+          header.getParentHash());
+      return false;
+    }
+    final ProtocolSpec protocolSpec = protocolSchedule.getByBlockHeader(header);
+    if (!protocolSpec
+        .getBlockHeaderValidator()
+        .validateHeader(header, parentHeader.get(), protocolContext, HeaderValidationMode.FULL)) {
+      LOG.warn(
+          "Block {} built for proposal identified by {} is not published, its header is not valid",
+          block.toLogString(),
+          payloadIdentifier);
+      return false;
+    }
+    final Optional<BlockAccessListValidationError> blockAccessListOverBudget =
+        blockCreationResult
+            .getBlockAccessList()
+            .flatMap(
+                blockAccessList ->
+                    protocolSpec
+                        .getBlockAccessListValidator()
+                        .validateExecutedBlockAccessListItemSize(
+                            blockAccessList.eip7928ItemCount(), header, protocolSpec)
+                        .overBudgetError());
+    if (blockAccessListOverBudget.isPresent()) {
+      LOG.warn(
+          "Block {} built for proposal identified by {} is not published, {}",
+          block.toLogString(),
+          payloadIdentifier,
+          blockAccessListOverBudget.get().errorMessage());
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * Validates a block built for a proposal by executing it again, as importing it would, which also
+   * validates its header and its block access list. Nothing is persisted and a failure is not
+   * recorded as a bad block.
+   *
+   * @param block the built block
+   * @param blockAccessList the block access list built with it
+   * @return the result of processing the block
+   */
+  private BlockProcessingResult validateProposal(
+      final Block block, final Optional<BlockAccessList> blockAccessList) {
+    return protocolSchedule
+        .getByBlockHeader(block.getHeader())
+        .getBlockValidator()
+        .validateAndProcessBlock(
+            protocolContext,
+            block,
+            HeaderValidationMode.FULL,
+            HeaderValidationMode.NONE,
+            blockAccessList,
+            // the inclusion list validation result is not used for a proposed block
+            InclusionListTransactions.EMPTY,
+            false,
+            false);
   }
 
   private boolean canRetryBlockCreation(final Throwable throwable) {
@@ -797,26 +887,6 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
     } finally {
       mempoolPrewarmer.ifPresent(MempoolPrewarmer::executionEnded);
     }
-  }
-
-  private BlockProcessingResult validateProposedBlock(
-      final Block block, final Optional<BlockAccessList> blockAccessList) {
-    final var validationResult =
-        protocolSchedule
-            .getByBlockHeader(block.getHeader())
-            .getBlockValidator()
-            .validateAndProcessBlock(
-                protocolContext,
-                block,
-                HeaderValidationMode.FULL,
-                HeaderValidationMode.NONE,
-                blockAccessList,
-                // the inclusion list validation result is not used for a proposed block
-                InclusionListTransactions.EMPTY,
-                false,
-                false);
-
-    return validationResult;
   }
 
   @Override
