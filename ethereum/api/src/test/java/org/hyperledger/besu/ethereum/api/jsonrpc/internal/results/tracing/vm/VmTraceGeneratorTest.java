@@ -47,6 +47,8 @@ import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 /** Runs init code through the Osaka EVM and checks the compressed VM trace built from it. */
 class VmTraceGeneratorTest {
@@ -95,23 +97,40 @@ class VmTraceGeneratorTest {
     assertThat(mem.getData()).isEqualTo("0x2a");
   }
 
-  @Test
-  void zeroLengthMcopyAfterCallReportsNoMemoryWrite() {
-    // MSTORE(0, 0x2a); push MCOPY len=0, src=0;
-    // CALL(GAS, identity, 0, in=0..0x20, out=0x20..0x40); MCOPY(dst=success, src=0, len=0); STOP
-    final VmTrace trace =
-        vmTrace("0x602a600052" + "60006000" + "6020602060206000600060045af1" + "5e" + "00");
+  @ParameterizedTest
+  @CsvSource({"37,60006001", "39,60006001", "3c,600060016001", "3e,60006001", "5e,60006001"})
+  void zeroLengthCopyAfterCallReportsNoMemoryWrite(final String opcode, final String arguments) {
+    // Push length 0 and source offset 1 before calling identity. EXTCODECOPY also needs a
+    // destination offset. The CALL success flag supplies the last operand of the copy.
+    final String beforeCall = "602a600052" + arguments + "6020602060206000600060045a";
+    final VmTrace trace = vmTrace("0x" + beforeCall + "f1" + opcode + "00");
+    final int callPc = beforeCall.length() / 2;
 
-    final Mem callMem = memAt(trace, 22);
+    final Mem callMem = memAt(trace, callPc);
     assertThat(callMem).isNotNull();
     assertThat(callMem.getOff()).isEqualTo(0x20);
     assertThat(callMem.getData()).isEqualTo(WORD_2A);
-    assertThat(memAt(trace, 23)).isNull();
+    assertThat(memAt(trace, callPc + 1)).isNull();
+  }
+
+  @ParameterizedTest
+  @CsvSource({"37,0x00", "39,0x60", "3c,0x00", "3e,0x00", "5e,0x00"})
+  void nonEmptyCopyAfterCallReportsItsOwnWrite(final String opcode, final String expected) {
+    // Copy one byte from offset 0 to offset 1. Only CODECOPY reads a nonzero first byte,
+    // the opening PUSH1. EXTCODECOPY reads the empty code of address 1.
+    final String arguments = opcode.equals("3c") ? "600160006001" : "60016000";
+    final String beforeCall = "602a600052" + arguments + "6020602060206000600060045af1";
+    final VmTrace trace = vmTrace("0x" + beforeCall + opcode + "00");
+
+    final Mem copy = memAt(trace, beforeCall.length() / 2);
+    assertThat(copy).isNotNull();
+    assertThat(copy.getOff()).isEqualTo(1);
+    assertThat(copy.getData()).isEqualTo(expected);
   }
 
   @Test
   void outOfGasMcopyAfterCallReportsNoMemoryWrite() {
-    // same as above, but MCOPY len=0xffffff so its memory expansion runs out of gas
+    // MCOPY immediately after CALL runs out of gas expanding memory for 0xffffff bytes.
     final VmTrace trace =
         vmTrace("0x602a600052" + "62ffffff6000" + "6020602060206000600060045af1" + "5e" + "00");
     assertThat(memAt(trace, 24)).isNotNull();
