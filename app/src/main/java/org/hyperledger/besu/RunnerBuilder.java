@@ -1046,10 +1046,6 @@ public class RunnerBuilder {
               ? webSocketConfiguration
               : WebSocketConfiguration.createEngineDefault();
 
-      final WebSocketMethodsFactory websocketMethodsFactory =
-          new WebSocketMethodsFactory(
-              subscriptionManager, engineMethods, apiConfiguration.getMaxFilterAddresses());
-
       engineJsonRpcService =
           Optional.of(
               new EngineJsonRpcService(
@@ -1058,7 +1054,7 @@ public class RunnerBuilder {
                   engineJsonRpcConfiguration.orElse(JsonRpcConfiguration.createEngineDefault()),
                   metricsSystem,
                   natService,
-                  websocketMethodsFactory.methods(),
+                  engineMethods,
                   Optional.ofNullable(engineSocketConfig),
                   besuController.getProtocolManager().ethContext().getScheduler(),
                   authToUse,

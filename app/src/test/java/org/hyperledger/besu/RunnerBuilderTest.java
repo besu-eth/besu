@@ -514,54 +514,6 @@ public final class RunnerBuilderTest {
   }
 
   @Test
-  public void whenEngineApiAddedEthSubscribeAvailable() {
-    setupBlockchainAndBlock();
-
-    final WebSocketConfiguration wsRpc = WebSocketConfiguration.createDefault();
-    wsRpc.setEnabled(true);
-    final EthNetworkConfig mockMainnet = mock(EthNetworkConfig.class);
-    when(mockMainnet.networkId()).thenReturn(BigInteger.ONE);
-    MergeConfiguration.setMergeEnabled(true);
-    when(besuController.getMiningCoordinator()).thenReturn(mock(MergeMiningCoordinator.class));
-    final JsonRpcConfiguration engineConf = JsonRpcConfiguration.createEngineDefault();
-    engineConf.setEnabled(true);
-
-    final Runner runner =
-        new RunnerBuilder()
-            .discoveryEnabled(true)
-            .p2pListenInterface("0.0.0.0")
-            .p2pListenPort(30303)
-            .p2pAdvertisedHost("127.0.0.1")
-            .p2pEnabled(true)
-            .natMethod(NatMethod.NONE)
-            .besuController(besuController)
-            .ethNetworkConfig(mockMainnet)
-            .metricsSystem(new NoOpMetricsSystem())
-            .permissioningService(mock(PermissioningServiceImpl.class))
-            .jsonRpcConfiguration(JsonRpcConfiguration.createDefault())
-            .engineJsonRpcConfiguration(engineConf)
-            .webSocketConfiguration(wsRpc)
-            .jsonRpcIpcConfiguration(mock(JsonRpcIpcConfiguration.class))
-            .inProcessRpcConfiguration(mock(InProcessRpcConfiguration.class))
-            .graphQLConfiguration(mock(GraphQLConfiguration.class))
-            .metricsConfiguration(mock(MetricsConfiguration.class))
-            .vertx(Vertx.vertx())
-            .engineVertx(Vertx.vertx())
-            .dataDir(dataDir)
-            .storageProvider(mock(KeyValueStorageProvider.class, RETURNS_DEEP_STUBS))
-            .rpcEndpointService(new RpcEndpointServiceImpl())
-            .besuPluginContext(mock(BesuPluginContextImpl.class))
-            .apiConfiguration(ImmutableApiConfiguration.builder().build())
-            .transactionValidatorService(mock(TransactionValidatorServiceImpl.class))
-            .build();
-
-    assertThat(runner.getEngineJsonRpcPort()).isPresent();
-    runner.startExternalServices();
-    // assert that rpc method collection has eth_subscribe in it.
-    runner.stop();
-  }
-
-  @Test
   public void noEngineApiNoServiceForMethods() {
     setupBlockchainAndBlock();
 
