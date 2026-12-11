@@ -200,7 +200,7 @@ public class TxContext {
    * EIP-7851 does when a top-level frame, or a frame of an EIP-8141 frame transaction, ends without
    * reverting or halting.
    *
-   * @param updater the updater that the top-level frame's changes were committed to
+   * @param updater the top-level frame's updater, not yet committed
    */
   public void writePendingDelegations(final WorldUpdater updater) {
     if (pendingDelegations.isEmpty()) {

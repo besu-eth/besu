@@ -182,11 +182,6 @@ public class SystemCallProcessor {
       mainnetTransactionProcessor.getMessageProcessor(current.getType()).process(current);
     }
 
-    // EIP-7851: a system call is a top-level frame, so a delegated system contract's
-    // SETSELFDELEGATE is written when it succeeds, before the access list reads the changes.
-    if (frame.getState() == MessageFrame.State.COMPLETED_SUCCESS) {
-      frame.writePendingDelegations(systemCallUpdater);
-    }
     applyAccessLocationTracker(accessLocationTracker, context, systemCallUpdater);
 
     if (frame.getState() == MessageFrame.State.COMPLETED_SUCCESS) {

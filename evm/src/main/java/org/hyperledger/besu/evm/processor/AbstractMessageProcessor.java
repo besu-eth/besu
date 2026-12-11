@@ -209,6 +209,11 @@ public abstract class AbstractMessageProcessor {
    * @param frame The message frame
    */
   private void completedSuccess(final MessageFrame frame) {
+    if (frame.getDepth() == 0) {
+      // EIP-7851: a top-level frame that succeeds writes the delegations recorded by
+      // SETSELFDELEGATE, before its changes reach the caller's updater.
+      frame.writePendingDelegations(frame.getWorldUpdater());
+    }
     frame.getWorldUpdater().commit();
     logFrameExit(frame, "SUCCESS");
     frame.getMessageFrameStack().removeFirst();

@@ -1458,7 +1458,7 @@ public class MessageFrame {
    * Writes the EIP-7851 delegations pending in this transaction and clears them. Called when a
    * top-level frame ends successfully.
    *
-   * @param updater the updater that the top-level frame's changes were committed to
+   * @param updater the top-level frame's updater, not yet committed
    */
   public void writePendingDelegations(final WorldUpdater updater) {
     txContext.writePendingDelegations(updater);
