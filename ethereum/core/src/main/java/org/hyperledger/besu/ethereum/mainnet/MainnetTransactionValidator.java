@@ -16,7 +16,7 @@ package org.hyperledger.besu.ethereum.mainnet;
 
 import static org.hyperledger.besu.evm.account.Account.MAX_NONCE;
 import static org.hyperledger.besu.evm.internal.Words.clampedAdd;
-import static org.hyperledger.besu.evm.worldstate.CodeDelegationHelper.hasCodeDelegation;
+import static org.hyperledger.besu.evm.worldstate.CodeDelegationHelper.hasEcdsaEnabledCodeDelegation;
 
 import org.hyperledger.besu.crypto.SECPSignature;
 import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
@@ -616,10 +616,11 @@ public class MainnetTransactionValidator implements TransactionValidator {
 
   private boolean canSendTransaction(final Account sender, final Hash codeHash) {
     // EIP-3607 rejects senders with code. EIP-7702 exempts a delegation designator only from
-    // Prague, when DELEGATE_CODE transactions are accepted.
+    // Prague, when DELEGATE_CODE transactions are accepted. EIP-7851 withdraws the exemption from
+    // an ECDSA-disabled delegation.
     return codeHash.equals(Hash.EMPTY)
         || (acceptedTransactionTypes.contains(TransactionType.DELEGATE_CODE)
-            && hasCodeDelegation(sender.getCode()));
+            && hasEcdsaEnabledCodeDelegation(sender.getCode()));
   }
 
   private ValidationResult<TransactionInvalidReason> validateTransactionSignature(

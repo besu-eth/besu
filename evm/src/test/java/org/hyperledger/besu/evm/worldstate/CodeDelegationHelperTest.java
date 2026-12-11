@@ -64,6 +64,21 @@ class CodeDelegationHelperTest {
     Bytes validCode = Bytes.concatenate(CODE_PREFIX, Bytes.random(20));
     assertThat(validCode.size()).isEqualTo(DELEGATED_SIZE);
     assertThat(CodeDelegationHelper.hasCodeDelegation(validCode)).isTrue();
+    assertThat(CodeDelegationHelper.hasEcdsaEnabledCodeDelegation(validCode)).isTrue();
+  }
+
+  @Test
+  void eip7851EcdsaDisabledDelegationIsADelegationButNotEcdsaEnabled() {
+    final Bytes disabled =
+        Bytes.concatenate(
+            CodeDelegationHelper.ECDSA_DISABLED_CODE_DELEGATION_PREFIX, Bytes.random(20));
+    assertThat(CodeDelegationHelper.hasCodeDelegation(disabled)).isTrue();
+    assertThat(CodeDelegationHelper.hasEcdsaEnabledCodeDelegation(disabled)).isFalse();
+    assertThat(CodeDelegationHelper.hasCodeDelegation(disabled.slice(0, 22))).isFalse();
+    assertThat(
+            CodeDelegationHelper.hasCodeDelegation(
+                Bytes.concatenate(Bytes.fromHexString("ef0102"), Bytes.random(20))))
+        .isFalse();
   }
 
   @Test

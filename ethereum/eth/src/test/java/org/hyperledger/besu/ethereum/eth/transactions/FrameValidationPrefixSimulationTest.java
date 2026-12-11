@@ -72,6 +72,9 @@ class FrameValidationPrefixSimulationTest {
   // A delegation to HELPER.
   private static final Address DELEGATED =
       Address.fromHexString("0x4000000000000000000000000000000000000004");
+  // An EIP-7851 ECDSA-disabled delegation to HELPER: SETSELFDELEGATE can still change it.
+  private static final Address ECDSA_DISABLED_DELEGATED =
+      Address.fromHexString("0x8000000000000000000000000000000000000008");
   // APPROVE(0, 0, sender and payment)
   private static final Address APPROVER =
       Address.fromHexString("0x5000000000000000000000000000000000000005");
@@ -118,6 +121,11 @@ class FrameValidationPrefixSimulationTest {
     setup
         .getOrCreate(DELEGATED)
         .setCode(Bytes.concatenate(CodeDelegationHelper.CODE_DELEGATION_PREFIX, HELPER.getBytes()));
+    setup
+        .getOrCreate(ECDSA_DISABLED_DELEGATED)
+        .setCode(
+            Bytes.concatenate(
+                CodeDelegationHelper.ECDSA_DISABLED_CODE_DELEGATION_PREFIX, HELPER.getBytes()));
     setup.getOrCreate(APPROVER).setCode(Bytes.fromHexString(APPROVE));
     setup.getOrCreate(TIMESTAMP_WRITER).setCode(Bytes.fromHexString("0x425f55"));
     setup
@@ -152,6 +160,8 @@ class FrameValidationPrefixSimulationTest {
         // BALANCE(ADDRESS) POP
         Arguments.of("reading its BALANCE", "303150", "uses BALANCE"),
         Arguments.of("reading SELFBALANCE", "4750", "uses SELFBALANCE"),
+        // PUSH0 SETSELFDELEGATE
+        Arguments.of("setting its own delegation", "5fa7", "uses SETSELFDELEGATE"),
         Arguments.of(
             "calling a contract that reads its own storage",
             staticCall(STORAGE_READER),
@@ -164,6 +174,10 @@ class FrameValidationPrefixSimulationTest {
             "calling a delegated account",
             staticCall(DELEGATED),
             "runs STATICCALL on " + DELEGATED),
+        Arguments.of(
+            "calling an ECDSA-disabled delegated account",
+            staticCall(ECDSA_DISABLED_DELEGATED),
+            "runs STATICCALL on " + ECDSA_DISABLED_DELEGATED),
         // EXTCODEHASH(NO_CODE) POP
         Arguments.of(
             "reading the code hash of an account without code",

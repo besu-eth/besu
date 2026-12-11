@@ -16,7 +16,6 @@ package org.hyperledger.besu.ethereum.mainnet.systemcall;
 
 import static org.hyperledger.besu.evm.frame.MessageFrame.DEFAULT_MAX_STACK_SIZE;
 import static org.hyperledger.besu.evm.worldstate.CodeDelegationHelper.getTarget;
-import static org.hyperledger.besu.evm.worldstate.CodeDelegationHelper.hasCodeDelegation;
 
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Wei;
@@ -285,7 +284,7 @@ public class SystemCallProcessor {
       final Optional<AccessLocationTracker> accessLocationTracker) {
     if (contract == null
         || !processor.followsCodeDelegation()
-        || !hasCodeDelegation(contract.getCode())) {
+        || !processor.isDelegationIndicator(contract.getCode())) {
       return Optional.empty();
     }
     return Optional.of(

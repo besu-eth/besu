@@ -108,6 +108,17 @@ public abstract class AbstractMessageProcessor {
   }
 
   /**
+   * Returns whether this code is a delegation indicator on this processor's fork.
+   *
+   * @param code the account's code
+   * @return true if the code is a delegation indicator on this fork
+   * @see EVM#isDelegationIndicator(Bytes)
+   */
+  public boolean isDelegationIndicator(final Bytes code) {
+    return evm.isDelegationIndicator(code);
+  }
+
+  /**
    * Start.
    *
    * @param frame the frame
@@ -198,6 +209,11 @@ public abstract class AbstractMessageProcessor {
    * @param frame The message frame
    */
   private void completedSuccess(final MessageFrame frame) {
+    if (frame.getDepth() == 0) {
+      // EIP-7851: a top-level frame that succeeds writes the delegations recorded by
+      // SETSELFDELEGATE, before its changes reach the caller's updater.
+      frame.writePendingDelegations(frame.getWorldUpdater());
+    }
     frame.getWorldUpdater().commit();
     logFrameExit(frame, "SUCCESS");
     frame.getMessageFrameStack().removeFirst();

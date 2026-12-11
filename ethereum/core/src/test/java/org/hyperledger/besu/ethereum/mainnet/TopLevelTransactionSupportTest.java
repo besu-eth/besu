@@ -77,6 +77,10 @@ class TopLevelTransactionSupportTest {
 
   private TopLevelTransactionSupport support(
       final GasCalculator gasCalculator, final boolean followsCodeDelegation) {
+    when(messageCallProcessor.isDelegationIndicator(any()))
+        .thenAnswer(
+            invocation ->
+                CodeDelegationHelper.hasEcdsaEnabledCodeDelegation(invocation.getArgument(0)));
     return new TopLevelTransactionSupport(
         gasCalculator, messageCallProcessor, configuredCalculator, followsCodeDelegation);
   }
@@ -127,7 +131,7 @@ class TopLevelTransactionSupportTest {
                 });
 
     assertThat(code).isSameAs(targetCode);
-    verifyNoInteractions(messageCallProcessor);
+    verify(messageCallProcessor, never()).getOrCreateCachedJumpDest(any(), any());
   }
 
   @Test
@@ -157,7 +161,7 @@ class TopLevelTransactionSupportTest {
 
     assertThat(support(london).accountCode(account, TopLevelTransactionSupportTest::noDelegation))
         .isSameAs(cachedCode);
-    verifyNoInteractions(messageCallProcessor);
+    verify(messageCallProcessor, never()).getOrCreateCachedJumpDest(any(), any());
   }
 
   @Test

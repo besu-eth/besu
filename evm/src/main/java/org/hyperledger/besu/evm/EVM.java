@@ -125,6 +125,7 @@ import org.hyperledger.besu.evm.v2.operation.SubOperationV2;
 import org.hyperledger.besu.evm.v2.operation.SwapNOperationV2;
 import org.hyperledger.besu.evm.v2.operation.SwapOperationV2;
 import org.hyperledger.besu.evm.v2.operation.XorOperationV2;
+import org.hyperledger.besu.evm.worldstate.CodeDelegationHelper;
 
 import java.util.Arrays;
 import java.util.Optional;
@@ -194,6 +195,8 @@ public class EVM {
   private final boolean enableAmsterdam;
   private final boolean enableOsaka;
 
+  private final boolean followsEcdsaDisabledDelegation;
+
   private final JumpDestOnlyCodeCache jumpDestOnlyCodeCache;
 
   private final Operation[] operationsV2;
@@ -222,6 +225,7 @@ public class EVM {
     enableShanghai = EvmSpecVersion.SHANGHAI.ordinal() <= evmSpecVersion.ordinal();
     enableAmsterdam = EvmSpecVersion.AMSTERDAM.ordinal() <= evmSpecVersion.ordinal();
     enableOsaka = EvmSpecVersion.OSAKA.ordinal() <= evmSpecVersion.ordinal();
+    followsEcdsaDisabledDelegation = EvmSpecVersion.BOGOTA.ordinal() <= evmSpecVersion.ordinal();
 
     operationsV2 =
         evmConfiguration.enableEvmV2()
@@ -283,6 +287,22 @@ public class EVM {
    */
   public boolean followsCodeDelegation() {
     return evmSpecVersion.compareTo(EvmSpecVersion.PRAGUE) >= 0;
+  }
+
+  /**
+   * Returns whether this code is a delegation indicator on this fork.
+   *
+   * <p>EIP-7702 defines the {@code 0xef0100} prefix. From Bogota, EIP-7851 adds {@code 0xef0101};
+   * before then, code with that prefix is ordinary code that halts on {@code 0xef}. Calls follow an
+   * indicator only if {@link #followsCodeDelegation()} also holds.
+   *
+   * @param code the account's code
+   * @return true if the code is a delegation indicator on this fork
+   */
+  public boolean isDelegationIndicator(final Bytes code) {
+    return followsEcdsaDisabledDelegation
+        ? CodeDelegationHelper.hasCodeDelegation(code)
+        : CodeDelegationHelper.hasEcdsaEnabledCodeDelegation(code);
   }
 
   /**

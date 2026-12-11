@@ -25,6 +25,7 @@ import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason
 import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason.TX_SENDER_NOT_AUTHORIZED;
 import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason.UPFRONT_GAS_COST_EXCEEDS_BALANCE;
 import static org.hyperledger.besu.evm.worldstate.CodeDelegationHelper.CODE_DELEGATION_PREFIX;
+import static org.hyperledger.besu.evm.worldstate.CodeDelegationHelper.ECDSA_DISABLED_CODE_DELEGATION_PREFIX;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
@@ -462,6 +463,9 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
   static Stream<Arguments> senderCodeValidationCases() {
     final Bytes delegation =
         Bytes.concatenate(CODE_DELEGATION_PREFIX, Address.fromHexString("0x1234").getBytes());
+    final Bytes ecdsaDisabledDelegation =
+        Bytes.concatenate(
+            ECDSA_DISABLED_CODE_DELEGATION_PREFIX, Address.fromHexString("0x1234").getBytes());
     final Bytes contractCode = Bytes.fromHexString("0x60006000f3");
     final ValidationResult<TransactionInvalidReason> valid = ValidationResult.valid();
     final ValidationResult<TransactionInvalidReason> invalid =
@@ -472,6 +476,9 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
         Arguments.of(true, Bytes.EMPTY, valid),
         Arguments.of(false, delegation, invalid),
         Arguments.of(true, delegation, valid),
+        // EIP-7851: the key of an ECDSA-disabled delegation signs no transaction.
+        Arguments.of(false, ecdsaDisabledDelegation, invalid),
+        Arguments.of(true, ecdsaDisabledDelegation, invalid),
         Arguments.of(false, contractCode, invalid),
         Arguments.of(true, contractCode, invalid));
   }

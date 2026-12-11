@@ -817,4 +817,18 @@ class OptimisticParallelBlockProcessorIntegrationTest {
       return true;
     }
   }
+
+  @Nested
+  @DisplayName("ECDSA-Disabled Sender")
+  class EcdsaDisabledSender extends AbstractEcdsaDisabledSenderTest {
+    @Override
+    protected String getVariantName() {
+      return getVariant();
+    }
+
+    @Override
+    protected BalConfiguration getBalConfiguration() {
+      return OPTIMISTIC_CONFIG;
+    }
+  }
 }

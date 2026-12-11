@@ -22,6 +22,7 @@ import org.hyperledger.besu.datatypes.Transaction;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.debug.TraceOptions;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
+import org.hyperledger.besu.evm.EVM;
 import org.hyperledger.besu.evm.EvmSpecVersion;
 import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.frame.MessageFrame;
@@ -91,6 +92,7 @@ public class PrestateTracer implements OperationTracer {
   private final boolean eip7702;
   private final int maxInitcodeSize;
   private final GasCalculator gasCalculator;
+  private final EVM evm;
 
   private final Map<Address, AccountState> pre = new HashMap<>();
   private final Map<Address, AccountState> post = new HashMap<>();
@@ -115,6 +117,7 @@ public class PrestateTracer implements OperationTracer {
     this.eip7702 = evmVersion.compareTo(EvmSpecVersion.PRAGUE) >= 0;
     this.maxInitcodeSize = protocolSpec.getEvm().getMaxInitcodeSize();
     this.gasCalculator = protocolSpec.getGasCalculator();
+    this.evm = protocolSpec.getEvm();
   }
 
   @Override
@@ -429,7 +432,7 @@ public class PrestateTracer implements OperationTracer {
   private Optional<Address> delegationTarget(final WorldView world, final Address addr) {
     if (eip7702) {
       final Account account = world.get(addr);
-      if (account != null && CodeDelegationHelper.hasCodeDelegation(account.getCode())) {
+      if (account != null && evm.isDelegationIndicator(account.getCode())) {
         return Optional.of(CodeDelegationHelper.getTargetAddress(account.getCode()));
       }
     }

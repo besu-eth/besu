@@ -23,6 +23,8 @@ import static org.hyperledger.besu.evm.processor.AbstractMessageProcessorTest.Co
 import static org.hyperledger.besu.evm.processor.AbstractMessageProcessorTest.ContextTracer.TRACE_TYPE.PRE_EXECUTION;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -39,6 +41,7 @@ import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.operation.Operation;
 import org.hyperledger.besu.evm.toy.ToyWorld;
 import org.hyperledger.besu.evm.tracing.OperationTracer;
+import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -49,6 +52,8 @@ import java.util.Optional;
 import org.apache.tuweni.bytes.Bytes;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -86,6 +91,32 @@ abstract class AbstractMessageProcessorTest<T extends AbstractMessageProcessor> 
 
     // As the only MessageFrame state will be COMPLETED_FAILED, only a contextExit is expected
     verify(operationTracer, times(1)).traceContextExit(messageFrame);
+  }
+
+  /** EIP-7851: only a top-level frame that succeeds writes the pending delegations. */
+  @ParameterizedTest(name = "{0} at depth {1}")
+  @CsvSource({
+    "COMPLETED_SUCCESS, 0, true",
+    "COMPLETED_SUCCESS, 1, false",
+    "COMPLETED_FAILED, 0, false"
+  })
+  void writesPendingDelegationsBeforeATopLevelFrameCommits(
+      final MessageFrame.State state, final int depth, final boolean writes) {
+    final WorldUpdater updater = mock(WorldUpdater.class);
+    lenient().when(messageFrame.getWorldUpdater()).thenReturn(updater);
+    lenient().when(messageFrame.getDepth()).thenReturn(depth);
+    when(messageFrame.getState()).thenReturn(state);
+    when(messageFrame.getMessageFrameStack()).thenReturn(messageFrameStack);
+
+    getAbstractMessageProcessor().process(messageFrame);
+
+    if (writes) {
+      final InOrder inOrder = inOrder(messageFrame, updater);
+      inOrder.verify(messageFrame).writePendingDelegations(updater);
+      inOrder.verify(updater).commit();
+    } else {
+      verify(messageFrame, never()).writePendingDelegations(any());
+    }
   }
 
   @Test

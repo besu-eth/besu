@@ -20,7 +20,6 @@ import static org.hyperledger.besu.evm.internal.Words.clampedAdd;
 import static org.hyperledger.besu.evm.internal.Words.clampedToLong;
 import static org.hyperledger.besu.evm.worldstate.CodeDelegationHelper.getTarget;
 import static org.hyperledger.besu.evm.worldstate.CodeDelegationHelper.getTargetAddress;
-import static org.hyperledger.besu.evm.worldstate.CodeDelegationHelper.hasCodeDelegation;
 
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
@@ -233,7 +232,10 @@ public abstract class AbstractCallOperation extends AbstractOperation {
     final Account callee = getAccount(to, frame);
     // EIP-8141: no code resolves at a protocol verifier.
     final Account contract = gasCalculator().isProtocolVerifier(to) ? null : callee;
-    cost = clampedAdd(cost, gasCalculator().calculateCodeDelegationResolutionGas(frame, contract));
+    if (contract != null && evm.isDelegationIndicator(contract.getCode())) {
+      cost =
+          clampedAdd(cost, gasCalculator().calculateCodeDelegationResolutionGas(frame, contract));
+    }
 
     if (frame.getRemainingGas() < cost) {
       return new OperationResult(cost, ExceptionalHaltReason.INSUFFICIENT_GAS);
@@ -253,7 +255,7 @@ public abstract class AbstractCallOperation extends AbstractOperation {
     // checks ensures OOG calls don't add the delegation target to the BAL.
     if (contract != null) {
       final Bytes contractCode = contract.getCode();
-      if (hasCodeDelegation(contractCode) && evm.followsCodeDelegation()) {
+      if (evm.isDelegationIndicator(contractCode) && evm.followsCodeDelegation()) {
         frame
             .getEip7928AccessList()
             .ifPresent(t -> t.addTouchedAccount(getTargetAddress(contractCode)));
@@ -431,7 +433,7 @@ public abstract class AbstractCallOperation extends AbstractOperation {
       code = evm.getOrCreateCachedJumpDest(codeHash, account.getCode());
     }
 
-    if (!hasCodeDelegation(code.getBytes()) || !evm.followsCodeDelegation()) {
+    if (!evm.isDelegationIndicator(code.getBytes()) || !evm.followsCodeDelegation()) {
       return code;
     }
 
