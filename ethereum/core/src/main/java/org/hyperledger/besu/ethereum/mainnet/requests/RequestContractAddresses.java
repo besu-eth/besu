@@ -38,16 +38,17 @@ public class RequestContractAddresses {
 
   /**
    * EIP-8483 validator PQ registration request predeploy. The EIP leaves the address TBD. This is
-   * the provisional address where the EIP-7997 factory deploys the init code of ethereum/sys-asm#60
-   * at a38d73bc with a provisional 0x0000-prefixed salt, as in ethereum/execution-specs#4084 at
-   * 167dd231. It changes whenever that init code does.
+   * the provisional address of the ethereum/sys-asm#60 contract at e00c527b (leanVM
+   * bindings-v0.23.0-beta.3, 140-byte requests), as deployed by
+   * ethpandaops/ethereum-genesis-generator#353 for hegota-devnet-0. It changes whenever that init
+   * code does.
    */
   public static final Address DEFAULT_PQ_VALIDATOR_REGISTRATION_REQUEST_CONTRACT_ADDRESS =
-      Address.fromHexString("0x00001d5A7FefeD30F9D0C889bC8C7936b6a96258");
+      Address.fromHexString("0x0000A087e18201ADFAb5f03b33Cb571F7E158344");
 
   /**
-   * EIP-8483 builder PQ registration request predeploy. Provisional, and from the same
-   * ethereum/sys-asm#60 and ethereum/execution-specs#4084 versions as the validator one.
+   * EIP-8483 builder PQ registration request predeploy. Provisional, from ethereum/sys-asm#60 and
+   * ethereum/execution-specs#4084. Its code is unchanged at sys-asm#60 e00c527b.
    */
   public static final Address DEFAULT_PQ_BUILDER_REGISTRATION_REQUEST_CONTRACT_ADDRESS =
       Address.fromHexString("0x00001d225e8c1148b8f9C412a514727f9808ee20");
