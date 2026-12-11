@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 26.12.0
 
 ### Breaking Changes
 - BFT `pertxgaslimit` of `0` no longer disables Osaka's EIP-7825 per-transaction gas caps; those fork caps apply instead. Previously `0` meant no per-transaction gas limit. A chain that already includes a transaction above Osaka's `2^24` cap and uses `pertxgaslimit: 0` will fail to sync unless it sets an explicit large `pertxgaslimit`. [#12010](https://github.com/besu-eth/besu/pull/12010)
