@@ -20,7 +20,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.refEq;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import org.hyperledger.besu.datatypes.Address;
@@ -37,6 +39,7 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcSucces
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType;
 import org.hyperledger.besu.ethereum.api.query.BlockchainQueries;
 import org.hyperledger.besu.ethereum.api.query.LogsQuery;
+import org.hyperledger.besu.ethereum.core.BlockHeader;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -67,6 +70,32 @@ public class EthNewFilterTest {
   @Test
   public void methodReturnsExpectedMethodName() {
     assertThat(method.getName()).isEqualTo(ETH_METHOD);
+  }
+
+  @Test
+  public void newFilterWithKnownBlockHashInstallsHashFilter() {
+    final Hash blockHash = Hash.ZERO;
+    final FilterParameter filter =
+        new FilterParameter(null, null, null, null, null, null, blockHash, null, null);
+    when(blockchainQueries.getBlockHeaderByHash(blockHash))
+        .thenReturn(Optional.of(mock(BlockHeader.class)));
+    when(filterManager.installLogFilter(blockHash, filter.getLogsQuery())).thenReturn("0x1");
+
+    assertThat(method.response(ethNewFilter(filter)))
+        .usingRecursiveComparison()
+        .isEqualTo(new JsonRpcSuccessResponse(null, "0x1"));
+  }
+
+  @Test
+  public void newFilterWithUnknownBlockHashReturnsBlockNotFound() {
+    final FilterParameter filter =
+        new FilterParameter(null, null, null, null, null, null, Hash.ZERO, null, null);
+    when(blockchainQueries.getBlockHeaderByHash(Hash.ZERO)).thenReturn(Optional.empty());
+
+    assertThat(method.response(ethNewFilter(filter)))
+        .usingRecursiveComparison()
+        .isEqualTo(new JsonRpcErrorResponse(null, RpcErrorType.BLOCK_NOT_FOUND));
+    verifyNoInteractions(filterManager);
   }
 
   @Test

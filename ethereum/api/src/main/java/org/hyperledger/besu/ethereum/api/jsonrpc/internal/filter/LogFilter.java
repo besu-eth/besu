@@ -14,6 +14,7 @@
  */
 package org.hyperledger.besu.ethereum.api.jsonrpc.internal.filter;
 
+import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.BlockParameter;
 import org.hyperledger.besu.ethereum.api.query.LogsQuery;
 import org.hyperledger.besu.ethereum.core.LogWithMetadata;
@@ -21,11 +22,13 @@ import org.hyperledger.besu.ethereum.core.LogWithMetadata;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 class LogFilter extends Filter {
 
   private final BlockParameter fromBlock;
   private final BlockParameter toBlock;
+  private final Optional<Hash> blockHash;
   private final LogsQuery logsQuery;
 
   private final List<LogWithMetadata> logs = new ArrayList<>();
@@ -34,11 +37,13 @@ class LogFilter extends Filter {
       final String id,
       final BlockParameter fromBlock,
       final BlockParameter toBlock,
+      final Optional<Hash> blockHash,
       final LogsQuery logsQuery,
       final Duration expireDuration) {
     super(id, expireDuration);
     this.fromBlock = fromBlock;
     this.toBlock = toBlock;
+    this.blockHash = blockHash;
     this.logsQuery = logsQuery;
   }
 
@@ -54,8 +59,19 @@ class LogFilter extends Filter {
     return logsQuery;
   }
 
+  Optional<Hash> getBlockHash() {
+    return blockHash;
+  }
+
   void addLogs(final List<LogWithMetadata> logs) {
-    this.logs.addAll(logs);
+    if (blockHash.isEmpty()) {
+      this.logs.addAll(logs);
+    } else {
+      final Hash requiredHash = blockHash.get();
+      logs.stream()
+          .filter(log -> requiredHash.getBytes().equals(log.getBlockHash().getBytes()))
+          .forEachOrdered(this.logs::add);
+    }
   }
 
   List<LogWithMetadata> logs() {

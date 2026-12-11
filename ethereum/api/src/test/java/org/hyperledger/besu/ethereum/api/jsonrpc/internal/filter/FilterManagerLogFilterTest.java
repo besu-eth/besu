@@ -115,6 +115,20 @@ public class FilterManagerLogFilterTest {
   }
 
   @Test
+  public void shouldOnlyReturnChangesForTheRequestedBlockHash() {
+    final List<BlockAddedEvent> events = blockEvents(2);
+    final BlockAddedEvent requestedBlock = events.getFirst();
+    final String filterId =
+        filterManager.installLogFilter(requestedBlock.getHeader().getHash(), logsQuery());
+
+    events.forEach(filterManager::recordBlockEvent);
+
+    assertThat(filterManager.logsChanges(filterId))
+        .usingRecursiveComparison()
+        .isEqualTo(requestedBlock.getLogsWithMetadata());
+  }
+
+  @Test
   public void shouldNotReturnLogOnNewBlockIfToBlockIsInPast() {
     final String filterId =
         filterManager.installLogFilter(
@@ -154,21 +168,22 @@ public class FilterManagerLogFilterTest {
   }
 
   private List<BlockAddedEvent> recordBlockEvents(final int numEvents) {
-    final BlockDataGenerator gen = new BlockDataGenerator();
-    final List<BlockAddedEvent> blockAddedEvents =
-        Stream.generate(
-                () -> {
-                  final Block block =
-                      gen.block(new BlockDataGenerator.BlockOptions().setBlockNumber(3));
-                  return BlockAddedEvent.createForHeadAdvancement(
-                      block,
-                      LogWithMetadata.generate(block, gen.receipts(block), false),
-                      emptyList());
-                })
-            .limit(numEvents)
-            .collect(toUnmodifiableList());
-    blockAddedEvents.forEach(event -> filterManager.recordBlockEvent(event));
+    final List<BlockAddedEvent> blockAddedEvents = blockEvents(numEvents);
+    blockAddedEvents.forEach(filterManager::recordBlockEvent);
     return blockAddedEvents;
+  }
+
+  private List<BlockAddedEvent> blockEvents(final int numEvents) {
+    final BlockDataGenerator gen = new BlockDataGenerator();
+    return Stream.generate(
+            () -> {
+              final Block block =
+                  gen.block(new BlockDataGenerator.BlockOptions().setBlockNumber(3));
+              return BlockAddedEvent.createForHeadAdvancement(
+                  block, LogWithMetadata.generate(block, gen.receipts(block), false), emptyList());
+            })
+        .limit(numEvents)
+        .collect(toUnmodifiableList());
   }
 
   @Test
@@ -190,9 +205,25 @@ public class FilterManagerLogFilterTest {
   }
 
   @Test
+  public void getLogsForBlockHashReturnsResultsFromThatBlock() {
+    final LogWithMetadata log = logWithMetadata();
+    when(blockchainQueries.matchingLogs(eq(log.getBlockHash()), eq(logsQuery()), any()))
+        .thenReturn(singletonList(log));
+
+    final String filterId = filterManager.installLogFilter(log.getBlockHash(), logsQuery());
+
+    assertThat(filterManager.logs(filterId, () -> true))
+        .usingRecursiveComparison()
+        .isEqualTo(singletonList(log));
+    verify(blockchainQueries, never()).headBlockNumber();
+  }
+
+  @Test
   public void getLogsChangesShouldResetFilterExpireDate() {
     final LogFilter filter =
-        spy(new LogFilter("foo", latest(), latest(), logsQuery(), DEFAULT_FILTER_TIMEOUT));
+        spy(
+            new LogFilter(
+                "foo", latest(), latest(), Optional.empty(), logsQuery(), DEFAULT_FILTER_TIMEOUT));
     doReturn(Optional.of(filter)).when(filterRepository).getFilter(eq("foo"), eq(LogFilter.class));
 
     filterManager.logsChanges("foo");
@@ -203,7 +234,9 @@ public class FilterManagerLogFilterTest {
   @Test
   public void getLogsShouldResetFilterExpireDate() {
     final LogFilter filter =
-        spy(new LogFilter("foo", latest(), latest(), logsQuery(), DEFAULT_FILTER_TIMEOUT));
+        spy(
+            new LogFilter(
+                "foo", latest(), latest(), Optional.empty(), logsQuery(), DEFAULT_FILTER_TIMEOUT));
     doReturn(Optional.of(filter)).when(filterRepository).getFilter(eq("foo"), eq(LogFilter.class));
 
     filterManager.logs("foo", () -> true);
