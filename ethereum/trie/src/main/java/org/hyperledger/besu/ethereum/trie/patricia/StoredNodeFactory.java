@@ -48,12 +48,14 @@ public class StoredNodeFactory<V> implements NodeFactory<V> {
   private static final int EMPTY_ITEM = 0x80;
   private static final int HASH_ITEM = 0x80 + Bytes32.SIZE;
   private static final int HASH_ITEM_SIZE = 1 + Bytes32.SIZE;
+  // RLP list prefixes: 0xc0 plus a size up to 55, or 0xf7 plus the number of bytes of the size
+  private static final int LENGTH_THRESHOLD = 55;
+  private static final int SHORT_LIST_BYTE_PREFIX = 0xc0;
+  private static final int LONG_LIST_BYTE_PREFIX = 0xf7;
 
   private final NodeLoader nodeLoader;
   private final Function<V, Bytes> valueSerializer;
   private final Function<Bytes, V> valueDeserializer;
-  // a subclass may observe the nodes through the decode hooks, which the direct decoding skips
-  private final boolean decodesHashedBranchesDirectly;
 
   public StoredNodeFactory(
       final NodeLoader nodeLoader,
@@ -62,7 +64,6 @@ public class StoredNodeFactory<V> implements NodeFactory<V> {
     this.nodeLoader = nodeLoader;
     this.valueSerializer = valueSerializer;
     this.valueDeserializer = valueDeserializer;
-    this.decodesHashedBranchesDirectly = getClass() == StoredNodeFactory.class;
   }
 
   @Override
@@ -131,7 +132,7 @@ public class StoredNodeFactory<V> implements NodeFactory<V> {
 
   private Node<V> decode(final Bytes location, final Bytes rlp, final Supplier<String> errMessage)
       throws MerkleTrieException {
-    if (decodesHashedBranchesDirectly) {
+    if (decodesHashedBranchesDirectly()) {
       final BranchNode<V> branch = decodeHashedBranch(location, rlp);
       if (branch != null) {
         return branch;
@@ -145,48 +146,24 @@ public class StoredNodeFactory<V> implements NodeFactory<V> {
   }
 
   /**
-   * Decodes a branch without a value whose children are all empty or referenced by hash, the shape
-   * of nearly every branch in the state and storage tries, in two passes over its 17 items: one to
-   * check the shape, one to build the children. The RLP decoder would compute the metadata of every
-   * item three times (to count, check and read them), in a new {@link RLPInput}.
+   * Whether a branch of hashes and empty children is decoded without the RLP decoder, and so
+   * without {@link #decodeBranch}.
    *
-   * <p>The branch is the one {@link #decodeBranch} returns for the same RLP. Any other RLP,
-   * including an invalid one, is left to the RLP decoder, so that it fails the same way.
-   *
-   * @param location the location of the branch
-   * @param rlp the RLP of a node
-   * @return the branch, or null if {@code rlp} is not such a branch
+   * @return true, or false in a subclass that needs every branch to go through decodeBranch
    */
+  protected boolean decodesHashedBranchesDirectly() {
+    return true;
+  }
+
+  // decodes a branch of hashes and empty children as decodeBranch would, or returns null
   @SuppressWarnings("unchecked")
   private BranchNode<V> decodeHashedBranch(final Bytes location, final Bytes rlp) {
-    final int size = rlp.size();
-    if (size < 2) {
-      return null;
-    }
-    // the list header: its payload, at most 16 references and an empty value, takes a 1 or 2-byte
-    // size when longer than 55 bytes, which must have no leading zero and be over 55
-    final int listPrefix = rlp.get(0) & 0xFF;
-    final int payloadOffset;
-    final int payloadSize;
-    if (listPrefix >= 0xc0 && listPrefix <= 0xf7) {
-      payloadOffset = 1;
-      payloadSize = listPrefix - 0xc0;
-    } else if (listPrefix == 0xf8) {
-      payloadOffset = 2;
-      payloadSize = rlp.get(1) & 0xFF;
-      if (payloadSize <= 55) {
-        return null;
-      }
-    } else if (listPrefix == 0xf9 && size > 2 && rlp.get(1) != 0) {
-      payloadOffset = 3;
-      payloadSize = ((rlp.get(1) & 0xFF) << 8) | (rlp.get(2) & 0xFF);
-    } else {
-      return null;
-    }
-    if (payloadOffset + payloadSize != size) {
+    final int payloadOffset = listPayloadOffset(rlp);
+    if (payloadOffset < 0) {
       return null;
     }
 
+    final int size = rlp.size();
     int hashedChildren = 0;
     int offset = payloadOffset;
     for (int i = 0; i < RADIX; ++i) {
@@ -215,13 +192,39 @@ public class StoredNodeFactory<V> implements NodeFactory<V> {
         children.add(NULL_NODE);
         offset += 1;
       } else {
-        // a slice, as RLPInput.readBytes32 reads it
         final Bytes32 childHash = Bytes32.wrap(rlp.slice(offset + 1, Bytes32.SIZE));
         children.add(StoredNode.branchChild(this, location, i, childHash));
         offset += HASH_ITEM_SIZE;
       }
     }
     return new BranchNode<>(location, children, Optional.empty(), this, valueSerializer);
+  }
+
+  // the payload offset if rlp is exactly one list, its size canonical and at most two bytes, or -1
+  private static int listPayloadOffset(final Bytes rlp) {
+    final int size = rlp.size();
+    if (size < 2) {
+      return -1;
+    }
+    final int prefix = rlp.get(0) & 0xFF;
+    final int payloadOffset;
+    final int payloadSize;
+    if (prefix >= SHORT_LIST_BYTE_PREFIX && prefix <= LONG_LIST_BYTE_PREFIX) {
+      payloadOffset = 1;
+      payloadSize = prefix - SHORT_LIST_BYTE_PREFIX;
+    } else if (prefix == LONG_LIST_BYTE_PREFIX + 1) {
+      payloadOffset = 2;
+      payloadSize = rlp.get(1) & 0xFF;
+      if (payloadSize <= LENGTH_THRESHOLD) {
+        return -1;
+      }
+    } else if (prefix == LONG_LIST_BYTE_PREFIX + 2 && size > 2 && rlp.get(1) != 0) {
+      payloadOffset = 3;
+      payloadSize = ((rlp.get(1) & 0xFF) << 8) | (rlp.get(2) & 0xFF);
+    } else {
+      return -1;
+    }
+    return payloadOffset + payloadSize == size ? payloadOffset : -1;
   }
 
   private Node<V> decode(

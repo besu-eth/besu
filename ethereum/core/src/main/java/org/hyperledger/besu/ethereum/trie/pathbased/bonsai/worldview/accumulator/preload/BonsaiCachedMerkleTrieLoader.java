@@ -52,9 +52,6 @@ public class BonsaiCachedMerkleTrieLoader implements StorageSubscriber {
   private static final int CACHE_CONCURRENCY =
       Math.max(4, Runtime.getRuntime().availableProcessors());
 
-  private static final NodeHashKey EMPTY_TRIE_NODE_KEY =
-      NodeHashKey.of(MerkleTrie.EMPTY_TRIE_NODE_HASH);
-
   private final Cache<NodeHashKey, Bytes> accountNodes =
       CacheBuilder.newBuilder()
           .concurrencyLevel(CACHE_CONCURRENCY)
@@ -187,28 +184,33 @@ public class BonsaiCachedMerkleTrieLoader implements StorageSubscriber {
       final Cache<NodeHashKey, Bytes> cache,
       final Bytes32 nodeHash,
       final Supplier<Optional<Bytes>> loader) {
-    final NodeHashKey key = NodeHashKey.of(nodeHash);
-    if (key.equals(EMPTY_TRIE_NODE_KEY)) {
-      return Optional.of(MerkleTrie.EMPTY_TRIE_NODE);
-    }
-    final Bytes cached = cache.getIfPresent(key);
+    final Bytes cached = cachedNode(cache, nodeHash);
     if (cached != null) {
       return Optional.of(cached);
     }
     final Optional<Bytes> node = loader.get();
-    node.ifPresent(bytes -> cache.put(key, bytes));
+    node.ifPresent(bytes -> cache.put(NodeHashKey.of(nodeHash), bytes));
     return node;
+  }
+
+  /** The empty trie node, which is not stored, or the cached node with this hash, or null. */
+  private static @Nullable Bytes cachedNode(
+      final Cache<NodeHashKey, Bytes> cache, final Bytes32 nodeHash) {
+    if (isEmptyTrieNode(nodeHash)) {
+      return MerkleTrie.EMPTY_TRIE_NODE;
+    }
+    return cache.getIfPresent(NodeHashKey.of(nodeHash));
+  }
+
+  static boolean isEmptyTrieNode(final Bytes32 nodeHash) {
+    return nodeHash.equals(MerkleTrie.EMPTY_TRIE_NODE_HASH);
   }
 
   public Optional<Bytes> getAccountStateTrieNode(
       final BonsaiWorldStateKeyValueStorage worldStateKeyValueStorage,
       final Bytes location,
       final Bytes32 nodeHash) {
-    final NodeHashKey key = NodeHashKey.of(nodeHash);
-    if (key.equals(EMPTY_TRIE_NODE_KEY)) {
-      return Optional.of(MerkleTrie.EMPTY_TRIE_NODE);
-    }
-    final Bytes cached = accountNodes.getIfPresent(key);
+    final Bytes cached = cachedNode(accountNodes, nodeHash);
     if (cached != null) {
       return Optional.of(cached);
     }
@@ -220,11 +222,7 @@ public class BonsaiCachedMerkleTrieLoader implements StorageSubscriber {
       final Hash accountHash,
       final Bytes location,
       final Bytes32 nodeHash) {
-    final NodeHashKey key = NodeHashKey.of(nodeHash);
-    if (key.equals(EMPTY_TRIE_NODE_KEY)) {
-      return Optional.of(MerkleTrie.EMPTY_TRIE_NODE);
-    }
-    final Bytes cached = storageNodes.getIfPresent(key);
+    final Bytes cached = cachedNode(storageNodes, nodeHash);
     if (cached != null) {
       return Optional.of(cached);
     }

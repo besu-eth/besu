@@ -16,40 +16,11 @@ package org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.accumulato
 
 import org.apache.tuweni.bytes.Bytes32;
 
-/**
- * The hash of a trie node as a cache key: its 32 bytes in four longs.
- *
- * <p>A {@link Bytes32} key is hashed and compared a byte at a time through {@link Bytes32#get}, and
- * a node hash sliced out of its parent's RLP hashes anew on each lookup. This key is hashed and
- * compared in four longs, and holds no other object, which saves a memory read per comparison.
- */
-final class NodeHashKey {
-  private final long first;
-  private final long second;
-  private final long third;
-  private final long fourth;
-
-  private NodeHashKey(final long first, final long second, final long third, final long fourth) {
-    this.first = first;
-    this.second = second;
-    this.third = third;
-    this.fourth = fourth;
-  }
+/** A trie node hash as a cache key, hashed and compared as four longs. */
+record NodeHashKey(long first, long second, long third, long fourth) {
 
   static NodeHashKey of(final Bytes32 hash) {
     return new NodeHashKey(hash.getLong(0), hash.getLong(8), hash.getLong(16), hash.getLong(24));
-  }
-
-  @Override
-  public boolean equals(final Object obj) {
-    if (this == obj) {
-      return true;
-    }
-    return obj instanceof NodeHashKey other
-        && first == other.first
-        && second == other.second
-        && third == other.third
-        && fourth == other.fourth;
   }
 
   @Override

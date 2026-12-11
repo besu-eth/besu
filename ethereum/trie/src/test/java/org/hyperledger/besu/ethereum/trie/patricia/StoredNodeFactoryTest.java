@@ -20,6 +20,7 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.hyperledger.besu.crypto.Hash.keccak256;
 
 import org.hyperledger.besu.ethereum.rlp.BytesValueRLPOutput;
+import org.hyperledger.besu.ethereum.rlp.RLPInput;
 import org.hyperledger.besu.ethereum.trie.MerkleTrieException;
 import org.hyperledger.besu.ethereum.trie.Node;
 import org.hyperledger.besu.ethereum.trie.NodeLoader;
@@ -32,6 +33,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Random;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 import org.apache.tuweni.bytes.Bytes;
@@ -45,12 +47,32 @@ class StoredNodeFactoryTest {
 
   private static final NodeLoader NO_NODES = (location, hash) -> Optional.empty();
 
-  // decodes every branch directly when it can
-  private final StoredNodeFactory<Bytes> factory =
-      new StoredNodeFactory<>(NO_NODES, Function.identity(), Function.identity());
-  // a subclass decodes through the hooks, so with the RLP decoder only
-  private final StoredNodeFactory<Bytes> rlpDecoder =
-      new StoredNodeFactory<>(NO_NODES, Function.identity(), Function.identity()) {};
+  // decodes a branch of hashes and empty children directly
+  private final CountingFactory factory = new CountingFactory();
+  // decodes every node with the RLP decoder, as InnerNodeDiscoveryManager does
+  private final CountingFactory rlpDecoder =
+      new CountingFactory() {
+        @Override
+        protected boolean decodesHashedBranchesDirectly() {
+          return false;
+        }
+      };
+
+  /** Counts the branches decoded by the RLP decoder, which calls decodeBranch. */
+  private static class CountingFactory extends StoredNodeFactory<Bytes> {
+    private int rlpDecodedBranches;
+
+    CountingFactory() {
+      super(NO_NODES, Function.identity(), Function.identity());
+    }
+
+    @Override
+    protected BranchNode<Bytes> decodeBranch(
+        final Bytes location, final RLPInput nodeRLPs, final Supplier<String> errMessage) {
+      rlpDecodedBranches++;
+      return super.decodeBranch(location, nodeRLPs, errMessage);
+    }
+  }
 
   static Stream<Arguments> hashedBranches() {
     final Random random = new Random(1);
@@ -69,9 +91,15 @@ class StoredNodeFactoryTest {
     final Node<Bytes> decoded = factory.decode(location, rlp);
     final Node<Bytes> expected = rlpDecoder.decode(location, rlp);
 
+    assertThat(factory.rlpDecodedBranches).isZero();
+    assertThat(rlpDecoder.rlpDecodedBranches).isOne();
     assertThat(decoded).isInstanceOf(BranchNode.class);
     assertSameNode(decoded, expected);
     assertThat(decoded.getEncodedBytes()).isEqualTo(rlp);
+    // BranchNode writes a stored child's hash directly: the bytes of its getEncodedBytesRef()
+    final List<Bytes> childRefs =
+        decoded.getChildren().stream().map(Node::getEncodedBytesRef).toList();
+    assertThat(rawList(childRefs, Bytes.of(0x80))).isEqualTo(rlp);
   }
 
   static Stream<Arguments> otherNodes() {
@@ -108,6 +136,7 @@ class StoredNodeFactoryTest {
     final Random random = new Random(3);
     final Bytes valid = branch(random, 16, null, false);
     final Bytes shortValid = branch(random, 1, null, false);
+    final Bytes fourHashes = branch(random, 4, null, false);
     final Bytes reference = Bytes.concatenate(Bytes.of(0xa0), Bytes32.random(random));
     final Bytes empty = Bytes.of(0x80);
     final List<Bytes> sixteen = new ArrayList<>();
@@ -125,7 +154,8 @@ class StoredNodeFactoryTest {
         Arguments.of(Bytes.concatenate(valid, Bytes.of(0x80))),
         Arguments.of(valid.slice(0, valid.size() - 1)),
         Arguments.of(shortValid.slice(0, shortValid.size() - 1)),
-        // a list size with a leading zero, or written long while under 56
+        // a list size with a leading zero, in two or three bytes, or written long while under 56
+        Arguments.of(Bytes.concatenate(Bytes.of(0xf9, 0x00), fourHashes.slice(1))),
         Arguments.of(Bytes.concatenate(Bytes.of(0xfa, 0x00), valid.slice(1))),
         Arguments.of(Bytes.concatenate(Bytes.of(0xf8, shortValid.size() - 1), shortValid.slice(1))),
         // 16 or 18 items

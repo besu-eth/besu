@@ -83,7 +83,7 @@ public class NoOpBonsaiCachedMerkleTrieLoader extends BonsaiCachedMerkleTrieLoad
       final BonsaiWorldStateKeyValueStorage worldStateKeyValueStorage,
       final Bytes location,
       final Bytes32 nodeHash) {
-    if (nodeHash.equals(MerkleTrie.EMPTY_TRIE_NODE_HASH)) {
+    if (isEmptyTrieNode(nodeHash)) {
       return Optional.of(MerkleTrie.EMPTY_TRIE_NODE);
     }
     return worldStateKeyValueStorage.getTrieNodeFromCacheOrStorage(location, nodeHash);
@@ -95,7 +95,7 @@ public class NoOpBonsaiCachedMerkleTrieLoader extends BonsaiCachedMerkleTrieLoad
       final Hash accountHash,
       final Bytes location,
       final Bytes32 nodeHash) {
-    if (nodeHash.equals(MerkleTrie.EMPTY_TRIE_NODE_HASH)) {
+    if (isEmptyTrieNode(nodeHash)) {
       return Optional.of(MerkleTrie.EMPTY_TRIE_NODE);
     }
     return worldStateKeyValueStorage.getTrieNodeFromCacheOrStorage(
