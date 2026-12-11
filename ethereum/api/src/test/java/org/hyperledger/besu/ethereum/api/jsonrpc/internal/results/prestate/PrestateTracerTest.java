@@ -56,6 +56,8 @@ import org.apache.tuweni.units.bigints.UInt256;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
@@ -363,6 +365,130 @@ class PrestateTracerTest {
     final PrestateTracerResult.Prestate result =
         (PrestateTracerResult.Prestate) tracer.buildResult();
     assertThat(result.accounts().get(CONTRACT_A.toHexString()).balance()).isEqualTo("0x9");
+  }
+
+  private static final Address SIGNER = Address.fromHexString("0x8151");
+  private static final Bytes SIGNER_CODE = Bytes.fromHexString("0x60006000f3");
+
+  private MessageFrame precompileFrame() {
+    final MessageFrame frame = mock(MessageFrame.class);
+    when(frame.getWorldUpdater()).thenReturn(world);
+    return frame;
+  }
+
+  /**
+   * EIP-8151 ecRecover returns empty output for a signer with contract code, so the output does not
+   * name the signer. The read is what puts its code in the prestate, so a replay refuses it too.
+   */
+  @Test
+  void precompileAccountReadRecordsTheSignerWithItsCode() {
+    final PrestateTracer tracer = newTracer(Map.of());
+    startTransaction(tracer, RECIPIENT);
+    final Account signer = mockAccount(SIGNER, Wei.of(3), 2, SIGNER_CODE);
+    when(world.get(SIGNER)).thenReturn(signer);
+
+    tracer.tracePrecompileAccountRead(precompileFrame(), SIGNER);
+    endTransaction(tracer);
+
+    final PrestateTracerResult.Account account =
+        ((PrestateTracerResult.Prestate) tracer.buildResult()).accounts().get(SIGNER.toHexString());
+    assertThat(account).isNotNull();
+    assertThat(account.code()).isEqualTo(SIGNER_CODE.toHexString());
+    assertThat(account.codeHash()).isEqualTo(Hash.hash(SIGNER_CODE).toHexString());
+    assertThat(account.balance()).isEqualTo("0x3");
+    assertThat(account.nonce()).isEqualTo(2L);
+  }
+
+  /** A signer without an account reads as empty code, which a replay reproduces without it. */
+  @ParameterizedTest(name = "includeEmpty: {0}")
+  @ValueSource(booleans = {false, true})
+  void precompileAccountReadOfAMissingSignerIsEmpty(final boolean includeEmpty) {
+    final PrestateTracer tracer = newTracer(Map.of("includeEmpty", includeEmpty));
+    startTransaction(tracer, RECIPIENT);
+    when(world.get(SIGNER)).thenReturn(null);
+
+    tracer.tracePrecompileAccountRead(precompileFrame(), SIGNER);
+    endTransaction(tracer);
+
+    final Map<String, PrestateTracerResult.Account> accounts =
+        ((PrestateTracerResult.Prestate) tracer.buildResult()).accounts();
+    if (includeEmpty) {
+      assertThat(accounts.get(SIGNER.toHexString()).balance()).isEqualTo("0x0");
+    } else {
+      assertThat(accounts).doesNotContainKey(SIGNER.toHexString());
+    }
+  }
+
+  /** The first read of an account fixes its prestate, as for an opcode. */
+  @Test
+  void precompileAccountReadKeepsTheFirstSnapshot() {
+    final PrestateTracer tracer = newTracer(Map.of());
+    startTransaction(tracer, RECIPIENT);
+    final Account firstRead = mockAccount(SIGNER, Wei.of(3), 2, SIGNER_CODE);
+    when(world.get(SIGNER)).thenReturn(firstRead);
+    tracer.tracePrecompileAccountRead(precompileFrame(), SIGNER);
+
+    final Account secondRead = mockAccount(SIGNER, Wei.of(4), 2, Bytes.EMPTY);
+    when(world.get(SIGNER)).thenReturn(secondRead);
+    tracer.tracePrecompileAccountRead(precompileFrame(), SIGNER);
+    endTransaction(tracer);
+
+    final PrestateTracerResult.Account account =
+        ((PrestateTracerResult.Prestate) tracer.buildResult()).accounts().get(SIGNER.toHexString());
+    assertThat(account.code()).isEqualTo(SIGNER_CODE.toHexString());
+    assertThat(account.balance()).isEqualTo("0x3");
+  }
+
+  /** In diffMode a signer that was only read is unchanged, so it appears in neither side. */
+  @Test
+  void diffModeOmitsASignerThatWasOnlyRead() {
+    final PrestateTracer tracer = newTracer(Map.of("diffMode", true));
+    startTransaction(tracer, RECIPIENT);
+    final Account signer = mockAccount(SIGNER, Wei.of(3), 2, SIGNER_CODE);
+    when(world.get(SIGNER)).thenReturn(signer);
+
+    tracer.tracePrecompileAccountRead(precompileFrame(), SIGNER);
+    endTransaction(tracer);
+
+    final PrestateTracerResult.Diff diff = (PrestateTracerResult.Diff) tracer.buildResult();
+    assertThat(diff.pre()).doesNotContainKey(SIGNER.toHexString());
+    assertThat(diff.post()).doesNotContainKey(SIGNER.toHexString());
+  }
+
+  /** In diffMode a signer the transaction later changes keeps the code it had when read. */
+  @Test
+  void diffModeReportsTheChangeOfASignerReadBeforeIt() {
+    final PrestateTracer tracer = newTracer(Map.of("diffMode", true));
+    startTransaction(tracer, RECIPIENT);
+    final Account signerBefore = mockAccount(SIGNER, Wei.of(3), 2, SIGNER_CODE);
+    when(world.get(SIGNER)).thenReturn(signerBefore);
+
+    tracer.tracePrecompileAccountRead(precompileFrame(), SIGNER);
+    final Account signerAfter = mockAccount(SIGNER, Wei.of(8), 2, SIGNER_CODE);
+    when(world.get(SIGNER)).thenReturn(signerAfter);
+    endTransaction(tracer);
+
+    final PrestateTracerResult.Diff diff = (PrestateTracerResult.Diff) tracer.buildResult();
+    assertThat(diff.pre().get(SIGNER.toHexString()).code()).isEqualTo(SIGNER_CODE.toHexString());
+    assertThat(diff.pre().get(SIGNER.toHexString()).balance()).isEqualTo("0x3");
+    assertThat(diff.post().get(SIGNER.toHexString()).balance()).isEqualTo("0x8");
+    assertThat(diff.post().get(SIGNER.toHexString()).code()).isNull();
+  }
+
+  @Test
+  void disableCodeOmitsTheSignerCodeButKeepsItsHash() {
+    final PrestateTracer tracer = newTracer(Map.of("disableCode", true));
+    startTransaction(tracer, RECIPIENT);
+    final Account signer = mockAccount(SIGNER, Wei.ZERO, 0, SIGNER_CODE);
+    when(world.get(SIGNER)).thenReturn(signer);
+
+    tracer.tracePrecompileAccountRead(precompileFrame(), SIGNER);
+    endTransaction(tracer);
+
+    final PrestateTracerResult.Account account =
+        ((PrestateTracerResult.Prestate) tracer.buildResult()).accounts().get(SIGNER.toHexString());
+    assertThat(account.code()).isNull();
+    assertThat(account.codeHash()).isEqualTo(Hash.hash(SIGNER_CODE).toHexString());
   }
 
   @Test

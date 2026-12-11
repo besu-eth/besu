@@ -16,9 +16,12 @@ package org.hyperledger.besu.evm.precompile;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
@@ -34,6 +37,7 @@ import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 import org.hyperledger.besu.evm.internal.Words;
 import org.hyperledger.besu.evm.precompile.PrecompiledContract.PrecompileContractResult;
 import org.hyperledger.besu.evm.testutils.FakeBlockValues;
+import org.hyperledger.besu.evm.tracing.OperationTracer;
 import org.hyperledger.besu.evm.worldstate.CodeDelegationHelper;
 
 import java.nio.charset.StandardCharsets;
@@ -47,6 +51,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.mockito.InOrder;
 
 /** EIP-8151 checks over a real {@link MessageFrame} and {@link SimpleWorld}. */
 class AccountCodeRestrictedECRECPrecompiledContractTest {
@@ -280,11 +285,86 @@ class AccountCodeRestrictedECRECPrecompiledContractTest {
     verify(accessList, never()).addTouchedAccount(any());
   }
 
+  static Stream<Arguments> signersReadForTheTracer() {
+    return Stream.of(
+        Arguments.of("no account", null, false, SIGNER_WORD),
+        Arguments.of("delegation designation", DELEGATION, false, SIGNER_WORD),
+        Arguments.of(
+            "contract code, refused", Bytes.fromHexString("0x60006000f3"), false, Bytes.EMPTY),
+        Arguments.of(
+            "contract code, vouched", Bytes.fromHexString("0x60006000f3"), true, SIGNER_WORD));
+  }
+
+  /**
+   * A tracer learns of every paid read, whatever the code check decides: a refused signer's output
+   * is empty, so only the read tells a tracer which account the result depends on.
+   */
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("signersReadForTheTracer")
+  void reportsThePaidReadToTheTracer(
+      final String name, final Bytes code, final boolean vouched, final Bytes expectedOutput) {
+    final SimpleWorld world = new SimpleWorld();
+    if (code != null) {
+      world.createAccount(SIGNER, 1, Wei.ONE).setCode(code);
+    }
+    final OperationTracer tracer = enabledTracer();
+    final MessageFrame frame = frame(world, INITIAL_GAS, tracer);
+    if (vouched) {
+      frame.setTransientStorageValue(SIGNER, vouchSlot(INPUT), Bytes32.leftPad(Bytes.of(1)));
+    }
+
+    final PrecompileContractResult result = contract.computePrecompile(INPUT, frame);
+
+    assertThat(result.output()).isEqualTo(expectedOutput);
+    final InOrder order = inOrder(accessList, tracer);
+    order.verify(accessList).addTouchedAccount(SIGNER);
+    order.verify(tracer).tracePrecompileAccountRead(frame, SIGNER);
+    verify(tracer, times(1)).tracePrecompileAccountRead(any(), any());
+  }
+
+  static Stream<Arguments> callsThatReadNoAccount() {
+    return Stream.of(
+        Arguments.of(
+            "failed recovery", Bytes.concatenate(INPUT.slice(0, 64), Bytes.wrap(new byte[64])), 0L),
+        Arguments.of("code check one gas short", INPUT, 1L));
+  }
+
+  /** A call that reads no account reports no read: a failed recovery, or an unpaid code check. */
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("callsThatReadNoAccount")
+  void reportsNoReadForACallThatReadsNoAccount(
+      final String name, final Bytes input, final long shortfall) {
+    final OperationTracer tracer = enabledTracer();
+    final MessageFrame frame = frame(worldWithContractSigner(), coldCost - shortfall, tracer);
+
+    contract.computePrecompile(input, frame);
+
+    verify(tracer, never()).tracePrecompileAccountRead(any(), any());
+  }
+
+  /** A disabled tracer is never called, as for every other hook. */
+  @Test
+  void callsNoDisabledTracer() {
+    final OperationTracer tracer = mock(OperationTracer.class);
+    when(tracer.isEnabled()).thenReturn(false);
+    final MessageFrame frame = frame(worldWithContractSigner(), INITIAL_GAS, tracer);
+
+    assertThat(contract.computePrecompile(INPUT, frame).output()).isEqualTo(Bytes.EMPTY);
+
+    verify(tracer, never()).tracePrecompileAccountRead(any(), any());
+  }
+
   // INPUT with the other recovery id: the same hash, r and s recover a different address.
   private static Bytes otherSignatureOfTheSameHash() {
     final MutableBytes other = INPUT.mutableCopy();
     other.set(63, (byte) (INPUT.get(63) == 27 ? 28 : 27));
     return other;
+  }
+
+  private static OperationTracer enabledTracer() {
+    final OperationTracer tracer = mock(OperationTracer.class);
+    when(tracer.isEnabled()).thenReturn(true);
+    return tracer;
   }
 
   private static Bytes32 vouchSlot(final Bytes input) {
@@ -298,6 +378,11 @@ class AccountCodeRestrictedECRECPrecompiledContractTest {
   }
 
   private MessageFrame frame(final SimpleWorld world, final long gas) {
+    return frame(world, gas, OperationTracer.NO_TRACING);
+  }
+
+  private MessageFrame frame(
+      final SimpleWorld world, final long gas, final OperationTracer tracer) {
     final BlockValues blockValues = new FakeBlockValues(1337);
     return MessageFrame.builder()
         .type(MessageFrame.Type.MESSAGE_CALL)
@@ -318,6 +403,7 @@ class AccountCodeRestrictedECRECPrecompiledContractTest {
         .miningBeneficiary(Address.ZERO)
         .blockHashLookup((__, number) -> Hash.hash(Words.longBytes(number)))
         .eip7928AccessList(accessList)
+        .operationTracer(tracer)
         .build();
   }
 }

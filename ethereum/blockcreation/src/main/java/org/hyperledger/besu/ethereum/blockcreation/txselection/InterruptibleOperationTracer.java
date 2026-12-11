@@ -71,6 +71,12 @@ public class InterruptibleOperationTracer implements OperationTracer {
   }
 
   @Override
+  public void tracePrecompileAccountRead(final MessageFrame frame, final Address address) {
+    checkInterrupt();
+    delegate.tracePrecompileAccountRead(frame, address);
+  }
+
+  @Override
   public void traceAccountCreationResult(
       final MessageFrame frame, final Optional<ExceptionalHaltReason> haltReason) {
     checkInterrupt();

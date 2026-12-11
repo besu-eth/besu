@@ -83,6 +83,9 @@ public class AccountCodeRestrictedECRECPrecompiledContract extends ECRECPrecompi
     messageFrame.decrementRemainingGas(cost);
     messageFrame.warmUpAddress(address);
     messageFrame.getEip7928AccessList().ifPresent(t -> t.addTouchedAccount(address));
+    if (messageFrame.isTracingEnabled()) {
+      messageFrame.getOperationTracer().tracePrecompileAccountRead(messageFrame, address);
+    }
 
     final Account account = messageFrame.getWorldUpdater().get(address);
     final Bytes code = account == null ? Bytes.EMPTY : account.getCode();

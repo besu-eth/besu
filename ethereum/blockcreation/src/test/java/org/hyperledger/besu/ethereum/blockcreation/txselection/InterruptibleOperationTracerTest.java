@@ -15,7 +15,11 @@
 package org.hyperledger.besu.ethereum.blockcreation.txselection;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 
+import org.hyperledger.besu.datatypes.Address;
+import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.tracing.OperationTracer;
 
 import org.junit.jupiter.api.Test;
@@ -32,5 +36,17 @@ class InterruptibleOperationTracerTest {
   void keepsTheJournalOffWhenTheWrappedTracerDoes() {
     final OperationTracer worldStateTracer = new OperationTracer() {};
     assertThat(new InterruptibleOperationTracer(worldStateTracer).allowsJournal()).isFalse();
+  }
+
+  /** The prestate tracer of a traced block relies on it to record EIP-8151 signer reads. */
+  @Test
+  void forwardsAPrecompileAccountRead() {
+    final OperationTracer delegate = mock(OperationTracer.class);
+    final MessageFrame frame = mock(MessageFrame.class);
+    final Address signer = Address.fromHexString("0x8151");
+
+    new InterruptibleOperationTracer(delegate).tracePrecompileAccountRead(frame, signer);
+
+    verify(delegate).tracePrecompileAccountRead(frame, signer);
   }
 }
