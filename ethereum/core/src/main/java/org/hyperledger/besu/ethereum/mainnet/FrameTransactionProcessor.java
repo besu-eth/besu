@@ -39,6 +39,7 @@ import org.hyperledger.besu.evm.frame.FrameTransactionContext;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.frame.TxContext;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
+import org.hyperledger.besu.evm.gascalculator.StateGasCostCalculator;
 import org.hyperledger.besu.evm.operation.ApproveOperation;
 import org.hyperledger.besu.evm.precompile.ProtocolVerifier;
 import org.hyperledger.besu.evm.processor.ContractCreationProcessor;
@@ -67,6 +68,19 @@ import org.slf4j.LoggerFactory;
 public class FrameTransactionProcessor {
 
   private static final Logger LOG = LoggerFactory.getLogger(FrameTransactionProcessor.class);
+
+  /** The first four bytes of keccak256("setDelegate(address)"). */
+  private static final Bytes SET_DELEGATE_SELECTOR = Bytes.fromHexString("0xca5eb5e1");
+
+  /** The selector followed by a 20-byte delegate. */
+  private static final int SET_DELEGATE_DATA_LENGTH = 24;
+
+  /** How the protocol-defined default code ends. */
+  private enum DefaultCodeOutcome {
+    SUCCESS,
+    REVERT,
+    HALT
+  }
 
   private final GasCalculator gasCalculator;
   private final TransactionValidatorFactory transactionValidatorFactory;
@@ -223,7 +237,7 @@ public class FrameTransactionProcessor {
 
     // Gas anchors.
     final long intrinsicGas = FrameTransactionGas.intrinsicGas(frames, senderAddress);
-    final long calldataFloorGas = FrameTransactionGas.calldataFloorGas(frames, senderAddress);
+    final long calldataFloorGas = FrameTransactionGas.calldataFloorGas(frames);
     final long totalExecutionGas = FrameTransactionGas.totalExecutionGasLimit(frames);
     final long totalStateGas = FrameTransactionGas.totalStateGasLimit(frames);
     final long standardGasLimit = intrinsicGas + totalExecutionGas + totalStateGas;
@@ -416,15 +430,16 @@ public class FrameTransactionProcessor {
         exceptionalPreparation = true;
       }
 
-      boolean nativeDefaultVerify = false;
-      if (prepared
-          && frame.mode() == Frame.MODE_VERIFY
-          && protocolVerifier == null
-          && !isPrecompile
-          && hasEmptyCode) {
-        // Protocol-defined default code: draws no execution gas of its own.
-        nativeDefaultVerify = true;
-      }
+      // A target without code runs the protocol-defined default code.
+      final boolean runsDefaultCode =
+          prepared && protocolVerifier == null && !isPrecompile && hasEmptyCode;
+      // Its approval draws no execution gas of its own.
+      final boolean nativeDefaultVerify = runsDefaultCode && frame.mode() == Frame.MODE_VERIFY;
+      final boolean nativeSetDelegate =
+          runsDefaultCode
+              && frame.mode() == Frame.MODE_SENDER
+              && resolvedTarget.getBytes().equals(senderAddress.getBytes())
+              && hasSetDelegateSelector(frame.data());
 
       boolean valueBalanceFailure = false;
       if (prepared && !nativeDefaultVerify && !nativeProof) {
@@ -463,10 +478,13 @@ public class FrameTransactionProcessor {
         execution.status = holds ? FrameReceipt.STATUS_SUCCESS : FrameReceipt.STATUS_FAILURE;
         execution.executionGasUsed = frame.executionGasLimit();
         context.recordFrameCompletion(i, execution.status, execution.executionGasUsed, 0L);
-      } else if (nativeDefaultVerify) {
-        final boolean approved = executeDefaultVerifyCode(evmFrame, context, frame);
+      } else if (nativeDefaultVerify || nativeSetDelegate) {
+        final DefaultCodeOutcome outcome =
+            nativeDefaultVerify
+                ? executeDefaultVerifyCode(evmFrame, context, frame)
+                : executeSetDelegate(evmFrame, context, frame);
         txContext.messageFrameStack().clear();
-        if (approved) {
+        if (outcome == DefaultCodeOutcome.SUCCESS) {
           evmFrame.getWorldUpdater().commit();
           execution.status = FrameReceipt.STATUS_SUCCESS;
           execution.executionGasUsed = frame.executionGasLimit() - evmFrame.getRemainingGas();
@@ -478,7 +496,11 @@ public class FrameTransactionProcessor {
         } else {
           evmFrame.rollback();
           execution.status = FrameReceipt.STATUS_FAILURE;
-          execution.executionGasUsed = frame.executionGasLimit();
+          // A revert keeps the unspent execution gas, a halt consumes it.
+          execution.executionGasUsed =
+              outcome == DefaultCodeOutcome.HALT
+                  ? frame.executionGasLimit()
+                  : frame.executionGasLimit() - evmFrame.getRemainingGas();
           context.recordFrameCompletion(i, execution.status, execution.executionGasUsed, 0L);
         }
       } else {
@@ -666,24 +688,75 @@ public class FrameTransactionProcessor {
   /**
    * The protocol-defined default code of a VERIFY frame targeting an account without code.
    *
-   * @return true when the approval succeeded
+   * @return how the approval ends
    */
-  private boolean executeDefaultVerifyCode(
+  private DefaultCodeOutcome executeDefaultVerifyCode(
       final MessageFrame evmFrame, final FrameTransactionContext context, final Frame frame) {
     final int allowedScope = frame.allowedApprovalScope();
-    if (allowedScope == 0 || !frame.data().isEmpty()) {
-      return false;
+    if (allowedScope == 0
+        || !frame.data().isEmpty()
+        || !provesSecp256k1Claim(context, context.currentFrame().resolvedTarget())) {
+      return DefaultCodeOutcome.REVERT;
     }
-    final boolean signed =
-        context.hasClaim(
-            Bytes32.leftPad(Address.SECP256K1_VERIFIER.getBytes()),
-            Bytes32.leftPad(context.currentFrame().resolvedTarget().getBytes()),
-            context.signatureHash());
-    if (!signed) {
-      return false;
+    return switch (ApproveOperation.attemptApproval(
+        evmFrame, context, allowedScope, gasCalculator.stateGasCostCalculator())) {
+      case SUCCESS -> DefaultCodeOutcome.SUCCESS;
+      case REVERT -> DefaultCodeOutcome.REVERT;
+      case OUT_OF_STATE_GAS, NONCE_OVERFLOW -> DefaultCodeOutcome.HALT;
+    };
+  }
+
+  /** Whether the transaction proves the account's secp256k1 claim over the signature hash. */
+  private static boolean provesSecp256k1Claim(
+      final FrameTransactionContext context, final Address account) {
+    return context.hasClaim(
+        Bytes32.leftPad(Address.SECP256K1_VERIFIER.getBytes()),
+        Bytes32.leftPad(account.getBytes()),
+        context.signatureHash());
+  }
+
+  private static boolean hasSetDelegateSelector(final Bytes data) {
+    return data.size() >= SET_DELEGATE_SELECTOR.size()
+        && data.slice(0, SET_DELEGATE_SELECTOR.size()).equals(SET_DELEGATE_SELECTOR);
+  }
+
+  /**
+   * The set-delegate operation of the default code: gives the sender an EIP-7851 ECDSA-disabled
+   * delegation to the delegate in the frame data, authorized by the sender's secp256k1 claim.
+   *
+   * @return how the operation ends
+   */
+  private DefaultCodeOutcome executeSetDelegate(
+      final MessageFrame evmFrame, final FrameTransactionContext context, final Frame frame) {
+    final Bytes data = frame.data();
+    final Address sender = context.sender();
+    if (data.size() != SET_DELEGATE_DATA_LENGTH) {
+      return DefaultCodeOutcome.REVERT;
     }
-    return ApproveOperation.attemptApproval(
-            evmFrame, context, allowedScope, gasCalculator.stateGasCostCalculator())
-        == ApproveOperation.ApprovalResult.SUCCESS;
+    final Bytes delegate = data.slice(SET_DELEGATE_SELECTOR.size());
+    if (delegate.isZero() || !provesSecp256k1Claim(context, sender)) {
+      return DefaultCodeOutcome.REVERT;
+    }
+    final StateGasCostCalculator stateGas = gasCalculator.stateGasCostCalculator();
+    final Account senderAccount = evmFrame.getWorldUpdater().get(sender);
+    if ((senderAccount == null || senderAccount.isEmpty())
+        && !evmFrame.consumeStateGas(stateGas.newAccountStateGas())) {
+      return DefaultCodeOutcome.HALT;
+    }
+    final long writeGas = gasCalculator.getAccountWriteGasCost();
+    if (evmFrame.getRemainingGas() < writeGas) {
+      return DefaultCodeOutcome.HALT;
+    }
+    evmFrame.decrementRemainingGas(writeGas);
+    if (!evmFrame.consumeStateGas(stateGas.authBaseStateGas())) {
+      return DefaultCodeOutcome.HALT;
+    }
+    evmFrame
+        .getWorldUpdater()
+        .getOrCreate(sender)
+        .setCode(
+            Bytes.concatenate(
+                CodeDelegationHelper.ECDSA_DISABLED_CODE_DELEGATION_PREFIX, delegate));
+    return DefaultCodeOutcome.SUCCESS;
   }
 }
