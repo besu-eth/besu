@@ -74,6 +74,44 @@ public class TraceJsonRpcHttpBySpecTest extends AbstractJsonRpcHttpBySpecTest {
   }
 
   @ParameterizedTest
+  @CsvSource({
+    "f1,f3,6,0xdeadbeef,0x1",
+    "f2,f3,2,0xdead,0x1",
+    "f4,fd,6,0xdeadbeef,0x0",
+    "fa,fd,2,0xdead,0x0"
+  })
+  void callMemoryCopiesCalleeOutputWithinWindow(
+      final String opcode,
+      final String halt,
+      final int outputSize,
+      final String expected,
+      final String success)
+      throws Exception {
+    // Deploy runtime code that returns or reverts with four bytes. Leave the output window
+    // and empty input on the stack below the address produced by CREATE.
+    final String runtime = "63deadbeef6000526004601c" + halt;
+    final String init = "6c" + runtime + "600052600d6013f3";
+    final String deployment = createChild(init);
+    final String beforeCall =
+        "60aa600"
+            + outputSize
+            + "602560006000"
+            + (opcode.equals("f1") || opcode.equals("f2") ? "6000" : "")
+            + deployment.substring(0, deployment.length() - 2)
+            + "615000";
+    // MSTORE8 immediately after the call writes elsewhere, using the success flag as its offset.
+    final String code = beforeCall + opcode + "5360046025f3";
+    final JsonNode result = traceVm(code, 1_000_000);
+    final JsonNode call = opAt(result.get("vmTrace").get("ops"), beforeCall.length() / 2);
+    assertThat(call.get("sub").get("code").asText()).isEqualTo("0x" + runtime);
+    assertThat(call.get("ex").get("push").get(0).asText()).isEqualTo(success);
+    final JsonNode memory = call.get("ex").get("mem");
+    assertThat(memory.get("off").asInt()).isEqualTo(37);
+    assertThat(memory.get("data").asText()).isEqualTo(expected);
+    assertThat(result.get("output").asText()).isEqualTo(outputSize == 2 ? "0xdead0000" : expected);
+  }
+
+  @ParameterizedTest
   @CsvSource({"53086, false", "53089, true"})
   void rootOpcodeReportsEffectsOnlyWithSufficientGas(final long gas, final boolean succeeds)
       throws Exception {

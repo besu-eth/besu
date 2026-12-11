@@ -337,7 +337,7 @@ public class VmTraceGenerator {
    */
   private Optional<Mem> callOutputMemory(final TraceFrame calleeLastFrame) {
     final Bytes output =
-        calleeLastFrame.getDepth() > currentTraceFrame.getDepth()
+        calleeLastFrame.getDepth() == currentTraceFrame.getDepth() + 1
             ? calleeLastFrame.getOutputData()
             : currentTraceFrame.getPrecompileOutputData().orElse(Bytes.EMPTY);
     // the traced stack is the pre-execution snapshot, bottom to top:
