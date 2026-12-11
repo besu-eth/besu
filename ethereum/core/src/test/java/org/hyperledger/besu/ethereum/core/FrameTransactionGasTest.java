@@ -20,6 +20,7 @@ import static org.hyperledger.besu.evm.internal.Words.clampedAdd;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.datatypes.Wei;
+import org.hyperledger.besu.ethereum.core.encoding.FrameTransactionEncoder;
 
 import java.math.BigInteger;
 import java.util.List;
@@ -51,10 +52,7 @@ class FrameTransactionGasTest {
         .sender(sender)
         .frames(
             List.of(
-                secp256k1Proof(
-                    sender,
-                    "0x01177d11083ec49b2d969a9f20b7cca634c1a204c2fba9e5d82ca262976b56093d3ce316"
-                        + "721346ce060595b081d944226f997ec30b81dad6faa405d1609b3e0a62"),
+                ProofFrames.secp256k1(sender),
                 new Frame(
                     Frame.MODE_VERIFY,
                     0,
@@ -81,27 +79,14 @@ class FrameTransactionGasTest {
                     0L,
                     Wei.ZERO,
                     Bytes.EMPTY)))
+        .proofs(
+            List.of(
+                Bytes.fromHexString(
+                    "0x01177d11083ec49b2d969a9f20b7cca634c1a204c2fba9e5d82ca262976b56093d3ce316"
+                        + "721346ce060595b081d944226f997ec30b81dad6faa405d1609b3e0a62")))
         .maxFee(Wei.fromEth(1))
         .maxPriorityFeePerGas(Wei.of(2_000_000_000L))
         .build();
-  }
-
-  private static Frame secp256k1Proof(final Address sender, final String signature) {
-    return ProofFrames.withProof(
-            Transaction.builder()
-                .type(TransactionType.FRAME)
-                .chainId(CHAIN_ID)
-                .nonce(0)
-                .sender(sender)
-                .frames(List.of(ProofFrames.secp256k1(sender)))
-                .maxFee(Wei.ONE)
-                .maxPriorityFeePerGas(Wei.ZERO)
-                .build(),
-            0,
-            Bytes.fromHexString(signature))
-        .getFrames()
-        .orElseThrow()
-        .getFirst();
   }
 
   /**
@@ -109,36 +94,97 @@ class FrameTransactionGasTest {
    * fork. Intrinsic: 12,000 + 4 x 475 = 13,900; the proof frame's claim is 44 zero and 20 non-zero
    * bytes, 124 tokens, and its 65-byte proof is priced by length, 260 tokens; the expiry data
    * 0x000000006ad1479e is 20 tokens and the VERIFY data 0x00 one: 13,900 + 405 x 4 = 15,520. Floor:
-   * 13,900 + 16 x 4 x (129 + 8 + 1) = 22,732. max_gas adds the 43,100 frame execution gas to the
-   * intrinsic gas.
+   * 12,000 + 64 x 462 = 41,568, where each frame serializes to 79 bytes plus its data, 147 + 87 +
+   * 80 + 79, and the proof to its 4-byte offset plus its 65 bytes, 69. max_gas adds the 43,100
+   * frame execution gas to the intrinsic gas.
    */
   @Test
   void expiryTransferTransactionGas() {
     final Transaction transaction = expiryTransferTransaction();
 
     assertThat(FrameTransactionGas.intrinsicGas(transaction)).isEqualTo(15_520L);
-    assertThat(FrameTransactionGas.calldataFloorGas(transaction)).isEqualTo(22_732L);
+    assertThat(FrameTransactionGas.calldataFloorGas(transaction)).isEqualTo(41_568L);
     assertThat(transaction.getGasLimit()).isEqualTo(58_620L);
   }
 
-  /** A proof costs 16 gas per byte, zero or not, and the floor 64 gas per byte. */
+  /**
+   * A proof is priced by the length its frame declares, whatever its bytes: 16 gas per byte, and 64
+   * gas per byte on the floor.
+   */
   @ParameterizedTest(name = "{0}")
   @CsvSource({"zero_bytes, 0x00", "nonzero_bytes, 0xab"})
   void proofBytesArePricedByLength(final String name, final String fill) {
     final Address sender = Address.fromHexString("0x1111111111111111111111111111111111111111");
-    final Frame withoutProof = ProofFrames.secp256k1(sender);
-    final Bytes claim = withoutProof.claim();
-    final Bytes proof = Bytes.repeat(Bytes.fromHexString(fill).get(0), 32);
-    final List<Frame> withProof = List.of(withData(withoutProof, Bytes.concatenate(claim, proof)));
-    final List<Frame> claimOnly = List.of(withData(withoutProof, claim));
+    final Transaction withProof =
+        proofTransaction(sender, Bytes.repeat(Bytes.fromHexString(fill).get(0), 32));
+    final Transaction emptyProof = proofTransaction(sender, Bytes.EMPTY);
     assertThat(
-            FrameTransactionGas.intrinsicGas(withProof, sender)
-                - FrameTransactionGas.intrinsicGas(claimOnly, sender))
+            FrameTransactionGas.intrinsicGas(withProof)
+                - FrameTransactionGas.intrinsicGas(emptyProof))
         .isEqualTo(512L);
     assertThat(
-            FrameTransactionGas.calldataFloorGas(withProof, sender)
-                - FrameTransactionGas.calldataFloorGas(claimOnly, sender))
+            FrameTransactionGas.calldataFloorGas(withProof)
+                - FrameTransactionGas.calldataFloorGas(emptyProof))
         .isEqualTo(2_048L);
+  }
+
+  /** A transaction whose only frame is a proof frame declaring the length of its proof. */
+  private static Transaction proofTransaction(final Address sender, final Bytes proof) {
+    final Frame frame = ProofFrames.secp256k1(sender);
+    return frameTransaction(
+        sender,
+        List.of(
+            withData(frame, Bytes.concatenate(frame.claim(), Bytes.ofUnsignedInt(proof.size())))),
+        List.of(proof));
+  }
+
+  /**
+   * The floor charges 64 gas for every byte that a frame or a proof adds to the serialized
+   * transaction.
+   */
+  @Test
+  void floorChargesEachSerializedByteOfTheFramesAndProofs() {
+    final Address sender = Address.fromHexString("0x1111111111111111111111111111111111111111");
+    final Frame verify =
+        new Frame(
+            Frame.MODE_VERIFY,
+            Frame.APPROVE_SCOPE_MASK,
+            Optional.empty(),
+            50_000L,
+            0L,
+            Wei.ZERO,
+            Bytes.EMPTY);
+    final Transaction oneFrame = frameTransaction(sender, List.of(verify), List.of());
+    final Transaction threeFrames =
+        frameTransaction(
+            sender,
+            List.of(
+                ProofFrames.secp256k1(sender),
+                verify,
+                withData(verify, Bytes.fromHexString("0x0102"))),
+            List.of(Bytes.wrap(new byte[ProofFrames.SECP256K1_PROOF_SIZE])));
+
+    final int addedBytes =
+        FrameTransactionEncoder.encode(threeFrames).size()
+            - FrameTransactionEncoder.encode(oneFrame).size();
+    assertThat(
+            FrameTransactionGas.calldataFloorGas(threeFrames)
+                - FrameTransactionGas.calldataFloorGas(oneFrame))
+        .isEqualTo(64L * addedBytes);
+  }
+
+  private static Transaction frameTransaction(
+      final Address sender, final List<Frame> frames, final List<Bytes> proofs) {
+    return Transaction.builder()
+        .type(TransactionType.FRAME)
+        .chainId(CHAIN_ID)
+        .nonce(0)
+        .sender(sender)
+        .frames(frames)
+        .proofs(proofs)
+        .maxFee(Wei.ONE)
+        .maxPriorityFeePerGas(Wei.ZERO)
+        .build();
   }
 
   /** Outside a proof frame, frame data is priced by value: a zero byte costs 4 gas. */
@@ -170,8 +216,8 @@ class FrameTransactionGasTest {
         Arguments.of("at_cap-standard", FrameGasCapVectors.atCapStandard(), 16_777_216L, false),
         Arguments.of(
             "above_cap-standard", FrameGasCapVectors.aboveCapStandard(), 16_777_217L, false),
-        Arguments.of("at_cap-floor", FrameGasCapVectors.atCapFloor(), 16_777_174L, true),
-        Arguments.of("above_cap-floor", FrameGasCapVectors.aboveCapFloor(), 16_777_238L, true));
+        Arguments.of("at_cap-floor", FrameGasCapVectors.atCapFloor(), 16_777_184L, true),
+        Arguments.of("above_cap-floor", FrameGasCapVectors.aboveCapFloor(), 16_777_248L, true));
   }
 
   /**

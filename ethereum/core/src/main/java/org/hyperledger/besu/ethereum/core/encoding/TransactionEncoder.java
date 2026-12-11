@@ -45,18 +45,10 @@ public class TransactionEncoder {
           TransactionType.BLOB,
           BlobTransactionEncoder::encode,
           TransactionType.DELEGATE_CODE,
-          CodeDelegationTransactionEncoder::encode,
-          TransactionType.FRAME,
-          FrameTransactionEncoder::encode);
+          CodeDelegationTransactionEncoder::encode);
 
-  // A frame transaction's blobs travel in full: its encoder has no eth/72 elided form.
   private static final ImmutableMap<TransactionType, PooledEncoder> POOLED_TRANSACTION_ENCODERS =
-      ImmutableMap.of(
-          TransactionType.BLOB,
-          BlobPooledTransactionEncoder::encode,
-          TransactionType.FRAME,
-          (transaction, elideBlobs, output) ->
-              FramePooledTransactionEncoder.encode(transaction, output));
+      ImmutableMap.of(TransactionType.BLOB, BlobPooledTransactionEncoder::encode);
 
   /**
    * Encodes a transaction into RLP format.
@@ -102,6 +94,11 @@ public class TransactionEncoder {
   public static Bytes encodeOpaqueBytes(
       final Transaction transaction, final EncodingContext encodingContext) {
     final TransactionType transactionType = getTransactionType(transaction);
+    if (transactionType.supportsFrames()) {
+      return Bytes.concatenate(
+          Bytes.of(transactionType.getSerializedType()),
+          encodeFramePayload(transaction, encodingContext));
+    }
     if (TransactionType.FRONTIER.equals(transactionType)) {
       // a decoded transaction keeps the bytes it was decoded from, as typed ones do below
       return transaction
@@ -125,6 +122,36 @@ public class TransactionEncoder {
               });
       return out.encoded();
     }
+  }
+
+  /**
+   * Encodes a transaction as its value in a block's transactions trie, whose Keccak-256 hash is the
+   * transaction hash: its block body encoding, or for an EIP-8141 frame transaction, whose hashes
+   * derive from its fields rather than its bytes, {@code 0x06 || hash_tree_root(tx)}.
+   *
+   * @param transaction the transaction to encode
+   * @return the transactions trie value
+   */
+  public static Bytes encodeTrieValue(final Transaction transaction) {
+    if (getTransactionType(transaction).supportsFrames()) {
+      return Bytes.concatenate(
+          Bytes.of(transaction.getType().getSerializedType()),
+          transaction.getFrameTransactionRoot());
+    }
+    return encodeOpaqueBytes(transaction, EncodingContext.BLOCK_BODY);
+  }
+
+  /**
+   * Encodes an EIP-8141 frame transaction after its type byte. Its TransactionPayload is SSZ, so a
+   * decoded transaction's payload bytes are reused, and only a pool context wraps it in RLP with
+   * its blob sidecar. Its blobs travel in full: there is no eth/72 elided form.
+   */
+  private static Bytes encodeFramePayload(
+      final Transaction transaction, final EncodingContext encodingContext) {
+    if (encodingContext.encodeForBlock()) {
+      return transaction.getRawRlp().orElseGet(() -> FrameTransactionEncoder.encode(transaction));
+    }
+    return FramePooledTransactionEncoder.encode(transaction);
   }
 
   static void writeSignatureAndV(final Transaction transaction, final RLPOutput out) {

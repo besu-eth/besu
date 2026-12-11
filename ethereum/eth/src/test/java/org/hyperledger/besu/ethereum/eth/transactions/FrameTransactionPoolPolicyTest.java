@@ -323,10 +323,10 @@ class FrameTransactionPoolPolicyTest {
                     3_100L,
                     0L,
                     Wei.ZERO,
-                    Bytes.concatenate(
+                    ProofFrames.proofData(
                         Bytes32.leftPad(SENDER.getBytes()),
                         Bytes32.leftPad(Bytes.of(1)),
-                        Bytes.wrap(new byte[65]))),
+                        ProofFrames.SECP256K1_PROOF_SIZE)),
                 SELF_VERIFY)),
         Arguments.of(
             "a P-256 proof of the sender",
@@ -362,6 +362,7 @@ class FrameTransactionPoolPolicyTest {
   /** A transaction from the keys' address, with its proof frame signed by them. */
   private static Transaction signedTransaction() {
     final Address signer = Address.extract(KEYS.getPublicKey());
+    final List<Frame> frames = List.of(ProofFrames.secp256k1(signer), SELF_VERIFY);
     final Transaction unsigned =
         Transaction.builder()
             .type(TransactionType.FRAME)
@@ -370,7 +371,8 @@ class FrameTransactionPoolPolicyTest {
             .nonce(NONCE)
             .maxPriorityFeePerGas(Wei.of(500))
             .maxFee(MAX_FEE)
-            .frames(List.of(ProofFrames.secp256k1(signer), SELF_VERIFY))
+            .frames(frames)
+            .proofs(ProofFrames.placeholderProofs(frames))
             .build();
     return ProofFrames.sign(unsigned, 0, KEYS);
   }
@@ -599,7 +601,10 @@ class FrameTransactionPoolPolicyTest {
         Bytes.EMPTY);
   }
 
-  /** A proof frame over the signature hash, with a zero proof of the given size. */
+  /**
+   * A proof frame over the signature hash that declares a proof of the given size, for which {@link
+   * #frameTxBuilder} adds a zero proof.
+   */
   private static Frame proof(
       final Address verifier, final Address key, final long executionGasLimit, final int size) {
     return new Frame(
@@ -609,8 +614,7 @@ class FrameTransactionPoolPolicyTest {
         executionGasLimit,
         0L,
         Wei.ZERO,
-        Bytes.concatenate(
-            Bytes32.leftPad(key.getBytes()), Bytes32.ZERO, Bytes.wrap(new byte[size])));
+        ProofFrames.proofData(Bytes32.leftPad(key.getBytes()), Bytes32.ZERO, size));
   }
 
   private static Frame expiryVerify(final long executionGasLimit, final long deadline) {
@@ -657,6 +661,7 @@ class FrameTransactionPoolPolicyTest {
         .nonce(NONCE)
         .maxPriorityFeePerGas(Wei.of(500))
         .maxFee(MAX_FEE)
-        .frames(frames);
+        .frames(frames)
+        .proofs(ProofFrames.placeholderProofs(frames));
   }
 }

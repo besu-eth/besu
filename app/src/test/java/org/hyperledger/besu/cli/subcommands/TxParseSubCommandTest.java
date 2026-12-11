@@ -29,8 +29,22 @@ import java.util.stream.Stream;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 public class TxParseSubCommandTest {
+
+  // The "no-proofs" vector of EIP-8141 (ethereum/EIPs#12845 at f3d69cfa,
+  // assets/eip-8141/transaction-hash-vectors.json): 0x06 || serialize(tx).
+  private static final String FRAME_TRANSACTION =
+      "0x06080000003601000001010000000000000000000000000000000000000000000000000000000000"
+          + "00008800000007000000000000001111111111111111111111111111111111111111880000000000"
+          + "64a7b3b6e00d00000000000000000000000000000000000000000000000000ca9a3b000000000000"
+          + "000000000000000000000000000000000000000000002d0100000800000057000000010103000000"
+          + "00000000000000000000000000000000008038010000000000000000000000000000000000000000"
+          + "000000000000000000000000000000000000000000000000004a0000001234567801020033333333"
+          + "33333333333333333333333333333333307500000000000000000000000000000000000000000000"
+          + "0000000000000000000000000000000000000000000000004a0000000080ff";
 
   ByteArrayOutputStream baos = new ByteArrayOutputStream();
   PrintWriter writer = new PrintWriter(new OutputStreamWriter(baos, UTF_8), true);
@@ -74,6 +88,21 @@ public class TxParseSubCommandTest {
         Bytes.fromHexString("0xdf80808252089400000000000000000000000000000000000000008080270101"));
     String output = baos.toString(UTF_8);
     assertThat(output).isEqualTo("err: wrong chain id\n");
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    // A frame transaction decodes but has no signature, so the signature check fails on its null
+    // getS() and txparse prints that exception instead of the sender.
+    FRAME_TRANSACTION + ", Transaction.getS()",
+    // A trailing byte is not the canonical SSZ form, so the transaction does not decode.
+    FRAME_TRANSACTION + "00, SSZ"
+  })
+  public void assertFrameTransactionErrors(final String transaction, final String expectedError) {
+    txParseSubCommand.dump(Bytes.fromHexString(transaction));
+    final String output = baos.toString(UTF_8);
+    assertThat(output).startsWith("err: ");
+    assertThat(output).contains(expectedError);
   }
 
   @Test

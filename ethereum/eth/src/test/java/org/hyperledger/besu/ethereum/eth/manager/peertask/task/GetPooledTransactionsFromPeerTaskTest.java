@@ -334,7 +334,7 @@ public class GetPooledTransactionsFromPeerTaskTest extends TrustedSetupClassLoad
       final Transaction frameTransaction, final BlobProofBundle blob) {
     final BytesValueRLPOutput wrapper = new BytesValueRLPOutput();
     wrapper.startList();
-    FrameTransactionEncoder.encode(frameTransaction, wrapper);
+    wrapper.writeBytes(FrameTransactionEncoder.encode(frameTransaction));
     wrapper.writeIntScalar(BlobType.KZG_CELL_PROOFS.getVersionId());
     wrapper.writeList(List.of(blob.getBlob().orElseThrow()), Blob::writeTo);
     wrapper.writeList(List.of(blob.getKzgCommitment()), KZGCommitment::writeTo);

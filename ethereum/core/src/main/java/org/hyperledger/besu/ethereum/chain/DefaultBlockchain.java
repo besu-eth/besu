@@ -861,8 +861,7 @@ public class DefaultBlockchain implements MutableBlockchain {
     updater.putSyncBlockBody(blockHash, body);
     updater.putSyncTransactionReceipts(blockHash, blockAndReceipts.getReceipts());
     if (indexTransactions) {
-      indexTransactionHashesForBlock(
-          updater, blockHash, body.getEncodedTransactions().stream().map(Hash::hash).toList());
+      indexTransactionHashesForBlock(updater, blockHash, body.getTransactionHashes());
     }
   }
 

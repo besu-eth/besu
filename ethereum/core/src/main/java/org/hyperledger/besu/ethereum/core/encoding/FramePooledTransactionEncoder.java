@@ -21,10 +21,12 @@ import org.hyperledger.besu.ethereum.core.kzg.Blob;
 import org.hyperledger.besu.ethereum.core.kzg.BlobsWithCommitments;
 import org.hyperledger.besu.ethereum.core.kzg.KZGCommitment;
 import org.hyperledger.besu.ethereum.core.kzg.KZGProof;
-import org.hyperledger.besu.ethereum.rlp.RLPOutput;
+import org.hyperledger.besu.ethereum.rlp.RLP;
 
 import java.security.InvalidParameterException;
 import java.util.Optional;
+
+import org.apache.tuweni.bytes.Bytes;
 
 /**
  * Encodes EIP-8141 frame transactions in their network form, the inverse of {@link
@@ -36,34 +38,38 @@ public class FramePooledTransactionEncoder {
   }
 
   /**
-   * Encodes a frame transaction without the type byte: wrapped with its sidecar as {@code
-   * [tx_payload_body, wrapper_version, blobs, commitments, cell_proofs]} when it has one, and as
-   * the plain payload otherwise.
+   * Encodes a frame transaction without the type byte: as its TransactionPayload wrapped with its
+   * sidecar, {@code rlp([tx_payload_body, wrapper_version, blobs, commitments, cell_proofs])}, when
+   * it has one, and as the plain TransactionPayload otherwise.
    *
    * @param transaction the frame transaction
-   * @param out the RLP output
+   * @return the network form without the type byte
    * @throws InvalidParameterException if the sidecar holds cells rather than blobs
    */
-  public static void encode(final Transaction transaction, final RLPOutput out) {
+  public static Bytes encode(final Transaction transaction) {
+    final Bytes payload =
+        transaction.getRawRlp().orElseGet(() -> FrameTransactionEncoder.encode(transaction));
     final Optional<BlobsWithCommitments> blobsWithCommitments =
         transaction.getBlobsWithCommitments();
     if (blobsWithCommitments.isEmpty()) {
-      FrameTransactionEncoder.encode(transaction, out);
-      return;
+      return payload;
     }
     if (!blobsWithCommitments.get().hasBlobData()) {
       // A sidecar holding only cells has no blob payload to write.
       throw new InvalidParameterException(
           "Frame transaction with no blobs data cannot be encoded for Pooled Transaction");
     }
-    out.startList();
-    FrameTransactionEncoder.encode(transaction, out);
-    if (blobsWithCommitments.get().getBlobType() == KZG_CELL_PROOFS) {
-      out.writeIntScalar(blobsWithCommitments.get().getBlobType().getVersionId());
-    }
-    out.writeList(blobsWithCommitments.get().getBlobs(), Blob::writeTo);
-    out.writeList(blobsWithCommitments.get().getKzgCommitments(), KZGCommitment::writeTo);
-    out.writeList(blobsWithCommitments.get().getKzgProofs(), KZGProof::writeTo);
-    out.endList();
+    return RLP.encode(
+        out -> {
+          out.startList();
+          out.writeBytes(payload);
+          if (blobsWithCommitments.get().getBlobType() == KZG_CELL_PROOFS) {
+            out.writeIntScalar(blobsWithCommitments.get().getBlobType().getVersionId());
+          }
+          out.writeList(blobsWithCommitments.get().getBlobs(), Blob::writeTo);
+          out.writeList(blobsWithCommitments.get().getKzgCommitments(), KZGCommitment::writeTo);
+          out.writeList(blobsWithCommitments.get().getKzgProofs(), KZGProof::writeTo);
+          out.endList();
+        });
   }
 }

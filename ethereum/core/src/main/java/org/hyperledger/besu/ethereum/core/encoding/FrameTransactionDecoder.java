@@ -14,28 +14,62 @@
  */
 package org.hyperledger.besu.ethereum.core.encoding;
 
+import static org.hyperledger.besu.ethereum.core.encoding.FrameSszSchemas.DECODED_TRANSACTION;
+import static org.hyperledger.besu.ethereum.core.encoding.FrameSszSchemas.FRAME_DATA_FIELD;
+import static org.hyperledger.besu.ethereum.core.encoding.FrameSszSchemas.FRAME_FLAGS_FIELD;
+import static org.hyperledger.besu.ethereum.core.encoding.FrameSszSchemas.FRAME_LIMITS_FIELD;
+import static org.hyperledger.besu.ethereum.core.encoding.FrameSszSchemas.FRAME_MODE_FIELD;
+import static org.hyperledger.besu.ethereum.core.encoding.FrameSszSchemas.FRAME_TARGET_FIELD;
+import static org.hyperledger.besu.ethereum.core.encoding.FrameSszSchemas.FRAME_VALUE_FIELD;
+import static org.hyperledger.besu.ethereum.core.encoding.FrameSszSchemas.PAYLOAD_BLOB_VERSIONED_HASHES_FIELD;
+import static org.hyperledger.besu.ethereum.core.encoding.FrameSszSchemas.PAYLOAD_CHAIN_ID_FIELD;
+import static org.hyperledger.besu.ethereum.core.encoding.FrameSszSchemas.PAYLOAD_FEES_FIELD;
+import static org.hyperledger.besu.ethereum.core.encoding.FrameSszSchemas.PAYLOAD_FRAMES_FIELD;
+import static org.hyperledger.besu.ethereum.core.encoding.FrameSszSchemas.PAYLOAD_NONCE_FIELD;
+import static org.hyperledger.besu.ethereum.core.encoding.FrameSszSchemas.PAYLOAD_NONCE_KEYS_FIELD;
+import static org.hyperledger.besu.ethereum.core.encoding.FrameSszSchemas.PAYLOAD_SENDER_FIELD;
+import static org.hyperledger.besu.ethereum.core.encoding.FrameSszSchemas.TRANSACTION_PAYLOAD_FIELD;
+import static org.hyperledger.besu.ethereum.core.encoding.FrameSszSchemas.TRANSACTION_PROOFS_FIELD;
+import static org.hyperledger.besu.ethereum.core.encoding.FrameSszSchemas.deserialize;
+import static org.hyperledger.besu.ethereum.core.encoding.FrameSszSchemas.selectedValue;
+import static org.hyperledger.besu.ethereum.core.encoding.FrameSszSchemas.uint64;
+import static org.hyperledger.besu.ethereum.core.encoding.FrameSszSchemas.uint8;
+
+import org.hyperledger.besu.crypto.Hash;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.datatypes.VersionedHash;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.core.Frame;
 import org.hyperledger.besu.ethereum.core.Transaction;
-import org.hyperledger.besu.ethereum.rlp.RLP;
 import org.hyperledger.besu.ethereum.rlp.RLPException;
-import org.hyperledger.besu.ethereum.rlp.RLPInput;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 
 import org.apache.tuweni.bytes.Bytes;
+import org.apache.tuweni.bytes.Bytes32;
+import tech.pegasys.teku.infrastructure.ssz.SszContainer;
+import tech.pegasys.teku.infrastructure.ssz.SszData;
+import tech.pegasys.teku.infrastructure.ssz.SszList;
+import tech.pegasys.teku.infrastructure.ssz.SszUnion;
+import tech.pegasys.teku.infrastructure.ssz.collections.SszByteList;
+import tech.pegasys.teku.infrastructure.ssz.collections.SszByteVector;
+import tech.pegasys.teku.infrastructure.ssz.primitive.SszBytes32;
+import tech.pegasys.teku.infrastructure.ssz.primitive.SszUInt256;
 
 /**
- * Decoder for EIP-8141 frame transactions.
+ * Decoder for EIP-8141 frame transactions, the inverse of {@link FrameTransactionEncoder}.
  *
- * <p>Payload: {@code [chain_id, nonce_keys, nonce, sender, frames, fees, blob_versioned_hashes]}
- * with {@code nonce_keys} reserved and empty, {@code frames = [[mode, flags, target, [execution,
- * state], value, data], ...]} and {@code fees = [max_fee, max_priority_fee_per_gas]}.
+ * <p>It accepts only the canonical serialization of a transaction: the hashes of a frame
+ * transaction derive from its fields, not its bytes, so a second encoding of one transaction would
+ * share its hash, its trie value and with them the block hash. It rejects non-empty {@code
+ * nonce_keys} and an empty frame list, which a {@link Transaction} cannot hold, and more than
+ * {@link Frame#MAX_FRAMES} frames or proofs, which no valid transaction has, before reading them.
+ * It leaves the other static rules to the transaction validator.
  */
-public class FrameTransactionDecoder {
+public final class FrameTransactionDecoder {
 
   private FrameTransactionDecoder() {}
 
@@ -44,94 +78,100 @@ public class FrameTransactionDecoder {
    *
    * @param input the full transaction bytes
    * @return the decoded transaction
+   * @throws RLPException if the payload is not the canonical serialization of a frame transaction,
+   *     or is one this decoder rejects
    */
   public static Transaction decode(final Bytes input) {
-    final Transaction.Builder builder = Transaction.builder();
-    final RLPInput txRlp = RLP.input(input.slice(1)); // Skip the transaction type byte
-    // A frame transaction's hash is not the hash of its bytes.
-    builder.sizeForBlockInclusion(input.size()).sizeForAnnouncement(input.size());
-    readTransactionPayloadInner(builder, txRlp);
-    builder.rawRlp(txRlp.raw());
-    return builder.build();
-  }
-
-  static void readTransactionPayloadInner(final Transaction.Builder builder, final RLPInput input) {
-    input.enterList();
-    builder.type(TransactionType.FRAME).chainId(input.readBigIntegerScalar());
-    readEmptyNonceKeys(input);
-    builder
-        .nonce(readBoundedLong(input, "nonce"))
-        .sender(readAddress(input, "Frame transaction sender"))
-        .frames(input.readList(FrameTransactionDecoder::decodeFrame));
-    input.enterList();
-    builder
-        .maxFee(readBoundedWei(input, "max fee"))
-        .maxPriorityFeePerGas(readBoundedWei(input, "max priority fee per gas"));
-    input.leaveList();
-    builder.versionedHashes(
-        input.readList(versionedHashes -> new VersionedHash(versionedHashes.readBytes32())));
-    input.leaveList();
-  }
-
-  /** Reads {@code nonce_keys}, which is reserved and must be empty. */
-  private static void readEmptyNonceKeys(final RLPInput input) {
-    if (input.enterList() != 0) {
-      throw new RLPException("nonce keys must be empty");
-    }
-    input.leaveList();
-  }
-
-  private static Address readAddress(final RLPInput input, final String description) {
-    final Bytes bytes = input.readBytes();
-    if (bytes.size() != Address.SIZE) {
-      throw new RLPException(description + " must be a 20-byte address");
-    }
-    return Address.wrap(bytes);
+    return decodePayload(input.slice(1))
+        .sizeForBlockInclusion(input.size())
+        .sizeForAnnouncement(input.size())
+        .build();
   }
 
   /**
-   * Reads a scalar the EIP bounds at {@code 2^64}, naming the field when it does not fit.
+   * Decodes an EIP-2718 TransactionPayload, the bytes after the type byte, keeping them and the
+   * hashes derived from them.
    *
-   * <p>The width is checked before the read rather than catching what the reader throws: the
-   * reader's message names only the kind of scalar, and a caller walking to the root cause would
-   * see that generic text instead of the field. {@link RLPInput#readLongScalar()} still performs
-   * the minimal-encoding check for values that do fit.
+   * @param payload the transaction payload
+   * @return a builder holding the transaction, its payload bytes and its hashes
    */
-  private static long readBoundedLong(final RLPInput input, final String field) {
-    if (input.nextSize() > 8) {
-      throw new RLPException(field + " exceeds 2^64-1");
+  static Transaction.Builder decodePayload(final Bytes payload) {
+    final SszContainer transaction = deserialize(DECODED_TRANSACTION, payload, "frame transaction");
+    final SszUnion payloadUnion = transaction.getAny(TRANSACTION_PAYLOAD_FIELD);
+    final SszContainer fields = selectedValue(payloadUnion, "frame transaction payload");
+    final SszList<SszUInt256> nonceKeys = fields.getAny(PAYLOAD_NONCE_KEYS_FIELD);
+    if (nonceKeys.size() != 0) {
+      throw new RLPException("nonce keys must be empty");
     }
-    return input.readLongScalar();
+    final SszList<SszUnion> frames = fields.getAny(PAYLOAD_FRAMES_FIELD);
+    if (frames.size() == 0) {
+      throw new RLPException("Frame transaction must have at least one frame");
+    }
+    final SszContainer fees = fields.getAny(PAYLOAD_FEES_FIELD);
+    final SszList<SszBytes32> versionedHashes = fields.getAny(PAYLOAD_BLOB_VERSIONED_HASHES_FIELD);
+    final SszList<SszByteList> proofs = transaction.getAny(TRANSACTION_PROOFS_FIELD);
+
+    final Bytes32 transactionRoot = transaction.hashTreeRoot();
+    return Transaction.builder()
+        .type(TransactionType.FRAME)
+        .chainId(((SszUInt256) fields.get(PAYLOAD_CHAIN_ID_FIELD)).get().toBigInteger())
+        .nonce(uint64(fields.get(PAYLOAD_NONCE_FIELD)))
+        .sender(address(fields.get(PAYLOAD_SENDER_FIELD)))
+        .frames(frames(frames))
+        .maxFee(Wei.of(((SszUInt256) fees.get(0)).get()))
+        .maxPriorityFeePerGas(Wei.of(((SszUInt256) fees.get(1)).get()))
+        .versionedHashes(versionedHashes(versionedHashes))
+        .proofs(proofs(proofs))
+        .rawRlp(payload)
+        .frameSignatureHash(
+            org.hyperledger.besu.datatypes.Hash.wrap(
+                Hash.sha256(FrameTransactionEncoder.signingData(payloadUnion.hashTreeRoot()))))
+        .frameTransactionRoot(transactionRoot)
+        .hash(
+            org.hyperledger.besu.datatypes.Hash.hash(
+                Bytes.concatenate(
+                    Bytes.of(TransactionType.FRAME.getSerializedType()), transactionRoot)));
   }
 
-  /** Reads a scalar the EIP bounds at {@code 2^256}, naming the field when it does not fit. */
-  private static Wei readBoundedWei(final RLPInput input, final String field) {
-    if (input.nextSize() > 32) {
-      throw new RLPException(field + " exceeds 2^256-1");
+  private static List<Frame> frames(final SszList<SszUnion> frames) {
+    final List<Frame> decoded = new ArrayList<>(frames.size());
+    for (int i = 0; i < frames.size(); i++) {
+      final SszContainer fields = selectedValue(frames.get(i), "frame");
+      final SszContainer limits = fields.getAny(FRAME_LIMITS_FIELD);
+      decoded.add(
+          new Frame(
+              uint8(fields.get(FRAME_MODE_FIELD)),
+              uint8(fields.get(FRAME_FLAGS_FIELD)),
+              Optional.of(address(fields.get(FRAME_TARGET_FIELD))),
+              uint64(limits.get(0)),
+              uint64(limits.get(1)),
+              Wei.of(((SszUInt256) fields.get(FRAME_VALUE_FIELD)).get()),
+              ((SszByteList) fields.get(FRAME_DATA_FIELD)).getBytes()));
     }
-    return Wei.of(input.readUInt256Scalar());
+    return decoded;
   }
 
-  private static Frame decodeFrame(final RLPInput input) {
-    input.enterList();
-    final int mode = input.readIntScalar();
-    final int flags = input.readIntScalar();
-    final Bytes targetBytes = input.readBytes();
-    final Optional<Address> target;
-    if (targetBytes.isEmpty()) {
-      target = Optional.empty();
-    } else if (targetBytes.size() == Address.SIZE) {
-      target = Optional.of(Address.wrap(targetBytes));
-    } else {
-      throw new RLPException("Frame target must be empty or a 20-byte address");
+  private static List<VersionedHash> versionedHashes(final SszList<SszBytes32> versionedHashes) {
+    final List<VersionedHash> decoded = new ArrayList<>(versionedHashes.size());
+    for (int i = 0; i < versionedHashes.size(); i++) {
+      try {
+        decoded.add(new VersionedHash(versionedHashes.get(i).get()));
+      } catch (final IllegalArgumentException e) {
+        throw new RLPException("Invalid blob versioned hash: " + e.getMessage());
+      }
     }
-    input.enterList();
-    final long executionGasLimit = readBoundedLong(input, "frame execution gas limit");
-    final long stateGasLimit = readBoundedLong(input, "frame state gas limit");
-    input.leaveList();
-    final Wei value = readBoundedWei(input, "frame value");
-    final Bytes data = input.readBytes();
-    input.leaveList();
-    return new Frame(mode, flags, target, executionGasLimit, stateGasLimit, value, data);
+    return decoded;
+  }
+
+  private static List<Bytes> proofs(final SszList<SszByteList> proofs) {
+    final List<Bytes> decoded = new ArrayList<>(proofs.size());
+    for (int i = 0; i < proofs.size(); i++) {
+      decoded.add(proofs.get(i).getBytes());
+    }
+    return decoded;
+  }
+
+  private static Address address(final SszData executionAddress) {
+    return Address.wrap(((SszByteVector) executionAddress).getBytes());
   }
 }

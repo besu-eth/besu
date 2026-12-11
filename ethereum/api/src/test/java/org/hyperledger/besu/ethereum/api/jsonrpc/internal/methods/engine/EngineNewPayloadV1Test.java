@@ -60,6 +60,7 @@ import org.hyperledger.besu.ethereum.core.BlockHeaderTestFixture;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.TransactionTestFixture;
 import org.hyperledger.besu.ethereum.core.encoding.EncodingContext;
+import org.hyperledger.besu.ethereum.core.encoding.TransactionDecoder;
 import org.hyperledger.besu.ethereum.core.encoding.TransactionEncoder;
 import org.hyperledger.besu.ethereum.eth.manager.EthPeers;
 import org.hyperledger.besu.ethereum.eth.manager.EthScheduler;
@@ -107,6 +108,18 @@ public class EngineNewPayloadV1Test extends AbstractScheduledApiTest {
    * uint64 {@code 0xffffffffffffffff}: above {@code Long.MAX_VALUE}, so carried as a negative long.
    */
   protected static final long TIMESTAMP_ABOVE_LONG_MAX_VALUE = -1L;
+
+  // The EIP-2718 payload of the "no-proofs" vector of EIP-8141, serialize(tx) (ethereum/EIPs#12845
+  // at f3d69cfa, assets/eip-8141/transaction-hash-vectors.json).
+  private static final String FRAME_TRANSACTION_PAYLOAD =
+      "080000003601000001010000000000000000000000000000000000000000000000000000000000"
+          + "00008800000007000000000000001111111111111111111111111111111111111111880000000000"
+          + "64a7b3b6e00d00000000000000000000000000000000000000000000000000ca9a3b000000000000"
+          + "000000000000000000000000000000000000000000002d0100000800000057000000010103000000"
+          + "00000000000000000000000000000000008038010000000000000000000000000000000000000000"
+          + "000000000000000000000000000000000000000000000000004a0000001234567801020033333333"
+          + "33333333333333333333333333333333307500000000000000000000000000000000000000000000"
+          + "0000000000000000000000000000000000000000000000004a0000000080ff";
 
   protected EngineNewPayloadV1<?, ?> method;
 
@@ -362,7 +375,9 @@ public class EngineNewPayloadV1Test extends AbstractScheduledApiTest {
         "0xDEAD",
         // An EIP-8141 frame transaction in its network wrapper, 0x06 || rlp([tx_payload_body,
         // wrapper_version, blobs, commitments, cell_proofs]), which a block body must not carry.
-        "0x06c5c001c0c0c0"
+        "0x06f9013db90136" + FRAME_TRANSACTION_PAYLOAD + "01c0c0c0",
+        // The same frame transaction with a trailing byte, which is not its canonical SSZ form
+        "0x06" + FRAME_TRANSACTION_PAYLOAD + "00"
       })
   public void shouldReturnInvalidOnMalformedTransactions(final String transaction) {
     BlockHeader mockHeader = setupPayloadV1(getMinSupportedTimestamp());
@@ -376,6 +391,34 @@ public class EngineNewPayloadV1Test extends AbstractScheduledApiTest {
     assertThat(res.getStatus()).isEqualTo(INVALID);
     assertThat(res.getError()).startsWith("Failed to decode transactions from block parameter");
     verify(engineCallListener, times(1)).executionEngineCalled();
+  }
+
+  @Test
+  public void shouldDecodeFrameTransactionFromItsSszPayload() {
+    final String frameTransaction = "0x06" + FRAME_TRANSACTION_PAYLOAD;
+    final BlockHeader header =
+        setupPayloadWithTransactions(
+            List.of(
+                TransactionDecoder.decodeOpaqueBytes(
+                    Bytes.fromHexString(frameTransaction), EncodingContext.BLOCK_BODY)));
+    when(mergeCoordinator.getEthScheduler()).thenReturn(mock(EthScheduler.class));
+    final AtomicReference<Block> executedBlock = new AtomicReference<>();
+    when(mergeCoordinator.rememberBlock(any(), any(), any(Executor.class)))
+        .thenAnswer(
+            invocation -> {
+              executedBlock.set(invocation.getArgument(0));
+              return new BlockProcessingResult("error 42");
+            });
+
+    resp(requestParams(mockEnginePayloadParam(header, List.of(frameTransaction))));
+
+    // The payload reached execution, so its block hash matched: the transactions root commits to
+    // the frame transaction's trie value, 0x06 || hash_tree_root(tx), whose hash is the vector's.
+    assertThat(executedBlock.get().getBody().getTransactions())
+        .extracting(Transaction::getHash)
+        .containsExactly(
+            Hash.fromHexString(
+                "0x08a3f63e94cf90f051b9d311968c8fb764e2212642cc9cb8aa2b43a0be756e71"));
   }
 
   @Test

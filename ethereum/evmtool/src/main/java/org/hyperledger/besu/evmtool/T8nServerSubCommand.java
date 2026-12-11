@@ -32,7 +32,6 @@ import java.io.ByteArrayOutputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.PrintStream;
-import java.io.PrintWriter;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -192,18 +191,10 @@ public class T8nServerSubCommand implements Callable<Integer> {
         JsonNode txs = input.get("txs");
         if (txs != null) {
           if (txs instanceof ArrayNode txsArray) {
-            extractTransactions(
-                new PrintWriter(System.err, true, StandardCharsets.UTF_8),
-                txsArray.elements(),
-                transactions,
-                rejections);
+            extractTransactions(txsArray.elements(), transactions, rejections);
           } else if (txs instanceof TextNode txt) {
             transactions =
-                extractTransactions(
-                    new PrintWriter(System.err, true, StandardCharsets.UTF_8),
-                    List.<JsonNode>of(txt).iterator(),
-                    transactions,
-                    rejections);
+                extractTransactions(List.<JsonNode>of(txt).iterator(), transactions, rejections);
           }
         }
 

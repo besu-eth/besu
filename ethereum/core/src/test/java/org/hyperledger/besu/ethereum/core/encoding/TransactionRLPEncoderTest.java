@@ -88,6 +88,20 @@ class TransactionRLPEncoderTest {
     assertThat(output.encoded().toHexString()).isEqualTo(NONCE_64_BIT_MAX_MINUS_2_TX_RLP);
   }
 
+  @Test
+  void frameTransactionInABlockBodyIsTheStringOfItsOpaqueBytes() {
+    final FrameTransactionHashVectors.Vector mixed =
+        FrameTransactionHashVectors.named(FrameTransactionHashVectors.MIXED);
+    final Bytes encoded = RLP.encode(out -> out.writeBytes(mixed.rawTransaction()));
+
+    final Transaction transaction = decodeRLP(RLP.input(encoded));
+    final BytesValueRLPOutput output = new BytesValueRLPOutput();
+    encodeRLP(transaction, output);
+
+    assertThat(transaction.getHash().getBytes()).isEqualTo(mixed.txHash());
+    assertThat(output.encoded()).isEqualTo(encoded);
+  }
+
   private Transaction decodeRLP(final RLPInput input) {
     return TransactionDecoder.decodeRLP(input, EncodingContext.BLOCK_BODY);
   }

@@ -28,7 +28,9 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
 import org.hyperledger.besu.datatypes.Hash;
+import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.ethereum.core.Block;
 import org.hyperledger.besu.ethereum.core.BlockDataGenerator;
 import org.hyperledger.besu.ethereum.core.BlockDataGenerator.BlockOptions;
@@ -44,6 +46,7 @@ import org.hyperledger.besu.ethereum.core.SyncBlockWithReceipts;
 import org.hyperledger.besu.ethereum.core.SyncTransactionReceipt;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.TransactionReceipt;
+import org.hyperledger.besu.ethereum.core.TransactionTestFixture;
 import org.hyperledger.besu.ethereum.core.encoding.receipt.TransactionReceiptEncoder;
 import org.hyperledger.besu.ethereum.core.encoding.receipt.TransactionReceiptEncodingConfiguration;
 import org.hyperledger.besu.ethereum.mainnet.DefaultProtocolSchedule;
@@ -1556,6 +1559,44 @@ public class DefaultBlockchainTest {
           .forEach(
               transaction ->
                   assertThat(blockchain.getTransactionLocation(transaction.getHash())).isPresent());
+    }
+  }
+
+  @Test
+  public void storesAndIndexesASyncBodyWithAFrameTransactionAsAnImportedOne() {
+    final BlockDataGenerator gen = new BlockDataGenerator();
+    final Block genesisBlock = gen.genesisBlock();
+    // a frame transaction's hash is not the hash of its encoding (EIP-8141)
+    final List<Transaction> transactions =
+        List.of(
+            gen.transaction(),
+            new TransactionTestFixture()
+                .type(TransactionType.FRAME)
+                .createTransaction(SignatureAlgorithmFactory.getInstance().generateKeyPair()));
+    final Block block =
+        gen.block(
+            new BlockOptions()
+                .setBlockNumber(1)
+                .setParentHash(genesisBlock.getHash())
+                .addTransaction(transactions));
+    final Hash blockHash = block.getHash();
+    final DefaultBlockchain synced =
+        createMutableBlockchain(
+            new InMemoryKeyValueStorage(), new InMemoryKeyValueStorage(), genesisBlock);
+    final DefaultBlockchain imported =
+        createMutableBlockchain(
+            new InMemoryKeyValueStorage(), new InMemoryKeyValueStorage(), genesisBlock);
+
+    synced.unsafeStoreSyncBodiesAndReceipts(List.of(toSyncBlockWithReceipts(block)), true);
+    imported.unsafeImportBlock(block, List.of(), Optional.empty());
+
+    assertThat(synced.getBlockBodyRlp(blockHash))
+        .contains(imported.getBlockBodyRlp(blockHash).orElseThrow());
+    for (int index = 0; index < transactions.size(); index++) {
+      final Hash transactionHash = transactions.get(index).getHash();
+      final TransactionLocation location = new TransactionLocation(blockHash, index);
+      assertThat(synced.getTransactionLocation(transactionHash)).contains(location);
+      assertThat(imported.getTransactionLocation(transactionHash)).contains(location);
     }
   }
 

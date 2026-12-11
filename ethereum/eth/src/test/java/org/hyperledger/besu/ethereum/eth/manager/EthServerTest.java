@@ -40,7 +40,7 @@ import org.hyperledger.besu.ethereum.core.TransactionReceipt;
 import org.hyperledger.besu.ethereum.core.TransactionTestFixture;
 import org.hyperledger.besu.ethereum.core.encoding.BlockAccessListEncoder;
 import org.hyperledger.besu.ethereum.core.encoding.EncodingContext;
-import org.hyperledger.besu.ethereum.core.encoding.receipt.BogotaDevnet1FrameReceipts;
+import org.hyperledger.besu.ethereum.core.encoding.receipt.FrameTransactionReceiptVector;
 import org.hyperledger.besu.ethereum.core.encoding.receipt.TransactionReceiptEncoder;
 import org.hyperledger.besu.ethereum.core.encoding.receipt.TransactionReceiptEncodingConfiguration;
 import org.hyperledger.besu.ethereum.core.kzg.Blob;
@@ -250,11 +250,13 @@ public class EthServerTest {
     assertThat(result).contains(expectedMsg);
   }
 
-  /** eth/68 sends EIP-8141 frame receipts as typed receipts, in their consensus encoding. */
+  /**
+   * eth/68 sends EIP-8141 frame receipts as typed receipts, in their EIP-2718 encoding, {@code 0x06
+   * || serialize(receipt)}.
+   */
   @Test
   public void shouldServeFrameReceiptsAsTypedReceiptsOnEth68() {
-    final BogotaDevnet1FrameReceipts block = BogotaDevnet1FrameReceipts.BLOCK_0X843A;
-    final Hash blockHash = setupFrameReceipts(block);
+    final Hash blockHash = setupFrameReceipts();
 
     final Optional<MessageData> result =
         ethMessages.dispatch(
@@ -267,19 +269,18 @@ public class EthServerTest {
                 RLP.encode(
                     out ->
                         out.writeList(
-                            List.of(block.typedReceipts()),
+                            List.of(List.of(FrameTransactionReceiptVector.ETH68_ENTRY)),
                             (receipts, blockOut) ->
-                                blockOut.writeList(receipts, (r, rOut) -> rOut.writeBytes(r))))));
+                                blockOut.writeList(receipts, (r, rOut) -> rOut.writeRaw(r))))));
   }
 
   /**
    * eth/69 sends EIP-8141 frame receipts in the form of the EIP-8141 Networking section, {@code
-   * [0x06, cumulative_gas_used, payer, frame_receipts]}, byte for byte as geth does.
+   * [0x06, serialize(receipt)]}.
    */
   @Test
   public void shouldServeFrameReceiptsInTheEip8141NetworkFormOnEth69() {
-    final BogotaDevnet1FrameReceipts block = BogotaDevnet1FrameReceipts.BLOCK_0X843A;
-    final Hash blockHash = setupFrameReceipts(block);
+    final Hash blockHash = setupFrameReceipts();
 
     final Optional<MessageData> result =
         ethMessages.dispatch(
@@ -292,7 +293,7 @@ public class EthServerTest {
                 RLP.encode(
                     out ->
                         out.writeList(
-                            List.of(block.eth69Receipts()),
+                            List.of(List.of(FrameTransactionReceiptVector.ETH69_ENTRY)),
                             (receipts, blockOut) ->
                                 blockOut.writeList(receipts, (r, rOut) -> rOut.writeRaw(r))))));
   }
@@ -304,8 +305,7 @@ public class EthServerTest {
       names = {"V70", "V71"})
   public void shouldServePaginatedFrameReceiptsInTheEip8141NetworkForm(
       final EthProtocolVersion version) {
-    final BogotaDevnet1FrameReceipts block = BogotaDevnet1FrameReceipts.BLOCK_0X843A;
-    final Hash blockHash = setupFrameReceipts(block);
+    final Hash blockHash = setupFrameReceipts();
 
     final Optional<MessageData> result =
         ethMessages.dispatch(
@@ -319,7 +319,7 @@ public class EthServerTest {
                     out -> {
                       out.writeLongScalar(0);
                       out.writeList(
-                          List.of(block.eth69Receipts()),
+                          List.of(List.of(FrameTransactionReceiptVector.ETH69_ENTRY)),
                           (receipts, blockOut) ->
                               blockOut.writeList(receipts, (r, rOut) -> rOut.writeRaw(r)));
                     }),
@@ -1064,9 +1064,10 @@ public class EthServerTest {
     return CellMask.fromBytes(Bytes.wrap(bytes));
   }
 
-  private Hash setupFrameReceipts(final BogotaDevnet1FrameReceipts block) {
+  private Hash setupFrameReceipts() {
     final Hash blockHash = dataGenerator.hash();
-    when(blockchain.getTxReceipts(blockHash)).thenReturn(Optional.of(block.receipts()));
+    when(blockchain.getTxReceipts(blockHash))
+        .thenReturn(Optional.of(List.of(FrameTransactionReceiptVector.RECEIPT)));
     setupEthServer();
     return blockHash;
   }

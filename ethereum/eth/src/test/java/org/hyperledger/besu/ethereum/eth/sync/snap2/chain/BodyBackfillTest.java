@@ -25,7 +25,9 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
+import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
 import org.hyperledger.besu.datatypes.Hash;
+import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.ethereum.chain.MutableBlockchain;
 import org.hyperledger.besu.ethereum.core.Block;
 import org.hyperledger.besu.ethereum.core.BlockDataGenerator;
@@ -35,6 +37,10 @@ import org.hyperledger.besu.ethereum.core.InMemoryKeyValueStorageProvider;
 import org.hyperledger.besu.ethereum.core.ProtocolScheduleFixture;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.TransactionReceipt;
+import org.hyperledger.besu.ethereum.core.TransactionTestFixture;
+import org.hyperledger.besu.ethereum.core.encoding.EncodingContext;
+import org.hyperledger.besu.ethereum.core.encoding.TransactionDecoder;
+import org.hyperledger.besu.ethereum.core.encoding.TransactionEncoder;
 import org.hyperledger.besu.ethereum.core.encoding.receipt.TransactionReceiptEncoder;
 import org.hyperledger.besu.ethereum.core.encoding.receipt.TransactionReceiptEncodingConfiguration;
 import org.hyperledger.besu.ethereum.eth.EthProtocolVersion;
@@ -448,7 +454,7 @@ class BodyBackfillTest {
     Block parent = genesis;
     for (long number = 1; number <= HEAD; number++) {
       final List<Transaction> transactions =
-          List.of(gen.transaction(), gen.transaction(), gen.transaction());
+          List.of(gen.transaction(), gen.transaction(), frameTransaction(number));
       final List<TransactionReceipt> receipts =
           transactions.stream().map(transaction -> gen.receipt()).toList();
       parent =
@@ -474,6 +480,18 @@ class BodyBackfillTest {
     stored.unsafeSetChainHead(blocks.get(HEAD).getHeader(), Difficulty.ONE);
     stored.unsafeSetBodiesFrom(bodiesFrom);
     return stored;
+  }
+
+  // a transaction whose trie value is not its encoding (EIP-8141), as a stored body reads it back
+  private static Transaction frameTransaction(final long nonce) {
+    final Transaction transaction =
+        new TransactionTestFixture()
+            .type(TransactionType.FRAME)
+            .nonce(nonce)
+            .createTransaction(SignatureAlgorithmFactory.getInstance().generateKeyPair());
+    return TransactionDecoder.decodeOpaqueBytes(
+        TransactionEncoder.encodeOpaqueBytes(transaction, EncodingContext.BLOCK_BODY),
+        EncodingContext.BLOCK_BODY);
   }
 
   private long number(final Hash hash) {

@@ -1366,6 +1366,7 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
             .nonce(nonce)
             .sender(sender)
             .frames(frames)
+            .proofs(ProofFrames.placeholderProofs(frames))
             .maxPriorityFeePerGas(maxPriorityFeePerGas)
             .maxFee(maxFee)
             .build();

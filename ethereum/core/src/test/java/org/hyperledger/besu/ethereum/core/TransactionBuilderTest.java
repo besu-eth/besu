@@ -15,6 +15,7 @@
 package org.hyperledger.besu.ethereum.core;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.hyperledger.besu.datatypes.VersionedHash.DEFAULT_VERSIONED_HASH;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -27,6 +28,11 @@ import org.hyperledger.besu.datatypes.AccessListEntry;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.datatypes.Wei;
+import org.hyperledger.besu.ethereum.core.encoding.EncodingContext;
+import org.hyperledger.besu.ethereum.core.encoding.FrameTransactionHashVectors;
+import org.hyperledger.besu.ethereum.core.encoding.FrameTransactionHashVectors.Vector;
+import org.hyperledger.besu.ethereum.core.encoding.TransactionDecoder;
+import org.hyperledger.besu.ethereum.core.encoding.TransactionEncoder;
 import org.hyperledger.besu.ethereum.rlp.BytesValueRLPOutput;
 
 import java.math.BigInteger;
@@ -34,6 +40,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.stream.Stream;
 
+import org.apache.tuweni.bytes.Bytes;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -164,5 +171,86 @@ class TransactionBuilderTest {
     BytesValueRLPOutput copyRLP = new BytesValueRLPOutput();
     copy.writeTo(copyRLP);
     assertEquals(sourceRLP.encoded(), copyRLP.encoded());
+  }
+
+  @Test
+  void copyOfAFrameTransactionKeepsItsProofs() {
+    final Transaction mixed = decodedVector(FrameTransactionHashVectors.MIXED);
+
+    final Transaction copy = Transaction.builder().copiedFrom(mixed).build();
+
+    assertThat(copy.getProofs()).isEqualTo(mixed.getProofs());
+    assertThat(copy.getHash()).isEqualTo(mixed.getHash());
+  }
+
+  /** A copy hashes the proofs it is given, not those of the decoded transaction it copies. */
+  @ParameterizedTest(name = "{0}")
+  @CsvSource({
+    "mixed, 0x0001, 0x0002",
+    "replace-sighash-proof, 0x0002, 0x0002",
+    "replace-explicit-proof, 0x0001, 0x0001"
+  })
+  void copyOfAFrameTransactionWithOtherProofsHasTheirHashes(
+      final String vectorName, final String firstProof, final String secondProof) {
+    final Vector vector = FrameTransactionHashVectors.named(vectorName);
+
+    final Transaction copy =
+        Transaction.builder()
+            .copiedFrom(decodedVector(FrameTransactionHashVectors.MIXED))
+            .proofs(List.of(Bytes.fromHexString(firstProof), Bytes.fromHexString(secondProof)))
+            .build();
+
+    assertThat(TransactionEncoder.encodeOpaqueBytes(copy, EncodingContext.BLOCK_BODY))
+        .isEqualTo(vector.rawTransaction());
+    assertThat(copy.getFrameSignatureHash().getBytes()).isEqualTo(vector.sigHash());
+    assertThat(copy.getFrameTransactionRoot()).isEqualTo(vector.txRoot());
+    assertThat(copy.getHash().getBytes()).isEqualTo(vector.txHash());
+  }
+
+  @Test
+  void frameTransactionBuiltWithoutProofsHasNone() {
+    final Transaction frameTx =
+        Transaction.builder()
+            .type(TransactionType.FRAME)
+            .chainId(BigInteger.ONE)
+            .sender(Address.ZERO)
+            .frames(
+                List.of(
+                    new Frame(
+                        Frame.MODE_VERIFY,
+                        Frame.APPROVE_SCOPE_MASK,
+                        Optional.empty(),
+                        100_000L,
+                        0L,
+                        Wei.ZERO,
+                        Bytes.EMPTY)))
+            .maxFee(Wei.fromEth(1))
+            .build();
+
+    assertThat(frameTx.getProofs()).contains(List.of());
+  }
+
+  @Test
+  void transactionNotSupportingFramesRejectsProofs() {
+    final Transaction.Builder builder =
+        Transaction.builder()
+            .type(TransactionType.EIP1559)
+            .chainId(BigInteger.ONE)
+            .maxPriorityFeePerGas(Wei.of(500))
+            .maxFeePerGas(Wei.of(5000))
+            .gasLimit(21_000L)
+            .to(Address.ZERO)
+            .value(Wei.ZERO)
+            .payload(Bytes.EMPTY)
+            .proofs(List.of(Bytes.EMPTY));
+
+    assertThatThrownBy(() -> builder.signAndBuild(senderKeys))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("Must not specify proofs for transaction not supporting frames");
+  }
+
+  private static Transaction decodedVector(final String name) {
+    return TransactionDecoder.decodeOpaqueBytes(
+        FrameTransactionHashVectors.named(name).rawTransaction(), EncodingContext.BLOCK_BODY);
   }
 }

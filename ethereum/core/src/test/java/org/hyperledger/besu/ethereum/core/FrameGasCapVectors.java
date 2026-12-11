@@ -30,13 +30,15 @@ import org.apache.tuweni.bytes.Bytes;
  * EIP-8141-only fork, so the frame sizes are worked out by hand from the EIP-8141 formulas:
  *
  * <ul>
- *   <li>Standard: one VERIFY frame with empty data and no signatures, so {@code
- *       frame_tx_intrinsic_gas = 12,000 + 475 = 12,475} and the floor is also 12,475. An execution
- *       limit of {@code 2^24 - 12,475 = 16,764,741} reaches the cap exactly.
+ *   <li>Standard: one VERIFY frame with empty data, so {@code frame_tx_intrinsic_gas = 12,000 + 475
+ *       = 12,475} and the floor is {@code 12,000 + 64 x 79 = 17,056}. An execution limit of {@code
+ *       2^24 - 12,475 = 16,764,741} reaches the cap exactly.
  *   <li>Floor: a VERIFY frame with an execution limit of 100,000 plus a DEFAULT frame carrying
- *       {@code n} zero bytes. The intrinsic gas is {@code 12,000 + 2 x 475 + 4n} while the floor is
- *       {@code 12,950 + 16 x 4n}, so the floor binds. {@code n = 261,941} gives a floor of
- *       16,777,174, 42 under the cap; one more zero byte gives 16,777,238, 22 over.
+ *       {@code n} zero bytes. The intrinsic gas is {@code 12,000 + 2 x 475 + 4n} while the floor,
+ *       64 gas for each of the {@code 79 + 79 + n} serialized frame bytes, is {@code 22,112 + 64n},
+ *       so the floor binds. It moves in steps of 64 and cannot meet the cap exactly: {@code n =
+ *       261,798} gives a floor of 16,777,184, 32 under the cap; one more zero byte gives
+ *       16,777,248, 32 over.
  * </ul>
  *
  * <p>Every vector also declares state gas, which the cap does not count.
@@ -49,7 +51,7 @@ public final class FrameGasCapVectors {
   private static final Address SENDER =
       Address.fromHexString("0x2129976602d58c0b4bd97278eb25aeeec63a7e17");
   private static final long AT_CAP_EXECUTION_GAS = 16_764_741L;
-  private static final int AT_CAP_FLOOR_ZERO_BYTES = 261_941;
+  private static final int AT_CAP_FLOOR_ZERO_BYTES = 261_798;
   private static final long VERIFY_STATE_GAS = 1_566_720L;
   private static final long FLOOR_FRAME_STATE_GAS = 400_000L;
 
@@ -74,7 +76,7 @@ public final class FrameGasCapVectors {
   }
 
   /**
-   * The calldata floor binds, 42 under the cap; valid.
+   * The calldata floor binds, 32 under the cap; valid.
    *
    * @return the transaction
    */
@@ -83,7 +85,7 @@ public final class FrameGasCapVectors {
   }
 
   /**
-   * One more zero byte than {@link #atCapFloor()}, which takes the calldata floor 22 over the cap.
+   * One more zero byte than {@link #atCapFloor()}, which takes the calldata floor 32 over the cap.
    *
    * @return the transaction
    */

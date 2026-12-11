@@ -223,7 +223,7 @@ public class FrameTransactionProcessor {
 
     // Gas anchors.
     final long intrinsicGas = FrameTransactionGas.intrinsicGas(frames, senderAddress);
-    final long calldataFloorGas = FrameTransactionGas.calldataFloorGas(frames, senderAddress);
+    final long calldataFloorGas = FrameTransactionGas.calldataFloorGas(frames);
     final long totalExecutionGas = FrameTransactionGas.totalExecutionGasLimit(frames);
     final long totalStateGas = FrameTransactionGas.totalStateGasLimit(frames);
     final long standardGasLimit = intrinsicGas + totalExecutionGas + totalStateGas;
@@ -241,9 +241,13 @@ public class FrameTransactionProcessor {
     final Wei maxCost = escrow.maxCost();
     final Wei gasPrice = escrow.gasPrice();
 
-    // Build the EVM-visible transaction context.
+    // Build the EVM-visible transaction context. A proof frame's data there is its verifier
+    // input, key || msg || proof, whose length FRAMEPARAM(0x04) reports. Static validation has
+    // checked that proof frames lead and that each has its proof at the same index.
+    final List<Bytes> proofs = transaction.getProofs().orElseThrow();
     final List<FrameTransactionContext.FrameInfo> frameInfos = new ArrayList<>(frames.size());
-    for (final Frame frame : frames) {
+    for (int i = 0; i < frames.size(); i++) {
+      final Frame frame = frames.get(i);
       frameInfos.add(
           new FrameTransactionContext.FrameInfo(
               frame.mode(),
@@ -252,7 +256,7 @@ public class FrameTransactionProcessor {
               frame.executionGasLimit(),
               frame.stateGasLimit(),
               frame.value(),
-              frame.data()));
+              frame.isProof() ? frame.verifierInput(signatureHash, proofs.get(i)) : frame.data()));
     }
     final FrameTransactionContext context =
         new FrameTransactionContext(
@@ -360,7 +364,7 @@ public class FrameTransactionProcessor {
               .initialGas(frame.executionGasLimit())
               .address(resolvedTarget)
               .contract(resolvedTarget)
-              .inputData(isProof ? frame.verifierInput(signatureHash) : frame.data())
+              .inputData(frameInfos.get(i).data())
               .sender(caller)
               .value(frame.value())
               .apparentValue(frame.value())
@@ -458,7 +462,7 @@ public class FrameTransactionProcessor {
         final boolean holds =
             evmFrame.getRemainingGas() >= protocolVerifier.gasCost()
                 && (transaction.proofsHoldUnder(messageCallProcessor.getPrecompiles())
-                    || protocolVerifier.verify(frame.verifierInput(signatureHash)));
+                    || protocolVerifier.verify(frameInfos.get(i).data()));
         txContext.messageFrameStack().clear();
         execution.status = holds ? FrameReceipt.STATUS_SUCCESS : FrameReceipt.STATUS_FAILURE;
         execution.executionGasUsed = frame.executionGasLimit();

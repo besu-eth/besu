@@ -16,28 +16,26 @@ package org.hyperledger.besu.ethereum.core.encoding.receipt;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.hyperledger.besu.ethereum.core.encoding.receipt.FrameTransactionReceiptVector.PAYLOAD;
+import static org.hyperledger.besu.ethereum.core.encoding.receipt.FrameTransactionReceiptVector.TRIE_VALUE;
+import static org.hyperledger.besu.ethereum.core.encoding.receipt.FrameTransactionReceiptVector.TYPED;
 
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.Log;
 import org.hyperledger.besu.datatypes.LogTopic;
 import org.hyperledger.besu.datatypes.TransactionType;
-import org.hyperledger.besu.ethereum.chain.BlockchainStorage;
 import org.hyperledger.besu.ethereum.core.FrameReceipt;
 import org.hyperledger.besu.ethereum.core.SyncTransactionReceipt;
 import org.hyperledger.besu.ethereum.core.TransactionReceipt;
 import org.hyperledger.besu.ethereum.core.Util;
 import org.hyperledger.besu.ethereum.mainnet.BodyValidation;
-import org.hyperledger.besu.ethereum.mainnet.MainnetBlockHeaderFunctions;
 import org.hyperledger.besu.ethereum.rlp.BytesValueRLPOutput;
 import org.hyperledger.besu.ethereum.rlp.RLP;
 import org.hyperledger.besu.ethereum.rlp.RLPException;
 import org.hyperledger.besu.ethereum.rlp.RLPInput;
 import org.hyperledger.besu.ethereum.rlp.RLPOutput;
 import org.hyperledger.besu.ethereum.rlp.SimpleNoCopyRlpEncoder;
-import org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueStoragePrefixedKeyBlockchainStorage;
-import org.hyperledger.besu.ethereum.storage.keyvalue.VariablesKeyValueStorage;
-import org.hyperledger.besu.services.kvstore.InMemoryKeyValueStorage;
 
 import java.util.List;
 import java.util.Optional;
@@ -46,16 +44,14 @@ import java.util.stream.Stream;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
-import org.junit.jupiter.params.provider.ValueSource;
 
 /**
- * The EIP-8141 frame receipt forms exchanged in {@code Receipts} messages, checked against receipts
- * of bogota-devnet-1 blocks: the eth/69 form of the EIP-8141 Networking section, which geth and
- * ethrex send, and the typed form, which eth/68 uses and reth sends.
+ * The EIP-8141 frame receipt forms that {@code Receipts} messages carry, as received from peers:
+ * the eth/69 form of the EIP-8141 Networking section, {@code [0x06, serialize(receipt)]}, and the
+ * EIP-2718 encoding, {@code 0x06 || serialize(receipt)}, which eth/68 uses.
  */
 class FrameReceiptNetworkEncodingTest {
 
@@ -66,91 +62,27 @@ class FrameReceiptNetworkEncodingTest {
   private final SyncTransactionReceiptEncoder syncEncoder =
       new SyncTransactionReceiptEncoder(new SimpleNoCopyRlpEncoder());
 
-  static List<BogotaDevnet1FrameReceipts> blocks() {
-    return BogotaDevnet1FrameReceipts.all();
+  static Stream<Arguments> receivedFrameReceipts() {
+    return Stream.of(
+        Arguments.of("eth/69 entry", FrameTransactionReceiptVector.ETH69_ENTRY),
+        Arguments.of("eth/68 entry, as ReceiptsMessage reads it", TYPED),
+        Arguments.of("eth/68 entry", FrameTransactionReceiptVector.ETH68_ENTRY));
   }
 
+  /**
+   * A frame receipt keeps its EIP-2718 encoding, which is what is stored, while the receipts root
+   * is computed over its trie value.
+   */
   @ParameterizedTest(name = "{0}")
-  @MethodSource("blocks")
-  void eth69FrameReceiptsSyncToTheHeaderReceiptsRoot(final BogotaDevnet1FrameReceipts block) {
-    final List<SyncTransactionReceipt> synced =
-        block.eth69Receipts().stream().map(syncDecoder::decode).toList();
+  @MethodSource("receivedFrameReceipts")
+  void frameReceiptSyncsInItsEip2718EncodingWithItsTrieValue(
+      final String form, final Bytes receivedReceipt) {
+    final SyncTransactionReceipt synced = syncDecoder.decode(receivedReceipt);
 
-    assertThat(synced).allMatch(SyncTransactionReceipt::isFormattedForRootCalculation);
-    assertThat(synced)
-        .map(SyncTransactionReceipt::getRlpBytes)
-        .containsExactlyElementsOf(block.typedReceipts());
-    assertThat(receiptsRoot(synced)).isEqualTo(block.receiptsRoot());
-  }
-
-  @ParameterizedTest(name = "{0}")
-  @MethodSource("blocks")
-  void typedFrameReceiptsSyncUnchangedToTheHeaderReceiptsRoot(
-      final BogotaDevnet1FrameReceipts block) {
-    final List<SyncTransactionReceipt> synced =
-        block.typedReceipts().stream().map(syncDecoder::decode).toList();
-
-    assertThat(synced).allMatch(SyncTransactionReceipt::isFormattedForRootCalculation);
-    assertThat(synced)
-        .map(SyncTransactionReceipt::getRlpBytes)
-        .containsExactlyElementsOf(block.typedReceipts());
-    assertThat(receiptsRoot(synced)).isEqualTo(block.receiptsRoot());
-  }
-
-  @ParameterizedTest(name = "{0}")
-  @MethodSource("blocks")
-  void frameReceiptsAreServedOnEth69InTheNetworkFormOfGeth(final BogotaDevnet1FrameReceipts block) {
-    final List<TransactionReceipt> receipts = block.receipts();
-    assertThat(BodyValidation.receiptsRoot(receipts)).isEqualTo(block.receiptsRoot());
-
-    assertThat(receipts)
-        .map(
-            receipt ->
-                encode(
-                    receipt, TransactionReceiptEncodingConfiguration.ETH69_RECEIPT_CONFIGURATION))
-        .containsExactlyElementsOf(block.eth69Receipts());
-  }
-
-  @ParameterizedTest(name = "{0}")
-  @MethodSource("blocks")
-  void frameReceiptsAreServedOnEth68AsTypedReceipts(final BogotaDevnet1FrameReceipts block) {
-    assertThat(block.receipts())
-        .map(
-            receipt ->
-                encode(
-                    receipt, TransactionReceiptEncodingConfiguration.DEFAULT_NETWORK_CONFIGURATION))
-        .containsExactlyElementsOf(block.typedReceipts().stream().map(RLP::encodeOne).toList());
-  }
-
-  @ParameterizedTest(name = "{0}")
-  @MethodSource("blocks")
-  void eth69FrameReceiptsDecodeToTheSameReceiptsAsTypedOnes(
-      final BogotaDevnet1FrameReceipts block) {
-    assertThat(
-            block.eth69Receipts().stream()
-                .map(receipt -> TransactionReceiptDecoder.readFrom(RLP.input(receipt), false))
-                .toList())
-        .containsExactlyElementsOf(block.receipts());
-  }
-
-  @ParameterizedTest(name = "receipt compaction {0}")
-  @ValueSource(booleans = {false, true})
-  void syncedEth69FrameReceiptsAreStoredAsTypedReceipts(final boolean receiptCompaction) {
-    final BogotaDevnet1FrameReceipts block = BogotaDevnet1FrameReceipts.BLOCK_0X190;
-    final BlockchainStorage storage =
-        new KeyValueStoragePrefixedKeyBlockchainStorage(
-            new InMemoryKeyValueStorage(),
-            new VariablesKeyValueStorage(new InMemoryKeyValueStorage()),
-            new MainnetBlockHeaderFunctions(),
-            receiptCompaction);
-    final Hash blockHash = Hash.hash(Bytes.of(1));
-
-    final BlockchainStorage.Updater updater = storage.updater();
-    updater.putSyncTransactionReceipts(
-        blockHash, block.eth69Receipts().stream().map(syncDecoder::decode).toList());
-    updater.commit();
-
-    assertThat(storage.getTransactionReceipts(blockHash)).contains(block.receipts());
+    assertThat(synced.getRlpBytes()).isEqualTo(TYPED);
+    assertThat(synced.isFormattedForRootCalculation()).isFalse();
+    assertThat(synced.getFrameTrieValue()).contains(TRIE_VALUE);
+    assertThat(syncEncoder.encodeForRootCalculation(synced)).isEqualTo(TRIE_VALUE);
   }
 
   /**
@@ -207,130 +139,68 @@ class FrameReceiptNetworkEncodingTest {
             "eth/69", TransactionReceiptEncodingConfiguration.ETH69_RECEIPT_CONFIGURATION));
   }
 
-  @Test
-  void eth69FrameReceiptInTheShapeOfOtherEth69ReceiptsIsRejected() {
-    // [type, status, cumulative gas used, logs]: the status is not a cumulative gas used followed
-    // by a payer
-    final Bytes receipt =
-        eth69FrameReceipt(
-            out -> {
-              out.writeLongScalar(1);
-              out.writeLongScalar(21_000L);
-              out.writeEmptyList();
-            });
-
-    assertThatThrownBy(() -> syncDecoder.decode(receipt)).isInstanceOf(RLPException.class);
-  }
-
-  static Stream<Arguments> malformedEth69FrameReceiptFields() {
+  static Stream<Arguments> malformedEth69FrameReceipts() {
     return Stream.of(
+        Arguments.of("no payload", eth69FrameReceipt(out -> {})),
         Arguments.of(
-            "short payer",
-            (Consumer<RLPOutput>)
-                out -> {
-                  out.writeLongScalar(21_000L);
-                  out.writeBytes(PAYER.getBytes().slice(1));
-                  out.writeEmptyList();
-                }),
-        Arguments.of(
-            "payer is a list",
-            (Consumer<RLPOutput>)
-                out -> {
-                  out.writeLongScalar(21_000L);
-                  out.writeList(
-                      List.of(PAYER.getBytes()), (payer, payerOut) -> payerOut.writeBytes(payer));
-                  out.writeEmptyList();
-                }),
-        Arguments.of(
-            "no frame receipts",
-            (Consumer<RLPOutput>)
-                out -> {
-                  out.writeLongScalar(21_000L);
-                  out.writeBytes(PAYER.getBytes());
-                }),
-        Arguments.of(
-            "frame receipts are not a list",
-            (Consumer<RLPOutput>)
-                out -> {
-                  out.writeLongScalar(21_000L);
-                  out.writeBytes(PAYER.getBytes());
-                  out.writeLongScalar(1);
-                }),
+            "payload in a list",
+            eth69FrameReceipt(
+                out ->
+                    out.writeList(
+                        List.of(PAYLOAD), (payload, listOut) -> listOut.writeBytes(payload)))),
         Arguments.of(
             "trailing field",
-            (Consumer<RLPOutput>)
+            eth69FrameReceipt(
                 out -> {
-                  out.writeLongScalar(21_000L);
-                  out.writeBytes(PAYER.getBytes());
-                  out.writeEmptyList();
+                  out.writeBytes(PAYLOAD);
                   out.writeLongScalar(1);
-                }),
+                })),
         Arguments.of(
-            "frame gas used without the state dimension",
-            (Consumer<RLPOutput>)
+            "payload with a trailing byte",
+            eth69FrameReceipt(out -> out.writeBytes(Bytes.concatenate(PAYLOAD, Bytes.of(0))))),
+        Arguments.of(
+            "EIP-2718 encoding as the payload", eth69FrameReceipt(out -> out.writeBytes(TYPED))),
+        Arguments.of(
+            "fields of the other eth/69 receipts",
+            eth69FrameReceipt(
                 out -> {
+                  out.writeLongScalar(1);
                   out.writeLongScalar(21_000L);
-                  out.writeBytes(PAYER.getBytes());
-                  out.startList();
-                  out.startList();
-                  out.writeLongScalar(FrameReceipt.STATUS_SUCCESS);
-                  out.startList();
-                  out.writeLongScalar(21_000L);
-                  out.endList();
                   out.writeEmptyList();
-                  out.endList();
-                  out.endList();
-                }),
-        Arguments.of(
-            "frame log topic is not 32 bytes",
-            (Consumer<RLPOutput>)
-                out -> {
-                  out.writeLongScalar(21_000L);
-                  out.writeBytes(PAYER.getBytes());
-                  out.startList();
-                  out.startList();
-                  out.writeLongScalar(FrameReceipt.STATUS_SUCCESS);
-                  out.startList();
-                  out.writeLongScalar(21_000L);
-                  out.writeLongScalar(0L);
-                  out.endList();
-                  out.startList();
-                  out.startList();
-                  out.writeBytes(PAYER.getBytes());
-                  out.startList();
-                  out.writeBytes(Bytes.of(1));
-                  out.endList();
-                  out.writeBytes(Bytes.EMPTY);
-                  out.endList();
-                  out.endList();
-                  out.endList();
-                  out.endList();
-                }));
+                })));
   }
 
   @ParameterizedTest(name = "{0}")
-  @MethodSource("malformedEth69FrameReceiptFields")
-  void malformedEth69FrameReceiptIsRejected(
-      final String malformation, final Consumer<RLPOutput> fieldsAfterType) {
-    final Bytes receipt = eth69FrameReceipt(fieldsAfterType);
-
+  @MethodSource("malformedEth69FrameReceipts")
+  void malformedEth69FrameReceiptIsRejected(final String malformation, final Bytes receipt) {
     assertThatThrownBy(() -> syncDecoder.decode(receipt)).isInstanceOf(RLPException.class);
   }
 
-  @ParameterizedTest(name = "{0}")
-  @MethodSource("malformedEth69FrameReceiptFields")
-  void malformedTypedFrameReceiptIsRejected(
-      final String malformation, final Consumer<RLPOutput> payloadFields) {
-    final Bytes receipt =
-        Bytes.concatenate(
-            Bytes.of(TransactionType.FRAME.getSerializedType()),
-            RLP.encode(
-                out -> {
-                  out.startList();
-                  payloadFields.accept(out);
-                  out.endList();
-                }));
+  static Stream<Arguments> malformedTypedFrameReceipts() {
+    return Stream.of(
+        Arguments.of("no payload", Bytes.of(TransactionType.FRAME.getSerializedType())),
+        Arguments.of("payload with a trailing byte", Bytes.concatenate(TYPED, Bytes.of(0))),
+        Arguments.of("truncated payload", TYPED.slice(0, TYPED.size() - 1)),
+        Arguments.of(
+            "RLP payload",
+            Bytes.concatenate(
+                Bytes.of(TransactionType.FRAME.getSerializedType()),
+                RLP.encode(
+                    out -> {
+                      out.startList();
+                      out.writeLongScalar(21_000L);
+                      out.writeBytes(PAYER.getBytes());
+                      out.writeEmptyList();
+                      out.endList();
+                    }))),
+        Arguments.of(
+            "data after the RLP string",
+            Bytes.concatenate(FrameTransactionReceiptVector.ETH68_ENTRY, Bytes.of(0))));
+  }
 
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("malformedTypedFrameReceipts")
+  void malformedTypedFrameReceiptIsRejected(final String malformation, final Bytes receipt) {
     assertThatThrownBy(() -> syncDecoder.decode(receipt)).isInstanceOf(RLPException.class);
   }
 

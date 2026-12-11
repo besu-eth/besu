@@ -15,6 +15,9 @@
 package org.hyperledger.besu.ethereum.core;
 
 import org.hyperledger.besu.datatypes.Hash;
+import org.hyperledger.besu.datatypes.TransactionType;
+import org.hyperledger.besu.ethereum.core.encoding.FrameTransactionDecoder;
+import org.hyperledger.besu.ethereum.core.encoding.TransactionEncoder;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
 import org.hyperledger.besu.ethereum.mainnet.ScheduleBasedBlockHeaderFunctions;
 import org.hyperledger.besu.ethereum.rlp.BytesValueRLPInput;
@@ -35,11 +38,18 @@ public class SyncBlockBody {
   private static final String EMPTY_BODY_WITH_EMPTY_WITHDRAWALS_RLP = "0xc3c0c0c0";
 
   private final Bytes bytesOfWrappedRlpInput;
-  private final List<Bytes> transactionBytes;
+  private final List<Bytes> transactionTrieValues;
+  private final Hash transactionsRoot;
   private final Bytes ommersListBytes;
   private final Optional<List<Bytes>> withdrawalBytes;
   private final BlockHeaderFunctions blockHeaderFunctions;
 
+  /**
+   * Creates a body from its encoded parts, computing the root of its transactions.
+   *
+   * @throws org.hyperledger.besu.ethereum.rlp.RLPException if an EIP-8141 frame transaction is
+   *     malformed or not in its canonical encoding
+   */
   public SyncBlockBody(
       final Bytes bytesOfWrappedRlpInput,
       final List<Bytes> transactionBytes,
@@ -47,10 +57,29 @@ public class SyncBlockBody {
       final List<Bytes> withdrawalBytes,
       final ProtocolSchedule protocolSchedule) {
     this.bytesOfWrappedRlpInput = bytesOfWrappedRlpInput;
-    this.transactionBytes = transactionBytes;
+    this.transactionTrieValues = trieValues(transactionBytes);
+    this.transactionsRoot = Util.getRootFromListOfBytes(transactionTrieValues);
     this.ommersListBytes = ommersListBytes;
     this.withdrawalBytes = Optional.ofNullable(withdrawalBytes);
     this.blockHeaderFunctions = ScheduleBasedBlockHeaderFunctions.create(protocolSchedule);
+  }
+
+  private static List<Bytes> trieValues(final List<Bytes> transactionBytes) {
+    final List<Bytes> trieValues = new ArrayList<>(transactionBytes.size());
+    for (final Bytes transaction : transactionBytes) {
+      trieValues.add(trieValue(transaction));
+    }
+    return trieValues;
+  }
+
+  // EIP-8141: a frame transaction's trie value derives from its fields, not its bytes, so the root
+  // can't tell its encodings apart. Decoding it rejects every encoding but the canonical one before
+  // the body is stored.
+  private static Bytes trieValue(final Bytes transaction) {
+    if (transaction.isEmpty() || transaction.get(0) != TransactionType.FRAME.getSerializedType()) {
+      return transaction;
+    }
+    return TransactionEncoder.encodeTrieValue(FrameTransactionDecoder.decode(transaction));
   }
 
   public static SyncBlockBody emptyWithNullWithdrawals(final ProtocolSchedule protocolSchedule) {
@@ -119,16 +148,26 @@ public class SyncBlockBody {
         bytesCurrentBody, transactionBytes, ommersListBytes, withdrawalBytes, protocolSchedule);
   }
 
-  public List<Bytes> getEncodedTransactions() {
-    return transactionBytes;
-  }
-
   public int getTransactionCount() {
-    return transactionBytes.size();
+    return transactionTrieValues.size();
   }
 
   public Hash getTransactionsRoot() {
-    return Util.getRootFromListOfBytes(transactionBytes);
+    return transactionsRoot;
+  }
+
+  /**
+   * The hashes of the transactions in block order, each the Keccak-256 hash of the transaction's
+   * trie value.
+   *
+   * @return the transaction hashes
+   */
+  public List<Hash> getTransactionHashes() {
+    final List<Hash> hashes = new ArrayList<>(transactionTrieValues.size());
+    for (final Bytes trieValue : transactionTrieValues) {
+      hashes.add(Hash.hash(trieValue));
+    }
+    return hashes;
   }
 
   public Hash getOmmersHash() {
@@ -167,8 +206,8 @@ public class SyncBlockBody {
     return "SyncBlockBody{"
         + "bytesOfWrappedRlpInput="
         + bytesOfWrappedRlpInput
-        + ", transactionBytes="
-        + transactionBytes
+        + ", transactionTrieValues="
+        + transactionTrieValues
         + ", ommersListBytes="
         + ommersListBytes
         + ", withdrawalBytes="
