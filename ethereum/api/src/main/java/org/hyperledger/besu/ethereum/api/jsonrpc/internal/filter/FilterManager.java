@@ -118,8 +118,22 @@ public class FilterManager extends AbstractVerticle {
    */
   public String installLogFilter(
       final BlockParameter fromBlock, final BlockParameter toBlock, final LogsQuery logsQuery) {
+    return installLogFilter(fromBlock, toBlock, Optional.empty(), logsQuery);
+  }
+
+  public String installLogFilter(final Hash blockHash, final LogsQuery logsQuery) {
+    return installLogFilter(
+        BlockParameter.LATEST, BlockParameter.LATEST, Optional.of(blockHash), logsQuery);
+  }
+
+  private String installLogFilter(
+      final BlockParameter fromBlock,
+      final BlockParameter toBlock,
+      final Optional<Hash> blockHash,
+      final LogsQuery logsQuery) {
     final String filterId = filterIdGenerator.nextId();
-    filterRepository.save(new LogFilter(filterId, fromBlock, toBlock, logsQuery, filterTimeout));
+    filterRepository.save(
+        new LogFilter(filterId, fromBlock, toBlock, blockHash, logsQuery, filterTimeout));
     return filterId;
   }
 
@@ -265,6 +279,11 @@ public class FilterManager extends AbstractVerticle {
       return null;
     } else {
       filter.resetExpireTime();
+    }
+
+    final Optional<Hash> blockHash = filter.getBlockHash();
+    if (blockHash.isPresent()) {
+      return blockchainQueries.matchingLogs(blockHash.get(), filter.getLogsQuery(), isAlive);
     }
 
     // Read head exactly once so that LATEST..LATEST filters always refer to the same block,

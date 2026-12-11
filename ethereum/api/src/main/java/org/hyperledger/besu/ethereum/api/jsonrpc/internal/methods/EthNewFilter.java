@@ -14,6 +14,7 @@
  */
 package org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods;
 
+import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.ethereum.api.jsonrpc.RpcMethod;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.JsonRpcRequestContext;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.exception.InvalidJsonRpcParameters;
@@ -26,6 +27,8 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcRespon
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcSuccessResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType;
 import org.hyperledger.besu.ethereum.api.query.BlockchainQueries;
+
+import java.util.Optional;
 
 public class EthNewFilter implements JsonRpcMethod {
 
@@ -70,7 +73,14 @@ public class EthNewFilter implements JsonRpcMethod {
           requestContext.getRequest().getId(), RpcErrorType.EXCEEDS_RPC_MAX_FILTER_ADDRESSES);
     }
 
-    if (maxLogRange > 0) {
+    final Optional<Hash> blockHash = filter.getBlockHash();
+    if (blockHash.isPresent()
+        && blockchainQueries.getBlockHeaderByHash(blockHash.get()).isEmpty()) {
+      return new JsonRpcErrorResponse(
+          requestContext.getRequest().getId(), RpcErrorType.BLOCK_NOT_FOUND);
+    }
+
+    if (blockHash.isEmpty() && maxLogRange > 0) {
       final long headBlockNumber = blockchainQueries.headBlockNumber();
       final long fromBlockNumber =
           filter.getFromBlock().getBlockNumber(blockchainQueries).orElse(headBlockNumber);
@@ -86,8 +96,10 @@ public class EthNewFilter implements JsonRpcMethod {
     final String logFilterId;
     try {
       logFilterId =
-          filterManager.installLogFilter(
-              filter.getFromBlock(), filter.getToBlock(), filter.getLogsQuery());
+          blockHash.isPresent()
+              ? filterManager.installLogFilter(blockHash.get(), filter.getLogsQuery())
+              : filterManager.installLogFilter(
+                  filter.getFromBlock(), filter.getToBlock(), filter.getLogsQuery());
     } catch (final FilterCountExceededException e) {
       return new JsonRpcErrorResponse(
           requestContext.getRequest().getId(), RpcErrorType.EXCEEDS_RPC_MAX_ACTIVE_FILTERS);
