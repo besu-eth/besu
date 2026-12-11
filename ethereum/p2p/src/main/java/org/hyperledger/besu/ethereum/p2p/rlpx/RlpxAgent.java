@@ -24,6 +24,7 @@ import org.hyperledger.besu.ethereum.p2p.network.exceptions.IncompatiblePeerExce
 import org.hyperledger.besu.ethereum.p2p.network.exceptions.PeerDisconnectedException;
 import org.hyperledger.besu.ethereum.p2p.peers.LocalNode;
 import org.hyperledger.besu.ethereum.p2p.peers.Peer;
+import org.hyperledger.besu.ethereum.p2p.peers.PeerAddressPolicy;
 import org.hyperledger.besu.ethereum.p2p.peers.PeerPrivileges;
 import org.hyperledger.besu.ethereum.p2p.permissions.PeerPermissions;
 import org.hyperledger.besu.ethereum.p2p.rlpx.connections.ConnectionInitializer;
@@ -124,6 +125,7 @@ public class RlpxAgent {
   private final AtomicInteger pendingDiscV4Connections = new AtomicInteger();
   private final LabelledMetric<Counter> connectAttemptCounter;
   private final LabelledMetric<Counter> connectOutcomeCounter;
+  private final LabelledMetric<Counter> discoveredPeerAddressRejectedCounter;
 
   private RlpxAgent(
       final LocalNode localNode,
@@ -135,7 +137,8 @@ public class RlpxAgent {
       final Supplier<Stream<PeerConnection>> allConnectionsSupplier,
       final Supplier<Stream<PeerConnection>> allActiveConnectionsSupplier,
       final LabelledMetric<Counter> connectAttemptCounter,
-      final LabelledMetric<Counter> connectOutcomeCounter) {
+      final LabelledMetric<Counter> connectOutcomeCounter,
+      final LabelledMetric<Counter> discoveredPeerAddressRejectedCounter) {
     this.localNode = localNode;
     this.connectionEvents = connectionEvents;
     this.connectionInitializer = connectionInitializer;
@@ -146,6 +149,7 @@ public class RlpxAgent {
     this.allActiveConnectionsSupplier = allActiveConnectionsSupplier;
     this.connectAttemptCounter = connectAttemptCounter;
     this.connectOutcomeCounter = connectOutcomeCounter;
+    this.discoveredPeerAddressRejectedCounter = discoveredPeerAddressRejectedCounter;
   }
 
   public static Builder builder() {
@@ -276,16 +280,43 @@ public class RlpxAgent {
    * already in-flight connection to the same peer, nor for one rejected before an attempt is ever
    * made (not ready, not listening, not permitted, or gated).
    *
+   * <p>A peer from DiscV4 or DiscV5 is refused if its address is one that is never a peer, such as
+   * a link-local address or a cloud instance metadata endpoint (see {@link
+   * PeerAddressPolicy#isAllowedPeerAddress}). Whether a peer could legitimately be at a loopback or
+   * private address is decided when its record is learned, where the address it came from is known.
+   * {@link ConnectSource#ADMIN} and {@link ConnectSource#MAINTAIN} are not checked here: they cover
+   * configured peers, and DefaultP2PNetwork filters the discovered peers it dials with {@code
+   * MAINTAIN} itself.
+   *
    * @param peer The peer to connect to
    * @param source The originating source of this connection attempt
    * @return A future that will resolve to the existing or newly-established connection with this
    *     peer.
    */
   public CompletableFuture<PeerConnection> connect(final Peer peer, final ConnectSource source) {
+    if ((source == ConnectSource.DISCV4 || source == ConnectSource.DISCV5)
+        && !isDiscoveredPeerAddressAllowed(peer)) {
+      discoveredPeerAddressRejectedCounter.labels(source.label()).inc();
+      LOG.atDebug()
+          .setMessage("Not connecting to {} peer {}: its address {} is not allowed")
+          .addArgument(source::label)
+          .addArgument(peer::getLoggableId)
+          .addArgument(() -> peer.getEnodeURL().getIpAsString())
+          .log();
+      return CompletableFuture.failedFuture(
+          new IllegalArgumentException(
+              "Address not allowed for discovered peer: " + peer.getEnodeURL().getIpAsString()));
+    }
     return connect(
         peer,
         () -> connectAttemptCounter.labels(source.label()).inc(),
         source == ConnectSource.DISCV4);
+  }
+
+  private boolean isDiscoveredPeerAddressAllowed(final Peer peer) {
+    // The record was measured against the address it was learned from when discovery accepted it;
+    // this is the backstop for addresses that are never a peer, whatever they were learned from.
+    return PeerAddressPolicy.isAllowedPeerAddress(peer.getEnodeURL().getIp());
   }
 
   /**
@@ -593,6 +624,12 @@ public class RlpxAgent {
               "rlpx_connect_outcome_total",
               "Outcome of outbound RLPx connection attempts",
               "result");
+      final LabelledMetric<Counter> discoveredPeerAddressRejectedCounter =
+          metricsSystem.createLabelledCounter(
+              BesuMetricCategory.NETWORK,
+              "rlpx_discovered_peer_address_rejected_total",
+              "Outbound RLPx connections to discovered peers refused because of the peer address",
+              "source");
       return new RlpxAgent(
           localNode,
           connectionEvents,
@@ -603,7 +640,8 @@ public class RlpxAgent {
           allConnectionsSupplier,
           allActiveConnectionsSupplier,
           connectAttemptCounter,
-          connectOutcomeCounter);
+          connectOutcomeCounter,
+          discoveredPeerAddressRejectedCounter);
     }
 
     private void validate() {

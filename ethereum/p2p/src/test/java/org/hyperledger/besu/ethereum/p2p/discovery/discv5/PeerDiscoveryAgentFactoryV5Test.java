@@ -23,6 +23,8 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import org.hyperledger.besu.crypto.KeyPair;
+import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
 import org.hyperledger.besu.cryptoservices.NodeKey;
 import org.hyperledger.besu.ethereum.forkid.ForkIdManager;
 import org.hyperledger.besu.ethereum.p2p.config.DiscoveryConfiguration;
@@ -37,6 +39,8 @@ import org.hyperledger.besu.ethereum.p2p.permissions.PeerPermissions;
 import org.hyperledger.besu.ethereum.p2p.permissions.PeerPermissionsDenylist;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 
+import java.math.BigInteger;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.util.List;
 import java.util.Optional;
@@ -44,15 +48,21 @@ import java.util.Optional;
 import inet.ipaddr.IPAddress;
 import inet.ipaddr.IPAddressString;
 import org.apache.tuweni.bytes.Bytes;
+import org.apache.tuweni.bytes.Bytes32;
 import org.apache.tuweni.units.bigints.UInt64;
 import org.ethereum.beacon.discovery.AddressAccessPolicy;
+import org.ethereum.beacon.discovery.crypto.Secp256k1;
+import org.ethereum.beacon.discovery.crypto.Signer;
 import org.ethereum.beacon.discovery.schema.EnrField;
 import org.ethereum.beacon.discovery.schema.IdentitySchema;
 import org.ethereum.beacon.discovery.schema.NodeRecord;
+import org.ethereum.beacon.discovery.schema.NodeRecordBuilder;
 import org.ethereum.beacon.discovery.schema.NodeRecordFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -88,12 +98,161 @@ class PeerDiscoveryAgentFactoryV5Test {
     testNodeRecord = NodeRecordFactory.DEFAULT.fromEnr(TEST_ENR);
   }
 
+  /**
+   * Re-points the local node at the given address. A record with no sender is measured against it,
+   * so this is what decides whether a loopback or private record is plausible.
+   */
+  private void localNodeAdvertising(final String advertisedHost) {
+    config =
+        ImmutableNetworkingConfiguration.builder()
+            .from(config)
+            .discoveryConfiguration(
+                DiscoveryConfiguration.create()
+                    .setEnabled(true)
+                    .setAdvertisedHost(advertisedHost)
+                    .setBindHost("0.0.0.0")
+                    .setBindPort(0))
+            .build();
+  }
+
+  private static InetSocketAddress from(final String ip) {
+    return new InetSocketAddress(ip, 30303);
+  }
+
   @Test
-  void allowAllWhenNoRestrictionsConfigured() {
+  void allowPublicAddressesWhenNoRestrictionsConfigured() {
     final AddressAccessPolicy policy =
         createFactory(PeerPermissions.NOOP).createAddressAccessPolicy();
 
-    assertThat(policy).isSameAs(AddressAccessPolicy.ALLOW_ALL);
+    assertThat(policy.allow(new InetSocketAddress("15.204.180.57", 30303))).isTrue();
+    assertThat(policy.allow(testNodeRecord)).isTrue();
+  }
+
+  @Test
+  void packetSourceAddressIsNotCheckedForAddressClass() {
+    // Only advertised records are checked; a packet's source address is left to permissions
+    final AddressAccessPolicy policy =
+        createFactory(PeerPermissions.NOOP).createAddressAccessPolicy();
+
+    assertThat(policy.allow(new InetSocketAddress(InetAddress.getLoopbackAddress(), 30303)))
+        .isTrue();
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {"169.254.169.254", "0.0.0.0", "100.100.100.200", "168.63.129.16", "224.0.0.1"})
+  void rejectNodeRecordAtAnAddressThatIsNeverAPeer(final String ip) {
+    final AddressAccessPolicy policy =
+        createFactory(PeerPermissions.NOOP).createAddressAccessPolicy();
+
+    final NodeRecord record = signedRecord(ip, 30303, Optional.of(80));
+    assertThat(policy.allow(record)).isFalse();
+    // Not even from a peer on this machine, which may otherwise introduce anything
+    assertThat(policy.allow(record, from("127.0.0.1"))).isFalse();
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"127.0.0.1", "127.1.2.3", "10.0.0.1"})
+  void rejectLoopbackOrPrivateNodeRecordWhenTheLocalNodeIsOnThePublicInternet(final String ip) {
+    localNodeAdvertising("15.204.180.57");
+    final AddressAccessPolicy policy =
+        createFactory(PeerPermissions.NOOP).createAddressAccessPolicy();
+
+    assertThat(policy.allow(signedRecord(ip, 30303, Optional.of(80)))).isFalse();
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"fe80::1", "::1"})
+  void rejectNodeRecordWithDisallowedIpv6Address(final String ip6) {
+    localNodeAdvertising("15.204.180.57");
+    final AddressAccessPolicy policy =
+        createFactory(PeerPermissions.NOOP).createAddressAccessPolicy();
+
+    final NodeRecord record =
+        new NodeRecordBuilder()
+            .signer(randomSigner())
+            .address("15.204.180.57", 30303, Optional.of(30303), Optional.empty())
+            .address(ip6, 30303, Optional.of(30303), Optional.empty())
+            .build();
+    assertThat(record.getUdp6Address()).isPresent();
+    assertThat(policy.allow(record)).isFalse();
+  }
+
+  @Test
+  void rejectNodeRecordWithDisallowedAddressBeforeCheckingPermissions() {
+    final PeerPermissions mockPermissions = mock(PeerPermissions.class);
+    final AddressAccessPolicy policy = createFactory(mockPermissions).createAddressAccessPolicy();
+
+    assertThat(policy.allow(signedRecord("169.254.169.254", 30303, Optional.of(80)))).isFalse();
+    verify(mockPermissions, never()).isPermitted(any(Peer.class), any(), any());
+  }
+
+  @Test
+  void rejectNodeRecordWithDisallowedAddressWhenPermissionsAllow() {
+    localNodeAdvertising("15.204.180.57");
+    lenient().when(nodeRecordManager.getLocalNode()).thenReturn(Optional.of(localPeer));
+    final AddressAccessPolicy policy =
+        createFactory(allowAllPermissions()).createAddressAccessPolicy();
+
+    assertThat(policy.allow(signedRecord("127.0.0.1", 30303, Optional.of(8545)))).isFalse();
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"10.0.0.5", "172.16.0.1", "192.168.1.1", "15.204.180.57"})
+  void allowNodeRecordWithPrivateOrPublicAddress(final String ip) {
+    final AddressAccessPolicy policy =
+        createFactory(PeerPermissions.NOOP).createAddressAccessPolicy();
+
+    assertThat(policy.allow(signedRecord(ip, 30303, Optional.of(30303)))).isTrue();
+  }
+
+  @Test
+  void rejectRecordMorePrivateThanThePeerThatSentIt() {
+    final AddressAccessPolicy policy =
+        createFactory(PeerPermissions.NOOP).createAddressAccessPolicy();
+
+    // A peer on the public internet cannot steer us at loopback or a private network
+    assertThat(
+            policy.allow(
+                signedRecord("127.0.0.1", 30303, Optional.of(30303)), from("15.204.180.57")))
+        .isFalse();
+    assertThat(
+            policy.allow(
+                signedRecord("10.0.0.1", 30303, Optional.of(30303)), from("15.204.180.57")))
+        .isFalse();
+    // Nor can a peer on a private network steer us at loopback
+    assertThat(policy.allow(signedRecord("127.0.0.1", 30303, Optional.of(30303)), from("10.0.0.2")))
+        .isFalse();
+  }
+
+  @Test
+  void allowRecordNoMorePrivateThanThePeerThatSentIt() {
+    final AddressAccessPolicy policy =
+        createFactory(PeerPermissions.NOOP).createAddressAccessPolicy();
+
+    // A peer on this machine may introduce anything, so a local test network needs no flag
+    assertThat(
+            policy.allow(signedRecord("127.0.0.1", 30303, Optional.of(30303)), from("127.0.0.1")))
+        .isTrue();
+    // A peer on a private network may introduce the rest of that network
+    assertThat(policy.allow(signedRecord("10.0.0.1", 30303, Optional.of(30303)), from("10.0.0.2")))
+        .isTrue();
+    // Anyone may introduce a public address
+    assertThat(
+            policy.allow(
+                signedRecord("15.204.180.57", 30303, Optional.of(30303)), from("198.51.100.1")))
+        .isTrue();
+  }
+
+  @Test
+  void recordWithNoSenderIsMeasuredAgainstTheLocalNodesAddress() {
+    // The fallback for a record with no sender: the local node advertises 127.0.0.1, as on a local
+    // test network, so the record may be on loopback too. Handshake records have a sender, and are
+    // covered by the tests above.
+    final AddressAccessPolicy policy =
+        createFactory(PeerPermissions.NOOP).createAddressAccessPolicy();
+
+    assertThat(policy.allow(signedRecord("127.0.0.1", 30303, Optional.of(30303)))).isTrue();
   }
 
   @Test
@@ -315,6 +474,36 @@ class PeerDiscoveryAgentFactoryV5Test {
                 new EnrField(EnrField.UDP, 30303)));
 
     assertThat(policy.allow(outOfRangeTcpPort)).isFalse();
+  }
+
+  private static NodeRecord signedRecord(
+      final String ip, final int udpPort, final Optional<Integer> tcpPort) {
+    return new NodeRecordBuilder()
+        .signer(randomSigner())
+        .address(ip, udpPort, tcpPort, Optional.empty())
+        .build();
+  }
+
+  private static Signer randomSigner() {
+    final KeyPair keyPair = SignatureAlgorithmFactory.getInstance().generateKeyPair();
+    final BigInteger key = keyPair.getPrivateKey().getD();
+    final Bytes compressed = Secp256k1.compressedPublicKey(key);
+    return new Signer() {
+      @Override
+      public Bytes deriveECDHKeyAgreement(final Bytes remotePubKey) {
+        return Secp256k1.ecdh(key, remotePubKey);
+      }
+
+      @Override
+      public Bytes sign(final Bytes32 messageHash) {
+        return Secp256k1.sign(key, messageHash);
+      }
+
+      @Override
+      public Bytes deriveCompressedPublicKeyFromPrivate() {
+        return compressed;
+      }
+    };
   }
 
   private static IPAddress subnet(final String cidr) {
