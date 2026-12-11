@@ -160,6 +160,21 @@ public class BonsaiWorldStateLayerStorageCacheTest {
   }
 
   @Test
+  void layerBatchUpdaterWritesAreNotReadByHeadAfterItsNextCommit() throws Exception {
+    newHeadWithCrossBlockCache();
+    final Hash account = Hash.hash(Bytes.of(1));
+    final Bytes onLayer = Bytes.of(2, 2, 2);
+
+    try (BonsaiWorldStateLayerStorage layer = new BonsaiWorldStateLayerStorage(head)) {
+      layer.batchUpdater().putAccountInfoState(account, onLayer).commit();
+      commitOnHead(Hash.hash(Bytes.of(2)), Bytes.of(2));
+
+      assertThat(layer.getAccount(account)).contains(onLayer);
+      assertThat(head.getAccount(account)).isEmpty();
+    }
+  }
+
+  @Test
   void layerRemoveShadowsCachedParentAccountUntilHeadReads() throws Exception {
     newHeadWithCrossBlockCache();
     final Hash account = Hash.hash(Bytes.of(1));
