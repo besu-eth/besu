@@ -27,6 +27,7 @@ import static org.hyperledger.besu.ethereum.core.MiningConfiguration.Unstable.DE
 import static org.hyperledger.besu.ethereum.core.MiningConfiguration.Unstable.DEFAULT_POS_BLOCK_CREATION_MAX_TIME;
 import static org.hyperledger.besu.ethereum.core.MiningConfiguration.Unstable.DEFAULT_POS_BLOCK_CREATION_REPETITION_MIN_DURATION;
 import static org.hyperledger.besu.ethereum.core.MiningConfiguration.Unstable.DEFAULT_POS_BLOCK_FINALIZATION_TIMEOUT_MS;
+import static org.hyperledger.besu.ethereum.core.MiningConfiguration.Unstable.DEFAULT_POS_BLOCK_PROPOSAL_VALIDATE_EXECUTION;
 import static org.hyperledger.besu.ethereum.core.MiningConfiguration.Unstable.DEFAULT_POS_SLOT_DURATION_SECS;
 
 import org.hyperledger.besu.cli.converter.PositiveNumberConverter;
@@ -109,8 +110,9 @@ public class MiningOptions implements CLIOptions<MiningConfiguration> {
   @Option(
       names = {"--max-blobs-per-transaction"},
       description =
-          "Maximum number of blobs allowed per transaction. "
-              + "Only applies from Osaka hardfork onwards. (default: 6)")
+          "Maximum number of blobs allowed per transaction in the transaction pool and when building blocks. "
+              + "Block validation always uses the protocol limit. Values above the protocol limit are clamped. "
+              + "Only applies from Osaka hardfork onwards. (default: protocol limit)")
   private Integer maxBlobsPerTransaction = null;
 
   @Option(
@@ -164,6 +166,16 @@ public class MiningOptions implements CLIOptions<MiningConfiguration> {
         description =
             "Specifies the maximum time, in milliseconds, to wait for block building to complete when only an empty block is available (default: ${DEFAULT-VALUE} milliseconds)")
     private Long posBlockFinalizationTimeoutMs = DEFAULT_POS_BLOCK_FINALIZATION_TIMEOUT_MS;
+
+    @CommandLine.Option(
+        hidden = true,
+        names = {"--Xpos-block-proposal-validate-execution"},
+        arity = "0..1",
+        fallbackValue = "true",
+        description =
+            "Validate each block built for a proposal by executing it again before offering it as the payload. This delays every proposal by about as long as building it took (default: ${DEFAULT-VALUE})")
+    private Boolean posBlockProposalValidateExecution =
+        DEFAULT_POS_BLOCK_PROPOSAL_VALIDATE_EXECUTION;
 
     @CommandLine.Option(
         hidden = true,
@@ -340,6 +352,8 @@ public class MiningOptions implements CLIOptions<MiningConfiguration> {
         miningConfiguration.getUnstable().getPosSlotDuration();
     miningOptions.unstableOptions.posBlockFinalizationTimeoutMs =
         miningConfiguration.getUnstable().getPosBlockFinalizationTimeoutMs();
+    miningOptions.unstableOptions.posBlockProposalValidateExecution =
+        miningConfiguration.getUnstable().getPosBlockProposalValidateExecution();
     miningOptions.unstableOptions.mempoolPrewarmThreads =
         miningConfiguration.getUnstable().getMempoolPrewarmThreads();
     miningOptions.unstableOptions.mempoolPrewarmGasLimitMultiplier =
@@ -385,6 +399,8 @@ public class MiningOptions implements CLIOptions<MiningConfiguration> {
                     unstableOptions.posBlockCreationRepetitionMinDuration)
                 .posSlotDuration(unstableOptions.posSlotDuration)
                 .posBlockFinalizationTimeoutMs(unstableOptions.posBlockFinalizationTimeoutMs)
+                .posBlockProposalValidateExecution(
+                    unstableOptions.posBlockProposalValidateExecution)
                 .mempoolPrewarmThreads(unstableOptions.mempoolPrewarmThreads)
                 .mempoolPrewarmGasLimitMultiplier(unstableOptions.mempoolPrewarmGasLimitMultiplier)
                 .build())
