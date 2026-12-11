@@ -247,6 +247,7 @@ bonsai-parallel-state-root-computation-enabled=false
 Xbonsai-cross-block-cache-enabled=false
 Xbonsai-cross-block-cache-account-max-size=100
 Xbonsai-cross-block-cache-storage-max-size=100
+Xbonsai-cross-block-cache-trie-node-max-size=100
 
 # feature flags
 Xsecp256k1-native-enabled=false
