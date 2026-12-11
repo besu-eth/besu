@@ -42,11 +42,13 @@ import org.hyperledger.besu.ethereum.mainnet.requests.RequestProcessingContext;
 import org.hyperledger.besu.ethereum.mainnet.requests.RequestProcessorCoordinator;
 import org.hyperledger.besu.ethereum.mainnet.systemcall.BlockProcessingContext;
 import org.hyperledger.besu.ethereum.processing.TransactionProcessingResult;
+import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 import org.hyperledger.besu.ethereum.trie.MerkleTrieException;
 import org.hyperledger.besu.ethereum.trie.common.StateRootMismatchException;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.BonsaiWorldState;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.accumulator.BonsaiWorldStateUpdateAccumulator;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
+import org.hyperledger.besu.evm.internal.EvmInterruptedException;
 import org.hyperledger.besu.evm.tracing.OperationTracer;
 import org.hyperledger.besu.evm.worldstate.StackedUpdater;
 import org.hyperledger.besu.evm.worldstate.WorldState;
@@ -205,21 +207,11 @@ public abstract class AbstractBlockProcessor implements BlockProcessor {
       final Optional<AccessLocationTracker> preExecutionAccessLocationTracker =
           blockAccessListBuilder.map(
               b -> BlockAccessListBuilder.createPreExecutionAccessLocationTracker());
-      final BlockProcessingContext blockProcessingContext =
-          new BlockProcessingContext(
-              blockHeader,
-              worldState,
-              protocolSpec,
-              blockHashLookup,
-              !blockTracer.isEnabled() ? OperationTracer.NO_TRACING : blockTracer,
-              blockAccessListBuilder);
-      protocolSpec
-          .getPreExecutionProcessor()
-          .process(blockProcessingContext, preExecutionAccessLocationTracker);
-
       Optional<BlockHeader> maybeParentHeader =
           blockchain.getBlockHeader(blockHeader.getParentHash());
 
+      // The system calls see the same blob gas price as the transactions, so it is computed
+      // before them
       Wei blobGasPrice =
           maybeParentHeader
               .map(
@@ -229,6 +221,20 @@ public abstract class AbstractBlockProcessor implements BlockProcessor {
                           .blobGasPricePerGas(
                               calculateExcessBlobGasForParent(protocolSpec, parentHeader)))
               .orElse(Wei.ZERO);
+
+      final BlockProcessingContext blockProcessingContext =
+          new BlockProcessingContext(
+              blockHeader,
+              worldState,
+              protocolSpec,
+              blockHashLookup,
+              !blockTracer.isEnabled() ? OperationTracer.NO_TRACING : blockTracer,
+              blockAccessListBuilder,
+              miningBeneficiary,
+              blobGasPrice);
+      protocolSpec
+          .getPreExecutionProcessor()
+          .process(blockProcessingContext, preExecutionAccessLocationTracker);
 
       if (!context.isSequentialExecutionRequested()) {
         parallelProcessor =
@@ -281,6 +287,15 @@ public abstract class AbstractBlockProcessor implements BlockProcessor {
                 transactionLocationTracker);
 
         if (transactionProcessingResult.isInvalid()) {
+          if (isExecutionInterrupted(transactionProcessingResult)) {
+            // rethrown, as the transaction processor caught the interruption of this thread and
+            // turned it into an invalid result; the outer catch makes it a local failure and
+            // logs the block context
+            throw new EvmInterruptedException(
+                MessageFormat.format(
+                    "interrupted at transaction {0}",
+                    transaction.getHash().getBytes().toHexString()));
+          }
           String errorMessage =
               MessageFormat.format(
                   "Block processing error: transaction invalid {0}. Block {1} Transaction {2}",
@@ -412,6 +427,9 @@ public abstract class AbstractBlockProcessor implements BlockProcessor {
                       .get()
                       .process(requestProcessingContext, postExecutionAccessLocationTracker));
         }
+      } catch (final EvmInterruptedException e) {
+        // kept out of the catch below, the outer catch returns it as a local failure
+        throw e;
       } catch (final Exception e) {
         LOG.error("failed processing requests", e);
         resetWorldStateOnFailure(worldState);
@@ -534,6 +552,15 @@ public abstract class AbstractBlockProcessor implements BlockProcessor {
                   blockHashLookup.getAccessedAncestors(),
                   inclusionListValidationResult)),
           parallelizedTxFound ? Optional.of(nbParallelTx) : Optional.empty());
+    } catch (final EvmInterruptedException e) {
+      // this thread was interrupted, which says nothing about the block: fail with the
+      // interruption as the cause so that the block is neither recorded as bad nor reported
+      // invalid, whether it hit a transaction or a pre-execution or request system call
+      LOG.info("Block processing interrupted. Block {}: {}", blockHeader.getHash(), e.getMessage());
+      resetWorldStateOnFailure(worldState);
+      // the kill switch cleared the interrupt it threw on, and the caller must still see it
+      Thread.currentThread().interrupt();
+      return new BlockProcessingResult(Optional.empty(), e);
     } catch (final MerkleTrieException | StorageException e) {
       // the block may be processed again on this world state, without the transactions before
       resetWorldStateOnFailure(worldState);
@@ -616,6 +643,15 @@ public abstract class AbstractBlockProcessor implements BlockProcessor {
         TransactionValidationParams.processingBlock(),
         blobGasPrice,
         accessLocationTracker);
+  }
+
+  /**
+   * Whether a transaction failed because the thread executing it was interrupted, rather than
+   * because the transaction is invalid.
+   */
+  private static boolean isExecutionInterrupted(final TransactionProcessingResult result) {
+    return result.getValidationResult().getInvalidReason()
+        == TransactionInvalidReason.EXECUTION_INTERRUPTED;
   }
 
   @VisibleForTesting

@@ -56,6 +56,7 @@ import org.hyperledger.besu.ethereum.trie.MerkleTrieException;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.MissingCodeException;
 import org.hyperledger.besu.ethereum.worldstate.WorldStateArchive;
 import org.hyperledger.besu.ethereum.worldstate.WorldStateQueryParams;
+import org.hyperledger.besu.evm.internal.EvmInterruptedException;
 import org.hyperledger.besu.plugin.services.exception.StorageException;
 import org.hyperledger.besu.plugin.services.storage.DataStorageFormat;
 import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
@@ -119,6 +120,10 @@ public class MainnetBlockValidatorTest {
         Arguments.of(
             "interrupted",
             new IllegalStateException("Interrupted", new InterruptedException()),
+            false),
+        Arguments.of(
+            "EVM execution interrupted",
+            new EvmInterruptedException("EVM execution cancelled by thread interrupt"),
             false),
         Arguments.of("cancelled", new CancellationException("Cancelled"), false),
         Arguments.of(

@@ -97,10 +97,16 @@ public class TransactionSelectionServiceImpl implements TransactionSelectionServ
 
     @Override
     public BlockAwareOperationTracer getOperationTracer() {
-      return new TracerAggregator(
+      // the selectors that keep the default NO_TRACING (or return null) trace nothing, so when no
+      // other tracer is left the canonical NO_TRACING is returned, for the untraced EVM loops
+      final List<BlockAwareOperationTracer> tracers =
           pluginTransactionSelectors.stream()
               .map(PluginTransactionSelector::getOperationTracer)
-              .toList());
+              .filter(tracer -> tracer != null && tracer != BlockAwareOperationTracer.NO_TRACING)
+              .toList();
+      return tracers.isEmpty()
+          ? BlockAwareOperationTracer.NO_TRACING
+          : new TracerAggregator(tracers);
     }
 
     @Override

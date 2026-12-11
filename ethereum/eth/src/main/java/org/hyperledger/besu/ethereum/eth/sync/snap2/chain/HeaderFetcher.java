@@ -58,18 +58,22 @@ public final class HeaderFetcher {
     this.headersPerRequest = headersPerRequest;
   }
 
-  /** Returns the header with the given hash. */
+  /** Returns the header with the given hash, a head just announced if asked for the pivot. */
   public CompletableFuture<BlockHeader> byHash(final Hash hash, final Priority priority) {
+    // a head just announced is only known by the peers closest to the tip
+    return byHash(hash, priority, priority == Priority.PIVOT ? sender.bestPeerHeight() : 0);
+  }
+
+  /** Returns the header with the given hash, of the block with the given number. */
+  public CompletableFuture<BlockHeader> byHash(
+      final Hash hash, final Priority priority, final long number) {
     return heads
         .knownHeader(hash)
         .map(CompletableFuture::completedFuture)
         .orElseGet(
             () -> {
-              // a head just announced is only known by the peers closest to the tip
-              final long recent =
-                  priority == Priority.PIVOT ? announced(sender.bestPeerHeight()) : 0;
               final CompletableFuture<Response<List<BlockHeader>>> request =
-                  request(hash, 1, priority, recent);
+                  request(hash, 1, priority, announced(number));
               final CompletableFuture<BlockHeader> header =
                   request.thenApply(answer -> answer.value().getFirst());
               // the scheduler retries the request until it is cancelled
