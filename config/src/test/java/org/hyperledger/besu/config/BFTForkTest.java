@@ -17,6 +17,8 @@ package org.hyperledger.besu.config;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import org.hyperledger.besu.datatypes.Address;
+
 import java.util.Collections;
 import java.util.Map;
 
@@ -127,6 +129,48 @@ public class BFTForkTest {
 
     final BftFork bftFork = new BftFork(config);
     assertThat(bftFork.isMiningBeneficiaryConfigured()).isTrue();
+  }
+
+  @Test
+  public void isBeneficiariesContractAddressConfigured_noKeySet() {
+    final BftFork bftFork = new BftFork(JsonUtil.objectNodeFromString("{}"));
+
+    assertThat(bftFork.isBeneficiariesContractAddressConfigured()).isFalse();
+    assertThat(bftFork.getBeneficiariesContractAddress()).isEmpty();
+  }
+
+  @Test
+  public void emptyBeneficiariesContractAddressIsConfiguredButEmpty() {
+    final BftFork bftFork =
+        new BftFork(
+            JsonUtil.objectNodeFromMap(Map.of(BftFork.BENEFICIARIES_CONTRACT_ADDRESS_KEY, "")));
+
+    assertThat(bftFork.isBeneficiariesContractAddressConfigured()).isTrue();
+    assertThat(bftFork.getBeneficiariesContractAddress()).isEmpty();
+  }
+
+  @Test
+  public void getBeneficiariesContractAddress_whenAddressIsProvided() {
+    final BftFork bftFork =
+        new BftFork(
+            JsonUtil.objectNodeFromMap(
+                Map.of(BftFork.BENEFICIARIES_CONTRACT_ADDRESS_KEY, BENEFICIARY)));
+
+    assertThat(bftFork.isBeneficiariesContractAddressConfigured()).isTrue();
+    assertThat(bftFork.getBeneficiariesContractAddress())
+        .contains(Address.fromHexString(BENEFICIARY));
+  }
+
+  @Test
+  public void getBeneficiariesContractAddress_throwsOnInvalidAddress() {
+    final BftFork bftFork =
+        new BftFork(
+            JsonUtil.objectNodeFromMap(Map.of(BftFork.BENEFICIARIES_CONTRACT_ADDRESS_KEY, "bla")));
+
+    assertThatThrownBy(bftFork::getBeneficiariesContractAddress)
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining(
+            "Beneficiary contract address in transition config is not a valid ethereum address");
   }
 
   @Test
