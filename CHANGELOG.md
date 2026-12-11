@@ -107,6 +107,8 @@
 - The `--sync-mode=SNAP2` back-fill writes the bodies and receipts of the chain history to disk once instead of twice, skipping the write-ahead log, and holds back while RocksDB is behind with its writes. [#12107](https://github.com/besu-eth/besu/pull/12107)
 - RocksDB no longer reuses the files of its write-ahead log, in every database, since it refuses writes that skip the log while it does. [#12107](https://github.com/besu-eth/besu/pull/12107)
 - Block import hashes the transactions and receipts roots of a large block in parallel; `--Xparallel-block-roots-enabled=false` turns this off. [#11925](https://github.com/besu-eth/besu/pull/11925)
+- Bonsai rolls the world state of a deep reorg in batches, and a fork choice to a head more than 512 blocks away moves to it in the background instead of timing out, with `engine_forkchoiceUpdated` and `engine_newPayload` answering `SYNCING` until it is done. [#11585](https://github.com/besu-eth/besu/pull/11585)
+- Deep chain reorgs update the chain index in linear time and bounded memory, committed in chunks, and reorgs deeper than 64 blocks no longer return their transactions to the transaction pool. [#11586](https://github.com/besu-eth/besu/pull/11586)
 
 ## 26.11.3
 
