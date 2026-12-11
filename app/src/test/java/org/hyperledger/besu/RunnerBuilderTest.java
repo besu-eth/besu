@@ -444,7 +444,7 @@ public final class RunnerBuilderTest {
         .p2pListenInterface("0.0.0.0")
         .p2pListenPort(30303)
         .p2pAdvertisedHost("127.0.0.1")
-        .p2pEnabled(true)
+        .p2pEnabled(false)
         .natMethod(NatMethod.NONE)
         .besuController(besuController)
         .ethNetworkConfig(mockMainnet)

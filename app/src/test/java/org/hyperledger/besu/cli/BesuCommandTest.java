@@ -58,6 +58,7 @@ import static org.mockito.Mockito.when;
 import org.hyperledger.besu.cli.config.EthNetworkConfig;
 import org.hyperledger.besu.cli.config.NativeRequirement;
 import org.hyperledger.besu.cli.options.LoggingFormat;
+import org.hyperledger.besu.cli.options.RPCOptions;
 import org.hyperledger.besu.config.GenesisConfig;
 import org.hyperledger.besu.config.MergeConfiguration;
 import org.hyperledger.besu.config.NetworkDefinition;
@@ -129,6 +130,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
@@ -2664,6 +2666,30 @@ public class BesuCommandTest extends CommandTestAbstract {
     parseCommand("--Xrpc-vertx-worker-pool-size=0");
     assertThat(commandErrorOutput.toString(UTF_8))
         .contains("Invalid value for option '--Xrpc-vertx-worker-pool-size'", "0");
+  }
+
+  @Test
+  public void assertThatDefaultEngineRpcVertxPoolSizesWork() {
+    final TestBesuCommand command = parseCommand();
+    assertThat(commandErrorOutput.toString(UTF_8)).isEmpty();
+    assertThat(command.getEngineVertxOptions().getWorkerPoolSize())
+        .isEqualTo(RPCOptions.DEFAULT_ENGINE_WORKER_POOL_SIZE);
+    assertThat(command.getEngineVertxOptions().getEventLoopPoolSize())
+        .isEqualTo(RPCOptions.DEFAULT_ENGINE_EVENT_LOOP_POOL_SIZE);
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "--Xengine-rpc-vertx-worker-pool-size, abc",
+    "--Xengine-rpc-vertx-worker-pool-size, 0",
+    "--Xengine-rpc-vertx-event-loop-pool-size, abc",
+    "--Xengine-rpc-vertx-event-loop-pool-size, 0"
+  })
+  public void assertThatInvalidEngineRpcVertxPoolSizeFails(
+      final String option, final String value) {
+    parseCommand(option + "=" + value);
+    assertThat(commandErrorOutput.toString(UTF_8))
+        .contains("Invalid value for option '" + option + "'", value);
   }
 
   @Test

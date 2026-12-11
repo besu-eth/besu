@@ -1035,7 +1035,7 @@ public class RunnerBuilder {
           engineJsonRpcConfiguration.get().isAuthenticationEnabled()
               ? Optional.of(
                   new EngineAuthService(
-                      vertx,
+                      engineVertx,
                       Optional.ofNullable(
                           engineJsonRpcConfiguration.get().getAuthenticationPublicKeyFile()),
                       dataDir))
