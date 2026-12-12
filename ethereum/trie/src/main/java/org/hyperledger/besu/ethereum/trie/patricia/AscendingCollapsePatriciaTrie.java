@@ -26,12 +26,14 @@ import org.hyperledger.besu.ethereum.trie.TrieBytes;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Function;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
 import org.apache.tuweni.bytes.MutableBytes;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Streaming Merkle Patricia trie for strictly ascending bulk inserts.
@@ -93,15 +95,15 @@ public final class AscendingCollapsePatriciaTrie {
   private final DefaultNodeFactory<Bytes> nodeFactory =
       new DefaultNodeFactory<>(Function.identity()) {
         @Override
-        public Optional<Node<Bytes>> retrieve(final Bytes location, final Bytes32 hash) {
+        public Optional<Node<Bytes>> retrieve(final @Nullable Bytes location, final Bytes32 hash) {
           // only a key the prepared keys should have held reaches a collapsed subtree
           throw new IllegalArgumentException("prepared keys do not form a complete subtree");
         }
       };
   private final NodeUpdater sink;
   private Node<Bytes> root = NullNode.instance();
-  private Bytes lastKey;
-  private Bytes lastPath;
+  private @Nullable Bytes lastKey;
+  private @Nullable Bytes lastPath;
   private long insertCount;
   private boolean sealed;
 
@@ -176,10 +178,10 @@ public final class AscendingCollapsePatriciaTrie {
   public final class SubtreeBuilder {
     private final NodeUpdater sink;
     private Node<Bytes> top = NullNode.instance();
-    private Bytes firstKey;
-    private Bytes firstValue;
-    private Bytes lastKey;
-    private Bytes lastPath;
+    private @Nullable Bytes firstKey;
+    private @Nullable Bytes firstValue;
+    private @Nullable Bytes lastKey;
+    private @Nullable Bytes lastPath;
     private int size;
     private boolean built;
 
@@ -230,12 +232,18 @@ public final class AscendingCollapsePatriciaTrie {
         throw new IllegalStateException("subtree already built");
       }
       built = true;
-      return new Subtree(firstKey, firstValue, lastKey, size, collapsed(top, Bytes.EMPTY, sink));
+      return new Subtree(
+          Objects.requireNonNull(firstKey),
+          Objects.requireNonNull(firstValue),
+          Objects.requireNonNull(lastKey),
+          size,
+          collapsed(top, Bytes.EMPTY, sink));
     }
   }
 
   // a key must come after every key inserted so far, with a value
-  private static void checkInsert(final Bytes lastKey, final Bytes key, final Bytes value) {
+  private static void checkInsert(
+      final @Nullable Bytes lastKey, final Bytes key, final Bytes value) {
     if (value == null || value.isEmpty()) {
       throw new IllegalArgumentException("Patricia trie rejects empty values");
     }
@@ -343,7 +351,7 @@ public final class AscendingCollapsePatriciaTrie {
   }
 
   // where the subtree holding the previous key starts, one nibble below where the paths split
-  private static Bytes finished(final Bytes previousPath, final Bytes path) {
+  private static @Nullable Bytes finished(final @Nullable Bytes previousPath, final Bytes path) {
     return previousPath == null
         ? null
         : previousPath.slice(0, previousPath.commonPrefixLength(path) + 1);

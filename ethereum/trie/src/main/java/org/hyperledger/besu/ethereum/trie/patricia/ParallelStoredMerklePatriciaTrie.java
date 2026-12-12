@@ -41,6 +41,7 @@ import java.util.stream.Collectors;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
+import org.jspecify.annotations.Nullable;
 
 /**
  * A parallel implementation of StoredMerklePatriciaTrie that processes updates in parallel.
@@ -347,8 +348,10 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
                 Collectors.partitioningBy(
                     entry -> entry.getValue().size() > 1 && groupedUpdates.size() > 1,
                     Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue)));
-    final Map<Byte, List<UpdateEntry<V>>> largeGroups = partitionedGroups.get(true);
-    final Map<Byte, List<UpdateEntry<V>>> smallGroups = partitionedGroups.get(false);
+    final Map<Byte, List<UpdateEntry<V>>> largeGroups =
+        Objects.requireNonNull(partitionedGroups.get(true));
+    final Map<Byte, List<UpdateEntry<V>>> smallGroups =
+        Objects.requireNonNull(partitionedGroups.get(false));
 
     final List<ForkJoinTask<Void>> forkJoinTasks = new ArrayList<>();
 
@@ -671,7 +674,7 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
       final Bytes remainingPath = entry.path.slice(pathOffset);
       final PathNodeVisitor<V> visitor =
           entry.isMerge()
-              ? getDeferredPutVisitor(entry.merger())
+              ? getDeferredPutVisitor(Objects.requireNonNull(entry.merger()))
               : (entry.value.isPresent() ? getPutVisitor(entry.value.get()) : getRemoveVisitor());
       updatedNode = updatedNode.accept(visitor, remainingPath);
     }
@@ -768,7 +771,7 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
    *     traversal
    */
   private record UpdateEntry<V>(
-      Bytes path, Optional<V> value, Function<Optional<V>, Optional<V>> merger) {
+      Bytes path, Optional<V> value, @Nullable Function<Optional<V>, Optional<V>> merger) {
     boolean isMerge() {
       return merger != null;
     }
@@ -807,8 +810,8 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
   private static class CommitCache {
     private final Map<Bytes, NodeData> cache = new ConcurrentHashMap<>();
 
-    void store(final Bytes location, final Bytes32 hash, final Bytes encodedBytes) {
-      cache.put(location, new NodeData(hash, encodedBytes));
+    void store(final @Nullable Bytes location, final Bytes32 hash, final Bytes encodedBytes) {
+      cache.put(location == null ? Bytes.EMPTY : location, new NodeData(hash, encodedBytes));
     }
 
     void flushTo(final NodeUpdater nodeUpdater) {

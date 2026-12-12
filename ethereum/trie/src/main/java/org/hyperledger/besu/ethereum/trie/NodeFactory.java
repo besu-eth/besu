@@ -19,6 +19,7 @@ import java.util.Optional;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
+import org.jspecify.annotations.Nullable;
 
 public interface NodeFactory<V> {
 
@@ -30,7 +31,7 @@ public interface NodeFactory<V> {
 
   Node<V> createLeaf(Bytes path, V value);
 
-  default Optional<Node<V>> retrieve(final Bytes location, final Bytes32 hash) {
+  default Optional<Node<V>> retrieve(final @Nullable Bytes location, final Bytes32 hash) {
     throw new UnsupportedOperationException("retrieve is not implemented");
   }
 }
