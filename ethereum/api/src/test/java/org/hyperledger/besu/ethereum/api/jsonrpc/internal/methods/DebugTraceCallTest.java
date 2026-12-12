@@ -30,8 +30,14 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcRespon
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType;
 import org.hyperledger.besu.ethereum.api.query.BlockchainQueries;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
+import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
+import org.hyperledger.besu.ethereum.mainnet.ValidationResult;
+import org.hyperledger.besu.ethereum.processing.TransactionProcessingResult;
+import org.hyperledger.besu.ethereum.transaction.PreCloseStateHandler;
+import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 import org.hyperledger.besu.ethereum.transaction.TransactionSimulator;
+import org.hyperledger.besu.ethereum.transaction.TransactionSimulatorResult;
 
 import java.util.Map;
 import java.util.Optional;
@@ -79,6 +85,33 @@ class DebugTraceCallTest {
     method.response(request(Map.of("enableMemory", true)));
 
     verify(transactionSimulator).process(any(), any(), any(), any(), any(), eq(blockHeader));
+  }
+
+  @Test
+  void mapsInvalidTransactionReasonToItsDeclaredError() {
+    final String reason = "gasPrice is less than the current BaseFee";
+    final TransactionSimulatorResult invalid =
+        new TransactionSimulatorResult(
+            mock(Transaction.class),
+            TransactionProcessingResult.invalid(
+                ValidationResult.invalid(
+                    TransactionInvalidReason.GAS_PRICE_BELOW_CURRENT_BASE_FEE, reason)));
+    when(transactionSimulator.process(any(), any(), any(), any(), any(), eq(blockHeader)))
+        .thenAnswer(
+            invocation -> {
+              final PreCloseStateHandler<?> handler = invocation.getArgument(4);
+              return handler.apply(null, Optional.of(invalid));
+            });
+
+    final JsonRpcResponse response = method.response(request(Map.of()));
+
+    assertThat(response).isInstanceOf(JsonRpcErrorResponse.class);
+    final JsonRpcError error = ((JsonRpcErrorResponse) response).getError();
+    assertThat(error.getCode()).isEqualTo(RpcErrorType.GAS_PRICE_BELOW_CURRENT_BASE_FEE.getCode());
+    assertThat(error.getMessage())
+        .isEqualTo(
+            RpcErrorType.GAS_PRICE_BELOW_CURRENT_BASE_FEE.getMessage() + " (" + reason + ")");
+    assertThat(error.getData()).isNull();
   }
 
   private static JsonRpcRequestContext request(final Map<String, Object> traceConfig) {
