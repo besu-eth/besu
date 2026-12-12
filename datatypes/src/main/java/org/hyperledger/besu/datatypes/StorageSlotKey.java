@@ -31,6 +31,14 @@ import org.apache.tuweni.units.bigints.UInt256;
  */
 public class StorageSlotKey implements Comparable<StorageSlotKey> {
 
+  private static final int HASH_CACHE_SIZE = 1 << 15;
+
+  // Lossy and direct-mapped, shared by every world state: a slot read by several transactions of
+  // a block, or by the prewarmer before them, is hashed once.
+  private static final SlotHash[] HASH_CACHE = new SlotHash[HASH_CACHE_SIZE];
+
+  private record SlotHash(UInt256 slotKey, Hash hash) {}
+
   private final Hash slotHash;
   private final Optional<UInt256> slotKey;
 
@@ -51,7 +59,27 @@ public class StorageSlotKey implements Comparable<StorageSlotKey> {
    * @param slotKey the UInt256 storage slot key.
    */
   public StorageSlotKey(final UInt256 slotKey) {
-    this(Hash.hash(slotKey), Optional.of(slotKey));
+    this(hashSlot(slotKey), Optional.of(slotKey));
+  }
+
+  /**
+   * Returns the Keccak-256 hash of a storage slot key, from a cache shared by all callers when
+   * present.
+   *
+   * @param slotKey the slot key
+   * @return the hash of the slot key
+   */
+  public static Hash hashSlot(final UInt256 slotKey) {
+    final int h = slotKey.hashCode();
+    final int index = (h ^ (h >>> 16)) & (HASH_CACHE_SIZE - 1);
+    final SlotHash cached = HASH_CACHE[index];
+    if (cached != null && cached.slotKey.equals(slotKey)) {
+      return cached.hash;
+    }
+
+    final Hash hash = Hash.hash(slotKey);
+    HASH_CACHE[index] = new SlotHash(slotKey, hash);
+    return hash;
   }
 
   /**
