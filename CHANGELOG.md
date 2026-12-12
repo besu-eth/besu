@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Breaking Changes
+- `evmtool run` and the fluent `EVMExecutor` now follow EIP-8246 from Amsterdam: a self-destructed account keeps its balance and has its nonce, code and storage cleared, as on a node. Previously the account was deleted and its balance burned. `EvmSpec` for Amsterdam, Bogota and Polis also now uses the Amsterdam gas calculator instead of Prague's. [#11474](https://github.com/besu-eth/besu/issues/11474)
 - BFT `pertxgaslimit` of `0` no longer disables Osaka's EIP-7825 per-transaction gas caps; those fork caps apply instead. Previously `0` meant no per-transaction gas limit. A chain that already includes a transaction above Osaka's `2^24` cap and uses `pertxgaslimit: 0` will fail to sync unless it sets an explicit large `pertxgaslimit`. [#12010](https://github.com/besu-eth/besu/pull/12010)
 - `trace_call`, `trace_callMany` and `trace_rawTransaction` no longer report a successful contract creation when `--rpc-max-trace-steps` truncates an out-of-gas CREATE mid-initcode. The flat trace now takes the error (and root `gasUsed`) from the transaction result for any call/create context still open when the frame walk ends. [#12082](https://github.com/besu-eth/besu/issues/12082)
 - `eth_simulateV1` with `traceTransfers: true` on pre-Amsterdam blocks now returns contract logs together with synthetic ETH transfer logs, in execution order. Previously only the transfer logs were returned. [#12021](https://github.com/besu-eth/besu/pull/12021)
