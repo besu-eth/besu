@@ -18,6 +18,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import org.hyperledger.besu.ethereum.core.FrameGasCapVectors;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.processing.TransactionProcessingResult;
 
@@ -216,5 +217,31 @@ public class BlockGasAccountingStrategyTest {
             BlockGasAccountingStrategy.AMSTERDAM.hasBlockCapacity(
                 50_000L, 40_000L, 60_000L, 0L, blockGasLimit))
         .isTrue();
+  }
+
+  @Test
+  public void frameTransactionCapacityReservesTheExecutionBound() {
+    // max(intrinsic + execution gas, calldata floor) of this frame transaction is 2^24; its state
+    // gas fits either way.
+    final Transaction transaction = FrameGasCapVectors.atCapStandard();
+    final long blockGasLimit = 60_000_000L;
+    final long executionReservation = FrameGasCapVectors.CAP;
+
+    assertThat(
+            BlockGasAccountingStrategy.AMSTERDAM.hasBlockCapacity(
+                transaction,
+                Long.MAX_VALUE,
+                blockGasLimit - executionReservation,
+                0L,
+                blockGasLimit))
+        .isTrue();
+    assertThat(
+            BlockGasAccountingStrategy.AMSTERDAM.hasBlockCapacity(
+                transaction,
+                Long.MAX_VALUE,
+                blockGasLimit - executionReservation + 1,
+                0L,
+                blockGasLimit))
+        .isFalse();
   }
 }
