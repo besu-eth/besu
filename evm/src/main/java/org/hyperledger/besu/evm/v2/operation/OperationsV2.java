@@ -57,6 +57,9 @@ import org.hyperledger.besu.evm.operation.ExpOperation;
 import org.hyperledger.besu.evm.operation.ExtCodeCopyOperation;
 import org.hyperledger.besu.evm.operation.ExtCodeHashOperation;
 import org.hyperledger.besu.evm.operation.ExtCodeSizeOperation;
+import org.hyperledger.besu.evm.operation.FrameDataCopyOperation;
+import org.hyperledger.besu.evm.operation.FrameDataLoadOperation;
+import org.hyperledger.besu.evm.operation.FrameParamOperation;
 import org.hyperledger.besu.evm.operation.GasLimitOperation;
 import org.hyperledger.besu.evm.operation.GasOperation;
 import org.hyperledger.besu.evm.operation.GasPriceOperation;
@@ -288,6 +291,9 @@ public final class OperationsV2 {
       case StaticCallOperation ignored -> new StaticCallOperationV2(gasCalculator);
       case RevertOperation ignored -> new RevertOperationV2(gasCalculator);
       case PayOperation ignored -> new PayOperationV2(gasCalculator);
+      case FrameDataLoadOperation ignored -> new FrameDataLoadOperationV2(gasCalculator);
+      case FrameDataCopyOperation ignored -> new FrameDataCopyOperationV2(gasCalculator);
+      case FrameParamOperation ignored -> new FrameParamOperationV2(gasCalculator);
       // the v1 operation does not expose its settings, so they follow the forks that introduced
       // them
       case SelfDestructOperation ignored ->
