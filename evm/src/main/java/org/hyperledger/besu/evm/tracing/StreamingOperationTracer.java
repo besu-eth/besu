@@ -19,6 +19,7 @@ import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.operation.AbstractCallOperation;
 import org.hyperledger.besu.evm.operation.Operation;
 import org.hyperledger.besu.evm.tracing.OpCodeTracerConfigBuilder.OpCodeTracerConfig;
+import org.hyperledger.besu.evm.v2.operation.AbstractCallOperationV2;
 
 import java.io.PrintStream;
 import java.io.PrintWriter;
@@ -182,7 +183,8 @@ public class StreamingOperationTracer implements OperationTracer {
     final int opcode = currentOp.getOpcode();
     final Bytes returnData = messageFrame.getReturnData();
     long thisGasCost = executeResult.getGasCost();
-    if (currentOp instanceof AbstractCallOperation) {
+    if (currentOp instanceof AbstractCallOperation
+        || currentOp instanceof AbstractCallOperationV2) {
       thisGasCost += messageFrame.getMessageFrameStack().getFirst().getRemainingGas();
     }
 

@@ -91,6 +91,7 @@ import org.hyperledger.besu.evm.v2.operation.AddModOperationV2;
 import org.hyperledger.besu.evm.v2.operation.AddOperationV2;
 import org.hyperledger.besu.evm.v2.operation.AndOperationV2;
 import org.hyperledger.besu.evm.v2.operation.ByteOperationV2;
+import org.hyperledger.besu.evm.v2.operation.ChainIdOperationV2;
 import org.hyperledger.besu.evm.v2.operation.CountLeadingZerosOperationV2;
 import org.hyperledger.besu.evm.v2.operation.DivOperationV2;
 import org.hyperledger.besu.evm.v2.operation.DupNOperationV2;
@@ -109,7 +110,6 @@ import org.hyperledger.besu.evm.v2.operation.ModOperationV2;
 import org.hyperledger.besu.evm.v2.operation.MulModOperationV2;
 import org.hyperledger.besu.evm.v2.operation.MulOperationV2;
 import org.hyperledger.besu.evm.v2.operation.NotOperationV2;
-import org.hyperledger.besu.evm.v2.operation.OperationsV2;
 import org.hyperledger.besu.evm.v2.operation.OrOperationV2;
 import org.hyperledger.besu.evm.v2.operation.PopOperationV2;
 import org.hyperledger.besu.evm.v2.operation.PushOperationV2;
@@ -197,8 +197,6 @@ public class EVM {
 
   private final JumpDestOnlyCodeCache jumpDestOnlyCodeCache;
 
-  private final Operation[] operationsV2;
-
   /**
    * Instantiates a new Evm.
    *
@@ -223,11 +221,6 @@ public class EVM {
     enableShanghai = EvmSpecVersion.SHANGHAI.ordinal() <= evmSpecVersion.ordinal();
     enableAmsterdam = EvmSpecVersion.AMSTERDAM.ordinal() <= evmSpecVersion.ordinal();
     enableOsaka = EvmSpecVersion.OSAKA.ordinal() <= evmSpecVersion.ordinal();
-
-    operationsV2 =
-        evmConfiguration.enableEvmV2()
-            ? OperationsV2.of(operations.getOperations(), gasCalculator, evmSpecVersion)
-            : null;
   }
 
   /**
@@ -296,6 +289,8 @@ public class EVM {
     Operation op = operations.get(ChainIdOperation.OPCODE);
     if (op instanceof ChainIdOperation chainIdOperation) {
       return Optional.of(chainIdOperation.getChainId());
+    } else if (op instanceof ChainIdOperationV2 chainIdOperationV2) {
+      return Optional.of(chainIdOperationV2.getChainId());
     } else {
       return Optional.empty();
     }
@@ -952,7 +947,7 @@ public class EVM {
           enableAmsterdam
               ? ExchangeOperationV2.staticOperation(frame, code, pc)
               : InvalidOperationV2.invalidOperationResult(opcode);
-      default -> operationsV2[opcode].execute(frame, this);
+      default -> operations.get(opcode).execute(frame, this);
     };
   }
 
