@@ -215,7 +215,7 @@ public class EngineNewPayloadV5Test extends EngineNewPayloadV4Test {
       param.remove("blockAccessList");
     }
     if (slotNumber != null) {
-      param.put("slotNumber", Bytes.ofUnsignedLong(slotNumber).toHexString());
+      param.put("slotNumber", Bytes.ofUnsignedLong(slotNumber).toQuantityHexString());
     } else {
       param.remove("slotNumber");
     }
@@ -227,7 +227,7 @@ public class EngineNewPayloadV5Test extends EngineNewPayloadV4Test {
       final Map<String, Object> payload, final BlockHeader header, final List<String> txs) {
     super.setDefaultExecutionPayloadFields(payload, header, txs);
     payload.put("blockAccessList", blockAccessListAsParam(new BlockAccessList(emptyList())));
-    payload.put("slotNumber", Bytes.ofUnsignedLong(header.getSlotNumber()).toHexString());
+    payload.put("slotNumber", Bytes.ofUnsignedLong(header.getSlotNumber()).toQuantityHexString());
   }
 
   @Override

@@ -428,6 +428,18 @@ public class EngineNewPayloadV1Test extends AbstractScheduledApiTest {
   }
 
   @Test
+  public void shouldRejectTimestampQuantityWithLeadingZeros() {
+    // QUANTITY values with leading zeros (e.g. "0x01") used to deserialize; they must be rejected.
+    final BlockHeader mockHeader = createBlockHeader(getMinSupportedTimestamp());
+    final Map<String, Object> payload = mockEnginePayloadParam(mockHeader, emptyList());
+    payload.put("timestamp", "0x0" + Long.toHexString(mockHeader.getTimestamp()));
+
+    final JsonRpcError jsonRpcError = fromErrorResp(resp(requestParams(payload)));
+    assertThat(jsonRpcError.getCode()).isEqualTo(INVALID_PARAMS.getCode());
+    verify(engineCallListener, times(1)).executionEngineCalled();
+  }
+
+  @Test
   public void shouldReturnInvalidWhenBadBlock() {
     BlockHeader mockHeader = createBlockHeader(getMinSupportedTimestamp());
     badBlockManager.addBadHeader(mockHeader, BadBlockCause.fromValidationFailure("error 42"));
@@ -651,11 +663,13 @@ public class EngineNewPayloadV1Test extends AbstractScheduledApiTest {
     payload.put("parentHash", header.getParentHash().toHexString());
     payload.put("feeRecipient", header.getCoinbase().getBytes().toHexString());
     payload.put("stateRoot", header.getStateRoot().toHexString());
-    payload.put("blockNumber", Bytes.ofUnsignedLong(header.getNumber()).toHexString());
+    // QUANTITY fields must be canonical (no leading zeros). Bytes.ofUnsignedLong(...).toHexString()
+    // pads to 8 bytes and is rejected by QuantityJson.
+    payload.put("blockNumber", Bytes.ofUnsignedLong(header.getNumber()).toQuantityHexString());
     payload.put("baseFeePerGas", header.getBaseFee().map(Wei::toHexString).orElse("0x0"));
-    payload.put("gasLimit", Bytes.ofUnsignedLong(header.getGasLimit()).toHexString());
-    payload.put("gasUsed", Bytes.ofUnsignedLong(header.getGasUsed()).toHexString());
-    payload.put("timestamp", Bytes.ofUnsignedLong(header.getTimestamp()).toHexString());
+    payload.put("gasLimit", Bytes.ofUnsignedLong(header.getGasLimit()).toQuantityHexString());
+    payload.put("gasUsed", Bytes.ofUnsignedLong(header.getGasUsed()).toQuantityHexString());
+    payload.put("timestamp", Bytes.ofUnsignedLong(header.getTimestamp()).toQuantityHexString());
     payload.put(
         "extraData", header.getExtraData() == null ? null : header.getExtraData().toHexString());
     payload.put("receiptsRoot", header.getReceiptsRoot().toHexString());
