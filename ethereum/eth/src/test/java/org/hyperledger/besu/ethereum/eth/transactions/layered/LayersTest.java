@@ -38,6 +38,7 @@ import static org.hyperledger.besu.ethereum.eth.transactions.layered.LayersTest.
 import static org.hyperledger.besu.plugin.data.TransactionSelectionResult.TX_EVALUATION_TOO_LONG;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.when;
@@ -201,6 +202,12 @@ public class LayersTest extends BaseTransactionPoolTest {
   @ParameterizedTest
   @MethodSource("providerSenderBalance")
   void senderBalance(final Scenario scenario) {
+    assertScenario(scenario);
+  }
+
+  @ParameterizedTest
+  @MethodSource("providerPromotionFilter")
+  void promotionFilter(final Scenario scenario) {
     assertScenario(scenario);
   }
 
@@ -1454,6 +1461,67 @@ public class LayersTest extends BaseTransactionPoolTest {
                 .hasSenderEnoughBalance(S1, true)
                 .confirmedForSenders()
                 .expectedPrioritizedForSender(S1, 0)
+                .expectedReadyForSenders()),
+        Arguments.of(
+            new Scenario("replacement the sender cannot afford is demoted with its successors")
+                .addForSender(S1, 0, 1)
+                .expectedPrioritizedForSender(S1, 0, 1)
+                // replacement is accepted before the balance is checked
+                .hasSenderEnoughBalance(S1, false)
+                .replaceForSender(S1, 0)
+                // then it fails the check, so it is demoted and its successor with it
+                .expectedPrioritizedForSenders()
+                .expectedReadyForSender(S1, 0, 1)),
+        Arguments.of(
+            new Scenario("slots freed by a demoted replacement are refilled right away")
+                .addForSenders(S2, 0, S2, 1, S3, 0, S1, 0)
+                // prioritized is full, and S1 pays less than all of them
+                .expectedPrioritizedForSenders(S3, 0, S2, 0, S2, 1)
+                .expectedReadyForSender(S1, 0)
+                .hasSenderEnoughBalance(S2, false)
+                .replaceForSender(S2, 0)
+                // S2 txs are demoted and S1 takes their place without waiting for the next block
+                .expectedPrioritizedForSenders(S3, 0, S1, 0)
+                .expectedReadyForSender(S2, 0, 1)));
+  }
+
+  static Stream<Arguments> providerPromotionFilter() {
+    return Stream.of(
+        Arguments.of(
+            new Scenario("gap filling does not promote a tx not passing the promotion filter")
+                .hasSenderEnoughBalance(S1, 1, false)
+                .addForSender(S1, 1)
+                .expectedSparseForSender(S1, 1)
+                .addForSender(S1, 0)
+                // the gap is closed, but nonce 1 does not pass the filter, so it stays in sparse
+                .expectedPrioritizedForSender(S1, 0)
+                .expectedSparseForSender(S1, 1)
+                // it is promoted on the next block once it passes the filter
+                .hasSenderEnoughBalance(S1, 1, true)
+                .confirmedForSenders()
+                .expectedPrioritizedForSender(S1, 0, 1)
+                .expectedSparseForSenders()),
+        Arguments.of(
+            new Scenario("gap filling promotion chain stops at the first tx not passing the filter")
+                .hasSenderEnoughBalance(S1, 2, false)
+                .addForSender(S1, 1, 2, 3)
+                .expectedSparseForSender(S1, 1, 2, 3)
+                .addForSender(S1, 0)
+                .expectedPrioritizedForSender(S1, 0, 1)
+                .expectedSparseForSender(S1, 2, 3)),
+        Arguments.of(
+            new Scenario("block added promotion from ready honors the promotion filter")
+                .hasSenderEnoughBalance(S1, 1, false)
+                .addForSender(S1, 0, 1)
+                .expectedPrioritizedForSender(S1, 0)
+                .expectedReadyForSender(S1, 1)
+                // a new block does not promote it while it does not pass the filter
+                .confirmedForSenders()
+                .expectedPrioritizedForSender(S1, 0)
+                .expectedReadyForSender(S1, 1)
+                .hasSenderEnoughBalance(S1, 1, true)
+                .confirmedForSenders()
+                .expectedPrioritizedForSender(S1, 0, 1)
                 .expectedReadyForSenders()));
   }
 
@@ -2228,6 +2296,8 @@ public class LayersTest extends BaseTransactionPoolTest {
       actions.add(
           () -> {
             reset(senderBalanceChecker);
+            // the other senders keep having enough balance
+            when(senderBalanceChecker.hasEnoughBalanceFor(any())).thenReturn(true);
             when(senderBalanceChecker.hasEnoughBalanceFor(
                     argThat(
                         pendingTransaction ->
@@ -2237,6 +2307,25 @@ public class LayersTest extends BaseTransactionPoolTest {
                                 .equals(sender.address))))
                 .thenReturn(hasEnoughBalance);
           });
+      return this;
+    }
+
+    /**
+     * Like {@link #hasSenderEnoughBalance(Sender, boolean)} but only for the sender's tx with the
+     * given nonce, on top of what was set before for the other txs.
+     */
+    public Scenario hasSenderEnoughBalance(
+        final Sender sender, final long nonce, final boolean hasEnoughBalance) {
+      actions.add(
+          () ->
+              // doReturn does not invoke the mock, so the previous matchers never see a null
+              doReturn(hasEnoughBalance)
+                  .when(senderBalanceChecker)
+                  .hasEnoughBalanceFor(
+                      argThat(
+                          pendingTransaction ->
+                              pendingTransaction.getSender().equals(sender.address)
+                                  && pendingTransaction.getNonce() == nonce)));
       return this;
     }
 
