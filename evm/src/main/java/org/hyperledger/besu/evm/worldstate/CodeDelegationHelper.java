@@ -74,7 +74,8 @@ public class CodeDelegationHelper {
    * Returns the target account of the delegated code.
    *
    * @param worldUpdater the world updater.
-   * @param isPrecompile function to check if an address belongs to a precompile account.
+   * @param isCodelessTarget tells whether a delegation to an address runs no code, as for a
+   *     precompile.
    * @param account the account which has a code delegation.
    * @param eip7928AccessList data structure to record account and storage accesses.
    * @return the target address and its code. Throws an exception if the account does not have a
@@ -82,7 +83,7 @@ public class CodeDelegationHelper {
    */
   public static Target getTarget(
       final WorldUpdater worldUpdater,
-      final Predicate<Address> isPrecompile,
+      final Predicate<Address> isCodelessTarget,
       final Account account,
       final Optional<? extends Eip7928AccessList> eip7928AccessList)
       throws IllegalArgumentException {
@@ -99,12 +100,12 @@ public class CodeDelegationHelper {
 
     return new Target(
         targetAddress,
-        processTargetCode(worldUpdater, isPrecompile, targetAddress, eip7928AccessList));
+        processTargetCode(worldUpdater, isCodelessTarget, targetAddress, eip7928AccessList));
   }
 
   private static Code processTargetCode(
       final WorldUpdater worldUpdater,
-      final Predicate<Address> isPrecompile,
+      final Predicate<Address> isCodelessTarget,
       final Address targetAddress,
       final Optional<? extends Eip7928AccessList> eip7928AccessList) {
     if (targetAddress == null) {
@@ -116,7 +117,7 @@ public class CodeDelegationHelper {
       eip7928AccessList.get().addTouchedAccount(targetAddress);
     }
 
-    if (targetAccount == null || isPrecompile.test(targetAddress)) {
+    if (targetAccount == null || isCodelessTarget.test(targetAddress)) {
       return EMPTY_CODE;
     }
 
