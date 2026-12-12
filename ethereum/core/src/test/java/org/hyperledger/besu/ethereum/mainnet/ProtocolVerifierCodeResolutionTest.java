@@ -67,7 +67,7 @@ class ProtocolVerifierCodeResolutionTest {
   private static final long GAS_LIMIT = 1_000_000L;
 
   private static final Address VERIFIER = Address.SECP256K1_VERIFIER;
-  private static final Address PLAIN_VERIFIER = Address.P256_VERIFIER;
+  private static final Address PLAIN_VERIFIER = Address.LEANSPHINCS_VERIFIER;
   private static final Address CALLER = Address.fromHexString("0xca11");
   private static final Address PLAIN_VERIFIER_CALLER = Address.fromHexString("0xca12");
   private static final Address DELEGATE = Address.fromHexString("0xde1e");
@@ -195,7 +195,7 @@ class ProtocolVerifierCodeResolutionTest {
 
     assertThat(registry.getPrecompileAddresses())
         .filteredOn(address -> registry.get(address) instanceof ProtocolVerifier)
-        .containsExactlyInAnyOrder(VERIFIER, PLAIN_VERIFIER, Address.LEANSPHINCS_VERIFIER)
+        .containsExactlyInAnyOrder(VERIFIER, PLAIN_VERIFIER)
         .allMatch(spec.getGasCalculator()::isProtocolVerifier);
   }
 

@@ -89,8 +89,7 @@ public class EvmSpecTest {
     assertThat(gasCalculator).isInstanceOf(BogotaGasCalculator.class);
     assertThat(registry.getPrecompileAddresses())
         .filteredOn(address -> registry.get(address) instanceof ProtocolVerifier)
-        .containsExactlyInAnyOrder(
-            Address.SECP256K1_VERIFIER, Address.P256_VERIFIER, Address.LEANSPHINCS_VERIFIER)
+        .containsExactlyInAnyOrder(Address.SECP256K1_VERIFIER, Address.LEANSPHINCS_VERIFIER)
         .allMatch(gasCalculator::isProtocolVerifier);
   }
 

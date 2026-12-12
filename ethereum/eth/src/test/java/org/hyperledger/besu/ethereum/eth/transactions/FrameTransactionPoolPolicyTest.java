@@ -268,9 +268,6 @@ class FrameTransactionPoolPolicyTest {
   static Stream<Arguments> admittedProofs() {
     return Stream.of(
         Arguments.of(
-            "a P-256 proof, then the sender's secp256k1 proof that self_verify tests",
-            List.of(proof(Address.P256_VERIFIER, SENDER, 7_000L, 128), SENDER_PROOF, SELF_VERIFY)),
-        Arguments.of(
             "a leanSPHINCS proof",
             List.of(
                 SENDER_PROOF,
@@ -295,6 +292,12 @@ class FrameTransactionPoolPolicyTest {
   static Stream<Arguments> rejectedVerifiers() {
     return Stream.of(
         Arguments.of("a contract verifier", List.of(proof(OTHER, SENDER, 3_100L, 65), SELF_VERIFY)),
+        Arguments.of(
+            "the address of the removed P-256 verifier",
+            List.of(
+                proof(Address.fromHexString("0x81a2"), SENDER, 7_000L, 128),
+                SENDER_PROOF,
+                SELF_VERIFY)),
         Arguments.of(
             "a proof limit below the access and the verifier",
             List.of(proof(Address.SECP256K1_VERIFIER, SENDER, 3_099L, 65), SELF_VERIFY)));
@@ -329,8 +332,8 @@ class FrameTransactionPoolPolicyTest {
                         Bytes.wrap(new byte[65]))),
                 SELF_VERIFY)),
         Arguments.of(
-            "a P-256 proof of the sender",
-            List.of(proof(Address.P256_VERIFIER, SENDER, 7_000L, 128), SELF_VERIFY)),
+            "a leanSPHINCS proof of the sender",
+            List.of(proof(Address.LEANSPHINCS_VERIFIER, SENDER, 21_300L, 5_682), SELF_VERIFY)),
         Arguments.of(
             "self_verify with data",
             List.of(
