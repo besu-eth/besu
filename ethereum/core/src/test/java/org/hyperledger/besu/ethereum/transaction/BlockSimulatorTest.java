@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -30,6 +31,7 @@ import static org.mockito.Mockito.when;
 
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.BlobGas;
+import org.hyperledger.besu.datatypes.HardforkId.MainnetHardforkId;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.StateOverride;
 import org.hyperledger.besu.datatypes.StateOverrideMap;
@@ -735,6 +737,138 @@ public class BlockSimulatorTest {
     assertThat(gasCaptor.getValue())
         .as("auto-filled gasLimit must not exceed txGasLimitCap when enforcing consensus")
         .isLessThanOrEqualTo(txGasLimitCap);
+  }
+
+  private static final long EIP_7825_CAP = 16_777_216L;
+
+  private void stubFork(final MainnetHardforkId fork, final long transactionGasLimitCap) {
+    when(protocolSpec.getHardforkId()).thenReturn(fork);
+    when(gasLimitCalculator.transactionGasLimitCap()).thenReturn(transactionGasLimitCap);
+  }
+
+  private void stubOsakaGasLimitCaps() {
+    stubFork(MainnetHardforkId.OSAKA, EIP_7825_CAP);
+  }
+
+  /**
+   * Simulates one call on a block with a gas limit of 30M and returns the gas limit that reaches
+   * the transaction simulator.
+   */
+  private long simulatedGasLimit(final OptionalLong gas, final boolean validation) {
+    final long blockGasLimit = 30_000_000L;
+    final BlockHeader parent =
+        BlockHeaderBuilder.createDefault().gasLimit(blockGasLimit).buildBlockHeader();
+    when(mutableWorldState.updater()).thenReturn(updater);
+    when(updater.updater()).thenReturn(updater);
+    CallParameter callParameter = mock(CallParameter.class);
+    when(callParameter.getGas()).thenReturn(gas);
+    doAnswer(
+            invocation ->
+                invocation.<OptionalLong>getArgument(1).orElse(invocation.<Long>getArgument(2)))
+        .when(transactionSimulator)
+        .calculateSimulationGasCap(any(), any(), anyLong());
+    ArgumentCaptor<Long> gasCaptor = ArgumentCaptor.forClass(Long.class);
+    when(transactionSimulator.processWithWorldUpdater(
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            gasCaptor.capture(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any()))
+        .thenReturn(Optional.empty());
+    BlockSimulationParameter parameter =
+        new BlockSimulationParameter.BlockSimulationParameterBuilder()
+            .blockStateCalls(List.of(new BlockStateCall(List.of(callParameter), null, null)))
+            .validation(validation)
+            .build();
+
+    BlockStateCallException exception =
+        assertThrows(
+            BlockStateCallException.class,
+            () -> blockSimulator.process(parent, parameter, mutableWorldState));
+    assertThat(exception.getError()).isEqualTo(BlockStateCallError.EMPTY_SIMULATION_RESULT);
+    return gasCaptor.getValue();
+  }
+
+  @Test
+  public void shouldCapDefaultGasAtEip7825CapWithValidationOnOsaka() {
+    stubOsakaGasLimitCaps();
+    assertThat(simulatedGasLimit(OptionalLong.empty(), true)).isEqualTo(EIP_7825_CAP);
+  }
+
+  @Test
+  public void shouldAcceptGasAtEip7825CapWithValidationOnOsaka() {
+    stubOsakaGasLimitCaps();
+    assertThat(simulatedGasLimit(OptionalLong.of(EIP_7825_CAP), true)).isEqualTo(EIP_7825_CAP);
+  }
+
+  @Test
+  public void shouldRejectGasAboveEip7825CapWithValidationOnOsaka() {
+    stubOsakaGasLimitCaps();
+    when(mutableWorldState.updater()).thenReturn(updater);
+    when(updater.updater()).thenReturn(updater);
+    CallParameter callParameter = mock(CallParameter.class);
+    when(callParameter.getGas()).thenReturn(OptionalLong.of(EIP_7825_CAP + 1));
+    // An RPC gas cap at the EIP-7825 cap must not hide the gas that the call asked for.
+    when(transactionSimulator.calculateSimulationGasCap(any(), any(), anyLong()))
+        .thenReturn(EIP_7825_CAP);
+    BlockSimulationParameter parameter =
+        new BlockSimulationParameter.BlockSimulationParameterBuilder()
+            .blockStateCalls(List.of(new BlockStateCall(List.of(callParameter), null, null)))
+            .validation(true)
+            .build();
+
+    BlockStateCallException exception =
+        assertThrows(
+            BlockStateCallException.class,
+            () ->
+                blockSimulator.process(
+                    BlockHeaderBuilder.createDefault().gasLimit(30_000_000L).buildBlockHeader(),
+                    parameter,
+                    mutableWorldState));
+
+    assertThat(exception.getError()).isEqualTo(BlockStateCallError.TRANSACTION_GAS_LIMIT_TOO_HIGH);
+    assertThat(exception.getError().getCode()).isEqualTo(-32602);
+    assertThat(exception.getMessage())
+        .isEqualTo("transaction gas limit too high (cap: 16777216, tx: 16777217)");
+  }
+
+  @Test
+  public void shouldNotApplyEip7825CapWithoutValidationOnOsaka() {
+    stubOsakaGasLimitCaps();
+    assertThat(simulatedGasLimit(OptionalLong.empty(), false)).isEqualTo(30_000_000L);
+    assertThat(simulatedGasLimit(OptionalLong.of(EIP_7825_CAP + 1), false))
+        .isEqualTo(EIP_7825_CAP + 1);
+  }
+
+  @Test
+  public void shouldNotApplyGasLimitCapWithValidationOnAmsterdam() {
+    stubFork(MainnetHardforkId.AMSTERDAM, EIP_7825_CAP);
+    assertThat(simulatedGasLimit(OptionalLong.empty(), true)).isEqualTo(30_000_000L);
+    assertThat(simulatedGasLimit(OptionalLong.of(EIP_7825_CAP + 1), true))
+        .isEqualTo(EIP_7825_CAP + 1);
+  }
+
+  @Test
+  public void shouldNotApplyGasLimitCapWithValidationBeforeOsaka() {
+    // A BFT chain can set a transaction gas limit cap of its own before Osaka.
+    stubFork(MainnetHardforkId.PRAGUE, 8_000_000L);
+    assertThat(simulatedGasLimit(OptionalLong.empty(), true)).isEqualTo(30_000_000L);
+    assertThat(simulatedGasLimit(OptionalLong.of(EIP_7825_CAP + 1), true))
+        .isEqualTo(EIP_7825_CAP + 1);
+  }
+
+  @Test
+  public void shouldApplyEip7825CapWithValidationOnBpoForkAfterOsaka() {
+    stubFork(MainnetHardforkId.BPO2, EIP_7825_CAP);
+    assertThat(simulatedGasLimit(OptionalLong.empty(), true)).isEqualTo(EIP_7825_CAP);
   }
 
   @Test
