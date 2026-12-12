@@ -23,10 +23,12 @@ import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.plugin.data.TransactionSelectionResult;
 
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
 public interface PendingTransactions {
@@ -93,6 +95,17 @@ public interface PendingTransactions {
 
   Map<Address, SenderPendingTransactionsData> getPendingTransactionsBySender();
 
+  /**
+   * Gets the senders that have pending transactions.
+   *
+   * @return the senders
+   */
+  default Set<Address> getSenders() {
+    final Set<Address> senders = new HashSet<>();
+    getPendingTransactions().forEach(pendingTx -> senders.add(pendingTx.getSender()));
+    return senders;
+  }
+
   OptionalLong getNextNonceForSender(Address sender);
 
   void manageBlockAdded(
@@ -100,6 +113,17 @@ public interface PendingTransactions {
       List<Transaction> confirmedTransactions,
       final List<Transaction> reorgTransactions,
       FeeMarket feeMarket);
+
+  /**
+   * Manages a reorg too deep to list the transactions it confirmed: the confirmed ones are those
+   * below the nonce their sender has at the new head.
+   *
+   * @param blockHeader the new head
+   * @param senderNonces the nonces at the new head of the senders with pending transactions
+   * @param feeMarket the fee market of the new head
+   */
+  void manageDeepChainReorg(
+      BlockHeader blockHeader, Map<Address, Long> senderNonces, FeeMarket feeMarket);
 
   String toTraceLog();
 
