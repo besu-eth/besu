@@ -89,18 +89,24 @@ public class DebugTraceCall extends AbstractTraceCall {
 
   @Override
   protected Object findResultByParamType(final JsonRpcRequestContext request) {
-    return blockHashParameter(request)
+    final Optional<BlockParameterOrBlockHash> maybeBlockParameter =
+        blockParameterOrBlockHash(request);
+    // BlockParameter cannot read the EIP-1898 {"blockNumber": ...} object.
+    if (maybeBlockParameter.map(BlockParameterOrBlockHash::isNumeric).orElse(false)) {
+      return resultByBlockNumber(request, maybeBlockParameter.get().getNumber().getAsLong());
+    }
+    return maybeBlockParameter
+        .flatMap(BlockParameterOrBlockHash::getHash)
         .map(blockHash -> resultByBlockHash(request, blockHash))
         .orElseGet(() -> super.findResultByParamType(request));
   }
 
-  private Optional<Hash> blockHashParameter(final JsonRpcRequestContext request) {
+  private Optional<BlockParameterOrBlockHash> blockParameterOrBlockHash(
+      final JsonRpcRequestContext request) {
     try {
-      return request
-          .getOptionalParameter(1, BlockParameterOrBlockHash.class)
-          .flatMap(BlockParameterOrBlockHash::getHash);
+      return request.getOptionalParameter(1, BlockParameterOrBlockHash.class);
     } catch (JsonRpcParameterException e) {
-      // Not a hash. blockParameter() parses the value again and reports any error.
+      // blockParameter() parses the value again and reports any error.
       return Optional.empty();
     }
   }
