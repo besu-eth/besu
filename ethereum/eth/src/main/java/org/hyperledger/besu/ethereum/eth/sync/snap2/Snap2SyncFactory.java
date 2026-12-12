@@ -43,6 +43,7 @@ import org.hyperledger.besu.ethereum.trie.forest.storage.ForestWorldStateKeyValu
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiWorldStateKeyValueStorage;
 import org.hyperledger.besu.ethereum.worldstate.WorldStateStorageCoordinator;
 import org.hyperledger.besu.plugin.services.MetricsSystem;
+import org.hyperledger.besu.plugin.services.storage.DataStorageFormat;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -70,13 +71,30 @@ public final class Snap2SyncFactory {
 
   private Snap2SyncFactory() {}
 
+  private static boolean syncsWithSnap2FromTheFork(
+      final SyncMode syncMode, final WorldStateStorageCoordinator worldState) {
+    return syncMode == SyncMode.SNAP2
+        || (syncMode == SyncMode.SNAP
+            && worldState.getDataStorageFormat() == DataStorageFormat.BONSAI
+            && storesCodeByCodeHash(worldState));
+  }
+
+  // the database decides, not the flag, once it holds code
+  private static boolean storesCodeByCodeHash(final WorldStateStorageCoordinator worldState) {
+    return worldState
+        .getStrategy(BonsaiWorldStateKeyValueStorage.class)
+        .getFlatDbStrategy()
+        .isCodeByCodeHash();
+  }
+
   /**
-   * Returns the sync configuration with SNAP in place of SNAP2 until the fork that adds block
-   * access lists, which the SNAP2 sync moves its pivot with, and while a SNAP sync from an earlier
-   * start is unfinished. Started past the fork, SNAP2 waits for a pivot with a block access list
-   * after it.
+   * Returns the sync configuration the node runs. SNAP2, and SNAP on Bonsai with bytecode stored by
+   * code hash, sync with SNAP2 from the fork that adds block access lists, which the SNAP2 sync
+   * moves its pivot with, and with SNAP before it and while a SNAP sync from an earlier start is
+   * unfinished. Started past the fork, SNAP2 waits for a pivot with a block access list after it.
    *
    * @param syncConfig the configured sync
+   * @param worldState the world state storage of the node
    * @param forkTime the time of the fork that adds block access lists, unsigned, if scheduled
    * @param clock tells whether the fork passed
    * @param dataDirectory the data directory of the node
@@ -84,10 +102,11 @@ public final class Snap2SyncFactory {
    */
   public static SynchronizerConfiguration snap2OrSnap(
       final SynchronizerConfiguration syncConfig,
+      final WorldStateStorageCoordinator worldState,
       final Optional<Long> forkTime,
       final Clock clock,
       final Path dataDirectory) {
-    if (syncConfig.getSyncMode() != SyncMode.SNAP2) {
+    if (!syncsWithSnap2FromTheFork(syncConfig.getSyncMode(), worldState)) {
       return syncConfig;
     }
     final String reason;
@@ -99,12 +118,23 @@ public final class Snap2SyncFactory {
     } else if (Long.compareUnsigned(clock.instant().getEpochSecond(), forkTime.get()) < 0) {
       reason = "block access lists start with the fork at " + Long.toUnsignedString(forkTime.get());
     } else {
-      return syncConfig;
+      return withSyncMode(
+          syncConfig,
+          SyncMode.SNAP2,
+          "block access lists started with the fork at " + Long.toUnsignedString(forkTime.get()));
     }
-    LOG.info("Syncing with SNAP instead of SNAP2: {}", reason);
     // otherwise a restart after the fork would wipe the state the SNAP sync downloaded
     deleteUnfinishedSyncMarker(dataDirectory);
-    return syncConfig.withSyncMode(SyncMode.SNAP);
+    return withSyncMode(syncConfig, SyncMode.SNAP, reason);
+  }
+
+  private static SynchronizerConfiguration withSyncMode(
+      final SynchronizerConfiguration syncConfig, final SyncMode syncMode, final String reason) {
+    if (syncConfig.getSyncMode() == syncMode) {
+      return syncConfig;
+    }
+    LOG.info("Syncing with {} instead of {}: {}", syncMode, syncConfig.getSyncMode(), reason);
+    return syncConfig.withSyncMode(syncMode);
   }
 
   // before the fork that adds block access lists, SNAP2 cannot pick a pivot, so it downloaded

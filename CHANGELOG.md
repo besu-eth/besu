@@ -84,6 +84,7 @@
 - Syncing peers are no longer disconnected for an empty eth/70 receipts answer, and SNAP2 no longer asks peers at the genesis block for later blocks. [#12064](https://github.com/besu-eth/besu/pull/12064)
 
 ### Additions and Improvements
+- A node started with `--sync-mode=SNAP`, the default on a named network, syncs with SNAP2 on Bonsai once the Amsterdam fork has passed, and with SNAP before it. A SNAP sync that a restart interrupted is finished with SNAP. With `--snapsync-server-enabled`, a node that syncs with SNAP or FULL advertises snap/2 once its sync is done and it holds the block access lists of the last 128 blocks, so that it serves peers syncing with SNAP2. [#12240](https://github.com/besu-eth/besu/pull/12240)
 - Add a `jmhJvmArgs` Gradle property to pass extra JVM args to the forked JMH benchmark JVMs. [#12217](https://github.com/besu-eth/besu/pull/12217)
 - `engine_forkchoiceUpdated` follows a reorg up to 262,144 blocks deep, the reorg retention window of EIP-8252, instead of answering `Too deep reorg` beyond 90,000. The state for such a reorg is already there: on proof of stake, Bonsai keeps the trie logs back to the finalized block. [#12196](https://github.com/besu-eth/besu/pull/12196)
 - BFT `pertxgaslimit` also overrides Amsterdam's EIP-8037 total gas cap. A positive value sets the `tx.gas` cap, the intrinsic/storage gas cap, and the runtime execution-gas cap to that value, so a transaction that fits the configured limit can finish regardless of how the gas is spent. [#12010](https://github.com/besu-eth/besu/pull/12010)
