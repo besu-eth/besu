@@ -37,7 +37,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.ForkJoinTask;
 import java.util.function.Function;
-import java.util.stream.Collectors;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
@@ -66,6 +65,9 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
       new ForkJoinPool(Runtime.getRuntime().availableProcessors() * 2);
 
   /** Pending updates accumulated between commits. */
+  // an update stores about this many nodes below the levels it shares with the others
+  private static final int NODES_PER_UPDATE = 4;
+
   private final Map<K, PendingUpdate<V>> pendingUpdates = new ConcurrentHashMap<>();
 
   private final ForkJoinPool forkJoinPool;
@@ -238,8 +240,8 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
   }
 
   /**
-   * Processes all pending updates, applying them to the trie structure. Chooses between parallel
-   * and sequential processing based on the root node type.
+   * Applies all pending updates: in place for a single update or on a worker of the pool, through
+   * the pool otherwise.
    *
    * @param maybeNodeUpdater optional node updater for persisting changes
    */
@@ -252,22 +254,23 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
       // Ensure root is fully loaded (not a lazy StoredNode reference)
       this.root = loadNode(root);
 
-      final List<UpdateEntry<V>> entries = new ArrayList<>();
+      final List<UpdateEntry<V>> entries = new ArrayList<>(pendingUpdates.size());
       pendingUpdates.forEach((k, update) -> entries.add(update.toEntry(bytesToPath(k))));
 
-      final CommitCache commitCache = new CommitCache();
-      final boolean shouldCommit = maybeNodeUpdater.isPresent();
+      final CommitCache commitCache = new CommitCache(entries.size() * NODES_PER_UPDATE);
+      final Optional<CommitCache> maybeCommitCache =
+          maybeNodeUpdater.isPresent() ? Optional.of(commitCache) : Optional.empty();
+      final Node<V> currentRoot = root;
 
-      this.root =
-          forkJoinPool.invoke(
-              ForkJoinTask.adapt(
-                  () ->
-                      processNode(
-                          root,
-                          Bytes.EMPTY,
-                          0,
-                          entries,
-                          shouldCommit ? Optional.of(commitCache) : Optional.empty())));
+      // nothing to fork, or already on a worker of the pool: no need to go through its queue
+      if (entries.size() == 1 || ForkJoinTask.getPool() == forkJoinPool) {
+        this.root = processNode(currentRoot, Bytes.EMPTY, entries, maybeCommitCache);
+      } else {
+        this.root =
+            forkJoinPool.invoke(
+                ForkJoinTask.adapt(
+                    () -> processNode(currentRoot, Bytes.EMPTY, entries, maybeCommitCache)));
+      }
 
       // Persist all nodes to storage if committing
       if (maybeNodeUpdater.isPresent()) {
@@ -286,7 +289,6 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
    *
    * @param node the node to update
    * @param location the location of the node
-   * @param depth the current depth in the trie
    * @param updates the updates to apply
    * @param maybeCommitCache optional commit cache for storing nodes
    * @return the updated node
@@ -294,7 +296,6 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
   private Node<V> processNode(
       final Node<V> node,
       final Bytes location,
-      final int depth,
       final List<UpdateEntry<V>> updates,
       final Optional<CommitCache> maybeCommitCache) {
 
@@ -302,11 +303,10 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
     final Node<V> loadedNode = loadNode(node);
     // Dispatch based on node type
     return switch (loadedNode) {
-      case BranchNode<V> branch ->
-          handleBranchNode(branch, location, depth, updates, maybeCommitCache);
-      case ExtensionNode<V> ext -> handleExtension(ext, location, depth, updates, maybeCommitCache);
-      case LeafNode<V> leaf -> handleLeafNode(leaf, location, depth, updates, maybeCommitCache);
-      case NullNode<V> ignored -> handleNullNode(location, depth, updates, maybeCommitCache);
+      case BranchNode<V> branch -> handleBranchNode(branch, location, updates, maybeCommitCache);
+      case ExtensionNode<V> ext -> handleExtension(ext, location, updates, maybeCommitCache);
+      case LeafNode<V> leaf -> handleLeafNode(leaf, location, updates, maybeCommitCache);
+      case NullNode<V> ignored -> handleNullNode(location, updates, maybeCommitCache);
       case null, default ->
           // Unknown node type: fallback to sequential processing
           applyUpdatesSequentially(loadedNode, location, updates, maybeCommitCache);
@@ -319,7 +319,6 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
    *
    * @param branchNode the branch node to update
    * @param location the location of the branch node
-   * @param depth the current depth in the trie
    * @param updates the updates to apply
    * @param maybeCommitCache optional commit cache for storing nodes
    * @return the updated branch node
@@ -327,74 +326,91 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
   private Node<V> handleBranchNode(
       final BranchNode<V> branchNode,
       final Bytes location,
-      final int depth,
       final List<UpdateEntry<V>> updates,
       final Optional<CommitCache> maybeCommitCache) {
 
-    final int pathDepth = location.size();
-
     // Group updates by next nibble to distribute across branch children
-    final Map<Byte, List<UpdateEntry<V>>> groupedUpdates = groupUpdatesByNibble(updates, pathDepth);
+    final List<UpdateEntry<V>>[] groups = groupUpdatesByNibble(updates, location.size());
+    final int groupCount = countGroups(groups);
 
-    // Wrap the branch to allow concurrent child updates
-    final BranchWrapper branchWrapper = new BranchWrapper(branchNode);
-
-    // Partition groups into large (parallel) and small (sequential)
-    final Map<Boolean, Map<Byte, List<UpdateEntry<V>>>> partitionedGroups =
-        groupedUpdates.entrySet().stream()
-            .peek(e -> branchWrapper.loadChild(e.getKey())) // force load lazy nodes
-            .collect(
-                Collectors.partitioningBy(
-                    entry -> entry.getValue().size() > 1 && groupedUpdates.size() > 1,
-                    Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue)));
-    final Map<Byte, List<UpdateEntry<V>>> largeGroups = partitionedGroups.get(true);
-    final Map<Byte, List<UpdateEntry<V>>> smallGroups = partitionedGroups.get(false);
-
-    final List<ForkJoinTask<Void>> forkJoinTasks = new ArrayList<>();
-
-    // Submit large groups to thread pool
-    if (!largeGroups.isEmpty()) {
-      for (final Map.Entry<Byte, List<UpdateEntry<V>>> entry : largeGroups.entrySet()) {
-        final byte nibble = entry.getKey();
-        final List<UpdateEntry<V>> childUpdates = entry.getValue();
-        final Bytes childLocation = TrieBytes.append(location, nibble);
-
-        ForkJoinTask<Void> task =
-            ForkJoinTask.adapt(
-                () -> {
-                  final Node<V> currentChild = branchWrapper.getPendingChildren().get(nibble);
-                  final Node<V> updatedChild =
-                      processNode(
-                          currentChild, childLocation, depth, childUpdates, maybeCommitCache);
-                  branchWrapper.setChild(nibble, updatedChild);
-                  return null;
-                });
-
-        task.fork();
-        forkJoinTasks.add(task);
+    // this thread keeps the last parallel group, unless it already processes other groups
+    int lastParallelGroup = -1;
+    boolean hasSequentialGroups = false;
+    for (int nibble = 0; nibble < NB_CHILD; nibble++) {
+      if (runsInParallel(groups, groupCount, nibble)) {
+        lastParallelGroup = nibble;
+      } else if (groups[nibble] != null) {
+        hasSequentialGroups = true;
       }
     }
+    final int inlineGroup = hasSequentialGroups ? -1 : lastParallelGroup;
 
-    // Process small groups sequentially in current thread
-    for (final Map.Entry<Byte, List<UpdateEntry<V>>> entry : smallGroups.entrySet()) {
-      final byte nibble = entry.getKey();
-      final List<UpdateEntry<V>> childUpdates = entry.getValue();
-      final Bytes childLocation = TrieBytes.append(location, nibble);
-
-      final Node<V> currentChild = branchWrapper.getPendingChildren().get(nibble);
-      final Node<V> updatedChild =
-          processNode(currentChild, childLocation, depth, childUpdates, maybeCommitCache);
-      branchWrapper.setChild(nibble, updatedChild);
+    final List<Node<V>> children = branchNode.getChildren();
+    // each task writes only its own slot, and join() publishes it to this thread
+    @SuppressWarnings("unchecked")
+    final Node<V>[] updatedChildren = new Node[children.size()];
+    final List<ForkJoinTask<?>> forkJoinTasks = new ArrayList<>();
+    for (int nibble = 0; nibble < NB_CHILD; nibble++) {
+      if (nibble != inlineGroup && runsInParallel(groups, groupCount, nibble)) {
+        final int forkedNibble = nibble;
+        forkJoinTasks.add(
+            ForkJoinTask.adapt(
+                    () ->
+                        updatedChildren[forkedNibble] =
+                            processChild(
+                                children, forkedNibble, groups, location, maybeCommitCache))
+                .fork());
+      }
     }
-
-    // Join all tasks
+    for (int nibble = 0; nibble < NB_CHILD; nibble++) {
+      if (groups[nibble] != null
+          && (nibble == inlineGroup || !runsInParallel(groups, groupCount, nibble))) {
+        updatedChildren[nibble] =
+            processChild(children, nibble, groups, location, maybeCommitCache);
+      }
+    }
     forkJoinTasks.forEach(ForkJoinTask::join);
 
     // Apply all child updates
-    final Node<V> newBranch = branchWrapper.applyUpdates();
-    commitOrHashNode(newBranch, location, maybeCommitCache);
+    final List<Node<V>> newChildren = new ArrayList<>(children);
+    for (int nibble = 0; nibble < updatedChildren.length; nibble++) {
+      if (groups[nibble] != null) {
+        newChildren.set(nibble, updatedChildren[nibble]);
+      }
+    }
+    final Node<V> newBranch = branchNode.replaceAllChildren(newChildren, true);
+    commitNode(newBranch, location, maybeCommitCache, updatedChildren);
 
     return newBranch;
+  }
+
+  /** A group of several updates runs in its own task when its branch has other groups. */
+  private static boolean runsInParallel(
+      final List<?>[] groups, final int groupCount, final int nibble) {
+    return groupCount > 1 && groups[nibble] != null && groups[nibble].size() > 1;
+  }
+
+  private static int countGroups(final List<?>[] groups) {
+    int groupCount = 0;
+    for (final List<?> group : groups) {
+      if (group != null) {
+        groupCount++;
+      }
+    }
+    return groupCount;
+  }
+
+  private Node<V> processChild(
+      final List<Node<V>> children,
+      final int nibble,
+      final List<UpdateEntry<V>>[] groups,
+      final Bytes location,
+      final Optional<CommitCache> maybeCommitCache) {
+    return processNode(
+        children.get(nibble),
+        TrieBytes.append(location, (byte) nibble),
+        groups[nibble],
+        maybeCommitCache);
   }
 
   /**
@@ -403,7 +419,6 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
    *
    * @param extensionNode the extension node to update
    * @param location the location of the extension node
-   * @param depth the current depth in the trie
    * @param updates the updates to apply
    * @param maybeCommitCache optional commit cache for storing nodes
    * @return the updated extension or restructured node
@@ -411,7 +426,6 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
   private Node<V> handleExtension(
       final ExtensionNode<V> extensionNode,
       final Bytes location,
-      final int depth,
       final List<UpdateEntry<V>> updates,
       final Optional<CommitCache> maybeCommitCache) {
 
@@ -425,28 +439,17 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
     if (divergenceIndex == extensionPath.size()) {
       final Bytes newLocation = TrieBytes.concat(location, extensionPath);
       final Node<V> newChild =
-          processNode(
-              extensionNode.getChild(),
-              newLocation,
-              depth + extensionPath.size(),
-              updates,
-              maybeCommitCache);
+          processNode(extensionNode.getChild(), newLocation, updates, maybeCommitCache);
 
       final Node<V> newExtension = extensionNode.replaceChild(newChild);
-      commitOrHashNode(newExtension, location, maybeCommitCache);
+      commitNode(newExtension, location, maybeCommitCache, newChild);
       return newExtension;
     }
 
     // Divergence within extension: only expand if we have multiple updates
     if (updates.size() > 1) {
       return expandExtensionToDivergencePoint(
-          extensionNode,
-          extensionPath,
-          location,
-          depth,
-          updates,
-          maybeCommitCache,
-          divergenceIndex);
+          extensionNode, extensionPath, location, updates, maybeCommitCache, divergenceIndex);
     }
 
     // Single update: let visitor handle restructuring (avoids unnecessary expansion)
@@ -460,7 +463,6 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
    * @param extensionNode the extension to expand
    * @param extensionPath the path of the extension
    * @param location the current location
-   * @param depth the current depth
    * @param updates the updates to apply
    * @param maybeCommitCache optional commit cache
    * @param divergenceIndex the index where updates diverge (already computed)
@@ -470,7 +472,6 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
       final ExtensionNode<V> extensionNode,
       final Bytes extensionPath,
       final Bytes location,
-      final int depth,
       final List<UpdateEntry<V>> updates,
       final Optional<CommitCache> maybeCommitCache,
       final int divergenceIndex) {
@@ -502,7 +503,7 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
       currentNode = nodeFactory.createBranch(children, Optional.empty());
     }
 
-    return processNode(currentNode, location, depth, updates, maybeCommitCache);
+    return processNode(currentNode, location, updates, maybeCommitCache);
   }
 
   private int findDivergencePoint(
@@ -531,7 +532,6 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
    *
    * @param leaf the leaf node to update
    * @param location the location of the node
-   * @param depth the current depth in the trie
    * @param updates the updates to apply
    * @param maybeCommitCache optional commit cache for storing nodes
    * @return the updated node (may be a branch if expanded)
@@ -539,14 +539,13 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
   private Node<V> handleLeafNode(
       final LeafNode<V> leaf,
       final Bytes location,
-      final int depth,
       final List<UpdateEntry<V>> updates,
       final Optional<CommitCache> maybeCommitCache) {
     // Check if parallel processing would be beneficial
     if (updates.size() > 1) {
       // Build a branch incorporating the leaf, then process updates
       final BranchNode<V> branch = buildBranchFromLeaf(leaf);
-      return handleBranchNode(branch, location, depth, updates, maybeCommitCache);
+      return handleBranchNode(branch, location, updates, maybeCommitCache);
     }
 
     // Sequential processing for small update sets or non-diverging updates
@@ -558,14 +557,12 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
    * builds a branch structure directly, then processes in parallel.
    *
    * @param location the location of the node
-   * @param depth the current depth in the trie
    * @param updates the updates to apply
    * @param maybeCommitCache optional commit cache for storing nodes
    * @return the updated node (may be a branch if expanded)
    */
   private Node<V> handleNullNode(
       final Bytes location,
-      final int depth,
       final List<UpdateEntry<V>> updates,
       final Optional<CommitCache> maybeCommitCache) {
 
@@ -573,7 +570,7 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
     if (updates.size() > 1) {
       // Build an empty branch, then process updates
       final BranchNode<V> branch = buildEmptyBranch();
-      return handleBranchNode(branch, location, depth, updates, maybeCommitCache);
+      return handleBranchNode(branch, location, updates, maybeCommitCache);
     }
 
     // Sequential processing for small update sets or non-diverging updates
@@ -619,33 +616,84 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
   }
 
   /**
-   * Groups updates by their nibble at the specified depth.
+   * Groups updates by their nibble at the given position.
    *
    * @param updates the updates to group
-   * @param depth the depth at which to extract the nibble
-   * @return map of nibble -> list of updates
+   * @param nibbleIndex the position of the nibble in the keys, the length of the branch's location
+   * @return the updates of each nibble, indexed by nibble, null where there are none
    */
-  private Map<Byte, List<UpdateEntry<V>>> groupUpdatesByNibble(
-      final List<UpdateEntry<V>> updates, final int depth) {
-    return updates.stream().collect(Collectors.groupingBy(entry -> entry.getNibble(depth)));
+  @SuppressWarnings("unchecked")
+  private List<UpdateEntry<V>>[] groupUpdatesByNibble(
+      final List<UpdateEntry<V>> updates, final int nibbleIndex) {
+    final List<UpdateEntry<V>>[] groups = new List[NB_CHILD];
+    for (final UpdateEntry<V> update : updates) {
+      final int nibble = update.getNibble(nibbleIndex);
+      if (groups[nibble] == null) {
+        groups[nibble] = new ArrayList<>();
+      }
+      groups[nibble].add(update);
+    }
+    return groups;
   }
 
   /**
-   * Commits or hashes a node depending on whether we're committing.
+   * Commits or hashes a node, without visiting again the nodes its own processing committed.
    *
    * @param node the node to commit or hash
    * @param location the storage location of the node
    * @param maybeCommitCache optional commit cache for storing nodes
+   * @param committed the nodes already committed, compared by identity; may hold nulls
    */
-  private void commitOrHashNode(
-      final Node<V> node, final Bytes location, final Optional<CommitCache> maybeCommitCache) {
+  @SafeVarargs
+  private void commitNode(
+      final Node<V> node,
+      final Bytes location,
+      final Optional<CommitCache> maybeCommitCache,
+      final Node<V>... committed) {
     if (maybeCommitCache.isPresent()) {
-      node.accept(
-          location,
-          new CommitVisitor<>(
-              (loc, hash, value) -> maybeCommitCache.get().store(loc, hash, value)));
+      node.accept(location, new SkipCommittedVisitor(maybeCommitCache.get()::store, committed));
     } else {
       Objects.requireNonNull(node.getHash());
+    }
+  }
+
+  /** A {@link CommitVisitor} that does not enter nodes an earlier commit already stored. */
+  private final class SkipCommittedVisitor extends CommitVisitor<V> {
+    private final Node<V>[] committed;
+
+    SkipCommittedVisitor(final NodeUpdater nodeUpdater, final Node<V>[] committed) {
+      super(nodeUpdater);
+      this.committed = committed;
+    }
+
+    private boolean isCommitted(final Node<V> node) {
+      for (final Node<V> committedNode : committed) {
+        if (committedNode == node) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    @Override
+    public void visit(final Bytes location, final ExtensionNode<V> extensionNode) {
+      if (!isCommitted(extensionNode)) {
+        super.visit(location, extensionNode);
+      }
+    }
+
+    @Override
+    public void visit(final Bytes location, final BranchNode<V> branchNode) {
+      if (!isCommitted(branchNode)) {
+        super.visit(location, branchNode);
+      }
+    }
+
+    @Override
+    public void visit(final Bytes location, final LeafNode<V> leafNode) {
+      if (!isCommitted(leafNode)) {
+        super.visit(location, leafNode);
+      }
     }
   }
 
@@ -676,7 +724,7 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
       updatedNode = updatedNode.accept(visitor, remainingPath);
     }
 
-    commitOrHashNode(updatedNode, location, maybeCommitCache);
+    commitNode(updatedNode, location, maybeCommitCache);
     return updatedNode;
   }
 
@@ -778,34 +826,12 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
     }
   }
 
-  private class BranchWrapper {
-    private final BranchNode<V> originalBranch;
-    private final List<Node<V>> pendingChildren;
-
-    BranchWrapper(final BranchNode<V> branch) {
-      this.originalBranch = branch;
-      this.pendingChildren = Collections.synchronizedList(new ArrayList<>(branch.getChildren()));
-    }
-
-    void loadChild(final byte index) {
-      pendingChildren.set(index, loadNode(pendingChildren.get(index)));
-    }
-
-    List<Node<V>> getPendingChildren() {
-      return pendingChildren;
-    }
-
-    void setChild(final byte index, final Node<V> child) {
-      pendingChildren.set(index, child);
-    }
-
-    Node<V> applyUpdates() {
-      return originalBranch.replaceAllChildren(pendingChildren, true);
-    }
-  }
-
   private static class CommitCache {
-    private final Map<Bytes, NodeData> cache = new ConcurrentHashMap<>();
+    private final Map<Bytes, NodeData> cache;
+
+    CommitCache(final int expectedNodes) {
+      this.cache = new ConcurrentHashMap<>(expectedNodes);
+    }
 
     void store(final Bytes location, final Bytes32 hash, final Bytes encodedBytes) {
       cache.put(location, new NodeData(hash, encodedBytes));

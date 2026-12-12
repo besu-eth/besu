@@ -82,7 +82,8 @@ public class TrieHashingBenchmark {
   @Param({"1000000"})
   public int accounts;
 
-  @Param({"1000"})
+  // with 20, most branches hold single updates next to a few groups of two or more
+  @Param({"20", "1000"})
   public int touchedAccounts;
 
   private final Map<Bytes32, Bytes> nodes = new ConcurrentHashMap<>();
