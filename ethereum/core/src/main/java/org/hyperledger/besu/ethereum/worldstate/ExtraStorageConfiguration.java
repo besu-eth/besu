@@ -87,6 +87,7 @@ public interface ExtraStorageConfiguration {
     boolean DEFAULT_BONSAI_CROSS_BLOCK_CACHE_ENABLED = false;
     long DEFAULT_BONSAI_CROSS_BLOCK_CACHE_ACCOUNT_SIZE = 100_000L;
     long DEFAULT_BONSAI_CROSS_BLOCK_CACHE_STORAGE_SIZE = 500_000L;
+    long DEFAULT_BONSAI_CROSS_BLOCK_CACHE_TRIE_NODE_SIZE = 3_000_000L;
     boolean DEFAULT_BONSAI_ARCHIVE_STATE_PROOFS_ENABLED = false;
     int DEFAULT_BONSAI_ARCHIVE_SHALLOW_CHECKPOINT_INTERVAL = 32;
     int DEFAULT_BONSAI_ARCHIVE_DEEP_CHECKPOINT_INTERVAL = 16;
@@ -114,6 +115,11 @@ public interface ExtraStorageConfiguration {
     @Value.Default
     default long getBonsaiCrossBlockCacheStorageSize() {
       return DEFAULT_BONSAI_CROSS_BLOCK_CACHE_STORAGE_SIZE;
+    }
+
+    @Value.Default
+    default long getBonsaiCrossBlockCacheTrieNodeSize() {
+      return DEFAULT_BONSAI_CROSS_BLOCK_CACHE_TRIE_NODE_SIZE;
     }
 
     @Value.Default
