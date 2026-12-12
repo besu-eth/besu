@@ -41,6 +41,7 @@ import org.hyperledger.besu.ethereum.mainnet.WithdrawalsValidator;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
@@ -373,6 +374,136 @@ public class QbftProtocolScheduleBuilderTest {
     assertThat(
             validator.validateWithdrawals(Optional.of(List.of(injected.get(0), injected.get(0)))))
         .isFalse();
+  }
+
+  @Test
+  public void postParisKeepsQbftBlockPeriodAsSlotDuration() {
+    // Regression for #12191: Paris overwrites slot duration with the PoS slot (default 12s).
+    // eth_estimateGas / eth_simulateV1 pending headers advance by getSlotDuration(), so QBFT
+    // must restore blockperiodseconds on the adapted post-Paris specs.
+    final ObjectNode genesisConfigNode = JsonUtil.createEmptyObjectNode();
+    genesisConfigNode.put("shanghaitime", 0);
+
+    final MutableQbftConfigOptions periodTwo =
+        new MutableQbftConfigOptions(JsonQbftConfigOptions.DEFAULT);
+    periodTwo.setBlockPeriodSeconds(2);
+    final MutableQbftConfigOptions periodFive =
+        new MutableQbftConfigOptions(JsonQbftConfigOptions.DEFAULT);
+    periodFive.setBlockPeriodSeconds(5);
+
+    final BftProtocolSchedule schedule =
+        createProtocolSchedule(
+            JsonGenesisConfigOptions.fromJsonObject(genesisConfigNode),
+            List.of(new ForkSpec<>(0, periodTwo), new ForkSpec<>(10, periodFive)));
+
+    assertThat(schedule.getByBlockNumberOrTimestamp(1, 0).getSlotDuration()).hasSeconds(2);
+    // With shanghaiTime:0, BFT fork milestones are stored as timestamp milestones. Looking up
+    // milestone 10 therefore needs timestamp >= 10 (a wall-clock chain timestamp such as
+    // 1_700_000_000 already matches that fork). This checks the adapted period on that fork,
+    // not that block-number transitions keep working after Shanghai.
+    assertThat(schedule.getByBlockNumberOrTimestamp(10, 10).getSlotDuration()).hasSeconds(5);
+    assertThat(schedule.getByBlockNumberOrTimestamp(1, 1_700_000_000L).getSlotDuration())
+        .hasSeconds(5);
+  }
+
+  @Test
+  public void postParisSubSecondBlockPeriodMillisecondsFloorsSlotDurationToOneSecond() {
+    // xblockperiodmilliseconds is test-only; pending-header RPC uses Duration.toSeconds(), so
+    // floor/ceil the slot to at least 1s and never reuse the head time.
+    final ObjectNode genesisConfigNode = JsonUtil.createEmptyObjectNode();
+    genesisConfigNode.put("shanghaitime", 0);
+
+    final MutableQbftConfigOptions halfSecond =
+        new MutableQbftConfigOptions(JsonQbftConfigOptions.DEFAULT);
+    halfSecond.setBlockPeriodSeconds(1);
+    halfSecond.setBlockPeriodMilliseconds(500);
+
+    final MutableQbftConfigOptions twoAndAHalfSeconds =
+        new MutableQbftConfigOptions(JsonQbftConfigOptions.DEFAULT);
+    twoAndAHalfSeconds.setBlockPeriodSeconds(1);
+    twoAndAHalfSeconds.setBlockPeriodMilliseconds(2500);
+
+    assertThat(
+            createProtocolSchedule(
+                    JsonGenesisConfigOptions.fromJsonObject(genesisConfigNode),
+                    List.of(new ForkSpec<>(0, halfSecond)))
+                .getByBlockNumberOrTimestamp(1, 0)
+                .getSlotDuration())
+        .hasSeconds(1);
+
+    assertThat(
+            createProtocolSchedule(
+                    JsonGenesisConfigOptions.fromJsonObject(genesisConfigNode),
+                    List.of(new ForkSpec<>(0, twoAndAHalfSeconds)))
+                .getByBlockNumberOrTimestamp(1, 0)
+                .getSlotDuration())
+        .hasSeconds(3);
+  }
+
+  @Test
+  public void londonChainHonoursBlockNumberPeriodTransition() {
+    // London (no shanghaiTime) must keep block-number BFT period transitions — not only the
+    // shanghaiTime:0 timestamp-schedule case covered above.
+    final ObjectNode genesisConfigNode = JsonUtil.createEmptyObjectNode();
+    genesisConfigNode.put("londonblock", 0);
+
+    final MutableQbftConfigOptions periodTwo =
+        new MutableQbftConfigOptions(JsonQbftConfigOptions.DEFAULT);
+    periodTwo.setBlockPeriodSeconds(2);
+    final MutableQbftConfigOptions periodFive =
+        new MutableQbftConfigOptions(JsonQbftConfigOptions.DEFAULT);
+    periodFive.setBlockPeriodSeconds(5);
+
+    final BftProtocolSchedule schedule =
+        createProtocolSchedule(
+            JsonGenesisConfigOptions.fromJsonObject(genesisConfigNode),
+            List.of(new ForkSpec<>(0, periodTwo), new ForkSpec<>(10, periodFive)));
+
+    assertThat(schedule.getByBlockNumberOrTimestamp(0, 0).getSlotDuration()).hasSeconds(2);
+    assertThat(schedule.getByBlockNumberOrTimestamp(9, 100).getSlotDuration()).hasSeconds(2);
+    assertThat(schedule.getByBlockNumberOrTimestamp(10, 100).getSlotDuration()).hasSeconds(5);
+    assertThat(schedule.getByBlockNumberOrTimestamp(20, 1_700_000_000L).getSlotDuration())
+        .hasSeconds(5);
+    assertThat(schedule.getByBlockNumberOrTimestamp(1, 0).isPoS()).isFalse();
+  }
+
+  @Test
+  public void londonChainWithFutureShanghaiHonoursLaterTimestampPeriodTransition() {
+    // London + shanghaiTime = now+2m, then a later timestamp BFT period transition. Before
+    // shanghai keep period 2 on the block schedule; at shanghai keep period 2 (not the PoS 12s
+    // overwrite); after the later timestamp transition honour period 5.
+    final long shanghaiTime = Instant.now().getEpochSecond() + 120;
+    final long laterPeriodTransition = shanghaiTime + 60;
+
+    final ObjectNode genesisConfigNode = JsonUtil.createEmptyObjectNode();
+    genesisConfigNode.put("londonblock", 0);
+    genesisConfigNode.put("shanghaitime", shanghaiTime);
+
+    final MutableQbftConfigOptions periodTwo =
+        new MutableQbftConfigOptions(JsonQbftConfigOptions.DEFAULT);
+    periodTwo.setBlockPeriodSeconds(2);
+    final MutableQbftConfigOptions periodFive =
+        new MutableQbftConfigOptions(JsonQbftConfigOptions.DEFAULT);
+    periodFive.setBlockPeriodSeconds(5);
+
+    final BftProtocolSchedule schedule =
+        createProtocolSchedule(
+            JsonGenesisConfigOptions.fromJsonObject(genesisConfigNode),
+            List.of(
+                new ForkSpec<>(0, periodTwo), new ForkSpec<>(laterPeriodTransition, periodFive)));
+
+    final ProtocolSpec beforeShanghai = schedule.getByBlockNumberOrTimestamp(1, shanghaiTime - 1);
+    assertThat(beforeShanghai.isPoS()).isFalse();
+    assertThat(beforeShanghai.getSlotDuration()).hasSeconds(2);
+
+    final ProtocolSpec atShanghai = schedule.getByBlockNumberOrTimestamp(1, shanghaiTime);
+    assertThat(atShanghai.getSlotDuration()).hasSeconds(2);
+
+    assertThat(schedule.getByBlockNumberOrTimestamp(1, laterPeriodTransition).getSlotDuration())
+        .hasSeconds(5);
+    assertThat(
+            schedule.getByBlockNumberOrTimestamp(1, laterPeriodTransition + 100).getSlotDuration())
+        .hasSeconds(5);
   }
 
   private BftProtocolSchedule createProtocolSchedule(
