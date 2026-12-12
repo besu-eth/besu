@@ -18,10 +18,13 @@ import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 
+import java.util.Objects;
+
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import org.apache.tuweni.bytes.Bytes;
+import org.jspecify.annotations.Nullable;
 
 /**
  * A wrapper for the environmental information that corresponds to a particular message call or
@@ -34,25 +37,25 @@ import org.apache.tuweni.bytes.Bytes;
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class EnvironmentInformation {
 
-  private final Address accountAddress;
+  @Nullable private final Address accountAddress;
 
   private final Wei accountBalance;
 
-  private BlockHeader blockHeader;
+  @Nullable private BlockHeader blockHeader;
 
-  private final Address callerAddress;
+  @Nullable private final Address callerAddress;
 
   private final Bytes code;
 
-  private final Bytes data;
+  @Nullable private final Bytes data;
 
   private final int depth;
 
-  private final Wei gasPrice;
+  @Nullable private final Wei gasPrice;
 
-  private final Address originAddress;
+  @Nullable private final Address originAddress;
 
-  private final Wei value;
+  @Nullable private final Wei value;
 
   private final long gas;
 
@@ -98,13 +101,13 @@ public class EnvironmentInformation {
   private EnvironmentInformation(
       final Bytes code,
       final int depth,
-      final Address accountAddress,
+      @Nullable final Address accountAddress,
       final Wei accountBalance,
-      final Address callerAddress,
-      final Address originAddress,
-      final Bytes data,
-      final Wei value,
-      final Wei gasPrice,
+      @Nullable final Address callerAddress,
+      @Nullable final Address originAddress,
+      @Nullable final Bytes data,
+      @Nullable final Wei value,
+      @Nullable final Wei gasPrice,
       final long gas) {
     this.code = code;
     this.depth = depth;
@@ -132,7 +135,7 @@ public class EnvironmentInformation {
    *
    * @return the block header
    */
-  public BlockHeader getBlockHeader() {
+  public @Nullable BlockHeader getBlockHeader() {
     return blockHeader;
   }
 
@@ -141,7 +144,7 @@ public class EnvironmentInformation {
    *
    * @return the address of the currently executing account.
    */
-  public Address getAccountAddress() {
+  public @Nullable Address getAccountAddress() {
     return accountAddress;
   }
 
@@ -159,7 +162,7 @@ public class EnvironmentInformation {
    *
    * @return address of the caller.
    */
-  public Address getCallerAddress() {
+  public @Nullable Address getCallerAddress() {
     return callerAddress;
   }
 
@@ -168,7 +171,7 @@ public class EnvironmentInformation {
    *
    * @return the call value.
    */
-  public Wei getValue() {
+  public @Nullable Wei getValue() {
     return value;
   }
 
@@ -186,7 +189,7 @@ public class EnvironmentInformation {
    *
    * @return the input data to be used.
    */
-  public Bytes getData() {
+  public @Nullable Bytes getData() {
     return data;
   }
 
@@ -204,7 +207,7 @@ public class EnvironmentInformation {
    *
    * @return the gas price specified by the originating transaction.
    */
-  public Wei getGasPrice() {
+  public @Nullable Wei getGasPrice() {
     return gasPrice;
   }
 
@@ -222,7 +225,7 @@ public class EnvironmentInformation {
    *
    * @return the sender address of the original transaction.
    */
-  public Address getOriginAddress() {
+  public @Nullable Address getOriginAddress() {
     return originAddress;
   }
 
@@ -239,7 +242,7 @@ public class EnvironmentInformation {
         .append("\nAccount: ")
         .append(accountAddress)
         .append("\nBlock header: \n  ")
-        .append(blockHeader.toString().replace("\n", "\n  "))
+        .append(Objects.requireNonNull(blockHeader).toString().replace("\n", "\n  "))
         .append("\nCaller: ")
         .append(callerAddress);
 

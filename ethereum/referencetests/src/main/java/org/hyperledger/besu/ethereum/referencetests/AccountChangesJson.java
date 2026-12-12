@@ -37,6 +37,7 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.units.bigints.UInt256;
+import org.jspecify.annotations.Nullable;
 
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class AccountChangesJson {
@@ -75,7 +76,8 @@ public class AccountChangesJson {
         codeChanges.stream().map(CodeChangeJson::toCodeChange).toList());
   }
 
-  public static BlockAccessList toBlockAccessList(final List<AccountChangesJson> accountChanges) {
+  public static @Nullable BlockAccessList toBlockAccessList(
+      @Nullable final List<AccountChangesJson> accountChanges) {
     if (accountChanges == null) {
       return null;
     }
