@@ -31,6 +31,7 @@ import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason
 import static org.hyperledger.besu.plugin.data.TransactionSelectionResult.INVALID_TX_EVALUATION_TOO_LONG;
 import static org.hyperledger.besu.plugin.data.TransactionSelectionResult.SELECTED;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -43,8 +44,10 @@ import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.ProtocolContext;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
+import org.hyperledger.besu.ethereum.core.CellsOnlyBlobTransactionFixture;
 import org.hyperledger.besu.ethereum.core.MiningConfiguration;
 import org.hyperledger.besu.ethereum.core.Transaction;
+import org.hyperledger.besu.ethereum.core.kzg.CellMask;
 import org.hyperledger.besu.ethereum.eth.transactions.BlobCache;
 import org.hyperledger.besu.ethereum.eth.transactions.ImmutableTransactionPoolConfiguration;
 import org.hyperledger.besu.ethereum.eth.transactions.PendingTransaction;
@@ -73,6 +76,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -614,6 +618,151 @@ public class LayeredPendingTransactionsTest extends BaseTransactionPoolTest {
               return pendingTxs.stream()
                   .collect(Collectors.toMap(Function.identity(), pt -> SELECTED));
             }));
+  }
+
+  @Test
+  public void gapFillingDoesNotPromoteABlobTransactionWhoseBlobsAreNotHeld() {
+    // nonce 1 holds only cells and parks below the prioritized layer; nonce 0 then fills the gap
+    final Transaction cellsOnly =
+        new CellsOnlyBlobTransactionFixture().signedBy(KEYS1).nonce(1).create(1, CellMask.FULL);
+    pendingTransactions.addTransaction(createRemotePendingTransaction(cellsOnly), Optional.empty());
+    final Transaction plain = createTransaction(0, KEYS1);
+    pendingTransactions.addTransaction(createRemotePendingTransaction(plain), Optional.empty());
+    final Transaction successor = createTransaction(2, KEYS1);
+    pendingTransactions.addTransaction(createRemotePendingTransaction(successor), Optional.empty());
+
+    // gap filling consults the promotion filter, so neither it nor its successor is promoted
+    assertThat(layers.prioritizedTransactions.getByScore())
+        .map(PendingTransaction::getTransaction)
+        .containsExactly(plain);
+
+    pendingTransactions.selectTransactions(
+        completedResults(
+            pendingTxs -> {
+              assertThat(pendingTxs).map(PendingTransaction::getTransaction).containsExactly(plain);
+              return Map.of();
+            }));
+  }
+
+  @Test
+  public void blobTransactionReplacementWhoseBlobsAreNotHeldIsDemotedWithItsSuccessors() {
+    final Transaction complete = createEIP4844Transaction(0, KEYS1, 1, 1);
+    pendingTransactions.addTransaction(createRemotePendingTransaction(complete), Optional.empty());
+    final Transaction successor = createTransaction(1, KEYS1);
+    pendingTransactions.addTransaction(createRemotePendingTransaction(successor), Optional.empty());
+    assertThat(layers.prioritizedTransactions.getByScore())
+        .map(PendingTransaction::getTransaction)
+        .containsExactly(complete, successor);
+
+    // same-nonce replacement is decided before the promotion filter is consulted
+    final Transaction cellsOnly =
+        new CellsOnlyBlobTransactionFixture()
+            .signedBy(KEYS1)
+            .nonce(0)
+            .fees(Wei.of(11_000), Wei.of(1_100), Wei.of(10_000))
+            .create(1, CellMask.FULL);
+    final var replacementResult =
+        pendingTransactions.addTransaction(
+            createRemotePendingTransaction(cellsOnly), Optional.empty());
+    assertThat(replacementResult.isSuccess()).isTrue();
+    assertThat(replacementResult.isReplacement()).isTrue();
+
+    // but it fails the filter, so it is demoted, and the successor with it to leave no gap
+    assertThat(layers.prioritizedTransactions.getByScore()).isEmpty();
+    assertThat(layers.readyTransactions.getBySender().stream().flatMap(List::stream))
+        .map(PendingTransaction::getTransaction)
+        .containsExactly(cellsOnly, successor);
+    assertThat(layers.prioritizedTransactions.getAllFor(SENDER1))
+        .map(PendingTransaction::getTransaction)
+        .containsExactly(cellsOnly, successor);
+
+    pendingTransactions.selectTransactions(
+        completedResults(
+            pendingTxs -> {
+              assertThat(pendingTxs).isEmpty();
+              return Map.of();
+            }));
+  }
+
+  @Test
+  public void replacementIsBalanceCheckedAfterTheReplacedCostIsReplenished() {
+    final Transaction original = createEIP1559Transaction(0, KEYS1, 1);
+    pendingTransactions.addTransaction(createRemotePendingTransaction(original), Optional.empty());
+
+    final Transaction feeBump = createEIP1559Transaction(0, KEYS1, 2);
+    assertThat(
+            pendingTransactions
+                .addTransaction(createRemotePendingTransaction(feeBump), Optional.empty())
+                .isReplacement())
+        .isTrue();
+
+    final InOrder inOrder = inOrder(senderBalanceChecker);
+    inOrder
+        .verify(senderBalanceChecker)
+        .replenish(argThat(pt -> pt.getTransaction().equals(original)));
+    inOrder
+        .verify(senderBalanceChecker)
+        .hasEnoughBalanceFor(argThat(pt -> pt.getTransaction().equals(feeBump)));
+    assertThat(layers.prioritizedTransactions.getByScore())
+        .map(PendingTransaction::getTransaction)
+        .containsExactly(feeBump);
+  }
+
+  @Test
+  public void replacementTheSenderCannotAffordIsDemotedWithItsSuccessors() {
+    final Transaction original = createEIP1559Transaction(0, KEYS1, 1);
+    pendingTransactions.addTransaction(createRemotePendingTransaction(original), Optional.empty());
+    final Transaction successor = createEIP1559Transaction(1, KEYS1, 1);
+    pendingTransactions.addTransaction(createRemotePendingTransaction(successor), Optional.empty());
+
+    final Transaction feeBump = createEIP1559Transaction(0, KEYS1, 2);
+    when(senderBalanceChecker.hasEnoughBalanceFor(
+            argThat(pt -> pt.getTransaction().equals(feeBump))))
+        .thenReturn(false);
+    assertThat(
+            pendingTransactions
+                .addTransaction(createRemotePendingTransaction(feeBump), Optional.empty())
+                .isReplacement())
+        .isTrue();
+
+    assertThat(layers.prioritizedTransactions.getByScore()).isEmpty();
+    assertThat(layers.readyTransactions.getBySender().stream().flatMap(List::stream))
+        .map(PendingTransaction::getTransaction)
+        .containsExactly(feeBump, successor);
+  }
+
+  @Test
+  public void slotsFreedByADemotedReplacementAreRefilledRightAway() {
+    // a sender fills the prioritized layer, so a lower paying tx of another sender waits below it
+    final List<Transaction> fillers =
+        IntStream.range(0, MAX_TRANSACTIONS)
+            .mapToObj(nonce -> createEIP1559Transaction(nonce, KEYS1, 3))
+            .toList();
+    fillers.forEach(
+        tx ->
+            pendingTransactions.addTransaction(
+                createRemotePendingTransaction(tx), Optional.empty()));
+    final Transaction waiting = createEIP1559Transaction(0, KEYS2, 1);
+    pendingTransactions.addTransaction(createRemotePendingTransaction(waiting), Optional.empty());
+    assertThat(layers.prioritizedTransactions.getByScore())
+        .map(PendingTransaction::getTransaction)
+        .containsExactlyInAnyOrderElementsOf(fillers);
+
+    // replacing the first one with a tx that fails the filter demotes all of them
+    final Transaction feeBump = createEIP1559Transaction(0, KEYS1, 6);
+    when(senderBalanceChecker.hasEnoughBalanceFor(
+            argThat(pt -> pt.getTransaction().equals(feeBump))))
+        .thenReturn(false);
+    assertThat(
+            pendingTransactions
+                .addTransaction(createRemotePendingTransaction(feeBump), Optional.empty())
+                .isReplacement())
+        .isTrue();
+
+    // and the freed slots do not stay empty until the next block
+    assertThat(layers.prioritizedTransactions.getByScore())
+        .map(PendingTransaction::getTransaction)
+        .containsExactly(waiting);
   }
 
   @Test
