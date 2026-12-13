@@ -360,10 +360,11 @@ public class RequestDataStep {
 
     final List<Bytes> proofs = new ArrayList<>();
     if (!accounts.isEmpty()) {
-      // generate range proof if accounts are present
+      // generate range proof if accounts are present; it must cover the path of the start key,
+      // which is not an account in a range that continues a previous one
       proofs.addAll(
           worldStateProofProvider.getAccountProofRelatedNodes(
-              blockHeader.getStateRoot(), accounts.firstKey()));
+              blockHeader.getStateRoot(), accountDataRequest.getStartKeyHash()));
       proofs.addAll(
           worldStateProofProvider.getAccountProofRelatedNodes(
               blockHeader.getStateRoot(), accounts.lastKey()));
@@ -415,12 +416,13 @@ public class RequestDataStep {
 
     final List<Bytes> proofs = new ArrayList<>();
     if (!slots.isEmpty()) {
-      // generate range proof if slots are present
+      // generate range proof if slots are present; it must cover the path of the start key,
+      // which is not a slot in a range that continues a previous one
       proofs.addAll(
           worldStateProofProvider.getStorageProofRelatedNodes(
               storageDataRequest.getStorageRoot(),
               Bytes32.wrap(storageDataRequest.getAccountHash().getBytes()),
-              slots.firstKey()));
+              storageDataRequest.getStartKeyHash()));
       proofs.addAll(
           worldStateProofProvider.getStorageProofRelatedNodes(
               storageDataRequest.getStorageRoot(),

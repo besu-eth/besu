@@ -20,6 +20,8 @@ import static org.hyperledger.besu.ethereum.eth.sync.snap2.chain.StorageFailures
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
@@ -33,6 +35,7 @@ import org.hyperledger.besu.ethereum.core.BlockDataGenerator.BlockOptions;
 import org.hyperledger.besu.ethereum.core.Difficulty;
 import org.hyperledger.besu.ethereum.core.InMemoryKeyValueStorageProvider;
 import org.hyperledger.besu.ethereum.core.ProtocolScheduleFixture;
+import org.hyperledger.besu.ethereum.core.SyncBlockWithReceipts;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.TransactionReceipt;
 import org.hyperledger.besu.ethereum.core.encoding.receipt.TransactionReceiptEncoder;
@@ -261,6 +264,36 @@ class BodyBackfillTest {
   }
 
   @Test
+  void recordsOnceItStoredTheBytesBetweenTwoRecords() {
+    blockchain = spy(chain(51));
+    final List<Long> rangeBytes = new ArrayList<>();
+    doAnswer(
+            invocation -> {
+              rangeBytes.add(bytes(invocation.getArgument(0)));
+              return invocation.callRealMethod();
+            })
+        .when(blockchain)
+        .unsafeStoreSyncBodiesAndReceipts(anyList(), anyBoolean());
+    // the first range, 43 to 50, for the size of one
+    runToEnd(backfill(head -> 43));
+    final List<Long> recorded = new ArrayList<>();
+    doAnswer(
+            invocation -> {
+              recorded.add(invocation.getArgument(0));
+              return invocation.callRealMethod();
+            })
+        .when(blockchain)
+        .unsafeSetBodiesFrom(anyLong());
+
+    // the ranges of these blocks differ in size by a few percent
+    runToEnd(backfill(rangeBytes.getFirst() * 3 / 2, () -> true, head -> 1));
+
+    assertBodiesStored(1, HEAD);
+    // every second range, then the last two when it ends
+    assertThat(recorded).containsExactly(27L, 11L, 1L);
+  }
+
+  @Test
   void dropsARangeAReorgReplacedAndAsksItAgain() {
     blockchain = chain(51);
     final Block fork =
@@ -336,6 +369,159 @@ class BodyBackfillTest {
   }
 
   @Test
+  void keepsItsLockFreeWhileARecordWaitsForTheDisk() {
+    blockchain = spy(chain(51));
+    final BodyBackfill backfill = backfill(0, () -> true, head -> 1);
+    final List<Long> lowestDuringRecords = new ArrayList<>();
+    final List<Boolean> lockHeldDuringRecords = new ArrayList<>();
+    doAnswer(
+            invocation -> {
+              lowestDuringRecords.add(backfill.lowestStored());
+              // the other workers claim and store ranges under it meanwhile, and the metrics read
+              lockHeldDuringRecords.add(Thread.holdsLock(backfill));
+              return invocation.callRealMethod();
+            })
+        .when(blockchain)
+        .unsafeSetBodiesFrom(anyLong());
+
+    runToEnd(backfill);
+
+    assertThat(backfill.done()).isCompleted();
+    assertThat(lowestDuringRecords).containsExactly(43L, 35L, 27L, 19L, 11L, 3L, 1L);
+    assertThat(lockHeldDuringRecords).hasSize(7).containsOnly(false);
+  }
+
+  @Test
+  void holdsBackWhileTheBlockStorageIsBehind() {
+    blockchain = spy(chain(51));
+    // behind for two polls before the first range is stored
+    doReturn(true, true, false).when(blockchain).isBlockStorageBehindOnWrites();
+    final BodyBackfill backfill = backfill();
+
+    runToEnd(backfill);
+
+    assertThat(backfill.done()).isCompleted();
+    assertBodiesStored(1, HEAD);
+    // then as long again
+    assertThat(pauses).containsExactly(10L, 10L, 20L);
+  }
+
+  @Test
+  void holdsBackWhenTheStorageFellBehindWhileItsTurnToStoreCame() {
+    blockchain = spy(chain(51));
+    // not behind when the worker looks, then behind once the workers before it stored, for a poll
+    doReturn(false, true, true, false).when(blockchain).isBlockStorageBehindOnWrites();
+    final List<Integer> pausesBeforeStores = new ArrayList<>();
+    doAnswer(
+            invocation -> {
+              pausesBeforeStores.add(pauses.size());
+              return invocation.callRealMethod();
+            })
+        .when(blockchain)
+        .unsafeStoreSyncBodiesAndReceipts(anyList(), anyBoolean());
+    final BodyBackfill backfill = backfill();
+
+    runToEnd(backfill);
+
+    assertThat(backfill.done()).isCompleted();
+    assertBodiesStored(1, HEAD);
+    assertThat(pauses).containsExactly(10L, 10L);
+    // the first range only after the hold-back
+    assertThat(pausesBeforeStores).first().isEqualTo(2);
+  }
+
+  @Test
+  void theWindowStoresWithoutHoldingBack() {
+    blockchain = spy(chain(51));
+    doReturn(true).when(blockchain).isBlockStorageBehindOnWrites();
+    final BodyBackfill window = backfill(Long.MAX_VALUE, () -> true, head -> 1, false);
+
+    runToEnd(window);
+
+    assertThat(window.done()).isCompleted();
+    assertBodiesStored(1, HEAD);
+    // nothing is imported yet
+    assertThat(pauses).isEmpty();
+  }
+
+  @Test
+  void storesAfterHoldingBackForThirtySecondsAtMost() {
+    blockchain = spy(chain(51));
+    doReturn(true).when(blockchain).isBlockStorageBehindOnWrites();
+    // one range, 46 to 50
+    final BodyBackfill backfill = backfill(head -> 46);
+
+    runToEnd(backfill);
+
+    assertThat(backfill.done()).isCompleted();
+    assertBodiesStored(46, HEAD);
+    // polled for thirty seconds, then as long again a second at a time
+    assertThat(pauses).hasSize(3_030);
+    assertThat(pauses.subList(0, 3_000)).containsOnly(10L);
+    assertThat(pauses.subList(3_000, 3_030)).containsOnly(1_000L);
+  }
+
+  @Test
+  void stopsHoldingBackOnceItEnded() {
+    blockchain = spy(chain(51));
+    final BodyBackfill backfill = backfill();
+    // ends while the first range holds back, its worker not interrupted, as when it ends on its own
+    doAnswer(
+            invocation -> {
+              backfill.stop();
+              return true;
+            })
+        .when(blockchain)
+        .isBlockStorageBehindOnWrites();
+
+    runToEnd(backfill);
+
+    assertThat(backfill.done()).isCompletedExceptionally();
+    // one poll, rather than thirty seconds and as long again
+    assertThat(pauses).containsExactly(10L);
+  }
+
+  @Test
+  void storesOnceTheNodeIsBackAtTheHeadAfterHoldingBack() {
+    blockchain = spy(chain(51));
+    final AtomicBoolean behind = new AtomicBoolean();
+    final AtomicInteger checksWhileBehind = new AtomicInteger();
+    // the node falls behind the head while the first range waits for the storage
+    doAnswer(
+            invocation -> {
+              behind.set(true);
+              return true;
+            })
+        .doReturn(false)
+        .when(blockchain)
+        .isBlockStorageBehindOnWrites();
+    // and is back after three checks
+    final BooleanSupplier inSync =
+        () -> {
+          if (behind.get() && checksWhileBehind.incrementAndGet() > 3) {
+            behind.set(false);
+          }
+          return !behind.get();
+        };
+    final List<Boolean> storedWhileBehind = new ArrayList<>();
+    doAnswer(
+            invocation -> {
+              storedWhileBehind.add(behind.get());
+              return invocation.callRealMethod();
+            })
+        .when(blockchain)
+        .unsafeStoreSyncBodiesAndReceipts(anyList(), anyBoolean());
+    final BodyBackfill backfill = backfill(Long.MAX_VALUE, inSync, head -> 1);
+
+    runToEnd(backfill);
+
+    assertThat(backfill.done()).isCompleted();
+    assertBodiesStored(1, HEAD);
+    assertThat(checksWhileBehind).hasValue(4);
+    assertThat(storedWhileBehind).isNotEmpty().containsOnly(false);
+  }
+
+  @Test
   void endsOnAStorageFailure() {
     blockchain = spy(chain(51));
     final StorageException failure = diskFailure();
@@ -401,9 +587,18 @@ class BodyBackfillTest {
     return backfill(Long.MAX_VALUE, () -> true, lowestNeeded);
   }
 
-  // one worker, ranges of eight blocks, no wait, and the lowest block recorded every so many bytes
   private BodyBackfill backfill(
       final long recordBytes, final BooleanSupplier inSync, final LongUnaryOperator lowestNeeded) {
+    return backfill(recordBytes, inSync, lowestNeeded, true);
+  }
+
+  // one worker, ranges of eight blocks, no wait, and the lowest block recorded every so many bytes;
+  // the window unless it runs in the background
+  private BodyBackfill backfill(
+      final long recordBytes,
+      final BooleanSupplier inSync,
+      final LongUnaryOperator lowestNeeded,
+      final boolean background) {
     return new BodyBackfill(
         blockchain,
         ProtocolScheduleFixture.MAINNET,
@@ -412,7 +607,7 @@ class BodyBackfillTest {
         blockchain.getBodiesFrom().orElseThrow(),
         lowestNeeded,
         new Settings(
-            "test", 1, recordBytes, Duration.ZERO, Duration.ZERO, RANGE_BLOCKS, false, true),
+            "test", 1, recordBytes, Duration.ZERO, Duration.ZERO, RANGE_BLOCKS, false, background),
         new NoOpMetricsSystem(),
         pauses::add);
   }
@@ -474,6 +669,18 @@ class BodyBackfillTest {
     stored.unsafeSetChainHead(blocks.get(HEAD).getHeader(), Difficulty.ONE);
     stored.unsafeSetBodiesFrom(bodiesFrom);
     return stored;
+  }
+
+  // the bytes of the bodies and receipts, as the back-fill counts them
+  private static long bytes(final List<SyncBlockWithReceipts> blocks) {
+    long bytes = 0;
+    for (final SyncBlockWithReceipts block : blocks) {
+      bytes += block.getBlock().getBody().getRlp().size();
+      for (final var receipt : block.getReceipts()) {
+        bytes += receipt.getRlpBytes().size();
+      }
+    }
+    return bytes;
   }
 
   private long number(final Hash hash) {
