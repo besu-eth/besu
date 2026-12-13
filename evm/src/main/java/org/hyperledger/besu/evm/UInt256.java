@@ -616,13 +616,9 @@ public record UInt256(long u3, long u2, long u1, long u0) {
    * @return The product.
    */
   public UInt256 mul(final UInt256 other) {
-    if (isZero() || other.isZero()) return ZERO;
-    if (other.isOne()) return this;
-    if (this.isOne()) return other;
-    if (u3 != 0) return mul256(other).UInt256Value();
-    if (u2 != 0) return mul192(other).UInt256Value();
-    if (u1 != 0) return mul128(other);
-    return mul64(other);
+    // No shortcut that returns an operand or a constant: C2 would then have to keep the operands
+    // and the product on the heap.
+    return mulLow256(other);
   }
 
   /**
@@ -1196,6 +1192,54 @@ public record UInt256(long u3, long u2, long u1, long u0) {
 
   // region private multiplication
   // --------------------------------------------------------------------------
+
+  private UInt256 mulLow256(final UInt256 v) {
+    // The product wraps mod 2^256, so only the columns that land in the low four limbs are
+    // computed. Kept under C2's inlining size limit, so that the operands and the result of a
+    // MUL stay off the heap.
+    final long a0 = u0, a1 = u1, a2 = u2;
+    final long b0 = v.u0, b1 = v.u1, b2 = v.u2;
+
+    long p = a0 * b0;
+    final long z0 = p;
+    long carry = Math.unsignedMultiplyHigh(a0, b0);
+
+    p = a1 * b0;
+    long z1 = p + carry;
+    carry = Math.unsignedMultiplyHigh(a1, b0) + carryOf(z1, p);
+
+    p = a2 * b0;
+    long z2 = p + carry;
+    carry = Math.unsignedMultiplyHigh(a2, b0) + carryOf(z2, p);
+
+    long z3 = u3 * b0 + carry;
+
+    p = a0 * b1;
+    long sum = z1 + p;
+    carry = Math.unsignedMultiplyHigh(a0, b1) + carryOf(sum, p);
+    z1 = sum;
+
+    p = a1 * b1;
+    sum = z2 + p;
+    final long overflow = carryOf(sum, p);
+    z2 = sum + carry;
+    carry = Math.unsignedMultiplyHigh(a1, b1) + overflow + carryOf(z2, sum);
+
+    z3 += a2 * b1 + carry;
+
+    p = a0 * b2;
+    sum = z2 + p;
+    carry = Math.unsignedMultiplyHigh(a0, b2) + carryOf(sum, p);
+    z2 = sum;
+
+    z3 += a1 * b2 + carry + a0 * v.u3;
+
+    return new UInt256(z3, z2, z1, z0);
+  }
+
+  private static long carryOf(final long sum, final long addend) {
+    return Long.compareUnsigned(sum, addend) < 0 ? 1 : 0;
+  }
 
   private UInt256 mul64(final UInt256 v) {
     // <p1, p0> = <u1, u0> * multiplier
