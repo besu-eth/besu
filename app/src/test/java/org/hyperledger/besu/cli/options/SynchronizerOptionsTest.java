@@ -24,6 +24,8 @@ import java.util.List;
 import com.google.common.collect.Range;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 @ExtendWith(MockitoExtension.class)
@@ -65,6 +67,8 @@ public class SynchronizerOptionsTest
         .downloaderChainSegmentSize(
             SynchronizerConfiguration.DEFAULT_DOWNLOADER_CHAIN_SEGMENT_SIZE + 2)
         .downloaderParallelism(SynchronizerConfiguration.DEFAULT_DOWNLOADER_PARALLELISM + 2)
+        .headerDownloadParallelismFactor(
+            SynchronizerConfiguration.DEFAULT_HEADER_DOWNLOAD_PARALLELISM_FACTOR + 2)
         .transactionsParallelism(SynchronizerConfiguration.DEFAULT_TRANSACTIONS_PARALLELISM + 2)
         .computationParallelism(SynchronizerConfiguration.DEFAULT_COMPUTATION_PARALLELISM + 2)
         .snapSyncConfiguration(
@@ -114,6 +118,19 @@ public class SynchronizerOptionsTest
     internalTestFailure(
         "Invalid value for option '--Xsnapsync-server-threads': cannot convert '0' to PositiveNumber",
         "--Xsnapsync-server-threads",
+        "0");
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "--Xsynchronizer-world-state-request-parallelism",
+        "--Xsynchronizer-header-download-parallelism-factor"
+      })
+  public void downloadParallelismMustBePositive(final String option) {
+    internalTestFailure(
+        "Invalid value for option '" + option + "': cannot convert '0' to PositiveNumber",
+        option,
         "0");
   }
 
