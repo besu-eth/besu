@@ -14,26 +14,69 @@
  */
 package org.hyperledger.besu.tests.acceptance.bft.qbft;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 
 import org.hyperledger.besu.tests.acceptance.dsl.AcceptanceTestBase;
 import org.hyperledger.besu.tests.acceptance.dsl.account.Account;
+import org.hyperledger.besu.tests.acceptance.dsl.account.Accounts;
 import org.hyperledger.besu.tests.acceptance.dsl.node.BesuNode;
+import org.hyperledger.besu.tests.acceptance.dsl.transaction.eth.EthCallTransaction;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.math.BigInteger;
+import java.time.Duration;
 import java.util.List;
+import java.util.Optional;
 import java.util.OptionalLong;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
+import org.web3j.crypto.Credentials;
+import org.web3j.crypto.RawTransaction;
+import org.web3j.crypto.TransactionEncoder;
+import org.web3j.utils.Numeric;
 
 public class QbftTransactionGasLimitAcceptanceTest extends AcceptanceTestBase {
 
   private static final long OSAKA_DEFAULT_TX_GAS_LIMIT = 16_777_216L; // 2^24
   private static final long HIGH_GAS_LIMIT = OSAKA_DEFAULT_TX_GAS_LIMIT + 1_000_000L;
+
+  @Test
+  public void ethCallCanExceedTheQbftGasLimitWhileTheTransactionRunsOutOfGas() throws Exception {
+    final long perTxGasLimit = 500_000L;
+    final List<BesuNode> validators = createValidators(OptionalLong.of(perTxGasLimit));
+    cluster.start(validators.toArray(new BesuNode[0]));
+    final BesuNode node = validators.get(0);
+    cluster.verify(blockchain.reachesHeight(node, 1, 85));
+
+    // Returning one byte at offset 0x80000 costs more than 500,000 gas for memory expansion alone.
+    final String initCode = "0x600162080000f3";
+    final BigInteger callGas = BigInteger.valueOf(1_000_000);
+    final var call = node.execute(new EthCallTransaction(null, initCode, callGas));
+    assertThat(call.getValue()).isEqualTo("0x00");
+
+    final String overLimit = signCreation(node, initCode, callGas);
+    assertThatThrownBy(() -> node.execute(ethTransactions.sendRawTransaction(overLimit)))
+        .isInstanceOf(RuntimeException.class)
+        .hasMessageContaining("Transaction gas limit cap exceeded");
+
+    final String signed = signCreation(node, initCode, BigInteger.valueOf(perTxGasLimit));
+    final String hash = node.execute(ethTransactions.sendRawTransaction(signed));
+    final var receipt =
+        await()
+            .atMost(Duration.ofSeconds(85))
+            .until(
+                () -> node.execute(ethTransactions.getTransactionReceipt(hash)),
+                Optional::isPresent)
+            .orElseThrow();
+    assertThat(receipt.isStatusOK()).isFalse();
+    assertThat(receipt.getGasUsed()).isEqualTo(BigInteger.valueOf(perTxGasLimit));
+  }
 
   @Test
   public void transactionGasLimitZeroKeepsOsakaDefaultCap() throws Exception {
@@ -76,6 +119,19 @@ public class QbftTransactionGasLimitAcceptanceTest extends AcceptanceTestBase {
                     .execute(
                         accountTransactions.createTransferWithGasLimit(sender, 1, HIGH_GAS_LIMIT)))
         .isInstanceOf(RuntimeException.class);
+  }
+
+  private String signCreation(
+      final BesuNode node, final String initCode, final BigInteger gasLimit) {
+    final Credentials sender = Credentials.create(Accounts.GENESIS_ACCOUNT_ONE_PRIVATE_KEY);
+    final RawTransaction tx =
+        RawTransaction.createContractTransaction(
+            node.execute(ethTransactions.getTransactionCount(sender.getAddress())),
+            BigInteger.valueOf(10_000_000_000L),
+            gasLimit,
+            BigInteger.ZERO,
+            initCode);
+    return Numeric.toHexString(TransactionEncoder.signMessage(tx, sender));
   }
 
   private List<BesuNode> createValidators(final OptionalLong transactionGasLimit)
