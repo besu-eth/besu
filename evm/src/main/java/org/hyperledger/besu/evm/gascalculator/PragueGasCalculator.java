@@ -64,7 +64,7 @@ public class PragueGasCalculator extends CancunGasCalculator {
   }
 
   @Override
-  public long calculateGasRefund(
+  public GasRefund calculateGasRefundDetails(
       final Transaction transaction,
       final MessageFrame initialFrame,
       final long codeDelegationRefund) {
@@ -75,7 +75,7 @@ public class PragueGasCalculator extends CancunGasCalculator {
     final long executionGasUsed =
         transaction.getGasLimit() - initialFrame.getRemainingGas() - refundAllowance;
     final long totalGasUsed = Math.max(executionGasUsed, transactionFloorCost(transaction));
-    return transaction.getGasLimit() - totalGasUsed;
+    return new GasRefund(transaction.getGasLimit() - totalGasUsed, refundAllowance);
   }
 
   private long calculateRefundAllowance(
