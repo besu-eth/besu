@@ -227,6 +227,9 @@ public abstract class AbstractBlockProcessor implements BlockProcessor {
       protocolSpec
           .getPreExecutionProcessor()
           .process(blockProcessingContext, preExecutionAccessLocationTracker);
+      // The system calls are committed: close them like a transaction, or the accounts they
+      // touched are committed again after the first transaction, over its writes.
+      worldState.updater().markTransactionBoundary();
 
       Optional<BlockHeader> maybeParentHeader =
           blockchain.getBlockHeader(blockHeader.getParentHash());

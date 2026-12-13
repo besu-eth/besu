@@ -19,6 +19,7 @@ import static java.util.Collections.emptyMap;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -46,11 +47,13 @@ import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.Withdrawal;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessListFactory;
 import org.hyperledger.besu.ethereum.mainnet.blockhash.FrontierPreExecutionProcessor;
+import org.hyperledger.besu.ethereum.mainnet.blockhash.PreExecutionProcessor;
 import org.hyperledger.besu.ethereum.mainnet.feemarket.FeeMarket;
 import org.hyperledger.besu.ethereum.mainnet.staterootcommitter.StateRootCommitterFactory;
 import org.hyperledger.besu.ethereum.referencetests.ReferenceTestWorldState;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 import org.hyperledger.besu.evm.gascalculator.StateGasCostCalculator;
+import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 import org.hyperledger.besu.plugin.ServiceManager;
 import org.hyperledger.besu.plugin.services.BlockImportTracerProvider;
 import org.hyperledger.besu.plugin.services.tracer.BlockAwareOperationTracer;
@@ -71,6 +74,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -224,6 +228,31 @@ abstract class AbstractBlockProcessorTest {
             .blockAccessList(Optional.empty())
             .build());
     verify(withdrawalsProcessor, never()).processWithdrawals(any(), any(), any(), any());
+  }
+
+  @Test
+  void preExecutionSystemCallsEndAtATransactionBoundary() {
+    // A parallel transaction is imported straight into the block updater's pending state. An
+    // account a system call left tracked there would be committed again after the import and
+    // write the system call's storage back over the transaction's.
+    final MutableWorldState trackedWorldState = mock(MutableWorldState.class);
+    final WorldUpdater blockUpdater = mock(WorldUpdater.class);
+    lenient().when(trackedWorldState.updater()).thenReturn(blockUpdater);
+    final PreExecutionProcessor preExecutionProcessor = mock(PreExecutionProcessor.class);
+    when(protocolSpec.getPreExecutionProcessor()).thenReturn(preExecutionProcessor);
+
+    blockProcessor.processBlock(
+        BlockExecutionContext.builder()
+            .protocolContext(protocolContext)
+            .worldState(trackedWorldState)
+            .block(testBlockBuilder(emptyList()))
+            .blockAccessList(Optional.empty())
+            .sequentialExecutionRequested(true)
+            .build());
+
+    final InOrder inOrder = inOrder(preExecutionProcessor, blockUpdater);
+    inOrder.verify(preExecutionProcessor).process(any(), any());
+    inOrder.verify(blockUpdater).markTransactionBoundary();
   }
 
   @Test
