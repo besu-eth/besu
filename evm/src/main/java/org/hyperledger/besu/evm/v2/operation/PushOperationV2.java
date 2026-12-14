@@ -149,6 +149,10 @@ public abstract class PushOperationV2 extends AbstractFixedCostOperationV2 {
    */
   public static class MultiLimb extends PushOperationV2 {
 
+    private static final java.lang.invoke.VarHandle LONG_BE =
+        java.lang.invoke.MethodHandles.byteArrayViewVarHandle(
+            long[].class, java.nio.ByteOrder.BIG_ENDIAN);
+
     /**
      * Instantiates a new Push operation.
      *
@@ -166,6 +170,34 @@ public abstract class PushOperationV2 extends AbstractFixedCostOperationV2 {
     }
 
     /**
+     * Fast path for PUSH32: writes 4 big-endian longs directly to the v2 stack without allocating a
+     * {@code UInt256}, falling back to {@link #staticOperation} only when truncated at code end.
+     *
+     * @param frame the frame
+     * @param code the code
+     * @param pc the pc
+     * @return the operation result
+     */
+    public static OperationResult staticPush32(
+        final MessageFrame frame, final byte[] code, final int pc) {
+      if (!frame.stackHasSpaceV2(1)) return OVERFLOW_RESPONSE;
+      final int start = pc + 1;
+      if (start + 32 <= code.length) {
+        final int top = frame.stackTopV2();
+        final long[] stack = frame.stackDataV2();
+        final int offset = top << 2;
+        stack[offset] = (long) LONG_BE.get(code, start);
+        stack[offset + 1] = (long) LONG_BE.get(code, start + 8);
+        stack[offset + 2] = (long) LONG_BE.get(code, start + 16);
+        stack[offset + 3] = (long) LONG_BE.get(code, start + 24);
+        frame.setTopV2(top + 1);
+        frame.setPC(pc + 32);
+        return pushSuccess;
+      }
+      return staticOperation(frame, code, pc, 32);
+    }
+
+    /**
      * Performs Push operation statically.
      *
      * @param frame the frame
@@ -179,6 +211,18 @@ public abstract class PushOperationV2 extends AbstractFixedCostOperationV2 {
       if (!frame.stackHasSpaceV2(1)) return OVERFLOW_RESPONSE;
       final int start = pc + 1;
       final int end = start + pushSize;
+      final int top = frame.stackTopV2();
+      if (pushSize == 32 && end <= code.length) {
+        final long[] stack = frame.stackDataV2();
+        final int offset = top << 2;
+        stack[offset] = (long) LONG_BE.get(code, start);
+        stack[offset + 1] = (long) LONG_BE.get(code, start + 8);
+        stack[offset + 2] = (long) LONG_BE.get(code, start + 16);
+        stack[offset + 3] = (long) LONG_BE.get(code, start + 24);
+        frame.setTopV2(top + 1);
+        frame.setPC(pc + 32);
+        return pushSuccess;
+      }
       UInt256 pushValue;
       if (end <= code.length) {
         pushValue =
@@ -192,7 +236,6 @@ public abstract class PushOperationV2 extends AbstractFixedCostOperationV2 {
         pushValue = pushValue.shiftLeft((pushSize - remainingSize) * 8);
       }
 
-      final int top = frame.stackTopV2();
       StackUtil.setUInt256(pushValue, frame.stackDataV2(), top);
       frame.setTopV2(top + 1);
       frame.setPC(pc + pushSize);

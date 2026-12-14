@@ -177,6 +177,10 @@ public class EVM {
     biasCase(0x1b, 0x1b); // SHL
     biasCase(0x11, 0x11); // GT
     biasCase(0x5f, 0x5f); // PUSH0
+    biasCase(0x02, 0x02); // MUL
+    biasCase(0x7f, 0x7f); // PUSH32
+    biasCase(0x1c, 0x1c); // SHR
+    biasCase(0x1d, 0x1d); // SAR
   }
 
   private static void biasCase(final int firstOpcode, final int lastOpcode) {
@@ -742,6 +746,34 @@ public class EVM {
                   : InvalidOperationV2.invalidOperationResult(opcode);
           sp = frame.stackTopV2();
           pc = frame.getPC();
+        }
+        case 0x02 -> { // MUL
+          frame.setTopV2(base ^ 0x02);
+          result = MulOperationV2.staticOperation(frame);
+          sp = frame.stackTopV2();
+        }
+        case 0x7f -> { // PUSH32
+          frame.setTopV2(base ^ 0x7f);
+          frame.setPC(pc);
+          result = PushOperationV2.MultiLimb.staticPush32(frame, code, pc);
+          sp = frame.stackTopV2();
+          pc = frame.getPC();
+        }
+        case 0x1c -> { // SHR
+          frame.setTopV2(base ^ 0x1c);
+          result =
+              enableConstantinople
+                  ? ShrOperationV2.staticOperation(frame)
+                  : InvalidOperationV2.invalidOperationResult(opcode);
+          sp = frame.stackTopV2();
+        }
+        case 0x1d -> { // SAR
+          frame.setTopV2(base ^ 0x1d);
+          result =
+              enableConstantinople
+                  ? SarOperationV2.staticOperation(frame)
+                  : InvalidOperationV2.invalidOperationResult(opcode);
+          sp = frame.stackTopV2();
         }
         default -> {
           // cancellation poll, covering code without jumps: straight-line runs are bounded by the
