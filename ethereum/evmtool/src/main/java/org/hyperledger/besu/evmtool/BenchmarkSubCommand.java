@@ -213,10 +213,11 @@ public class BenchmarkSubCommand implements Runnable {
     output.println("* Physical CPU packages: " + processor.getPhysicalPackageCount());
     output.println("* Physical CPU cores: " + processor.getPhysicalProcessorCount());
     output.println("* Logical CPU cores: " + processor.getLogicalProcessorCount());
-    output.println(
-        "* Average Max Frequency per core: "
-            + processor.getMaxFreq() / 100_000 / processor.getLogicalProcessorCount()
-            + " MHz");
+    output.println("* Max CPU Frequency: " + formatMaxCpuFrequency(processor.getMaxFreq()));
     output.println("* Memory Total: " + hal.getMemory().getTotal() / 1_000_000_000 + " GB");
+  }
+
+  static String formatMaxCpuFrequency(final long frequencyHz) {
+    return frequencyHz < 0 ? "unknown" : frequencyHz / 1_000_000 + " MHz";
   }
 }

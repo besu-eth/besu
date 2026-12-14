@@ -151,9 +151,11 @@ public class SparseTransactions extends AbstractTransactionsLayer {
    * layers. A promoted transaction is removed from this layer, and the gap data is updated for its
    * sender.
    *
-   * @param promotionFilter the prev layer's promotion filter
+   * @param promotionFilter the prev layer's promotion filter, combined with the per-type promotion
+   *     budget check
    * @param freeSpace max amount of memory promoted txs can occupy
    * @param freeSlots max number of promoted txs
+   * @param remainingPromotionsPerType the remaining amount of promotions by transaction type
    * @return a list of transactions promoted to the prev layer
    */
   @Override
@@ -173,7 +175,7 @@ public class SparseTransactions extends AbstractTransactionsLayer {
 
       for (final var candidateTx : senderSeqTxs.values()) {
         final var txType = candidateTx.getTransaction().getType();
-        if (promotionFilter.test(candidateTx) && remainingPromotionsPerType[txType.ordinal()] > 0) {
+        if (promotionFilter.test(candidateTx)) {
           accumulatedSpace += candidateTx.memorySize();
           if (promotedTxs.size() < freeSlots && accumulatedSpace <= freeSpace) {
             promotedTxs.add(candidateTx);

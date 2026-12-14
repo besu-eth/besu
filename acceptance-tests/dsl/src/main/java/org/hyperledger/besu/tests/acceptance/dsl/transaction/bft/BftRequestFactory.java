@@ -73,8 +73,13 @@ public class BftRequestFactory {
   }
 
   Request<?, SignersBlockResponse> validatorsAtBlock(final String blockNumber) {
+    return validatorsAtBlock(blockNumber, bftType);
+  }
+
+  Request<?, SignersBlockResponse> validatorsAtBlock(
+      final String blockNumber, final ConsensusType consensusType) {
     return new Request<>(
-        bftType.getName() + "_getValidatorsByBlockNumber",
+        consensusType.getName() + "_getValidatorsByBlockNumber",
         singletonList(blockNumber),
         web3jService,
         SignersBlockResponse.class);

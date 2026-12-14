@@ -109,6 +109,7 @@ public class ForwardSyncStepTest {
   GenericKeyValueStorageFacade<Hash, Block> blocksStorage;
   GenericKeyValueStorageFacade<Hash, Hash> chainStorage;
   GenericKeyValueStorageFacade<String, BlockHeader> sessionDataStorage;
+  GenericKeyValueStorageFacade<Hash, BlockAccessList> blockAccessListsStorage;
 
   @BeforeEach
   public void setup() {
@@ -131,6 +132,11 @@ public class ForwardSyncStepTest {
         new GenericKeyValueStorageFacade<>(
             key -> key.getBytes(StandardCharsets.UTF_8),
             new BlocksHeadersConvertor(new MainnetBlockHeaderFunctions()),
+            new InMemoryKeyValueStorage());
+    blockAccessListsStorage =
+        new GenericKeyValueStorageFacade<>(
+            hash -> hash.getBytes().toArrayUnsafe(),
+            new BlockAccessListConvertor(),
             new InMemoryKeyValueStorage());
 
     Block genesisBlock = blockDataGenerator.genesisBlock();
@@ -263,7 +269,12 @@ public class ForwardSyncStepTest {
                 List.of(peer.getEthPeer())));
 
     final BackwardChain backwardChain =
-        new BackwardChain(headersStorage, blocksStorage, chainStorage, sessionDataStorage);
+        new BackwardChain(
+            headersStorage,
+            blocksStorage,
+            chainStorage,
+            sessionDataStorage,
+            blockAccessListsStorage);
     backwardChain.appendTrustedBlock(second.getBlock());
     backwardChain.prependAncestorsHeader(first.getBlock().getHeader());
 
@@ -357,7 +368,12 @@ public class ForwardSyncStepTest {
   @NotNull
   private BackwardChain backwardChainFromBlock(final int number) {
     final BackwardChain backwardChain =
-        new BackwardChain(headersStorage, blocksStorage, chainStorage, sessionDataStorage);
+        new BackwardChain(
+            headersStorage,
+            blocksStorage,
+            chainStorage,
+            sessionDataStorage,
+            blockAccessListsStorage);
     backwardChain.appendTrustedBlock(remoteBlockchain.getBlockByNumber(number).orElseThrow());
     return backwardChain;
   }

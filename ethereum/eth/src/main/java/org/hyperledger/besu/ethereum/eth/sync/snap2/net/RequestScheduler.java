@@ -28,6 +28,7 @@ import org.hyperledger.besu.ethereum.eth.manager.EthPeer;
 import org.hyperledger.besu.ethereum.eth.manager.EthPeerImmutableAttributes;
 import org.hyperledger.besu.ethereum.eth.manager.EthPeers;
 import org.hyperledger.besu.ethereum.eth.manager.RequestManager.ResponseStream;
+import org.hyperledger.besu.ethereum.eth.messages.EthProtocolMessages;
 import org.hyperledger.besu.ethereum.eth.sync.snap2.net.SyncRequest.EmptyResponseException;
 import org.hyperledger.besu.ethereum.eth.sync.snap2.net.SyncRequest.InvalidResponseException;
 import org.hyperledger.besu.ethereum.eth.sync.snap2.net.SyncRequest.Protocol;
@@ -519,7 +520,9 @@ public final class RequestScheduler implements RequestSender {
     int ethBusy = 0;
     int snapBusy = 0;
     for (final PeerState state : candidates) {
-      final int snapLane = state.snap.capacity(now, state.room);
+      // a peer at genesis takes no state range: only its requests in flight count
+      final int snapLane =
+          atGenesis(state.peer) ? state.snap.inFlight : state.snap.capacity(now, state.room);
       eth += state.eth.capacity(now, state.room);
       if (speaks(state.peer, Protocol.SNAP)) {
         snap += snapLane;
@@ -543,9 +546,8 @@ public final class RequestScheduler implements RequestSender {
     final String name = pending.request.name();
     final long minimumHeight = pending.request.minimumPeerHeight();
     for (final PeerState state : candidates) {
-      final Protocol protocol = pending.request.protocolFor(state.peer);
-      final Lane lane = state.lane(protocol);
-      if (!canTake(state, lane, protocol, pending, now)) {
+      final Lane lane = state.lane(pending.request.protocolFor(state.peer));
+      if (!canTake(state, lane, pending, now)) {
         continue;
       }
       final double score =
@@ -561,26 +563,19 @@ public final class RequestScheduler implements RequestSender {
   }
 
   private static boolean canTake(
-      final PeerState state,
-      final Lane lane,
-      final Protocol protocol,
-      final Pending<?> pending,
-      final long now) {
+      final PeerState state, final Lane lane, final Pending<?> pending, final long now) {
     return state.room > 0
         && !state.peer.isDisconnected()
         && lane.isOpen(now)
         && !pending.excluded.contains(state.peer)
-        && speaks(state.peer, protocol)
-        && pending.request.canServe(state.peer);
+        && serves(state.peer, pending.request);
   }
 
   private static Servers servers(final Pending<?> pending, final List<PeerState> candidates) {
     boolean excluded = false;
     for (final PeerState state : candidates) {
       final EthPeer peer = state.peer;
-      if (peer.isDisconnected()
-          || !speaks(peer, pending.request.protocolFor(peer))
-          || !pending.request.canServe(peer)) {
+      if (peer.isDisconnected() || !serves(peer, pending.request)) {
         continue;
       }
       if (!pending.excluded.contains(peer)) {
@@ -833,13 +828,21 @@ public final class RequestScheduler implements RequestSender {
     requestCounter.labels(request, outcome.label).inc();
   }
 
+  private static boolean serves(final EthPeer peer, final SyncRequest<?> request) {
+    return speaks(peer, request.protocolFor(peer))
+        && request.canServe(peer)
+        && !(request.minimumPeerHeight() > 0 && atGenesis(peer));
+  }
+
+  // at 0 a peer sending block ranges is at genesis, an eth/68 one may have caught up since
+  private static boolean atGenesis(final EthPeer peer) {
+    return peer.chainState().getEstimatedHeight() == 0
+        && peer.hasSupportForMessage(EthProtocolMessages.BLOCK_RANGE_UPDATE);
+  }
+
   // a peer that announced a lower head may be syncing, or may just not have announced more
   private static boolean behind(final EthPeer peer, final long minimumHeight) {
-    if (minimumHeight <= 0) {
-      return false;
-    }
-    final long height = peer.chainState().getEstimatedHeight();
-    return height > 0 && height < minimumHeight;
+    return peer.chainState().getEstimatedHeight() < minimumHeight;
   }
 
   private static boolean speaks(final EthPeer peer, final Protocol protocol) {

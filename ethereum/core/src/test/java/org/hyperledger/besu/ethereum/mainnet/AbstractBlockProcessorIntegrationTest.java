@@ -259,6 +259,38 @@ class AbstractBlockProcessorIntegrationTest {
   }
 
   @ParameterizedTest(name = "{index}: {0}")
+  @MethodSource("blockProcessorProvider")
+  void blockAccessListStateRootMatchesAccumulatorWithReward(
+      final String ignoredName, final BlockProcessor blockProcessor) {
+    final Transaction transfer1 =
+        createTransferTransaction(
+            0, 1_000_000_000_000_000_000L, 300000L, 5L, 7L, ACCOUNT_2, ACCOUNT_GENESIS_1_KEYPAIR);
+    final Transaction transfer2 =
+        createTransferTransaction(
+            0, 2_000_000_000_000_000_000L, 300000L, 5L, 7L, ACCOUNT_3, ACCOUNT_GENESIS_2_KEYPAIR);
+    final MutableWorldState worldState = worldStateArchive.getWorldState();
+    final Block block =
+        createBlockWithTransactions(
+            "0x38119f4725a9ed2fe968d067c7e1a391c9dc4074f2757c5cacb837a021f53cf9",
+            Wei.of(5),
+            transfer1,
+            transfer2);
+
+    final BlockProcessingResult result =
+        blockProcessor.processBlock(
+            BlockExecutionContext.builder()
+                .protocolContext(protocolContext)
+                .worldState(worldState)
+                .block(block)
+                .blockAccessList(Optional.empty())
+                .build());
+
+    assertTrue(result.isSuccessful());
+    assertBalanceMatchesWorldState(result, coinbase);
+    assertBalComputesHeaderRoot(block, result);
+  }
+
+  @ParameterizedTest(name = "{index}: {0}")
   @MethodSource("blockProcessorProviderWithoutRewards")
   void blockAccessListStateRootMatchesAccumulatorForSimpleTransfers(
       final String ignoredName, final BlockProcessor blockProcessor) {

@@ -30,6 +30,8 @@ public enum BlockStateCallError {
   INVALID_PRECOMPILE_ADDRESS(-32000, "Invalid precompile address"),
   /** Move precompile target is the source address. */
   PRECOMPILE_MOVE_TO_SELF(-38022, "MovePrecompileToAddress referenced itself in replacement"),
+  /** Difficulty override of a block after the merge. */
+  DIFFICULTY_OVERRIDE_AFTER_MERGE(-32602, "Difficulty override is not allowed after the merge"),
   /** Duplicated move precompile target. */
   DUPLICATED_PRECOMPILE_TARGET(-38023, "Duplicated move precompile target"),
   /** Transaction nonce is too low. */

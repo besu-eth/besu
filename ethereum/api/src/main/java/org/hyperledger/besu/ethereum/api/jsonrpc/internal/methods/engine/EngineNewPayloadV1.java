@@ -231,10 +231,17 @@ public sealed class EngineNewPayloadV1<
     final ValidationResult<RpcErrorType> versionSpecificBlockValidationResult =
         validateNewBlock(unvalidatedBlock, protocolSpec, maybeParentHeader, requestParameters);
     if (!versionSpecificBlockValidationResult.isValid()) {
+      // engine_newPayloadV3, step 3.2: a mismatch of the blob versioned hashes is answered with
+      // {status: INVALID, latestValidHash: null, validationError: errorMessage | null}
+      final Hash latestValidHash =
+          versionSpecificBlockValidationResult.getInvalidReason()
+                  == RpcErrorType.INVALID_VERSIONED_HASH_PARAMS
+              ? null
+              : mergeCoordinator.getLatestValidAncestor(blockParam.getParentHash()).orElse(null);
       return respondWithInvalid(
           reqId,
           blockParam,
-          mergeCoordinator.getLatestValidAncestor(blockParam.getParentHash()).orElse(null),
+          latestValidHash,
           INVALID,
           versionSpecificBlockValidationResult.getErrorMessage());
     }
