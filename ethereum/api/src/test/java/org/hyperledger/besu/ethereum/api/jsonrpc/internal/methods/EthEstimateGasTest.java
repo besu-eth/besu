@@ -553,6 +553,30 @@ public class EthEstimateGasTest {
   }
 
   @Test
+  public void shouldReturnGasEstimateAtBlockNumberObject() {
+    final JsonRpcRequestContext request =
+        ethEstimateGasRequest(eip1559TransactionCallParameter(), Map.of("blockNumber", "0x1"));
+    mockTransientProcessorResultGasEstimate(MIN_TX_GAS_COST, true, false, finalizedBlockHeader);
+
+    final JsonRpcResponse expectedResponse =
+        new JsonRpcSuccessResponse(null, Quantity.create(MIN_TX_GAS_COST));
+
+    assertThat(method.response(request)).usingRecursiveComparison().isEqualTo(expectedResponse);
+  }
+
+  @Test
+  public void shouldReturnBlockNotFoundForLargeBlockNumberObject() {
+    final JsonRpcRequestContext request =
+        ethEstimateGasRequest(
+            eip1559TransactionCallParameter(), Map.of("blockNumber", "0x100000000000000"));
+
+    final JsonRpcResponse expectedResponse =
+        new JsonRpcErrorResponse(null, RpcErrorType.BLOCK_NOT_FOUND);
+
+    assertThat(method.response(request)).usingRecursiveComparison().isEqualTo(expectedResponse);
+  }
+
+  @Test
   public void shouldReturnBlockNotFoundForLargeBlockNumber() {
     final JsonRpcRequestContext request =
         ethEstimateGasRequest(eip1559TransactionCallParameter(), "0x100000000000000");
@@ -781,6 +805,39 @@ public class EthEstimateGasTest {
             eq(TransactionValidationParams.transactionSimulatorAllowUnderpricedAndFutureNonce()),
             any(OperationTracer.class),
             eq(pendingBlockHeader));
+  }
+
+  @Test
+  public void shouldNotEstimateAboveTxGasLimitCapForCallNearTheCap() {
+    final long eip7825Cap = 16_777_216L;
+    final long requiredGas = 16_700_000L;
+    when(blockchainQueries.getTransactionGasLimitCap(any())).thenReturn(eip7825Cap);
+    when(pendingBlockHeader.getGasLimit()).thenReturn(60_000_000L);
+    when(transactionSimulator.processOnPending(any(), any(), any(), any(), any()))
+        .thenAnswer(
+            invocation -> {
+              final CallParameter params = invocation.getArgument(0);
+              final boolean success = params.getGas().getAsLong() >= requiredGas;
+              final TransactionSimulatorResult simResult = mock(TransactionSimulatorResult.class);
+              final TransactionProcessingResult result = mock(TransactionProcessingResult.class);
+              when(result.getEstimateGasUsedByTransaction()).thenReturn(requiredGas);
+              when(result.getRevertReason()).thenReturn(Optional.empty());
+              when(simResult.result()).thenReturn(result);
+              when(simResult.isSuccessful()).thenReturn(success);
+              return Optional.of(simResult);
+            });
+
+    final CallParameter contractCall =
+        ImmutableCallParameter.builder()
+            .sender(Address.fromHexString("0x0"))
+            .to(Address.fromHexString("0x0"))
+            .gasPrice(Wei.ZERO)
+            .input(Bytes.fromHexString("0x01"))
+            .build();
+    final JsonRpcResponse response = method.response(ethEstimateGasRequest(contractCall));
+
+    final long estimate = Long.decode((String) ((JsonRpcSuccessResponse) response).getResult());
+    assertThat(estimate).isGreaterThanOrEqualTo(requiredGas).isLessThanOrEqualTo(eip7825Cap);
   }
 
   @Test
