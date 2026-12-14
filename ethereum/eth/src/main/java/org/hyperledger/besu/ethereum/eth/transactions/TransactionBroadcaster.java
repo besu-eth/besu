@@ -43,10 +43,6 @@ public class TransactionBroadcaster
 
   private static final EnumSet<TransactionType> ANNOUNCE_HASH_ONLY_TX_TYPES = EnumSet.of(BLOB);
 
-  // On small networks, like a set of BFT validators, sending the full txs to every peer delivers
-  // the txs of each sender in nonce order to all the nodes, instead of having the peers that only
-  // got the announcement fetch them later, leaving nonce gaps in their pool meanwhile.
-  // 0 (the default) keeps sending full txs to sqrt(peers) peers.
   private static final Boolean HASH_ONLY_BROADCAST = Boolean.TRUE;
   private static final Boolean FULL_BROADCAST = Boolean.FALSE;
 
@@ -136,15 +132,15 @@ public class TransactionBroadcaster
   }
 
   /**
-   * Relay the transactions received from peers. When {@code relayRemoteAsHashes} is enabled,
-   * transactions received from peers are announced as hashes only: a peer that already has them
-   * just checks the hash, and a peer that is not connected to the origin still fetches them.
+   * Relay txs received from peers. With {@code relayRemoteAsHashes}, and while every peer gets full
+   * txs from their origin (at most {@code fullBroadcastMaxPeers} peers), only announce them.
    *
    * @param transactions the transactions received from peers and added to the pool
    */
   public void onRemoteTransactionsAdded(final Collection<Transaction> transactions) {
-    if (relayRemoteAsHashes) {
-      if (ethContext.getEthPeers().peerCount() == 0) {
+    final int peerCount = ethContext.getEthPeers().peerCount();
+    if (relayRemoteAsHashes && peerCount <= fullBroadcastMaxPeers) {
+      if (peerCount == 0) {
         return;
       }
       final List<EthPeer> peers =

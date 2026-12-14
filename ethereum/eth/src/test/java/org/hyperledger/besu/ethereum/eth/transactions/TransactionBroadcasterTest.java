@@ -303,7 +303,7 @@ public class TransactionBroadcasterTest {
             transactionsMessageSender,
             newPooledTransactionHashesMessageSender,
             FIXED_RANDOM_SEED,
-            0,
+            3,
             true);
 
     when(ethPeers.peerCount()).thenReturn(3);
@@ -322,6 +322,33 @@ public class TransactionBroadcasterTest {
     verify(newPooledTransactionHashesMessageSender, times(3))
         .sendTransactionAnnouncementsToPeer(any(EthPeer.class));
     verifyNoInteractions(transactionsMessageSender);
+  }
+
+  @Test
+  public void onRemoteTransactionsAddedWithRelayAsHashesAboveFullBroadcastMaxPeersRelaysNormally() {
+    final TransactionBroadcaster broadcaster =
+        new TransactionBroadcaster(
+            ethContext,
+            transactionTracker,
+            transactionsMessageSender,
+            newPooledTransactionHashesMessageSender,
+            FIXED_RANDOM_SEED,
+            2,
+            true);
+
+    when(ethPeers.peerCount()).thenReturn(3);
+    when(ethPeers.streamAvailablePeers())
+        .thenReturn(Stream.of(ethPeer, ethPeer2, ethPeer3).map(EthPeerImmutableAttributes::from));
+
+    final List<Transaction> txs = toTransactionList(setupTransactionPool(1, 1));
+    broadcaster.onRemoteTransactionsAdded(txs);
+
+    sendTaskCapture.getAllValues().forEach(Runnable::run);
+
+    // sqrt(3) peers get full txs, the other one the hashes
+    verify(transactionsMessageSender, times(2)).sendTransactionsToPeer(any(EthPeer.class));
+    verify(newPooledTransactionHashesMessageSender)
+        .sendTransactionAnnouncementsToPeer(any(EthPeer.class));
   }
 
   @Test

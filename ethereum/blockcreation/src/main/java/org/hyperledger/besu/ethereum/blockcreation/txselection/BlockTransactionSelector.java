@@ -136,8 +136,7 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
   private final TransactionSelectionResults transactionSelectionResults =
       new TransactionSelectionResults();
   private final List<AbstractTransactionSelector> transactionSelectors;
-  // set only when no plugin selector is installed, since the fast path skips the not selected
-  // notifications, and a plugin could rely on them
+  // only without plugin selector, since the fast path skips the not selected notifications
   private final Optional<SkipSenderTransactionSelector> fastSkipSenderSelector;
   private final SelectorsStateManager selectorsStateManager;
   private final TransactionSelectionService transactionSelectionService;
@@ -489,11 +488,7 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
                             && fastSkipSenderSelector
                                 .get()
                                 .isSkipped(candidateTx.getTransaction())) {
-                          // a previous tx of this sender was not selected, so this one cannot be
-                          // selected either: record it without the full evaluation, that would only
-                          // allocate an evaluation context, a result future and a fresh world
-                          // state updater on rollback. The result is transient, so the txpool has
-                          // nothing to do with it and does not need it.
+                          // sender already skipped: record it without a full evaluation
                           if (selectionReturned.get() || isCancelled.get() || isTimeout.get()) {
                             break;
                           }

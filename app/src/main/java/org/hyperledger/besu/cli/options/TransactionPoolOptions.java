@@ -362,7 +362,7 @@ public class TransactionPoolOptions implements CLIOptions<TransactionPoolConfigu
         paramLabel = "<BOOLEAN>",
         hidden = true,
         description =
-            "Relay transactions received from peers as hash announcements only (default: ${DEFAULT-VALUE})",
+            "Relay transactions received from peers as hash announcements only, when the peer count is at most --Xtx-pool-full-broadcast-max-peers (default: ${DEFAULT-VALUE})",
         arity = "0..1",
         fallbackValue = "true")
     private boolean relayRemoteAsHashes =

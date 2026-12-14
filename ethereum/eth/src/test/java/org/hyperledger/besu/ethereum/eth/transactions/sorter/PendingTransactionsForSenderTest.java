@@ -15,11 +15,14 @@
 package org.hyperledger.besu.ethereum.eth.transactions.sorter;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import org.hyperledger.besu.crypto.KeyPair;
 import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
 import org.hyperledger.besu.ethereum.core.TransactionTestFixture;
 import org.hyperledger.besu.ethereum.eth.transactions.PendingTransaction;
+import org.hyperledger.besu.evm.account.Account;
 
 import java.util.Optional;
 
@@ -130,5 +133,34 @@ public class PendingTransactionsForSenderTest {
 
     assertThat(sender.maybeNextNonce()).isEmpty();
     assertThat(sender.streamPendingTransactionsBeforeGap()).isEmpty();
+  }
+
+  @Test
+  public void addingNonAdjacentLowerNonceSetsGapAfterIt() {
+    final PendingTransactionsForSender sender = new PendingTransactionsForSender(Optional.empty());
+    final PendingTransaction tx2 = pendingTx(2);
+    sender.trackPendingTransaction(pendingTx(5));
+    sender.trackPendingTransaction(pendingTx(6));
+    sender.trackPendingTransaction(tx2);
+
+    assertThat(sender.maybeNextNonce()).hasValue(3L);
+    assertThat(sender.streamPendingTransactionsBeforeGap()).containsExactly(tx2);
+  }
+
+  @Test
+  public void staleTransactionsBeforeGapDoNotHideValidOnes() {
+    final Account account = mock(Account.class);
+    when(account.getNonce()).thenReturn(7L);
+    final PendingTransactionsForSender sender =
+        new PendingTransactionsForSender(Optional.of(account));
+    final PendingTransaction tx5 = pendingTx(5);
+    final PendingTransaction tx7 = pendingTx(7);
+    final PendingTransaction tx8 = pendingTx(8);
+    sender.trackPendingTransaction(tx5);
+    sender.trackPendingTransaction(tx7);
+    sender.trackPendingTransaction(tx8);
+    sender.trackPendingTransaction(pendingTx(10));
+
+    assertThat(sender.streamPendingTransactionsBeforeGap()).containsExactly(tx5, tx7, tx8);
   }
 }

@@ -82,8 +82,7 @@ public abstract class AbstractPendingTransactionsSorter implements PendingTransa
   protected final Clock clock;
   protected final TransactionPoolConfiguration poolConfig;
 
-  // fair, so that block creation waiting to build its candidate list is not starved by the
-  // stream of transaction additions coming from the RPC and the network
+  // fair, so block creation is not starved by tx additions
   protected final ReentrantLock lock = new ReentrantLock(true);
   protected final Map<Hash, PendingTransaction> pendingTransactions;
 
@@ -354,7 +353,8 @@ public abstract class AbstractPendingTransactionsSorter implements PendingTransa
    */
   private void penalizeTransaction(
       final PendingTransaction pendingTransaction, final TransactionSelectionResult result) {
-    synchronized (lock) {
+    lock.lock();
+    try {
       // the tx could have been removed or replaced while the selection was running
       if (!pendingTransaction.equals(pendingTransactions.get(pendingTransaction.getHash()))) {
         return;
@@ -364,6 +364,8 @@ public abstract class AbstractPendingTransactionsSorter implements PendingTransa
       removePrioritizedTransaction(pendingTransaction);
       pendingTransaction.decrementScore();
       prioritizeTransaction(pendingTransaction);
+    } finally {
+      lock.unlock();
     }
     LOG.atDebug()
         .setMessage("Transaction {} penalized by block selection with result {}, new score {}")

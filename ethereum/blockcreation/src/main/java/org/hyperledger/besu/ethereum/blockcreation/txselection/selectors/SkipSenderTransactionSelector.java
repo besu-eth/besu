@@ -63,8 +63,7 @@ public class SkipSenderTransactionSelector extends AbstractTransactionSelector {
   }
 
   /**
-   * Cheap check, usable before building an evaluation context, telling if this tx belongs to a
-   * sender that already has a not selected tx with a lower nonce in this block.
+   * Cheap check, without evaluation context, that a lower nonce of this sender was not selected.
    *
    * @param transaction the candidate transaction
    * @return true if the transaction can be skipped due to the nonce gap
@@ -103,9 +102,7 @@ public class SkipSenderTransactionSelector extends AbstractTransactionSelector {
         .maybeInvalidReason()
         .filter(TransactionInvalidReason.NONCE_TOO_LOW.name()::equals)
         .isPresent()) {
-      // a stale tx, whose nonce was already used, does not create a nonce gap, so the following
-      // txs of the sender can still be selected. Skipping the sender here would leave every other
-      // stale tx of the sender in the pool, since skipped txs are not discarded.
+      // a stale tx leaves no nonce gap, so the next txs of the sender can still be selected
       return;
     }
     final var sender = evaluationContext.getTransaction().getSender();
