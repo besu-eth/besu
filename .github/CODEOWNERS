@@ -3,3 +3,13 @@
 
 # performance critical classes must be reviewed by performance team
 /evm/src/main/java/org/hyperledger/besu/evm/ @ahamlat @daniellehrner @lu-pinto @matkt @siladu
+
+# Tracers that only run when tracing is enabled (RPC tracing, eth_createAccessList, eth_simulateV1,
+# evmtool) are not on the execution hot path, so they need the usual approval only. OperationTracer
+# and TracedStack stay with the performance team: the EVM calls them for every opcode.
+# The last matching pattern wins, and a pattern with no owners removes the code owner requirement.
+/evm/src/main/java/org/hyperledger/besu/evm/tracing/AccessListOperationTracer.java
+/evm/src/main/java/org/hyperledger/besu/evm/tracing/EthTransferLogOperationTracer.java
+/evm/src/main/java/org/hyperledger/besu/evm/tracing/OpCodeTracerConfigBuilder.java
+/evm/src/main/java/org/hyperledger/besu/evm/tracing/StreamingOperationTracer.java
+/evm/src/main/java/org/hyperledger/besu/evm/tracing/TraceFrame.java

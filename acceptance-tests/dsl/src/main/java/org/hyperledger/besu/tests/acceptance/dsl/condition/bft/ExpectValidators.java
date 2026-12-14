@@ -15,27 +15,24 @@
 package org.hyperledger.besu.tests.acceptance.dsl.condition.bft;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.hyperledger.besu.tests.acceptance.dsl.transaction.bft.BftTransactions.LATEST;
 
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.tests.acceptance.dsl.WaitUtils;
 import org.hyperledger.besu.tests.acceptance.dsl.condition.Condition;
 import org.hyperledger.besu.tests.acceptance.dsl.node.Node;
-import org.hyperledger.besu.tests.acceptance.dsl.transaction.bft.BftTransactions;
+import org.hyperledger.besu.tests.acceptance.dsl.transaction.bft.BftGetValidators;
 
 public class ExpectValidators implements Condition {
-  private final BftTransactions bft;
+  private final BftGetValidators getValidators;
   private final Address[] validators;
 
-  public ExpectValidators(final BftTransactions bft, final Address... validators) {
-    this.bft = bft;
+  public ExpectValidators(final BftGetValidators getValidators, final Address... validators) {
+    this.getValidators = getValidators;
     this.validators = validators;
   }
 
   @Override
   public void verify(final Node node) {
-    WaitUtils.waitFor(
-        () ->
-            assertThat(node.execute(bft.createGetValidators(LATEST))).containsExactly(validators));
+    WaitUtils.waitFor(() -> assertThat(node.execute(getValidators)).containsExactly(validators));
   }
 }

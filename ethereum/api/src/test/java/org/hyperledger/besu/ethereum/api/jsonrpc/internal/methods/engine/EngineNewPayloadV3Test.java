@@ -24,6 +24,7 @@ import static org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErr
 import static org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType.INVALID_EXCESS_BLOB_GAS_PARAMS;
 import static org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType.INVALID_PARAMS;
 import static org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType.UNSUPPORTED_FORK;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
@@ -35,6 +36,7 @@ import org.hyperledger.besu.crypto.SignatureAlgorithm;
 import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.BlobGas;
+import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.datatypes.VersionedHash;
 import org.hyperledger.besu.datatypes.Wei;
@@ -179,6 +181,32 @@ public class EngineNewPayloadV3Test extends EngineNewPayloadV2Test {
                 zeroParentBeaconBlockRootParam()));
 
     assertValidResponse(blockHeader, resp);
+  }
+
+  @Test
+  public void shouldReturnNullLatestValidHash_whenVersionedHashesMismatch() {
+    BlockHeader blockHeader =
+        setupPayloadV3(
+            getMinSupportedTimestamp(),
+            new BlockProcessingResult(Optional.of(new BlockProcessingOutputs(null, List.of()))),
+            BlobGas.ZERO,
+            0L);
+    when(mergeCoordinator.getLatestValidAncestor(any(Hash.class)))
+        .thenReturn(Optional.of(mockHash));
+
+    // the payload holds no blob transaction, so the expected hash matches no actual hash
+    var resp =
+        resp(
+            requestParams(
+                mockEnginePayloadParam(blockHeader, emptyList()),
+                List.of("0x01" + "00".repeat(31)),
+                zeroParentBeaconBlockRootParam()));
+
+    PayloadStatusV1 res = fromSuccessResp(resp);
+    assertThat(res.getStatus()).isEqualTo(INVALID);
+    assertThat(res.getLatestValidHash()).isNull();
+    assertThat(res.getError()).startsWith("Versioned hashes from blob transactions");
+    verify(engineCallListener, times(1)).executionEngineCalled();
   }
 
   @Test
