@@ -53,6 +53,7 @@ import org.hyperledger.besu.ethereum.worldstate.WorldStateArchive;
 import org.hyperledger.besu.evm.tracing.AccessListOperationTracer;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import org.apache.tuweni.bytes.Bytes;
@@ -236,7 +237,7 @@ public class EthCreateAccessListTest {
   }
 
   private JsonRpcRequestContext ethCreateAccessListRequest(
-      final CallParameter callParameter, final String blockParam) {
+      final CallParameter callParameter, final Object blockParam) {
     return new JsonRpcRequestContext(
         new JsonRpcRequest("2.0", METHOD, new Object[] {callParameter, blockParam}));
   }
@@ -282,6 +283,21 @@ public class EthCreateAccessListTest {
     assertThat(method.response(request)).usingRecursiveComparison().isEqualTo(expectedResponse);
     verify(transactionSimulator, times(1))
         .process(any(), eq(Optional.empty()), any(), any(), eq(latestBlockHeader));
+  }
+
+  @Test
+  public void blockNumberObjectEstimateOnThatBlock() {
+    final JsonRpcRequestContext request =
+        ethCreateAccessListRequest(
+            legacyTransactionCallParameter(Wei.ZERO), Map.of("blockNumber", "0x1"));
+    mockTransactionSimulatorResult(true, false, MIN_TX_GAS_COST, finalizedBlockHeader);
+
+    final JsonRpcResponse expectedResponse =
+        new JsonRpcSuccessResponse(null, new CreateAccessListResult(List.of(), MIN_TX_GAS_COST));
+
+    assertThat(method.response(request)).usingRecursiveComparison().isEqualTo(expectedResponse);
+    verify(transactionSimulator, times(1))
+        .process(any(), eq(Optional.empty()), any(), any(), eq(finalizedBlockHeader));
   }
 
   @Test
