@@ -25,6 +25,7 @@ import org.hyperledger.besu.ethereum.processing.TransactionProcessingResult;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.BonsaiWorldState;
 import org.hyperledger.besu.ethereum.worldstate.WorldStateQueryParams;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
+import org.hyperledger.besu.evm.internal.InterruptibleExecution;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 import org.hyperledger.besu.plugin.services.metrics.Counter;
 import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
@@ -43,10 +44,39 @@ public abstract class ParallelBlockTransactionProcessor {
 
   protected CompletableFuture<ParallelizedTransactionContext>[] futures;
 
+  // Per-slot cancellation handle for the speculative execution, so a slot whose result is no
+  // longer needed can be interrupted. CompletableFuture.cancel(true) never interrupts the running
+  // task, so without this the speculative execution would run to its end. The scoped arm keeps the
+  // kill switch armed only for the few milliseconds the kill takes: while armed, every EVM thread
+  // in the process pays an interrupt-status read per poll, so a fixed armed period would tax the
+  // whole remainder of the block's execution. A slot is null when its transaction does not run on
+  // a thread of its own: the optimistic processor's chained runs share one task per chain, which
+  // only abort() interrupts, through the chain's own handle.
+  protected InterruptibleExecution[] executionSlots;
+
   protected CompletableFuture<ParallelizedTransactionContext> removeFuture(final int txIndex) {
     final CompletableFuture<ParallelizedTransactionContext> future = futures[txIndex];
     futures[txIndex] = null;
     return future;
+  }
+
+  /**
+   * Interrupts the thread of a still-running speculative transaction, if any, so the EVM kill
+   * switch stops it at its next poll. Call after cancelling the slot's future, so the task cannot
+   * complete normally with a half-executed result. A transaction without a slot of its own, such as
+   * a chained run, is left to its chain's own cancellation checks.
+   *
+   * @param txIndex the slot of the transaction whose execution is no longer needed
+   */
+  protected void interruptSlot(final int txIndex) {
+    final InterruptibleExecution[] slots = executionSlots;
+    if (slots == null) {
+      return;
+    }
+    final InterruptibleExecution slot = slots[txIndex];
+    if (slot != null) {
+      slot.interrupt();
+    }
   }
 
   @SuppressWarnings({"unchecked", "rawtypes"})
@@ -62,25 +92,30 @@ public abstract class ParallelBlockTransactionProcessor {
       final Optional<BlockHeader> maybeParentHeader) {
 
     futures = new CompletableFuture[transactions.size()];
+    executionSlots = new InterruptibleExecution[transactions.size()];
 
     for (int i = 0; i < transactions.size(); i++) {
       final int txIndex = i;
       final Transaction transaction = transactions.get(i);
+      final InterruptibleExecution executionSlot = new InterruptibleExecution();
+      executionSlots[i] = executionSlot;
 
       futures[i] =
           CompletableFuture.supplyAsync(
               () ->
-                  precomputeLogsBloom(
-                      runTransaction(
-                          protocolContext,
-                          blockHeader,
-                          txIndex,
-                          transaction,
-                          miningBeneficiary,
-                          blockHashLookup,
-                          blobGasPrice,
-                          blockAccessListBuilder,
-                          maybeParentHeader)),
+                  executionSlot.run(
+                      () ->
+                          precomputeLogsBloom(
+                              runTransaction(
+                                  protocolContext,
+                                  blockHeader,
+                                  txIndex,
+                                  transaction,
+                                  miningBeneficiary,
+                                  blockHashLookup,
+                                  blobGasPrice,
+                                  blockAccessListBuilder,
+                                  maybeParentHeader))),
               executor);
     }
   }
@@ -95,8 +130,11 @@ public abstract class ParallelBlockTransactionProcessor {
   }
 
   /**
-   * Cancels every still-pending speculative future and nulls its slot. Already-consumed slots are
-   * null, so on the success path this is a no-op.
+   * Cancels every still-pending speculative future, interrupts the threads still executing one, and
+   * nulls the slots. A slot is interrupted even when its future was already taken: block processing
+   * takes a future before waiting on it, so a wait that was itself interrupted leaves the worker
+   * running with nothing else to stop it. On the success path every taken future has completed, so
+   * its execution has exited and the interrupt arms nothing.
    */
   public void abort() {
     if (futures == null) {
@@ -108,6 +146,7 @@ public abstract class ParallelBlockTransactionProcessor {
         future.cancel(true);
         futures[i] = null;
       }
+      interruptSlot(i);
     }
   }
 

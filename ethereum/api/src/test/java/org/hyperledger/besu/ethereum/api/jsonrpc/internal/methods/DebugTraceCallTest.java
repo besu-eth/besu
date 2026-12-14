@@ -81,6 +81,22 @@ class DebugTraceCallTest {
     verify(transactionSimulator).process(any(), any(), any(), any(), any(), eq(blockHeader));
   }
 
+  @Test
+  void tracesAtBlockNumberObject() {
+    // The head is block 1, so ask for block 0 to tell it apart from latest.
+    final BlockHeader blockZeroHeader = mock(BlockHeader.class, Answers.RETURNS_DEEP_STUBS);
+    when(blockchainQueries.getBlockHeaderByNumber(0L)).thenReturn(Optional.of(blockZeroHeader));
+
+    method.response(
+        new JsonRpcRequestContext(
+            new JsonRpcRequest(
+                "2.0",
+                "debug_traceCall",
+                new Object[] {CALL, Map.of("blockNumber", "0x0"), Map.of()})));
+
+    verify(transactionSimulator).process(any(), any(), any(), any(), any(), eq(blockZeroHeader));
+  }
+
   private static JsonRpcRequestContext request(final Map<String, Object> traceConfig) {
     return new JsonRpcRequestContext(
         new JsonRpcRequest("2.0", "debug_traceCall", new Object[] {CALL, "latest", traceConfig}));
