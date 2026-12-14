@@ -779,23 +779,9 @@ public class EVM {
           // cancellation poll, covering code without jumps: straight-line runs are bounded by the
           // code size, and calls into further frames all dispatch here
           EvmKillSwitch.poll();
-          // executeOperationV2 is too big to inline, so this is a real call, and no local may be
-          // needed after it. That is why this case completes the operation itself, reads all three
-          // back from the frame, and has its own catch blocks. Its bias is 0, so base is the stack
-          // top.
-          frame.setTopV2(base);
-          frame.setPC(pc);
-          frame.setGasRemaining(gas);
-          OperationResult generalResult;
-          try {
-            generalResult = executeOperationV2(frame, code, pc, opcode);
-          } catch (final OverflowException oe) {
-            generalResult = OVERFLOW_RESPONSE;
-          } catch (final UnderflowException ue) {
-            generalResult = UNDERFLOW_RESPONSE;
-          }
-          completeOperation(frame, generalResult);
-          if (frame.getState() != State.CODE_EXECUTING) {
+          // The default bias is zero, so base is the stack top. Reload all three locals after
+          // the call: executeOperationV2 is too big to inline.
+          if (!executeGeneralOperationV2(frame, code, pc, opcode, base, gas)) {
             return;
           }
           sp = frame.stackTopV2();
@@ -815,6 +801,29 @@ public class EVM {
       gas = gasLeft;
       pc += result.getPcIncrement();
     }
+  }
+
+  // Keep the general path's stack exception handlers and completion out of the hot loop.
+  private boolean executeGeneralOperationV2(
+      final MessageFrame frame,
+      final byte[] code,
+      final int pc,
+      final int opcode,
+      final int sp,
+      final long gas) {
+    frame.setTopV2(sp);
+    frame.setPC(pc);
+    frame.setGasRemaining(gas);
+    OperationResult result;
+    try {
+      result = executeOperationV2(frame, code, pc, opcode);
+    } catch (final OverflowException oe) {
+      result = OVERFLOW_RESPONSE;
+    } catch (final UnderflowException ue) {
+      result = UNDERFLOW_RESPONSE;
+    }
+    completeOperation(frame, result);
+    return frame.getState() == State.CODE_EXECUTING;
   }
 
   /**
