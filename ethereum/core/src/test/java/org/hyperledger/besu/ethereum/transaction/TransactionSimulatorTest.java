@@ -898,7 +898,7 @@ public class TransactionSimulatorTest extends TrustedSetupClassLoaderExtension {
 
   private static Stream<Arguments> shouldUseMinOfRpcGasCapAndBlockGasLimitWhenGasLimitNotPresent() {
     return Stream.of(
-        // DEFAULT rpcGasCap (100M) > blockGasLimit (30M): uses blockGasLimit
+        // DEFAULT rpcGasCap (200M) > blockGasLimit (30M): uses blockGasLimit
         Arguments.of(RpcGasCapVariant.DEFAULT, DEFAULT_BLOCK_GAS_LIMIT, DEFAULT_BLOCK_GAS_LIMIT),
         // CAPPED rpcGasCap (500K) < blockGasLimit (30M): uses rpcGasCap
         Arguments.of(RpcGasCapVariant.CAPPED, DEFAULT_BLOCK_GAS_LIMIT, RPC_GAS_CAP),
