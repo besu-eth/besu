@@ -76,8 +76,7 @@ public final class TransactionJson {
   /** Deserializes a list of block-body encoded transactions, decoding a large one in parallel. */
   public static class BlockBodyListDeserializer extends StdDeserializer<List<Transaction>> {
 
-    // Below this, waking the pool's workers costs more than decoding on one thread saves (see
-    // TransactionListDecodingBenchmark). Decoding time follows the encoded length, not the count.
+    // Below this, decoding on one thread is faster.
     @VisibleForTesting static final long MIN_HEX_DIGITS_TO_DECODE_IN_PARALLEL = 3_000;
 
     public BlockBodyListDeserializer() {
