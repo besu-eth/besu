@@ -616,9 +616,11 @@ public record UInt256(long u3, long u2, long u1, long u0) {
    * @return The product.
    */
   public UInt256 mul(final UInt256 other) {
+    if ((u3 | u2 | u1) == 0) return mul64(other);
+
     // The product wraps mod 2^256, so only the partial products that land in the four low limbs
     // are computed. The method stays under C2's inlining size limit and has no early return of an
-    // operand or a constant, so that a MUL's operands and product stay off the heap.
+    // operand or a constant, so that a MUL's operands stay off the heap.
     final long a0 = u0, a1 = u1, a2 = u2;
     final long b0 = other.u0, b1 = other.u1, b2 = other.u2;
 
