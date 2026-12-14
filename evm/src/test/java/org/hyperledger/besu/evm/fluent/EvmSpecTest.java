@@ -17,9 +17,14 @@ package org.hyperledger.besu.evm.fluent;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.evm.EVM;
 import org.hyperledger.besu.evm.EvmSpecVersion;
+import org.hyperledger.besu.evm.gascalculator.BogotaGasCalculator;
+import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
+import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
+import org.hyperledger.besu.evm.precompile.ProtocolVerifier;
 
 import java.math.BigInteger;
 
@@ -72,6 +77,21 @@ public class EvmSpecTest {
   void currentEVM() {
     var subject = EvmSpec.evmSpec();
     assertThat(subject.getEVMVersion()).isEqualTo(EvmSpecVersion.AMSTERDAM);
+  }
+
+  /** The Bogota spec pairs the EIP-8141 protocol verifiers with the gas calculator naming them. */
+  @Test
+  void bogotaHasTheProtocolVerifiersAndTheBogotaGasCalculator() {
+    final EvmSpec bogota = EvmSpec.evmSpec(EvmSpecVersion.BOGOTA);
+    final GasCalculator gasCalculator = bogota.getEvm().getGasCalculator();
+    final PrecompileContractRegistry registry = bogota.getPrecompileContractRegistry();
+
+    assertThat(gasCalculator).isInstanceOf(BogotaGasCalculator.class);
+    assertThat(registry.getPrecompileAddresses())
+        .filteredOn(address -> registry.get(address) instanceof ProtocolVerifier)
+        .containsExactlyInAnyOrder(
+            Address.SECP256K1_VERIFIER, Address.P256_VERIFIER, Address.LEANSPHINCS_VERIFIER)
+        .allMatch(gasCalculator::isProtocolVerifier);
   }
 
   @ParameterizedTest

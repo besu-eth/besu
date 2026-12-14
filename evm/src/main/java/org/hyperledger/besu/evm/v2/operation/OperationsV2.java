@@ -65,6 +65,7 @@ import org.hyperledger.besu.evm.operation.GasLimitOperation;
 import org.hyperledger.besu.evm.operation.GasOperation;
 import org.hyperledger.besu.evm.operation.GasPriceOperation;
 import org.hyperledger.besu.evm.operation.GtOperation;
+import org.hyperledger.besu.evm.operation.HasClaimOperation;
 import org.hyperledger.besu.evm.operation.InvalidOperation;
 import org.hyperledger.besu.evm.operation.IsZeroOperation;
 import org.hyperledger.besu.evm.operation.JumpDestOperation;
@@ -298,6 +299,7 @@ public final class OperationsV2 {
       case FrameDataLoadOperation ignored -> new FrameDataLoadOperationV2(gasCalculator);
       case FrameDataCopyOperation ignored -> new FrameDataCopyOperationV2(gasCalculator);
       case FrameParamOperation ignored -> new FrameParamOperationV2(gasCalculator);
+      case HasClaimOperation ignored -> new HasClaimOperationV2(gasCalculator);
       // the v1 operation does not expose its settings, so they follow the forks that introduced
       // them
       case SelfDestructOperation ignored ->

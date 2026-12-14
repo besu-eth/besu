@@ -174,6 +174,16 @@ public class P256VerifyPrecompiledContract extends AbstractPrecompiledContract {
     }
   }
 
+  boolean isValidSignature(final Bytes input) {
+    try {
+      final PrecompileInputResultTuple res =
+          useNativeBoringSSL ? computeNative(input) : computeDefault(input);
+      return VALID.equals(res.cachedResult().output());
+    } catch (final RuntimeException e) {
+      return false;
+    }
+  }
+
   @NotNull
   private static PrecompileInputResultTuple computeNative(final Bytes input) {
     PrecompileInputResultTuple res;
