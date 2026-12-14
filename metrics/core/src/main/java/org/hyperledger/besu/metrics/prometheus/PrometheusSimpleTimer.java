@@ -25,6 +25,8 @@ import org.hyperledger.besu.plugin.services.metrics.OperationTimer;
 class PrometheusSimpleTimer extends AbstractPrometheusHistogram
     implements LabelledMetric<OperationTimer> {
 
+  private static final double NANOS_PER_SECOND = 1_000_000_000d;
+
   public PrometheusSimpleTimer(
       final MetricCategory category,
       final String name,
@@ -37,6 +39,13 @@ class PrometheusSimpleTimer extends AbstractPrometheusHistogram
   @Override
   public OperationTimer labels(final String... labels) {
     final var ddp = histogram.labelValues(labels);
-    return () -> ddp.startTimer()::observeDuration;
+    return () -> {
+      final long start = System.nanoTime();
+      return () -> {
+        final double elapsedSeconds = (System.nanoTime() - start) / NANOS_PER_SECOND;
+        ddp.observe(elapsedSeconds);
+        return elapsedSeconds;
+      };
+    };
   }
 }

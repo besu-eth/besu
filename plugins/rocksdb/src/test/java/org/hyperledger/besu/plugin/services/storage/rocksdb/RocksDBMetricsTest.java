@@ -24,14 +24,16 @@ import static org.mockito.Mockito.when;
 
 import org.hyperledger.besu.metrics.BesuMetricCategory;
 import org.hyperledger.besu.metrics.ObservableMetricsSystem;
+import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
+import org.hyperledger.besu.metrics.prometheus.PrometheusMetricsSystem;
 import org.hyperledger.besu.plugin.services.metrics.Counter;
-import org.hyperledger.besu.plugin.services.metrics.Histogram;
 import org.hyperledger.besu.plugin.services.metrics.LabelledMetric;
 import org.hyperledger.besu.plugin.services.metrics.OperationTimer;
 import org.hyperledger.besu.plugin.services.storage.rocksdb.configuration.RocksDBConfiguration;
 import org.hyperledger.besu.plugin.services.storage.rocksdb.configuration.RocksDBConfigurationBuilder;
 
 import java.nio.file.Path;
+import java.util.Set;
 import java.util.function.LongSupplier;
 
 import org.junit.jupiter.api.Test;
@@ -47,9 +49,9 @@ import org.rocksdb.Statistics;
 public class RocksDBMetricsTest {
 
   @Mock private ObservableMetricsSystem metricsSystemMock;
-  @Mock private LabelledMetric<Histogram> labelledMetricHistogramMock;
+  @Mock private LabelledMetric<OperationTimer> labelledMetricOperationTimerMock;
   @Mock private LabelledMetric<Counter> labelledMetricCounterMock;
-  @Mock private Histogram histogramMock;
+  @Mock private OperationTimer operationTimerMock;
   @Mock private OptimisticTransactionDB db;
   @Mock private Statistics stats;
 
@@ -58,14 +60,14 @@ public class RocksDBMetricsTest {
   @Test
   public void createStoreMustCreateMetrics() throws Exception {
     // Prepare mocks
-    when(labelledMetricHistogramMock.labels(any())).thenReturn(histogramMock);
-    when(metricsSystemMock.createLabelledHistogram(
+    when(labelledMetricOperationTimerMock.labels(any())).thenReturn(operationTimerMock);
+    when(metricsSystemMock.createSimpleLabelledTimer(
             eq(BesuMetricCategory.KVSTORE_ROCKSDB),
             anyString(),
             anyString(),
             any(double[].class),
             any()))
-        .thenReturn(labelledMetricHistogramMock);
+        .thenReturn(labelledMetricOperationTimerMock);
     when(metricsSystemMock.createLabelledCounter(
             eq(BesuMetricCategory.KVSTORE_ROCKSDB), anyString(), anyString(), any()))
         .thenReturn(labelledMetricCounterMock);
@@ -82,7 +84,7 @@ public class RocksDBMetricsTest {
     RocksDBMetricsFactory.PUBLIC_ROCKS_DB_METRICS.create(metricsSystemMock, config(), db, stats);
 
     verify(metricsSystemMock, times(5))
-        .createLabelledHistogram(
+        .createSimpleLabelledTimer(
             eq(BesuMetricCategory.KVSTORE_ROCKSDB),
             labelledTimersMetricsNameArgs.capture(),
             labelledTimersHelpArgs.capture(),
@@ -129,29 +131,58 @@ public class RocksDBMetricsTest {
 
   @Test
   public void latencyTimersObserveElapsedSecondsInTheHistogram() throws Exception {
-    when(labelledMetricHistogramMock.labels(any())).thenReturn(histogramMock);
-    when(metricsSystemMock.createLabelledHistogram(
-            eq(BesuMetricCategory.KVSTORE_ROCKSDB),
-            anyString(),
-            anyString(),
-            any(double[].class),
-            any()))
-        .thenReturn(labelledMetricHistogramMock);
-    when(metricsSystemMock.createLabelledCounter(
-            eq(BesuMetricCategory.KVSTORE_ROCKSDB), anyString(), anyString(), any()))
-        .thenReturn(labelledMetricCounterMock);
+    final PrometheusMetricsSystem prometheusMetricsSystem =
+        new PrometheusMetricsSystem(Set.of(BesuMetricCategory.KVSTORE_ROCKSDB), true);
+    try {
+      final RocksDBMetrics metrics =
+          RocksDBMetricsFactory.PUBLIC_ROCKS_DB_METRICS.create(
+              prometheusMetricsSystem, config(), db, stats);
 
-    final RocksDBMetrics metrics =
-        RocksDBMetricsFactory.PUBLIC_ROCKS_DB_METRICS.create(
-            metricsSystemMock, config(), db, stats);
+      final double elapsedSeconds = metrics.getReadLatency().startTimer().stopTimer();
 
-    try (final OperationTimer.TimingContext ignored = metrics.getReadLatency().startTimer()) {
-      // the operation being timed
+      assertThat(elapsedSeconds).isGreaterThanOrEqualTo(0d);
+      assertThat(
+              prometheusMetricsSystem
+                  .streamObservations(BesuMetricCategory.KVSTORE_ROCKSDB)
+                  .filter(o -> o.metricName().equals("read_latency_seconds"))
+                  .toList())
+          .anySatisfy(
+              o -> {
+                assertThat(o.labels()).containsExactly("blockchain", "count");
+                assertThat(o.value()).isEqualTo(1L);
+              })
+          .anySatisfy(
+              o -> {
+                assertThat(o.labels()).containsExactly("blockchain", "sum");
+                assertThat(o.value()).isEqualTo(elapsedSeconds);
+              })
+          .anySatisfy(o -> assertThat(o.labels()).containsExactly("blockchain", "bucket", "5.0E-6"))
+          .anySatisfy(o -> assertThat(o.labels()).containsExactly("blockchain", "bucket", "2.5"));
+    } finally {
+      prometheusMetricsSystem.shutdown();
     }
+  }
 
-    final ArgumentCaptor<Double> observedSeconds = ArgumentCaptor.forClass(Double.class);
-    verify(histogramMock).observe(observedSeconds.capture());
-    assertThat(observedSeconds.getValue()).isBetween(0d, 1d);
+  @Test
+  public void latencyTimersAreNoOpWhenCategoryOrTimersDisabled() throws Exception {
+    final PrometheusMetricsSystem categoryDisabled =
+        new PrometheusMetricsSystem(BesuMetricCategory.DEFAULT_METRIC_CATEGORIES, true);
+    final PrometheusMetricsSystem timersDisabled =
+        new PrometheusMetricsSystem(Set.of(BesuMetricCategory.KVSTORE_ROCKSDB), false);
+    try {
+      final RocksDBMetrics defaultMetrics =
+          RocksDBMetricsFactory.PUBLIC_ROCKS_DB_METRICS.create(
+              categoryDisabled, config(), db, stats);
+      assertThat(defaultMetrics.getReadLatency()).isSameAs(NoOpMetricsSystem.NO_OP_OPERATION_TIMER);
+
+      final RocksDBMetrics disabledTimerMetrics =
+          RocksDBMetricsFactory.PUBLIC_ROCKS_DB_METRICS.create(timersDisabled, config(), db, stats);
+      assertThat(disabledTimerMetrics.getReadLatency())
+          .isSameAs(NoOpMetricsSystem.NO_OP_OPERATION_TIMER);
+    } finally {
+      categoryDisabled.shutdown();
+      timersDisabled.shutdown();
+    }
   }
 
   @Test

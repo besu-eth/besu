@@ -264,6 +264,20 @@ public class OpenTelemetryMetricsSystemTest {
   }
 
   @Test
+  public void shouldCreateObservationsFromSimpleTimerWithCustomBuckets() {
+    final LabelledMetric<OperationTimer> timer =
+        metricsSystem.createSimpleLabelledTimer(
+            RPC, "request", "Some help", new double[] {0.01, 1.0}, "methodName");
+
+    //noinspection EmptyTryBlock
+    try (final OperationTimer.TimingContext ignored = timer.labels("method").startTimer()) {}
+
+    assertThat(metricsSystem.streamObservations())
+        .usingElementComparator(IGNORE_VALUES)
+        .containsExactlyInAnyOrder(new Observation(RPC, "request", null, singletonList("method")));
+  }
+
+  @Test
   public void shouldNotCreateObservationsFromTimerWhenTimersDisabled() {
     OpenTelemetrySystem metricsSystem = null;
     try {

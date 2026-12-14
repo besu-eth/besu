@@ -18,7 +18,6 @@ import org.hyperledger.besu.metrics.BesuMetricCategory;
 import org.hyperledger.besu.metrics.rocksdb.RocksDBStats;
 import org.hyperledger.besu.plugin.services.MetricsSystem;
 import org.hyperledger.besu.plugin.services.metrics.Counter;
-import org.hyperledger.besu.plugin.services.metrics.Histogram;
 import org.hyperledger.besu.plugin.services.metrics.MetricCategory;
 import org.hyperledger.besu.plugin.services.metrics.OperationTimer;
 import org.hyperledger.besu.plugin.services.storage.rocksdb.configuration.RocksDBConfiguration;
@@ -47,8 +46,6 @@ public class RocksDBMetricsFactory {
     0.000005, 0.00001, 0.000025, 0.00005, 0.0001, 0.00025, 0.0005, 0.001, 0.0025, 0.005, 0.01,
     0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5
   };
-
-  private static final double NANOS_PER_SECOND = 1_000_000_000d;
 
   private final MetricCategory rocksDbMetricCategory;
   private final MetricCategory statsDbMetricCategory;
@@ -164,17 +161,8 @@ public class RocksDBMetricsFactory {
       final String name,
       final String help,
       final String databaseLabel) {
-    final Histogram histogram =
-        metricsSystem
-            .createLabelledHistogram(rocksDbMetricCategory, name, help, LATENCY_BUCKETS, "database")
-            .labels(databaseLabel);
-    return () -> {
-      final long start = System.nanoTime();
-      return () -> {
-        final double elapsedSeconds = (System.nanoTime() - start) / NANOS_PER_SECOND;
-        histogram.observe(elapsedSeconds);
-        return elapsedSeconds;
-      };
-    };
+    return metricsSystem
+        .createSimpleLabelledTimer(rocksDbMetricCategory, name, help, LATENCY_BUCKETS, "database")
+        .labels(databaseLabel);
   }
 }
