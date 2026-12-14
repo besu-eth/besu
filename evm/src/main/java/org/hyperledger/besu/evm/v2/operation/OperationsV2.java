@@ -25,6 +25,7 @@ import org.hyperledger.besu.evm.operation.AddOperationOptimized;
 import org.hyperledger.besu.evm.operation.AddressOperation;
 import org.hyperledger.besu.evm.operation.AndOperation;
 import org.hyperledger.besu.evm.operation.AndOperationOptimized;
+import org.hyperledger.besu.evm.operation.ApproveOperation;
 import org.hyperledger.besu.evm.operation.BalanceOperation;
 import org.hyperledger.besu.evm.operation.BaseFeeOperation;
 import org.hyperledger.besu.evm.operation.BlobBaseFeeOperation;
@@ -127,6 +128,7 @@ import org.hyperledger.besu.evm.operation.SwapOperation;
 import org.hyperledger.besu.evm.operation.TLoadOperation;
 import org.hyperledger.besu.evm.operation.TStoreOperation;
 import org.hyperledger.besu.evm.operation.TimestampOperation;
+import org.hyperledger.besu.evm.operation.TxParamOperation;
 import org.hyperledger.besu.evm.operation.XorOperation;
 import org.hyperledger.besu.evm.operation.XorOperationOptimized;
 
@@ -291,6 +293,8 @@ public final class OperationsV2 {
       case StaticCallOperation ignored -> new StaticCallOperationV2(gasCalculator);
       case RevertOperation ignored -> new RevertOperationV2(gasCalculator);
       case PayOperation ignored -> new PayOperationV2(gasCalculator);
+      case ApproveOperation ignored -> new ApproveOperationV2(gasCalculator);
+      case TxParamOperation ignored -> new TxParamOperationV2(gasCalculator);
       case FrameDataLoadOperation ignored -> new FrameDataLoadOperationV2(gasCalculator);
       case FrameDataCopyOperation ignored -> new FrameDataCopyOperationV2(gasCalculator);
       case FrameParamOperation ignored -> new FrameParamOperationV2(gasCalculator);
