@@ -1294,4 +1294,24 @@ public abstract class AbstractPendingTransactionsTestBase {
     assertThat(droppedTransactions)
         .containsExactly(lowGasPriceTransactions.get(lowGasPriceTransactions.size() - 1));
   }
+
+  @Test
+  public void selectTransactionsSkipsTransactionsAfterNonceGap() {
+    final Transaction tx0 = transactionWithNonceSenderAndGasPrice(0, KEYS1, 10);
+    final Transaction tx1 = transactionWithNonceSenderAndGasPrice(1, KEYS1, 10);
+    final Transaction tx3 = transactionWithNonceSenderAndGasPrice(3, KEYS1, 20);
+
+    transactions.addTransaction(createRemotePendingTransaction(tx0), Optional.empty());
+    transactions.addTransaction(createRemotePendingTransaction(tx1), Optional.empty());
+    transactions.addTransaction(createRemotePendingTransaction(tx3), Optional.empty());
+
+    transactions.selectTransactions(
+        completedResults(
+            pendingTxs -> {
+              assertThat(pendingTxs)
+                  .map(PendingTransaction::getTransaction)
+                  .containsExactly(tx0, tx1);
+              return Collections.emptyMap();
+            }));
+  }
 }

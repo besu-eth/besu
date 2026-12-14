@@ -654,6 +654,111 @@ public abstract class AbstractBlockTransactionSelectorTest {
   }
 
   @Test
+  public void fastSkipSenderRecordsSubsequentTransactionsWithoutPluginSelector() {
+    final ProcessableBlockHeader blockHeader = createBlock(300_000);
+    final Address miningBeneficiary = AddressHelpers.ofValue(1);
+    final BlockTransactionSelector selector =
+        createBlockSelectorAndSetupTxPool(
+            defaultTestMiningConfiguration,
+            transactionProcessor,
+            blockHeader,
+            miningBeneficiary,
+            Wei.ZERO,
+            transactionSelectionService,
+            List.of());
+
+    final Transaction tx0 = createTransaction(0, Wei.of(10), 21_000);
+    ensureTransactionIsInvalid(tx0, TransactionInvalidReason.UPFRONT_GAS_COST_EXCEEDS_BALANCE);
+    final Transaction tx1 = createTransaction(1, Wei.of(10), 21_000);
+    ensureTransactionIsValid(tx1, 21_000, 0);
+    final Transaction tx2 = createTransaction(2, Wei.of(10), 21_000);
+    ensureTransactionIsValid(tx2, 21_000, 0);
+
+    transactionPool.addRemoteTransactions(List.of(tx0, tx1, tx2));
+
+    final TransactionSelectionResults results = selector.buildTransactionListForBlock();
+
+    assertThat(results.getSelectedTransactions()).isEmpty();
+    assertThat(results.getNotSelectedTransactions())
+        .containsOnly(
+            entry(
+                tx0,
+                TransactionSelectionResult.invalidPenalized(
+                    TransactionInvalidReason.UPFRONT_GAS_COST_EXCEEDS_BALANCE.name())),
+            entry(tx1, TransactionSelectionResult.SENDER_WITH_PREVIOUS_TX_NOT_SELECTED),
+            entry(tx2, TransactionSelectionResult.SENDER_WITH_PREVIOUS_TX_NOT_SELECTED));
+  }
+
+  @Test
+  public void pluginSelectorStillReceivesNotSelectedNotificationsForSkippedSender() {
+    final ProcessableBlockHeader blockHeader = createBlock(300_000);
+    final Address miningBeneficiary = AddressHelpers.ofValue(1);
+
+    final Transaction tx0 = createTransaction(0, Wei.of(10), 21_000);
+    ensureTransactionIsInvalid(tx0, TransactionInvalidReason.UPFRONT_GAS_COST_EXCEEDS_BALANCE);
+    final Transaction tx1 = createTransaction(1, Wei.of(10), 21_000);
+    ensureTransactionIsValid(tx1, 21_000, 0);
+
+    final var pluginNotSelected = new HashMap<Transaction, TransactionSelectionResult>();
+    final PluginTransactionSelector pluginTransactionSelector =
+        new PluginTransactionSelector() {
+          @Override
+          public TransactionSelectionResult evaluateTransactionPreProcessing(
+              final TransactionEvaluationContext evaluationContext) {
+            return TransactionSelectionResult.SELECTED;
+          }
+
+          @Override
+          public TransactionSelectionResult evaluateTransactionPostProcessing(
+              final TransactionEvaluationContext evaluationContext,
+              final org.hyperledger.besu.plugin.data.TransactionProcessingResult processingResult) {
+            return TransactionSelectionResult.SELECTED;
+          }
+
+          @Override
+          public void onTransactionNotSelected(
+              final TransactionEvaluationContext evaluationContext,
+              final TransactionSelectionResult transactionSelectionResult) {
+            pluginNotSelected.put(
+                (Transaction) evaluationContext.getPendingTransaction().getTransaction(),
+                transactionSelectionResult);
+          }
+        };
+
+    transactionSelectionService.registerPluginTransactionSelectorFactory(
+        new PluginTransactionSelectorFactory() {
+          @Override
+          public PluginTransactionSelector create(
+              final org.hyperledger.besu.plugin.data.ProcessableBlockHeader pendingBlockHeader,
+              final SelectorsStateManager selectorsStateManager) {
+            return pluginTransactionSelector;
+          }
+        });
+
+    final BlockTransactionSelector selector =
+        createBlockSelectorAndSetupTxPool(
+            defaultTestMiningConfiguration,
+            transactionProcessor,
+            blockHeader,
+            miningBeneficiary,
+            Wei.ZERO,
+            transactionSelectionService,
+            List.of());
+
+    transactionPool.addRemoteTransactions(List.of(tx0, tx1));
+
+    selector.buildTransactionListForBlock();
+
+    assertThat(pluginNotSelected)
+        .containsOnly(
+            entry(
+                tx0,
+                TransactionSelectionResult.invalidPenalized(
+                    TransactionInvalidReason.UPFRONT_GAS_COST_EXCEEDS_BALANCE.name())),
+            entry(tx1, TransactionSelectionResult.SENDER_WITH_PREVIOUS_TX_NOT_SELECTED));
+  }
+
+  @Test
   public void shouldDiscardTransactionsThatFailValidation() {
     final ProcessableBlockHeader blockHeader = createBlock(300_000);
 

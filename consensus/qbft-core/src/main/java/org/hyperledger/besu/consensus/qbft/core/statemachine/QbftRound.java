@@ -58,7 +58,7 @@ public class QbftRound {
   private final Subscribers<QbftMinedBlockObserver> observers;
   // timings of the accepted proposal of this round, logged when the block is imported
   private long proposalValidationNanos = -1;
-  private long proposalAcceptedAtNanos = -1;
+  private long proposalAcceptedAtNanos = 0;
 
   /** The Round state. */
   protected final RoundState roundState;
@@ -383,7 +383,7 @@ public class QbftRound {
     final QbftBlockImportTimings importTimings =
         new QbftBlockImportTimings(
             proposalValidationNanos,
-            proposalAcceptedAtNanos < 0 ? -1 : importStart - proposalAcceptedAtNanos,
+            proposalValidationNanos < 0 ? -1 : importStart - proposalAcceptedAtNanos,
             System.nanoTime() - importStart);
     if (!result) {
       LOG.error(

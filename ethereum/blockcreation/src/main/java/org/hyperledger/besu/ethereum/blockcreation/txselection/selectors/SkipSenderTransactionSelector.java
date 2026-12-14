@@ -19,6 +19,7 @@ import org.hyperledger.besu.ethereum.blockcreation.txselection.BlockSelectionCon
 import org.hyperledger.besu.ethereum.blockcreation.txselection.TransactionEvaluationContext;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.processing.TransactionProcessingResult;
+import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 import org.hyperledger.besu.plugin.data.TransactionSelectionResult;
 
 import java.util.HashMap;
@@ -30,7 +31,6 @@ import org.slf4j.LoggerFactory;
 
 public class SkipSenderTransactionSelector extends AbstractTransactionSelector {
   private static final Logger LOG = LoggerFactory.getLogger(SkipSenderTransactionSelector.class);
-  private static final String NONCE_TOO_LOW_REASON = "NONCE_TOO_LOW";
   private final Map<Address, Long> skippedSenderNonceMap = new HashMap<>();
 
   public SkipSenderTransactionSelector(final BlockSelectionContext context) {
@@ -101,7 +101,7 @@ public class SkipSenderTransactionSelector extends AbstractTransactionSelector {
       final TransactionSelectionResult transactionSelectionResult) {
     if (transactionSelectionResult
         .maybeInvalidReason()
-        .filter(NONCE_TOO_LOW_REASON::equals)
+        .filter(TransactionInvalidReason.NONCE_TOO_LOW.name()::equals)
         .isPresent()) {
       // a stale tx, whose nonce was already used, does not create a nonce gap, so the following
       // txs of the sender can still be selected. Skipping the sender here would leave every other

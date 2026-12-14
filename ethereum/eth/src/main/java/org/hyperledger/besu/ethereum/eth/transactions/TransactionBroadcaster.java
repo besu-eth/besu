@@ -46,11 +46,7 @@ public class TransactionBroadcaster
   // On small networks, like a set of BFT validators, sending the full txs to every peer delivers
   // the txs of each sender in nonce order to all the nodes, instead of having the peers that only
   // got the announcement fetch them later, leaving nonce gaps in their pool meanwhile.
-  // Experimental, 0 (the default) keeps sending full txs to sqrt(peers) peers.
-  private static final int FULL_BROADCAST_MAX_PEERS =
-      Integer.getInteger("besu.txpool.fullBroadcastMaxPeers", 0);
-  private static final boolean RELAY_REMOTE_AS_HASHES =
-      Boolean.getBoolean("besu.txpool.relayRemoteAsHashes");
+  // 0 (the default) keeps sending full txs to sqrt(peers) peers.
   private static final Boolean HASH_ONLY_BROADCAST = Boolean.TRUE;
   private static final Boolean FULL_BROADCAST = Boolean.FALSE;
 
@@ -59,6 +55,8 @@ public class TransactionBroadcaster
   private final NewPooledTransactionHashesMessageSender newPooledTransactionHashesMessageSender;
   private final EthContext ethContext;
   private final Random random;
+  private final int fullBroadcastMaxPeers;
+  private final boolean relayRemoteAsHashes;
 
   public TransactionBroadcaster(
       final EthContext ethContext,
@@ -70,7 +68,25 @@ public class TransactionBroadcaster
         transactionTracker,
         transactionsMessageSender,
         newPooledTransactionHashesMessageSender,
-        null);
+        TransactionPoolConfiguration.Unstable.DEFAULT_FULL_BROADCAST_MAX_PEERS,
+        TransactionPoolConfiguration.Unstable.DEFAULT_RELAY_REMOTE_AS_HASHES);
+  }
+
+  public TransactionBroadcaster(
+      final EthContext ethContext,
+      final PeerTransactionTracker transactionTracker,
+      final TransactionsMessageSender transactionsMessageSender,
+      final NewPooledTransactionHashesMessageSender newPooledTransactionHashesMessageSender,
+      final int fullBroadcastMaxPeers,
+      final boolean relayRemoteAsHashes) {
+    this(
+        ethContext,
+        transactionTracker,
+        transactionsMessageSender,
+        newPooledTransactionHashesMessageSender,
+        null,
+        fullBroadcastMaxPeers,
+        relayRemoteAsHashes);
   }
 
   @VisibleForTesting
@@ -80,11 +96,32 @@ public class TransactionBroadcaster
       final TransactionsMessageSender transactionsMessageSender,
       final NewPooledTransactionHashesMessageSender newPooledTransactionHashesMessageSender,
       final Long seed) {
+    this(
+        ethContext,
+        transactionTracker,
+        transactionsMessageSender,
+        newPooledTransactionHashesMessageSender,
+        seed,
+        TransactionPoolConfiguration.Unstable.DEFAULT_FULL_BROADCAST_MAX_PEERS,
+        TransactionPoolConfiguration.Unstable.DEFAULT_RELAY_REMOTE_AS_HASHES);
+  }
+
+  @VisibleForTesting
+  protected TransactionBroadcaster(
+      final EthContext ethContext,
+      final PeerTransactionTracker transactionTracker,
+      final TransactionsMessageSender transactionsMessageSender,
+      final NewPooledTransactionHashesMessageSender newPooledTransactionHashesMessageSender,
+      final Long seed,
+      final int fullBroadcastMaxPeers,
+      final boolean relayRemoteAsHashes) {
     this.transactionTracker = transactionTracker;
     this.transactionsMessageSender = transactionsMessageSender;
     this.newPooledTransactionHashesMessageSender = newPooledTransactionHashesMessageSender;
     this.ethContext = ethContext;
     this.random = seed != null ? new Random(seed) : new Random();
+    this.fullBroadcastMaxPeers = fullBroadcastMaxPeers;
+    this.relayRemoteAsHashes = relayRemoteAsHashes;
   }
 
   public void relayTransactionPoolTo(
@@ -99,17 +136,17 @@ public class TransactionBroadcaster
   }
 
   /**
-   * Relay the transactions received from peers. When every node sends its own transactions in full
-   * to all its peers (see besu.txpool.fullBroadcastMaxPeers), relaying them again in full makes
-   * every node decode each transaction once per peer. With the experimental
-   * besu.txpool.relayRemoteAsHashes property they are only announced: a peer that already has them
+   * Relay the transactions received from peers. When {@code relayRemoteAsHashes} is enabled,
+   * transactions received from peers are announced as hashes only: a peer that already has them
    * just checks the hash, and a peer that is not connected to the origin still fetches them.
    *
    * @param transactions the transactions received from peers and added to the pool
    */
   public void onRemoteTransactionsAdded(final Collection<Transaction> transactions) {
-    if (RELAY_REMOTE_AS_HASHES
-        && ethContext.getEthPeers().peerCount() <= FULL_BROADCAST_MAX_PEERS) {
+    if (relayRemoteAsHashes) {
+      if (ethContext.getEthPeers().peerCount() == 0) {
+        return;
+      }
       final List<EthPeer> peers =
           ethContext
               .getEthPeers()
@@ -130,7 +167,7 @@ public class TransactionBroadcaster
     }
 
     final int numPeersToSendFullTransactions =
-        currPeerCount <= FULL_BROADCAST_MAX_PEERS
+        currPeerCount <= fullBroadcastMaxPeers
             ? currPeerCount
             : (int) Math.round(Math.sqrt(currPeerCount));
 
