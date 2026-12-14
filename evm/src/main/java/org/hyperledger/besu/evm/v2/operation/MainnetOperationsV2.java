@@ -151,6 +151,20 @@ public final class MainnetOperationsV2 {
   }
 
   /**
+   * Builds prague's EVM v2 operations.
+   *
+   * @param gasCalculator the gas calculator
+   * @param chainId the chain id
+   * @return the operations
+   */
+  public static OperationRegistry prague(
+      final GasCalculator gasCalculator, final BigInteger chainId) {
+    final OperationRegistry registry = new OperationRegistry();
+    registerPragueOperations(registry, gasCalculator, chainId);
+    return registry;
+  }
+
+  /**
    * Builds Osaka's EVM v2 operations.
    *
    * @param gasCalculator the gas calculator
@@ -179,6 +193,48 @@ public final class MainnetOperationsV2 {
   }
 
   /**
+   * Builds bogota's EVM v2 operations.
+   *
+   * @param gasCalculator the gas calculator
+   * @param chainId the chain id
+   * @return the operations
+   */
+  public static OperationRegistry bogota(
+      final GasCalculator gasCalculator, final BigInteger chainId) {
+    final OperationRegistry registry = new OperationRegistry();
+    registerBogotaOperations(registry, gasCalculator, chainId);
+    return registry;
+  }
+
+  /**
+   * Builds polis's EVM v2 operations.
+   *
+   * @param gasCalculator the gas calculator
+   * @param chainId the chain id
+   * @return the operations
+   */
+  public static OperationRegistry polis(
+      final GasCalculator gasCalculator, final BigInteger chainId) {
+    final OperationRegistry registry = new OperationRegistry();
+    registerPolisOperations(registry, gasCalculator, chainId);
+    return registry;
+  }
+
+  /**
+   * Builds bangkok's EVM v2 operations.
+   *
+   * @param gasCalculator the gas calculator
+   * @param chainId the chain id
+   * @return the operations
+   */
+  public static OperationRegistry bangkok(
+      final GasCalculator gasCalculator, final BigInteger chainId) {
+    final OperationRegistry registry = new OperationRegistry();
+    registerBangkokOperations(registry, gasCalculator, chainId);
+    return registry;
+  }
+
+  /**
    * Builds the future EIPs' EVM v2 operations.
    *
    * @param gasCalculator the gas calculator
@@ -189,6 +245,20 @@ public final class MainnetOperationsV2 {
       final GasCalculator gasCalculator, final BigInteger chainId) {
     final OperationRegistry registry = new OperationRegistry();
     registerFutureEipsOperations(registry, gasCalculator, chainId);
+    return registry;
+  }
+
+  /**
+   * Builds the experimental EIPs' EVM v2 operations.
+   *
+   * @param gasCalculator the gas calculator
+   * @param chainId the chain id
+   * @return the operations
+   */
+  public static OperationRegistry experimentalEips(
+      final GasCalculator gasCalculator, final BigInteger chainId) {
+    final OperationRegistry registry = new OperationRegistry();
+    registerExperimentalEipsOperations(registry, gasCalculator, chainId);
     return registry;
   }
 
@@ -426,6 +496,20 @@ public final class MainnetOperationsV2 {
   }
 
   /**
+   * Register prague's EVM v2 operations.
+   *
+   * @param registry the registry
+   * @param gasCalculator the gas calculator
+   * @param chainId the chain id
+   */
+  private static void registerPragueOperations(
+      final OperationRegistry registry,
+      final GasCalculator gasCalculator,
+      final BigInteger chainId) {
+    registerCancunOperations(registry, gasCalculator, chainId);
+  }
+
+  /**
    * Register Osaka's EVM v2 operations.
    *
    * @param registry the registry
@@ -436,7 +520,7 @@ public final class MainnetOperationsV2 {
       final OperationRegistry registry,
       final GasCalculator gasCalculator,
       final BigInteger chainId) {
-    registerCancunOperations(registry, gasCalculator, chainId);
+    registerPragueOperations(registry, gasCalculator, chainId);
 
     // EIP-7939: CLZ opcode
     registry.put(new CountLeadingZerosOperationV2(gasCalculator));
@@ -469,6 +553,48 @@ public final class MainnetOperationsV2 {
   }
 
   /**
+   * Register bogota's EVM v2 operations.
+   *
+   * @param registry the registry
+   * @param gasCalculator the gas calculator
+   * @param chainId the chain id
+   */
+  private static void registerBogotaOperations(
+      final OperationRegistry registry,
+      final GasCalculator gasCalculator,
+      final BigInteger chainId) {
+    registerAmsterdamOperations(registry, gasCalculator, chainId);
+  }
+
+  /**
+   * Register polis's EVM v2 operations.
+   *
+   * @param registry the registry
+   * @param gasCalculator the gas calculator
+   * @param chainId the chain id
+   */
+  private static void registerPolisOperations(
+      final OperationRegistry registry,
+      final GasCalculator gasCalculator,
+      final BigInteger chainId) {
+    registerBogotaOperations(registry, gasCalculator, chainId);
+  }
+
+  /**
+   * Register bangkok's EVM v2 operations.
+   *
+   * @param registry the registry
+   * @param gasCalculator the gas calculator
+   * @param chainId the chain id
+   */
+  private static void registerBangkokOperations(
+      final OperationRegistry registry,
+      final GasCalculator gasCalculator,
+      final BigInteger chainId) {
+    registerPolisOperations(registry, gasCalculator, chainId);
+  }
+
+  /**
    * Register the future EIPs' EVM v2 operations.
    *
    * @param registry the registry
@@ -479,9 +605,23 @@ public final class MainnetOperationsV2 {
       final OperationRegistry registry,
       final GasCalculator gasCalculator,
       final BigInteger chainId) {
-    registerAmsterdamOperations(registry, gasCalculator, chainId);
+    registerBogotaOperations(registry, gasCalculator, chainId);
 
     // EIP-5920 PAY opcode
     registry.put(new PayOperationV2(gasCalculator));
+  }
+
+  /**
+   * Register the experimental EIPs' EVM v2 operations.
+   *
+   * @param registry the registry
+   * @param gasCalculator the gas calculator
+   * @param chainId the chain id
+   */
+  private static void registerExperimentalEipsOperations(
+      final OperationRegistry registry,
+      final GasCalculator gasCalculator,
+      final BigInteger chainId) {
+    registerFutureEipsOperations(registry, gasCalculator, chainId);
   }
 }

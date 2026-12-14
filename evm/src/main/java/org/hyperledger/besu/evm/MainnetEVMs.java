@@ -1001,7 +1001,7 @@ public class MainnetEVMs {
       final EvmConfiguration evmConfiguration) {
     return new EVM(
         evmConfiguration.enableEvmV2()
-            ? MainnetOperationsV2.cancun(gasCalculator, chainId)
+            ? MainnetOperationsV2.prague(gasCalculator, chainId)
             : pragueOperations(gasCalculator, chainId, evmConfiguration),
         gasCalculator,
         evmConfiguration,
@@ -1225,7 +1225,7 @@ public class MainnetEVMs {
       final EvmConfiguration evmConfiguration) {
     return new EVM(
         evmConfiguration.enableEvmV2()
-            ? MainnetOperationsV2.amsterdam(gasCalculator, chainId)
+            ? MainnetOperationsV2.bogota(gasCalculator, chainId)
             : bogotaOperations(gasCalculator, chainId, evmConfiguration),
         gasCalculator,
         evmConfiguration,
@@ -1298,7 +1298,7 @@ public class MainnetEVMs {
       final EvmConfiguration evmConfiguration) {
     return new EVM(
         evmConfiguration.enableEvmV2()
-            ? MainnetOperationsV2.amsterdam(gasCalculator, chainId)
+            ? MainnetOperationsV2.polis(gasCalculator, chainId)
             : polisOperations(gasCalculator, chainId, evmConfiguration),
         gasCalculator,
         evmConfiguration,
@@ -1371,7 +1371,7 @@ public class MainnetEVMs {
       final EvmConfiguration evmConfiguration) {
     return new EVM(
         evmConfiguration.enableEvmV2()
-            ? MainnetOperationsV2.amsterdam(gasCalculator, chainId)
+            ? MainnetOperationsV2.bangkok(gasCalculator, chainId)
             : bangkokOperations(gasCalculator, chainId, evmConfiguration),
         gasCalculator,
         evmConfiguration,
@@ -1521,7 +1521,7 @@ public class MainnetEVMs {
       final EvmConfiguration evmConfiguration) {
     return new EVM(
         evmConfiguration.enableEvmV2()
-            ? MainnetOperationsV2.futureEips(gasCalculator, chainId)
+            ? MainnetOperationsV2.experimentalEips(gasCalculator, chainId)
             : experimentalEipsOperations(gasCalculator, chainId, evmConfiguration),
         gasCalculator,
         evmConfiguration,
