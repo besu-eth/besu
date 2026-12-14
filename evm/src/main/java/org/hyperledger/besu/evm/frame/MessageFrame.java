@@ -2430,7 +2430,13 @@ public class MessageFrame {
               newTxContext,
               eip7928AccessList);
       newTxContext.messageFrameStack().addFirst(messageFrame);
-      messageFrame.warmUpAddress(sender);
+      // EIP-2929 warms the transaction sender. A child frame's sender is the caller (or, for
+      // DELEGATECALL, the caller's sender) and is never warmed by the call itself: in an ordinary
+      // transaction it is already warm, and in an EIP-8141 frame it may be ENTRY_POINT or a proof
+      // frame's verifier, which must stay cold.
+      if (parentMessageFrame == null) {
+        messageFrame.warmUpAddress(sender);
+      }
       for (Address a : eip2930AccessListWarmAddresses) {
         messageFrame.warmUpAddress(a);
       }
