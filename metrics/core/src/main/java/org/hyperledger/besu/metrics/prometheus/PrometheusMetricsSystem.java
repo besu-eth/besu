@@ -154,12 +154,22 @@ public class PrometheusMetricsSystem implements ObservableMetricsSystem {
       final String name,
       final String help,
       final String... labelNames) {
+    return createSimpleLabelledTimer(category, name, help, new double[] {1D}, labelNames);
+  }
+
+  @Override
+  public LabelledMetric<OperationTimer> createSimpleLabelledTimer(
+      final MetricCategory category,
+      final String name,
+      final String help,
+      final double[] buckets,
+      final String... labelNames) {
     return cachedTimers.computeIfAbsent(
         CachedMetricKey.of(category, name),
         k -> {
           if (timersEnabled && isCategoryEnabled(category)) {
             final var histogram =
-                new PrometheusSimpleTimer(category, name, help, new double[] {1D}, labelNames);
+                new PrometheusSimpleTimer(category, name, help, buckets, labelNames);
             registerCollector(category, histogram);
             return histogram;
           }

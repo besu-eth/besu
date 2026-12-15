@@ -232,6 +232,54 @@ public class PrometheusMetricsSystemTest {
   }
 
   @Test
+  public void shouldCreateObservationsFromSimpleTimerWithCustomBuckets() {
+    final LabelledMetric<OperationTimer> timer =
+        metricsSystem.createSimpleLabelledTimer(
+            RPC, "request", "Some help", new double[] {0.01, 1.0}, "methodName");
+
+    final double elapsed = timer.labels("method").startTimer().stopTimer();
+
+    assertThat(elapsed).isGreaterThanOrEqualTo(0d);
+    assertThat(metricsSystem.streamObservations())
+        .anySatisfy(
+            o -> {
+              assertThat(o.category()).isEqualTo(RPC);
+              assertThat(o.metricName()).isEqualTo("request");
+              assertThat(o.labels()).containsExactly("method", "count");
+              assertThat(o.value()).isEqualTo(1L);
+            })
+        .anySatisfy(
+            o -> {
+              assertThat(o.labels()).containsExactly("method", "sum");
+              assertThat(o.value()).isEqualTo(elapsed);
+            })
+        .anySatisfy(o -> assertThat(o.labels()).containsExactly("method", "bucket", "0.01"))
+        .anySatisfy(o -> assertThat(o.labels()).containsExactly("method", "bucket", "1.0"))
+        .anySatisfy(o -> assertThat(o.labels()).containsExactly("method", "bucket", "Infinity"));
+  }
+
+  @Test
+  public void shouldReturnNoOpSimpleTimerWhenTimersDisabledOrCategoryDisabled() {
+    final ObservableMetricsSystem timersDisabled =
+        new PrometheusMetricsSystem(ImmutableSet.of(RPC), false);
+    assertThat(
+            timersDisabled
+                .createSimpleLabelledTimer(
+                    RPC, "request", "Some help", new double[] {0.01, 1.0}, "methodName")
+                .labels("method"))
+        .isSameAs(NoOpMetricsSystem.NO_OP_OPERATION_TIMER);
+
+    final ObservableMetricsSystem categoryDisabled =
+        new PrometheusMetricsSystem(Collections.emptySet(), true);
+    assertThat(
+            categoryDisabled
+                .createSimpleLabelledTimer(
+                    RPC, "request", "Some help", new double[] {0.01, 1.0}, "methodName")
+                .labels("method"))
+        .isSameAs(NoOpMetricsSystem.NO_OP_OPERATION_TIMER);
+  }
+
+  @Test
   public void shouldCreateObservationFromGauge() {
     metricsSystem.createGauge(JVM, "myValue", "Help", () -> 7.0);
 

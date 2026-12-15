@@ -156,6 +156,25 @@ public interface MetricsSystem extends BesuService {
       final String... labelNames);
 
   /**
+   * Creates a simple Timer with custom histogram buckets and assigned labels.
+   *
+   * @param category The {@link MetricCategory} this timer is assigned to.
+   * @param name A name for this metric.
+   * @param help A human readable description of the metric.
+   * @param buckets An array of bucket upper bounds (in seconds) for the underlying histogram.
+   * @param labelNames An array of labels to assign to the Timer.
+   * @return The created Timer instance.
+   */
+  default LabelledMetric<OperationTimer> createSimpleLabelledTimer(
+      final MetricCategory category,
+      final String name,
+      final String help,
+      final double[] buckets,
+      final String... labelNames) {
+    return createSimpleLabelledTimer(category, name, help, labelNames);
+  }
+
+  /**
    * Creates a gauge for displaying double vales. A gauge is a metric to report the current value.
    * The metric value may go up or down.
    *

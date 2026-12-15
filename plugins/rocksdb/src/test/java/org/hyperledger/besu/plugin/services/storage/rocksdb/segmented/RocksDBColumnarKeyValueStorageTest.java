@@ -360,8 +360,12 @@ public abstract class RocksDBColumnarKeyValueStorageTest extends AbstractKeyValu
   public void createStoreMustCreateMetrics() throws Exception {
     // Prepare mocks
     when(labelledMetricOperationTimerMock.labels(any())).thenReturn(operationTimerMock);
-    when(metricsSystemMock.createLabelledTimer(
-            eq(BesuMetricCategory.KVSTORE_ROCKSDB), anyString(), anyString(), any()))
+    when(metricsSystemMock.createSimpleLabelledTimer(
+            eq(BesuMetricCategory.KVSTORE_ROCKSDB),
+            anyString(),
+            anyString(),
+            any(double[].class),
+            any()))
         .thenReturn(labelledMetricOperationTimerMock);
     when(metricsSystemMock.createLabelledCounter(
             eq(BesuMetricCategory.KVSTORE_ROCKSDB), anyString(), anyString(), any()))
@@ -390,10 +394,11 @@ public abstract class RocksDBColumnarKeyValueStorageTest extends AbstractKeyValu
       // Assertions
       assertThat(keyValueStorage).isNotNull();
       verify(metricsSystemMock, times(5))
-          .createLabelledTimer(
+          .createSimpleLabelledTimer(
               eq(BesuMetricCategory.KVSTORE_ROCKSDB),
               labelledTimersMetricsNameArgs.capture(),
               labelledTimersHelpArgs.capture(),
+              any(double[].class),
               any());
       assertThat(labelledTimersMetricsNameArgs.getAllValues())
           .containsExactly(
