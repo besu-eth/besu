@@ -607,7 +607,7 @@ public class TransactionPool implements BlockAddedObserver {
 
   /**
    * Whether a frame transaction of the admitted shape has a claim that a protocol verifier of the
-   * chain head rejects. Such a transaction can never become valid, so no honest peer sends it.
+   * chain head rejects.
    *
    * @param transactions the transactions to check, in order, up to the first such claim
    * @return true if one of them has such a claim

@@ -194,6 +194,25 @@ public class TransactionsMessageProcessorTest {
   }
 
   @Test
+  public void shouldAddUnseenFrameTransactionWhoseClaimsHold() {
+    final Transaction frameTransaction = frameTransaction();
+    when(transactionTracker.receivedTransactions(eq(peer1), any()))
+        .thenAnswer(invocation -> invocation.getArgument(1));
+
+    messageHandler.processTransactionsMessage(
+        peer1, TransactionsMessage.create(List.of(frameTransaction)), now(), ofMinutes(1));
+
+    verify(transactionPool).hasFalseClaim(any());
+    verify(peer1, never()).disconnect(any());
+    verify(transactionPool)
+        .addRemoteTransactions(
+            argThat(
+                transactions ->
+                    Transaction.toHashList(transactions)
+                        .equals(List.of(frameTransaction.getHash()))));
+  }
+
+  @Test
   public void shouldDisconnectPeerWhenTooManyTransactionsInMessage() {
     final int maxPerMessage = 2;
     final TransactionsMessageProcessor strictHandler =

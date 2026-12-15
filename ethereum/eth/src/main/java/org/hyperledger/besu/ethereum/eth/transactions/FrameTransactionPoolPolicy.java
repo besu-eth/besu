@@ -189,13 +189,12 @@ public final class FrameTransactionPoolPolicy {
   }
 
   /**
-   * Whether a protocol verifier of the chain head rejects the claim of a proof frame. Such a claim
-   * reads no state, so it can never hold.
+   * Whether the first proof frame whose claim does not hold names a protocol verifier of the chain
+   * head.
    *
    * @param transaction the frame transaction, which passed {@link #checkStatic}
    * @param precompiles the precompiles of the chain head's protocol spec
-   * @return true if a protocol verifier rejects a claim, false if all claims hold or the chain head
-   *     lacks a verifier
+   * @return true if that proof frame's verifier is a protocol verifier of the chain head
    */
   static boolean hasFalseClaim(
       final Transaction transaction, final PrecompileContractRegistry precompiles) {

@@ -511,9 +511,7 @@ public class BufferedGetPooledTransactionsFromPeerFetcherTest {
   }
 
   private void verifyNoMoreTransactionPoolInteractions() {
-    // Every message is decoded against the pool's authorization list limit and its claims are
-    // checked, so these calls are expected; anything else, such as adding a transaction, still has
-    // to be verified.
+    // Reading the decode limit and checking claims are expected; anything else must be verified.
     verify(transactionPool, atLeast(0)).codeDelegationListLimit();
     verify(transactionPool, atLeast(0)).hasFalseClaim(any());
     verifyNoMoreInteractions(transactionPool);
