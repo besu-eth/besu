@@ -33,6 +33,8 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import picocli.CommandLine;
 
 /**
@@ -191,6 +193,7 @@ class BlockchainTestSubCommandTest {
                   new String[] {
                     "--json",
                     "block-test",
+                    "--parallel-tx-processing=false",
                     "--workers",
                     "1",
                     "--trace-output",
@@ -227,12 +230,38 @@ class BlockchainTestSubCommandTest {
                 new String[] {
                   "--json",
                   "block-test",
+                  "--parallel-tx-processing=false",
                   "--trace-output",
                   dir.toString(),
                   resourcePath("blockchain-mixed-rlp.json")
                 });
     assertThat(exitCode).isEqualTo(1);
     assertThat(baos.toString(UTF_8)).doesNotContain("Running good_london_block");
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"--json", "--trace"})
+  void tracingWithParallelProcessingFailsBeforeAnyTestRuns(
+      final String traceOption, @TempDir final Path dir) {
+    final Path traceFile = dir.resolve("trace.jsonl");
+    final ByteArrayOutputStream baos = new ByteArrayOutputStream();
+    final int exitCode =
+        new EvmToolCommand()
+            .execute(
+                System.in,
+                new PrintWriter(baos, true, UTF_8),
+                new String[] {
+                  traceOption,
+                  "block-test",
+                  "--trace-output",
+                  traceFile.toString(),
+                  resourcePath("blockchain-mixed-rlp.json")
+                });
+    assertThat(exitCode).isEqualTo(1);
+    assertThat(baos.toString(UTF_8))
+        .contains("--parallel-tx-processing=false")
+        .doesNotContain("Running good_london_block");
+    assertThat(traceFile).doesNotExist();
   }
 
   private static String resourcePath(final String resource) {

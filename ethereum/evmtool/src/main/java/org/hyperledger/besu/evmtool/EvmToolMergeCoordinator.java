@@ -14,6 +14,9 @@
  */
 package org.hyperledger.besu.evmtool;
 
+import static org.hyperledger.besu.consensus.merge.blockcreation.MergeMiningCoordinator.ForkchoiceResult.Status.INTERNAL_ERROR;
+import static org.hyperledger.besu.ethereum.worldstate.WorldStateQueryParams.withBlockHeaderAndUpdateNodeHead;
+
 import org.hyperledger.besu.consensus.merge.blockcreation.MergeMiningCoordinator;
 import org.hyperledger.besu.consensus.merge.blockcreation.PayloadIdentifier;
 import org.hyperledger.besu.datatypes.Hash;
@@ -81,6 +84,10 @@ public class EvmToolMergeCoordinator implements MergeMiningCoordinator {
    * lastblockhash} oracle would then be checking this harness's semantics rather than production's
    * — so mirror store-then-FCU here if such fixtures ever appear.
    *
+   * <p>The world state head is not moved here: as in production, {@code updateForkChoice} rolls it
+   * to the block through the trie log this import saved, and a trie log that does not reproduce the
+   * block's state fails there.
+   *
    * <p>The block is stored before returning, so the writer is not used.
    */
   @Override
@@ -104,19 +111,10 @@ public class EvmToolMergeCoordinator implements MergeMiningCoordinator {
     result
         .getYield()
         .ifPresent(
-            outputs -> {
-              protocolContext
-                  .getBlockchain()
-                  .appendBlock(block, outputs.getReceipts(), outputs.getBlockAccessList());
-              // Update world state head to the new block's state root
-              protocolContext
-                  .getWorldStateArchive()
-                  .getWorldState(
-                      org.hyperledger.besu.ethereum.worldstate.WorldStateQueryParams.newBuilder()
-                          .withBlockHeader(block.getHeader())
-                          .withShouldWorldStateUpdateHead(true)
-                          .build());
-            });
+            outputs ->
+                protocolContext
+                    .getBlockchain()
+                    .appendBlock(block, outputs.getReceipts(), outputs.getBlockAccessList()));
     return result;
   }
 
@@ -144,6 +142,14 @@ public class EvmToolMergeCoordinator implements MergeMiningCoordinator {
           ForkchoiceResult.Status.INVALID,
           "Unable to rewind chain head to " + newHead.getHash(),
           Optional.empty());
+    }
+    if (protocolContext
+        .getWorldStateArchive()
+        .getWorldState(withBlockHeaderAndUpdateNodeHead(newHead))
+        .isEmpty()) {
+      // as MergeCoordinator answers when the world state cannot be moved to the new head
+      return ForkchoiceResult.withFailure(
+          INTERNAL_ERROR, "Failed to set new head", Optional.empty());
     }
     if (!finalizedBlockHash.equals(Hash.ZERO)) {
       blockchain
