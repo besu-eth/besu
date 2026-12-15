@@ -16,10 +16,12 @@ package org.hyperledger.besu.ethereum.mainnet;
 
 import static org.assertj.core.api.AssertionsForClassTypes.assertThat;
 
+import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.mainnet.feemarket.BaseFeeMarket;
 import org.hyperledger.besu.ethereum.mainnet.feemarket.FeeMarket;
 import org.hyperledger.besu.evm.gascalculator.OsakaGasCalculator;
 
+import java.math.BigInteger;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalInt;
@@ -60,7 +62,7 @@ class OsakaTargetingGasLimitCalculatorTest {
     final long usedBlobGas = osakaGasCalculator.blobGasCost(used);
     assertThat(
             osakaTargetingGasLimitCalculator.computeExcessBlobGas(
-                parentExcess, usedBlobGas, parentBaseFeePerGas))
+                parentExcess, usedBlobGas, Wei.of(parentBaseFeePerGas)))
         .isEqualTo(expected);
   }
 
@@ -134,7 +136,8 @@ class OsakaTargetingGasLimitCalculatorTest {
 
     // Test the condition where BLOB_BASE_COST * baseFee > GAS_PER_BLOB * blobFee
     // This should use the first formula
-    long result1 = calculator.computeExcessBlobGas(parentExcessBlobGas, parentBlobGasUsed, 0L);
+    long result1 =
+        calculator.computeExcessBlobGas(parentExcessBlobGas, parentBlobGasUsed, Wei.ZERO);
     // Expected value based on the test case
     assertThat(result1).isEqualTo(262144L);
 
@@ -142,9 +145,24 @@ class OsakaTargetingGasLimitCalculatorTest {
     // When excess is high, blob fee will be high, potentially making BLOB_BASE_COST * baseFee <=
     // GAS_PER_BLOB * blobFee
     long highExcess = calculator.getTargetBlobGasPerBlock() * 10;
-    long result2 = calculator.computeExcessBlobGas(highExcess, parentBlobGasUsed, 0L);
+    long result2 = calculator.computeExcessBlobGas(highExcess, parentBlobGasUsed, Wei.ZERO);
     // Expected value based on the test case
     assertThat(result2).isEqualTo(10878976L);
+  }
+
+  @Test
+  void reservePriceBranchDoesNotWrapForALargeParentBaseFee() {
+    var calculator =
+        new OsakaTargetingGasLimitCalculator(
+            0L, feeMarket, osakaGasCalculator, 10, 9, OptionalInt.empty(), OptionalInt.empty());
+    long parentExcessBlobGas = calculator.getTargetBlobGasPerBlock() * 2;
+
+    // BLOB_BASE_COST * 2^243 = 2^256 is above the blob price, so the reserve price applies and
+    // the excess is kept. Taken modulo 2^256 the product is 0 and the excess would drop by the
+    // target instead.
+    final Wei parentBaseFee = Wei.of(BigInteger.TWO.pow(243));
+    assertThat(calculator.computeExcessBlobGas(parentExcessBlobGas, 0L, parentBaseFee))
+        .isEqualTo(parentExcessBlobGas);
   }
 
   @Test

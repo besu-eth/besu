@@ -17,6 +17,7 @@ package org.hyperledger.besu.ethereum.mainnet;
 import static org.assertj.core.api.AssertionsForClassTypes.assertThat;
 
 import org.hyperledger.besu.config.BlobSchedule;
+import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.GasLimitCalculator;
 import org.hyperledger.besu.ethereum.mainnet.feemarket.FeeMarket;
 import org.hyperledger.besu.evm.gascalculator.CancunGasCalculator;
@@ -50,7 +51,8 @@ class CancunTargetingGasLimitCalculatorTest {
       final long parentExcess, final long used, final long expected) {
     final long usedBlobGas = new CancunGasCalculator().blobGasCost(used);
     assertThat(
-            cancunTargetingGasLimitCalculator.computeExcessBlobGas(parentExcess, usedBlobGas, 0L))
+            cancunTargetingGasLimitCalculator.computeExcessBlobGas(
+                parentExcess, usedBlobGas, Wei.ZERO))
         .isEqualTo(expected);
   }
 
@@ -102,7 +104,7 @@ class CancunTargetingGasLimitCalculatorTest {
   public void shouldCalculatePragueExcessBlobGasCorrectly(
       final long parentExcess, final long used, final long expected) {
     final long usedBlobGas = pragueGasCalculator.blobGasCost(used);
-    assertThat(pragueGasLimitCalculator.computeExcessBlobGas(parentExcess, usedBlobGas, 0L))
+    assertThat(pragueGasLimitCalculator.computeExcessBlobGas(parentExcess, usedBlobGas, Wei.ZERO))
         .isEqualTo(expected);
   }
 
