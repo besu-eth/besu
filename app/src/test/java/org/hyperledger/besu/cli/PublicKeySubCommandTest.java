@@ -40,6 +40,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.junit.jupiter.MockitoExtension;
+import picocli.CommandLine.ExitCode;
 import picocli.CommandLine.Model.CommandSpec;
 
 @ExtendWith(MockitoExtension.class)
@@ -267,6 +268,21 @@ public class PublicKeySubCommandTest extends CommandTestAbstract {
         .startsWith("Private key cannot be loaded from file");
   }
 
+  @Test
+  public void callingPublicKeyExportSubCommandWithUnwritableFileMustFail() throws IOException {
+    final Path file = Files.createTempDirectory("public-key").resolve("missing-dir/key.pub");
+
+    final TestBesuCommand command =
+        parseCommand(
+            PUBLIC_KEY_SUBCOMMAND_NAME, PUBLIC_KEY_EXPORT_SUBCOMMAND_NAME, "--to", file.toString());
+
+    assertThat(command.getExitCode()).isEqualTo(ExitCode.USAGE);
+    assertThat(file).doesNotExist();
+    assertThat(commandOutput.toString(UTF_8)).isEmpty();
+    assertThat(commandErrorOutput.toString(UTF_8))
+        .startsWith("An error occurred while trying to write to output file");
+  }
+
   // Export address sub-sub-command
   @Test
   public void callingPublicKeyExportAddressSubCommandHelpMustDisplayUsage() {
@@ -482,5 +498,24 @@ public class PublicKeySubCommandTest extends CommandTestAbstract {
 
     assertThat(commandErrorOutput.toString(UTF_8))
         .contains("foo is not in the list of valid elliptic curves");
+  }
+
+  @Test
+  public void callingPublicKeyExportAddressSubCommandWithUnwritableFileMustFail()
+      throws IOException {
+    final Path file = Files.createTempDirectory("address").resolve("missing-dir/address");
+
+    final TestBesuCommand command =
+        parseCommand(
+            PUBLIC_KEY_SUBCOMMAND_NAME,
+            PUBLIC_KEY_EXPORT_ADDRESS_SUBCOMMAND_NAME,
+            "--to",
+            file.toString());
+
+    assertThat(command.getExitCode()).isEqualTo(ExitCode.USAGE);
+    assertThat(file).doesNotExist();
+    assertThat(commandOutput.toString(UTF_8)).isEmpty();
+    assertThat(commandErrorOutput.toString(UTF_8))
+        .startsWith("An error occurred while trying to write to output file");
   }
 }
