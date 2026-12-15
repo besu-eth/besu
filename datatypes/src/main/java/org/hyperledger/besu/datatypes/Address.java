@@ -98,7 +98,9 @@ public final class Address extends BytesHolder implements Comparable<Address> {
   // the execution, prewarm and state root threads all share.
   private static final AddressHash[] HASH_CACHE = new AddressHash[HASH_CACHE_SIZE];
 
-  private record AddressHash(Address address, Hash hash) {}
+  // Holds a copy of the address bytes: an Address is often a slice of a larger buffer (an RLP
+  // message, account code), which a long-lived cache entry would otherwise keep reachable.
+  private record AddressHash(Bytes address, Hash hash) {}
 
   /**
    * Instantiates a new Address.
@@ -237,12 +239,12 @@ public final class Address extends BytesHolder implements Comparable<Address> {
     final int h = bytes.hashCode();
     final int index = (h ^ (h >>> 16)) & (HASH_CACHE_SIZE - 1);
     final AddressHash cached = HASH_CACHE[index];
-    if (cached != null && cached.address.getBytes().equals(bytes)) {
+    if (cached != null && cached.address.equals(bytes)) {
       return cached.hash;
     }
 
     final Hash hash = Hash.hash(bytes);
-    HASH_CACHE[index] = new AddressHash(this, hash);
+    HASH_CACHE[index] = new AddressHash(bytes.copy(), hash);
     return hash;
   }
 
