@@ -35,6 +35,7 @@
 - The `evmstacksize` genesis option is deprecated and will be removed in a future release; system calls already ignore it and use a stack size of 1024. [#11871](https://github.com/besu-eth/besu/pull/11871)
 
 ### Bug fixes
+- A block is now put in the block caches only once it is stored. Before, its header, body and receipts were cached before the commit, so another thread could find the block before its total difficulty was stored, and a block whose append failed, for example on a storage error, stayed in the caches: the block counted as already imported and its children could not be appended until a restart. [#12249](https://github.com/besu-eth/besu/issues/12249)
 - `besu operator generate-log-bloom-cache` now writes the cache segment containing the chain head when the head is the first block in that segment. This includes chains containing only the genesis block. [#12274](https://github.com/besu-eth/besu/pull/12274)
 - Besu no longer executes each block it builds a second time before offering it as the payload, and `engine_getPayload` now waits up to 250ms by defaulting `--Xpos-block-finalization-timeout-ms` to 250. Set `--Xpos-block-proposal-validate-execution` to execute them again. [#12222](https://github.com/besu-eth/besu/pull/12222)
 - The config file accepts unquoted numbers and booleans for options that are unset by default, such as `Xplugin-rocksdb-max-open-files=6500`. Before, startup failed with `TomlInvalidTypeException` and the value had to be quoted (`"6500"`). [#12221](https://github.com/besu-eth/besu/pull/12221)
