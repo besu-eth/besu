@@ -73,12 +73,7 @@ public class EthNewFilter implements JsonRpcMethod {
           requestContext.getRequest().getId(), RpcErrorType.EXCEEDS_RPC_MAX_FILTER_ADDRESSES);
     }
 
-    final Optional<Hash> blockHash = filter.getBlockHash();
-    if (blockHash.isPresent()
-        && blockchainQueries.getBlockHeaderByHash(blockHash.get()).isEmpty()) {
-      return new JsonRpcErrorResponse(
-          requestContext.getRequest().getId(), RpcErrorType.BLOCK_NOT_FOUND);
-    }
+    final Optional<Hash> blockHash = filter.resolveBlockHash(blockchainQueries);
 
     if (blockHash.isEmpty() && maxLogRange > 0) {
       final long headBlockNumber = blockchainQueries.headBlockNumber();

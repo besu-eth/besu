@@ -21,6 +21,7 @@ import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.LogTopic;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.exception.InvalidJsonRpcParameters;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType;
+import org.hyperledger.besu.ethereum.api.query.BlockchainQueries;
 import org.hyperledger.besu.ethereum.api.query.LogsQuery;
 
 import java.util.List;
@@ -142,6 +143,18 @@ public class FilterParameter {
 
   public Optional<Hash> getBlockHash() {
     return maybeBlockHash;
+  }
+
+  public Optional<Hash> resolveBlockHash(final BlockchainQueries blockchainQueries) {
+    return maybeBlockHash.map(
+        blockHash ->
+            blockchainQueries
+                .getBlockHeaderByHash(blockHash)
+                .orElseThrow(
+                    () ->
+                        new InvalidJsonRpcParameters(
+                            "Block not found", RpcErrorType.BLOCK_NOT_FOUND))
+                .getBlockHash());
   }
 
   public LogsQuery getLogsQuery() {
