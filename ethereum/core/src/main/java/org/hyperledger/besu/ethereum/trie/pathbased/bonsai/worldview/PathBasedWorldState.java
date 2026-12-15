@@ -240,7 +240,7 @@ public abstract class PathBasedWorldState
         .addArgument(() -> Optional.ofNullable(blockHeader))
         .log();
 
-    // a persist is the only writer of its keys, so it needs no conflict checks
+    // no other writer races a persist, so it needs no conflict checks
     final BonsaiWorldStateKeyValueStorage.Updater stateUpdater =
         worldStateKeyValueStorage.batchUpdater();
     try {
