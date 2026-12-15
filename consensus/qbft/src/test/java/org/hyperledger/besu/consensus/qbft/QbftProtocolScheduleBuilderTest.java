@@ -379,8 +379,9 @@ public class QbftProtocolScheduleBuilderTest {
   @Test
   public void postParisKeepsQbftBlockPeriodAsSlotDuration() {
     // Regression for #12191: Paris overwrites slot duration with the PoS slot (default 12s).
-    // eth_estimateGas / eth_simulateV1 pending headers advance by getSlotDuration(), so QBFT
-    // must restore blockperiodseconds on the adapted post-Paris specs.
+    // eth_estimateGas pending headers advance by getSlotDuration(), so QBFT must restore
+    // blockperiodseconds on the adapted post-Paris specs. eth_simulateV1 still uses a fixed
+    // PoS slot and is out of scope for this change.
     final ObjectNode genesisConfigNode = JsonUtil.createEmptyObjectNode();
     genesisConfigNode.put("shanghaitime", 0);
 
