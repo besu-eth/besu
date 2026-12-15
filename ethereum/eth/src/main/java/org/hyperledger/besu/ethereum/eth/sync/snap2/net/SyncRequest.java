@@ -33,7 +33,9 @@ public interface SyncRequest<T> {
     /** Any snap version: the range requests are the same in snap/1 and snap/2. */
     SNAP,
     /** Only snap/2, as the block access lists; on the snap lane of a peer. */
-    SNAP2
+    SNAP2,
+    /** Only snap/1, as the trie nodes snap/2 dropped; on the snap lane of a peer. */
+    SNAP1
   }
 
   /** Dispatch priority, most urgent first. */

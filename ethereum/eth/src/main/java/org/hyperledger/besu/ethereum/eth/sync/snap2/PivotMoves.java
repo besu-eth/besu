@@ -15,7 +15,9 @@
 package org.hyperledger.besu.ethereum.eth.sync.snap2;
 
 import static org.hyperledger.besu.ethereum.eth.sync.snap2.ProgressFormat.block;
+import static org.hyperledger.besu.ethereum.eth.sync.snap2.ProgressFormat.compact;
 import static org.hyperledger.besu.ethereum.eth.sync.snap2.ProgressFormat.count;
+import static org.hyperledger.besu.ethereum.eth.sync.snap2.ProgressFormat.duration;
 import static org.hyperledger.besu.util.ExceptionUtils.rootCause;
 
 import org.hyperledger.besu.datatypes.Hash;
@@ -26,6 +28,7 @@ import org.hyperledger.besu.ethereum.eth.sync.snap2.chain.BalFetcher;
 import org.hyperledger.besu.ethereum.eth.sync.snap2.chain.ChainHeadSource;
 import org.hyperledger.besu.ethereum.eth.sync.snap2.chain.HeaderFetcher;
 import org.hyperledger.besu.ethereum.eth.sync.snap2.net.SyncRequest.Priority;
+import org.hyperledger.besu.ethereum.eth.sync.snap2.state.HealAbortedException;
 import org.hyperledger.besu.ethereum.eth.sync.snap2.state.StateDiff;
 import org.hyperledger.besu.ethereum.eth.sync.snap2.state.StateDiffApplier;
 import org.hyperledger.besu.ethereum.eth.sync.snap2.state.StateSync;
@@ -50,7 +53,8 @@ import org.slf4j.LoggerFactory;
 
 /**
  * Moves the pivot of an attempt as the chain head moves on. The headers of the blocks it passes are
- * stored, and their block access lists folded into the diffs the state download applies.
+ * stored, and their block access lists folded into the diffs the state download applies; or, on a
+ * chain without them, the state download heals to the new pivot from the trie nodes peers serve.
  */
 final class PivotMoves {
 
@@ -60,12 +64,20 @@ final class PivotMoves {
   private static final Duration RETRY_DELAY = Duration.ofSeconds(5);
 
   /**
-   * When the pivot moves.
+   * When and how the pivot moves.
    *
    * @param pivotDistance blocks between the chain head and the block a move goes to
    * @param moveThreshold blocks the head may go past the pivot distance before the pivot moves
+   * @param heals whether a move heals the state from trie nodes rather than apply block access
+   *     lists
    */
-  record Settings(int pivotDistance, int moveThreshold) {}
+  record Settings(int pivotDistance, int moveThreshold, boolean heals) {
+
+    /** Moves that apply block access lists. */
+    Settings(final int pivotDistance, final int moveThreshold) {
+      this(pivotDistance, moveThreshold, false);
+    }
+  }
 
   private final StateSync stateSync;
   private final Consumer<List<BlockHeader>> storeHeaders;
@@ -202,6 +214,9 @@ final class PivotMoves {
 
   // a move over many blocks goes in steps, while the download sends no request
   private CompletableFuture<Void> applyMoves(final List<BlockHeader> headers) {
+    if (settings.heals()) {
+      return heal(headers);
+    }
     final boolean steps = headers.size() > MAX_BLOCKS_PER_MOVE;
     if (steps) {
       stateSync.pause();
@@ -244,6 +259,53 @@ final class PivotMoves {
                         new RestartException(
                             "the move to block " + target.getNumber() + " failed", error)))
         .thenAccept(outcome -> moved(target, outcome));
+  }
+
+  // one heal to the last block, whatever the number of blocks passed; their headers are stored
+  // first, as the pivot may move even when the heal ends early, and a later move starts above it
+  private CompletableFuture<Void> heal(final List<BlockHeader> headers) {
+    if (!storeHeaders(headers)) {
+      return stoppedFuture();
+    }
+    final BlockHeader target = headers.getLast();
+    return stateSync
+        .healTo(target)
+        .exceptionallyCompose(
+            error -> {
+              if (stopped || HealAbortedException.in(error).isPresent()) {
+                // a later move heals on from the pivot the state is at
+                return CompletableFuture.failedFuture(error);
+              }
+              return restart(
+                  new RestartException(
+                      "the heal to block " + target.getNumber() + " failed", error));
+            })
+        .thenAccept(outcome -> healed(target, outcome));
+  }
+
+  private void healed(final BlockHeader target, final StateSync.HealOutcome outcome) {
+    moves.incrementAndGet();
+    LOG.info(
+        "SNAP2 pivot healed to {} in {} | {} accounts updated, {} removed, {} slots, {} storage"
+            + " tries walked, {} storages to download | {} trie nodes, {} bytes",
+        block(target.getNumber()),
+        duration(outcome.elapsed()),
+        count(outcome.accounts()),
+        count(outcome.removedAccounts()),
+        count(outcome.slots()),
+        count(outcome.healedStorages()),
+        count(outcome.newStorages()),
+        count(outcome.nodes()),
+        compact(outcome.bytes()));
+  }
+
+  // under the lock, so that a stop either waits for the writes or keeps them from starting
+  private synchronized boolean storeHeaders(final List<BlockHeader> headers) {
+    if (stopped) {
+      return false;
+    }
+    storeHeaders.accept(headers);
+    return true;
   }
 
   private void moved(final BlockHeader target, final StateDiffApplier.Outcome outcome) {

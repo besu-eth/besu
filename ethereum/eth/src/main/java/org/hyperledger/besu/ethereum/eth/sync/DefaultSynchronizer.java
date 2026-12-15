@@ -93,7 +93,7 @@ public class DefaultSynchronizer implements Synchronizer, UnverifiedForkchoiceLi
       final Optional<Difficulty> terminalTotalDifficulty) {
     this.syncState = syncState;
     this.pivotBlockSelector = pivotBlockSelector;
-    this.keepsPivotBlockSelector = syncConfig.getSyncMode() == SyncMode.SNAP2;
+    this.keepsPivotBlockSelector = syncConfig.usesSnap2Engine();
     this.protocolContext = protocolContext;
     this.terminationCondition = terminationCondition;
     this.backgroundBackfill =
@@ -150,23 +150,7 @@ public class DefaultSynchronizer implements Synchronizer, UnverifiedForkchoiceLi
                     syncDurationMetrics));
 
     this.fastSyncFactory =
-        switch (syncConfig.getSyncMode()) {
-          case SNAP ->
-              () ->
-                  SnapDownloaderFactory.createSnapDownloader(
-                      new SnapSyncStatePersistenceManager(storageProvider),
-                      pivotBlockSelector,
-                      syncConfig,
-                      dataDirectory,
-                      protocolSchedule,
-                      protocolContext,
-                      metricsSystem,
-                      ethContext,
-                      worldStateStorageCoordinator,
-                      syncState,
-                      clock,
-                      syncDurationMetrics,
-                      chainDataPruner);
+        switch (syncConfig.usesSnap2Engine() ? SyncMode.SNAP2 : syncConfig.getSyncMode()) {
           case SNAP2 ->
               () ->
                   Snap2SyncFactory.create(
@@ -183,6 +167,22 @@ public class DefaultSynchronizer implements Synchronizer, UnverifiedForkchoiceLi
                       terminalTotalDifficulty,
                       // the back-fill goes on with the scheduler of the sync
                       backgroundBackfill::handOver);
+          case SNAP ->
+              () ->
+                  SnapDownloaderFactory.createSnapDownloader(
+                      new SnapSyncStatePersistenceManager(storageProvider),
+                      pivotBlockSelector,
+                      syncConfig,
+                      dataDirectory,
+                      protocolSchedule,
+                      protocolContext,
+                      metricsSystem,
+                      ethContext,
+                      worldStateStorageCoordinator,
+                      syncState,
+                      clock,
+                      syncDurationMetrics,
+                      chainDataPruner);
           default -> () -> Optional.empty();
         };
 

@@ -23,6 +23,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.Optional;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
 
@@ -116,6 +117,24 @@ abstract class AbstractSyncStateStorage implements SyncStateStorage {
     @Override
     public void close() {
       stream.close();
+    }
+  }
+
+  @Override
+  public void scanStorage(
+      final Bytes32 accountHash,
+      final Bytes32 from,
+      final Bytes32 to,
+      final BiConsumer<Bytes32, Bytes> visitor) {
+    final byte[] prefix = accountHash.toArrayUnsafe();
+    try (Stream<Pair<byte[], byte[]>> slots =
+        flat.streamFromKey(
+            storageSegment,
+            concat(prefix, from.toArrayUnsafe()),
+            concat(prefix, to.toArrayUnsafe()))) {
+      // each key is a fresh array
+      slots.forEach(
+          slot -> visitor.accept(Bytes32.wrap(slot.getKey(), 32), Bytes.wrap(slot.getValue())));
     }
   }
 

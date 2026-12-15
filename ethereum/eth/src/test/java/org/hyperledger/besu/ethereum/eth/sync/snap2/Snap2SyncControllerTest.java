@@ -222,6 +222,37 @@ class Snap2SyncControllerTest {
     assertThat(node.network.requestCount()).isZero();
   }
 
+  // a chain before the fork that adds block access lists, which the moves of a heal do without
+  @Test
+  void healsAChainWithoutBlockAccessLists() {
+    healsAChainWithoutBlockAccessLists(Format.BONSAI);
+  }
+
+  @Test
+  void healsAChainWithoutBlockAccessListsIntoSortedFiles() {
+    healsAChainWithoutBlockAccessLists(Format.BONSAI_SORTED);
+  }
+
+  private void healsAChainWithoutBlockAccessLists(final Format format) {
+    final SyncFixture healing = new SyncFixture(31, true, format);
+    healing.chain.extend(12);
+    final Snap2SyncController controller = controller(healing, Optional.empty());
+    final CompletableFuture<SnapSyncProcessState> result = controller.start();
+    healing.round();
+    healing.round();
+    healing.chain.extend(4);
+
+    control.tick();
+    healing.runUntil(result::isDone);
+
+    assertThat(healing.chain.header(12).getBalHash()).isEmpty();
+    assertThat(pivot(result)).isEqualTo(healing.chain.header(12));
+    assertThat(healing.bonsai.getWorldStateRootHash()).contains(healing.chain.world(12).root());
+    healing.chain.world(12).assertStoredIn(healing.storages);
+    assertThat(controller.pivotMoves()).isOne();
+    assertThat(controller.restarts()).isZero();
+  }
+
   private Snap2SyncController controller(final Optional<Checkpoint> checkpoint) {
     return controller(node, checkpoint);
   }

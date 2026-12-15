@@ -38,12 +38,32 @@ record Snap2Configuration(
     int trieBuildThreads,
     Duration pollInterval) {
 
-  /** Returns the tuning of a node, with what it configures. */
+  /** Returns the tuning of a node whose moves apply block access lists. */
   static Snap2Configuration create(
       final int headersPerRequest,
       final boolean headersToCheckpointOnly,
       final boolean indexTransactions,
       final Optional<Difficulty> terminalTotalDifficulty) {
+    return create(
+        headersPerRequest,
+        headersToCheckpointOnly,
+        indexTransactions,
+        terminalTotalDifficulty,
+        false);
+  }
+
+  /**
+   * Returns the tuning of a node, with what it configures.
+   *
+   * @param heals whether the moves heal the state from trie nodes rather than apply block access
+   *     lists
+   */
+  static Snap2Configuration create(
+      final int headersPerRequest,
+      final boolean headersToCheckpointOnly,
+      final boolean indexTransactions,
+      final Optional<Difficulty> terminalTotalDifficulty,
+      final boolean heals) {
     final int threads = Math.max(2, Runtime.getRuntime().availableProcessors());
     return new Snap2Configuration(
         new StateSync.Settings(
@@ -51,7 +71,8 @@ record Snap2Configuration(
             512 * 1024, // bytes an answer
             256, // storages a request
             64, // ranges of a large storage
-            64), // bytecodes a request
+            64, // bytecodes a request
+            heals),
         new SyncChain.Settings(
             headersPerRequest,
             64, // header requests at once
@@ -59,8 +80,9 @@ record Snap2Configuration(
             headersToCheckpointOnly,
             indexTransactions,
             terminalTotalDifficulty),
-        // the pivot 64 blocks behind the head, moved once the head is 96 blocks ahead
-        new PivotMoves.Settings(64, 32),
+        // the pivot 64 blocks behind the head, moved once the head is 96 blocks ahead; a heal is
+        // smaller the more often it runs, and must end while peers serve its pivot
+        heals ? new PivotMoves.Settings(64, 16, true) : new PivotMoves.Settings(64, 32),
         threads,
         threads,
         Duration.ofSeconds(2));

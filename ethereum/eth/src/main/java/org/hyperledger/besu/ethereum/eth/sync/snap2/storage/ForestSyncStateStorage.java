@@ -115,6 +115,11 @@ public final class ForestSyncStateStorage extends AbstractSyncStateStorage {
     };
   }
 
+  @Override
+  public Optional<Bytes> accountTrieNode(final Bytes location, final Bytes32 hash) {
+    return forest.getAccountStateTrieNode(hash);
+  }
+
   // by hash: a trie with a root is the same whichever account wrote it
   @Override
   public Optional<Bytes> storageTrieNode(

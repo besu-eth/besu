@@ -17,6 +17,7 @@ package org.hyperledger.besu.ethereum.eth.sync;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
 
+import org.hyperledger.besu.ethereum.eth.sync.snapsync.ImmutableSnapSyncConfiguration;
 import org.hyperledger.besu.ethereum.eth.sync.snapsync.SnapSyncConfiguration;
 import org.hyperledger.besu.services.tasks.CachingTaskCollection;
 
@@ -185,6 +186,23 @@ public class SynchronizerConfiguration {
    * @return a copy that syncs with {@code mode}
    */
   public SynchronizerConfiguration withSyncMode(final SyncMode mode) {
+    return copy(mode, snapSyncConfiguration);
+  }
+
+  /**
+   * Returns this configuration with the SNAP sync on its own engine rather than the SNAP2 one.
+   *
+   * @return a copy whose SNAP sync does not run on the SNAP2 engine
+   */
+  public SynchronizerConfiguration withoutSnap2Engine() {
+    return copy(
+        syncMode,
+        ImmutableSnapSyncConfiguration.copyOf(snapSyncConfiguration)
+            .withIsSnap2EngineEnabled(false));
+  }
+
+  private SynchronizerConfiguration copy(
+      final SyncMode mode, final SnapSyncConfiguration snapConfig) {
     return new SynchronizerConfiguration(
         syncPivotDistance,
         fastSyncFullValidationRate,
@@ -194,7 +212,7 @@ public class SynchronizerConfiguration {
         worldStateMaxRequestsWithoutProgress,
         worldStateMinMillisBeforeStalling,
         worldStateTaskCacheSize,
-        snapSyncConfiguration,
+        snapConfig,
         blockPropagationRange,
         mode,
         downloaderChangeTargetThresholdByHeight,
@@ -216,6 +234,17 @@ public class SynchronizerConfiguration {
         era1ImportPrepipelineEnabled,
         era1DataUri,
         era1ImportPrepipelineConcurrency);
+  }
+
+  /**
+   * Whether the sync runs on the SNAP2 engine: the SNAP2 sync, or the SNAP sync with its engine
+   * enabled.
+   *
+   * @return whether the sync runs on the SNAP2 engine
+   */
+  public boolean usesSnap2Engine() {
+    return syncMode == SyncMode.SNAP2
+        || (syncMode == SyncMode.SNAP && snapSyncConfiguration.isSnap2EngineEnabled());
   }
 
   /**

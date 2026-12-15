@@ -33,6 +33,7 @@ import org.hyperledger.besu.ethereum.eth.manager.EthPeers;
 import org.hyperledger.besu.ethereum.eth.sync.PivotBlockSelector;
 import org.hyperledger.besu.ethereum.eth.sync.SyncMode;
 import org.hyperledger.besu.ethereum.eth.sync.SynchronizerConfiguration;
+import org.hyperledger.besu.ethereum.eth.sync.snapsync.ImmutableSnapSyncConfiguration;
 import org.hyperledger.besu.ethereum.eth.sync.snapsync.SnapSyncController;
 import org.hyperledger.besu.ethereum.eth.sync.state.SyncState;
 import org.hyperledger.besu.ethereum.storage.StorageProvider;
@@ -201,12 +202,59 @@ class Snap2SyncFactoryTest {
   }
 
   @Test
+  void keepsTheSnap2EngineWithoutAnUnfinishedSnapSync() {
+    final SynchronizerConfiguration snap = snapOnTheEngine(SyncMode.SNAP);
+
+    assertThat(Snap2SyncFactory.snap2OrSnap(snap, Optional.empty(), at(0), dataDirectory))
+        .isSameAs(snap);
+  }
+
+  // the engine would take the chain the unfinished SNAP sync imported for a finished sync
+  @Test
+  void leavesTheSnap2EngineWhileASnapSyncIsUnfinished() throws IOException {
+    unfinishedSnapSync();
+
+    final SynchronizerConfiguration resolved =
+        Snap2SyncFactory.snap2OrSnap(
+            snapOnTheEngine(SyncMode.SNAP), Optional.empty(), at(0), dataDirectory);
+
+    assertThat(resolved.getSyncMode()).isEqualTo(SyncMode.SNAP);
+    assertThat(resolved.usesSnap2Engine()).isFalse();
+  }
+
+  @Test
+  void leavesTheSnap2EngineWhenSnap2FallsBackToAnUnfinishedSnapSync() throws IOException {
+    unfinishedSnapSync();
+
+    final SynchronizerConfiguration resolved =
+        Snap2SyncFactory.snap2OrSnap(
+            snapOnTheEngine(SyncMode.SNAP2), Optional.of(1_000L), at(10_000), dataDirectory);
+
+    assertThat(resolved.getSyncMode()).isEqualTo(SyncMode.SNAP);
+    assertThat(resolved.usesSnap2Engine()).isFalse();
+  }
+
+  @Test
   void keepsTheMarkOfAnUnfinishedSnap2Sync() throws IOException {
     Files.createFile(marker());
 
     snap2OrSnap(1_000L, 10_000);
 
     assertThat(marker()).exists();
+  }
+
+  private void unfinishedSnapSync() throws IOException {
+    Files.createFile(
+        Files.createDirectories(dataDirectory.resolve("syncFolder"))
+            .resolve("chain-sync-state.rlp"));
+  }
+
+  private static SynchronizerConfiguration snapOnTheEngine(final SyncMode mode) {
+    return SynchronizerConfiguration.builder()
+        .syncMode(mode)
+        .snapSyncConfiguration(
+            ImmutableSnapSyncConfiguration.builder().isSnap2EngineEnabled(true).build())
+        .build();
   }
 
   private SynchronizerConfiguration snap2OrSnap(final long forkTime, final long now) {

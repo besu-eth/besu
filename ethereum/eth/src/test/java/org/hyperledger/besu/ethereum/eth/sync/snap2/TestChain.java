@@ -51,6 +51,8 @@ final class TestChain implements ChainHeadSource {
   private final ChainSender sender;
   // the world of each block of the chain, by number
   private final List<TestWorld> worlds = new ArrayList<>();
+  // whether new blocks carry block access lists, as after the fork that adds them
+  private boolean accessLists = true;
 
   /** Creates a chain of its genesis only. */
   TestChain(final Random random, final TestWorld genesisWorld, final FakeSnapNetwork network) {
@@ -69,6 +71,11 @@ final class TestChain implements ChainHeadSource {
     network.serveChain(sender);
   }
 
+  /** Makes the next blocks lack block access lists, as before the fork that adds them. */
+  void withoutAccessLists() {
+    accessLists = false;
+  }
+
   /** Returns the genesis block, to create the blockchain of the node from. */
   Block genesisBlock() {
     return source.getGenesisBlock();
@@ -85,8 +92,14 @@ final class TestChain implements ChainHeadSource {
       final TestWorld world = worlds.getLast().copy();
       final BlockAccessList accessList = world.mutate(random, CHANGES_PER_BLOCK);
       final BlockHeader header =
-          header(source.getChainHeadHeader(), world.root(), BodyValidation.balHash(accessList));
-      source.appendBlock(new Block(header, EMPTY_BODY), List.of(), Optional.of(accessList));
+          header(
+              source.getChainHeadHeader(),
+              world.root(),
+              accessLists ? BodyValidation.balHash(accessList) : null);
+      source.appendBlock(
+          new Block(header, EMPTY_BODY),
+          List.of(),
+          accessLists ? Optional.of(accessList) : Optional.empty());
       worlds.add(world);
       network.serve(world);
     }

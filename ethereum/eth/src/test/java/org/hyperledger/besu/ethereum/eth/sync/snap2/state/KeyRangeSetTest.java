@@ -117,4 +117,23 @@ class KeyRangeSetTest {
     assertThat(set.isFull()).isFalse();
     assertThat(set.coverage()).isEqualTo(1.0);
   }
+
+  @Test
+  void findsTheRangesWithinABound() {
+    final KeyRangeSet set = new KeyRangeSet();
+    set.add(key(10), key(20));
+    set.add(key(30), key(40));
+
+    assertThat(set.intersects(key(0), key(9))).isFalse();
+    assertThat(set.intersects(key(0), key(10))).isTrue();
+    assertThat(set.intersects(key(21), key(29))).isFalse();
+    assertThat(set.intersects(key(15), key(35))).isTrue();
+    assertThat(set.intersects(key(41), RangeManager.MAX_RANGE)).isFalse();
+    assertThat(set.within(key(15), key(35)))
+        .containsExactly(
+            new KeyRangeSet.Range(key(15), key(20)), new KeyRangeSet.Range(key(30), key(35)));
+    assertThat(set.within(key(21), key(29))).isEmpty();
+    assertThat(KeyRangeSet.full().within(key(3), key(4)))
+        .containsExactly(new KeyRangeSet.Range(key(3), key(4)));
+  }
 }

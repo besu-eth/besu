@@ -50,6 +50,8 @@ final class StateWriter {
 
   private final SyncStateStorage storage;
   private final StateCoverage coverage;
+  // the account trie of the ranges, which the heals of the pivot moves compare against
+  private final boolean writesAccountTrie;
   private final AtomicLong accountsWritten = new AtomicLong();
   private final AtomicLong slotsWritten = new AtomicLong();
   private final AtomicLong codesWritten = new AtomicLong();
@@ -59,8 +61,16 @@ final class StateWriter {
   private final Set<Bytes32> storageTriesLeft = ConcurrentHashMap.newKeySet();
 
   StateWriter(final SyncStateStorage storage, final StateCoverage coverage) {
+    this(storage, coverage, false);
+  }
+
+  StateWriter(
+      final SyncStateStorage storage,
+      final StateCoverage coverage,
+      final boolean writesAccountTrie) {
     this.storage = storage;
     this.coverage = coverage;
+    this.writesAccountTrie = writesAccountTrie;
   }
 
   /**
@@ -83,8 +93,27 @@ final class StateWriter {
         (int) hashes.stream().takeWhile(hash -> hash.compareTo(request.limit) <= 0).count();
     final List<StorageTask> storageTasks = new ArrayList<>();
     final Set<Bytes32> codeHashes = new LinkedHashSet<>();
+    final SyncStateStorage.TrieWriter nodes = writesAccountTrie ? storage.trieWriter() : null;
     final Optional<SyncStateStorage.SortedWrites> sorted = storage.sortedWrites();
-    writeFlat(sorted, batch -> writeAccounts(result, count, batch, storageTasks, codeHashes));
+    try {
+      writeFlat(
+          sorted,
+          batch -> {
+            writeAccounts(result, count, batch, storageTasks, codeHashes);
+            if (nodes != null) {
+              // the nodes first: if their commit fails, the accounts are dropped too
+              result
+                  .nodes()
+                  .forEach(node -> nodes.accountNode(node.location(), node.hash(), node.rlp()));
+              nodes.commit();
+            }
+          });
+    } catch (final RuntimeException e) {
+      if (nodes != null) {
+        nodes.abort();
+      }
+      throw e;
+    }
     final boolean done = reachesLimit(hashes, result.hasMore(), request.limit);
     // before the sorted writes get the accounts: one whose storage is not pending counts as done
     storageTasks.forEach(coverage::addStorageTask);
@@ -242,6 +271,11 @@ final class StateWriter {
   /** Returns whether the storage of an account is complete without its trie. */
   boolean isTrieLeft(final Bytes32 accountHash) {
     return storageTriesLeft.contains(accountHash);
+  }
+
+  /** Forgets that the trie of a storage was left, as a storage dropped to download it again. */
+  void forgetTrieLeft(final Bytes32 accountHash) {
+    storageTriesLeft.remove(accountHash);
   }
 
   private record Covered(StorageTask task, Bytes32 end, int slots) {}

@@ -25,14 +25,19 @@ import org.hyperledger.besu.ethereum.eth.messages.snap.ByteCodesMessage;
 import org.hyperledger.besu.ethereum.eth.messages.snap.GetAccountRangeMessage;
 import org.hyperledger.besu.ethereum.eth.messages.snap.GetByteCodesMessage;
 import org.hyperledger.besu.ethereum.eth.messages.snap.GetStorageRangeMessage;
+import org.hyperledger.besu.ethereum.eth.messages.snap.GetTrieNodesMessage;
+import org.hyperledger.besu.ethereum.eth.messages.snap.SnapV1;
 import org.hyperledger.besu.ethereum.eth.messages.snap.SnapV2;
 import org.hyperledger.besu.ethereum.eth.messages.snap.StorageRangeMessage;
+import org.hyperledger.besu.ethereum.eth.messages.snap.TrieNodesMessage;
 import org.hyperledger.besu.ethereum.eth.sync.snap2.net.RequestFailedException;
 import org.hyperledger.besu.ethereum.eth.sync.snap2.net.RequestSender;
 import org.hyperledger.besu.ethereum.eth.sync.snap2.net.SyncRequest;
 import org.hyperledger.besu.ethereum.eth.sync.snap2.net.SyncRequest.Protocol;
 import org.hyperledger.besu.ethereum.eth.sync.snap2.trie.RangeProofs;
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.MessageData;
+import org.hyperledger.besu.ethereum.trie.CompactEncoding;
+import org.hyperledger.besu.ethereum.trie.patricia.AscendingCollapsePatriciaTrie;
 import org.hyperledger.besu.ethereum.trie.patricia.SimpleMerklePatriciaTrie;
 
 import java.math.BigInteger;
@@ -73,6 +78,7 @@ public final class FakeSnapNetwork implements RequestSender {
   private final List<Sent<?>> unanswered = new ArrayList<>();
   private final List<Bytes32> accountRangeOrigins = new ArrayList<>();
   private final Map<EthPeer, Integer> stateRequests = new HashMap<>();
+  private final Map<EthPeer, Integer> trieNodeRequests = new HashMap<>();
   private final Map<EthPeer, Integer> codeRequests = new HashMap<>();
   private final Set<EthPeer> disconnected = new HashSet<>();
   private Optional<ChainSender> chain = Optional.empty();
@@ -200,6 +206,11 @@ public final class FakeSnapNetwork implements RequestSender {
     return codeRequests.values().stream().mapToInt(Integer::intValue).sum();
   }
 
+  /** Returns the trie node requests all peers received. */
+  public int trieNodeRequestCount() {
+    return trieNodeRequests.values().stream().mapToInt(Integer::intValue).sum();
+  }
+
   /** Returns the origins of the account range requests, in the order they were sent. */
   public List<Bytes32> accountRangeOrigins() {
     return accountRangeOrigins;
@@ -208,7 +219,9 @@ public final class FakeSnapNetwork implements RequestSender {
   @Override
   public <T> CompletableFuture<Response<T>> submit(
       final SyncRequest<T> request, final Set<EthPeer> excluded) {
-    if (request.protocol() != Protocol.SNAP && chain.isPresent()) {
+    if (request.protocol() != Protocol.SNAP
+        && request.protocol() != Protocol.SNAP1
+        && chain.isPresent()) {
       return chain.get().submit(request, excluded);
     }
     requests++;
@@ -221,8 +234,13 @@ public final class FakeSnapNetwork implements RequestSender {
           new RequestFailedException(NO_PEER, null, "no peer takes " + request.name()));
     }
     final MessageData message = request.message(peer.get());
-    (message.getCode() == SnapV2.GET_BYTECODES ? codeRequests : stateRequests)
-        .merge(peer.get(), 1, Integer::sum);
+    final Map<EthPeer, Integer> counts =
+        switch (message.getCode()) {
+          case SnapV2.GET_BYTECODES -> codeRequests;
+          case SnapV1.GET_TRIE_NODES -> trieNodeRequests;
+          default -> stateRequests;
+        };
+    counts.merge(peer.get(), 1, Integer::sum);
     if (message.getCode() == SnapV2.GET_ACCOUNT_RANGE) {
       accountRangeOrigins.add(
           Bytes32.wrap(
@@ -294,6 +312,9 @@ public final class FakeSnapNetwork implements RequestSender {
   private MessageData respond(final EthPeer peer, final MessageData message) {
     if (message.getCode() == SnapV2.GET_BYTECODES) {
       return byteCodes(GetByteCodesMessage.readFrom(message));
+    }
+    if (message.getCode() == SnapV1.GET_TRIE_NODES) {
+      return trieNodes(peer, GetTrieNodesMessage.readFrom(message));
     }
     final boolean accounts = message.getCode() == SnapV2.GET_ACCOUNT_RANGE;
     if (withoutState.contains(peer)) {
@@ -388,6 +409,41 @@ public final class FakeSnapNetwork implements RequestSender {
     return ByteCodesMessage.create(out);
   }
 
+  // the nodes at the paths asked, in order, up to the first one the state lacks
+  private MessageData trieNodes(final EthPeer peer, final GetTrieNodesMessage message) {
+    final GetTrieNodesMessage.TrieNodesPaths request = message.paths(false);
+    final ServedState state =
+        withoutState.contains(peer)
+            ? null
+            : states.get(Bytes32.wrap(request.worldStateRootHash().getBytes()));
+    final List<Bytes> out = new ArrayList<>();
+    if (state == null) {
+      return TrieNodesMessage.create(out);
+    }
+    final long bytes = Math.min(request.responseBytes().longValue(), maxResponseBytes);
+    long size = 0;
+    for (final Iterable<Bytes> pathSet : request.paths()) {
+      final List<Bytes> paths = new ArrayList<>();
+      pathSet.forEach(paths::add);
+      final Map<Bytes, Bytes> nodes =
+          paths.size() == 1
+              ? state.accountNodes()
+              : state.storageNodes(Bytes32.wrap(paths.getFirst()));
+      for (final Bytes path : paths.size() == 1 ? paths : paths.subList(1, paths.size())) {
+        final Bytes node = nodes.get(CompactEncoding.decode(path));
+        if (node == null) {
+          return TrieNodesMessage.create(out);
+        }
+        out.add(node);
+        size += node.size();
+        if (size >= bytes) {
+          return TrieNodesMessage.create(out);
+        }
+      }
+    }
+    return TrieNodesMessage.create(out);
+  }
+
   // the proof of the origin, and of the last key served if any
   private static List<Bytes> proof(
       final SimpleMerklePatriciaTrie<Bytes32, Bytes> trie,
@@ -403,6 +459,30 @@ public final class FakeSnapNetwork implements RequestSender {
         new SimpleMerklePatriciaTrie<>(Function.identity());
     private final Map<Bytes32, SimpleMerklePatriciaTrie<Bytes32, Bytes>> storageTries =
         new HashMap<>();
+    // the nodes of each trie by location, made on the first trie node request
+    private Map<Bytes, Bytes> accountNodes;
+    private final Map<Bytes32, Map<Bytes, Bytes>> storageNodes = new HashMap<>();
+
+    private Map<Bytes, Bytes> accountNodes() {
+      if (accountNodes == null) {
+        accountNodes = nodesOf(accounts);
+      }
+      return accountNodes;
+    }
+
+    private Map<Bytes, Bytes> storageNodes(final Bytes32 account) {
+      final NavigableMap<Bytes32, Bytes> slots = storage.get(account);
+      return slots == null ? Map.of() : storageNodes.computeIfAbsent(account, a -> nodesOf(slots));
+    }
+
+    private static Map<Bytes, Bytes> nodesOf(final NavigableMap<Bytes32, Bytes> leaves) {
+      final Map<Bytes, Bytes> nodes = new HashMap<>();
+      final AscendingCollapsePatriciaTrie trie =
+          new AscendingCollapsePatriciaTrie((location, hash, node) -> nodes.put(location, node));
+      leaves.forEach(trie::insert);
+      trie.rootHash();
+      return nodes;
+    }
 
     private ServedState(final TestWorld world) {
       this.accounts = world.accountLeaves();

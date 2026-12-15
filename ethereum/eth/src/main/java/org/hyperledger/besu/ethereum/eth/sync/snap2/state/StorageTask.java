@@ -72,6 +72,32 @@ final class StorageTask {
     rootStale = false;
   }
 
+  /** Returns the persisted slot ranges, which the caller must not change. */
+  KeyRangeSet covered() {
+    return covered;
+  }
+
+  /**
+   * Moves the task to the root a heal brought its persisted ranges to, with the root node of their
+   * trie, null while no range is persisted.
+   */
+  public synchronized void rebase(final Bytes32 root, final Bytes rootNode) {
+    storageRoot = root.copy();
+    rootStale = false;
+    trieRoot = rootNode == null ? null : storageRoot;
+    trieRootNode = rootNode == null ? null : rootNode.copy();
+  }
+
+  /** Returns whether the trie of the persisted ranges is written, at the given root. */
+  public synchronized boolean hasTrieAt(final Bytes32 root) {
+    return !trieGivenUp && root.equals(trieRoot) && trieRootNode != null;
+  }
+
+  /** Returns the root node of the trie of the persisted ranges, whatever the current root. */
+  public synchronized Optional<Bytes> partialRootNode() {
+    return trieGivenUp ? Optional.empty() : Optional.ofNullable(trieRootNode);
+  }
+
   /** Returns whether the slot is in a persisted range. */
   public boolean covers(final Bytes32 slotHash) {
     return covered.contains(slotHash);

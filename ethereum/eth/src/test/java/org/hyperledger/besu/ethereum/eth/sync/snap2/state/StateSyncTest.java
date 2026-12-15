@@ -15,12 +15,16 @@
 package org.hyperledger.besu.ethereum.eth.sync.snap2.state;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
@@ -41,9 +45,11 @@ import org.hyperledger.besu.ethereum.eth.sync.snap2.trie.StorageTrieUpdater;
 import org.hyperledger.besu.ethereum.eth.sync.snap2.trie.TestTries;
 import org.hyperledger.besu.ethereum.eth.sync.snap2.trie.WorldStateTrieBuilder;
 import org.hyperledger.besu.ethereum.trie.RangeManager;
+import org.hyperledger.besu.plugin.services.exception.StorageException;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Random;
 import java.util.Set;
 import java.util.TreeMap;
@@ -883,6 +889,24 @@ class StateSyncTest {
         .scheduleWithFixedDelay(any(), anyLong(), anyLong(), any());
 
     assertThat(stateSync.start(header(1, Bytes32.ZERO))).isCompletedExceptionally();
+  }
+
+  // a stop goes through to the end, as the attempt stops its other parts after it
+  @Test
+  void stopsWhenTheSortedFilesOfACompleteDownloadFailToStore() {
+    final TestWorld world = TestWorld.random(new Random(3), 50, 1, 50);
+    network.serve(world);
+    final SyncStateStorage storage = spy(SyncStorageFixture.create(Format.BONSAI).sync());
+    final SyncStateStorage.SortedWrites sorted = mock(SyncStateStorage.SortedWrites.class);
+    doReturn(Optional.of(sorted)).when(storage).sortedWrites();
+    final CompletableFuture<Void> completion = start(storage, header(1, world.root()));
+    runToEnd();
+    assertThat(completion).isCompleted();
+    doThrow(new StorageException("Failed to store a sorted SNAP2 state file")).when(sorted).flush();
+
+    assertThatCode(stateSync::stop).doesNotThrowAnyException();
+
+    verify(sorted).close();
   }
 
   // the settings, the account key space split into that many ranges

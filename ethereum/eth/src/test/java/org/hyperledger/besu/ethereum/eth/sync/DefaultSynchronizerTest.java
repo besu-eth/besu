@@ -253,6 +253,7 @@ public class DefaultSynchronizerTest {
   private DefaultSynchronizer createSynchronizer(final SyncMode syncMode) {
     final SynchronizerConfiguration syncConfig = mock(SynchronizerConfiguration.class);
     when(syncConfig.getSyncMode()).thenReturn(syncMode);
+    when(syncConfig.usesSnap2Engine()).thenReturn(syncMode == SyncMode.SNAP2);
     return new DefaultSynchronizer(
         syncConfig,
         null,

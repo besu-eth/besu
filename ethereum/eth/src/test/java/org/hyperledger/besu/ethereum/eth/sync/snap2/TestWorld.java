@@ -14,11 +14,14 @@
  */
 package org.hyperledger.besu.ethereum.eth.sync.snap2;
 
+import static org.assertj.core.api.Assertions.assertThat;
+
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.StorageSlotKey;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.eth.sync.snap2.storage.Accounts;
+import org.hyperledger.besu.ethereum.eth.sync.snap2.storage.SyncStorageFixture.Storages;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList.AccountChanges;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList.BalanceChange;
@@ -191,6 +194,42 @@ public final class TestWorld {
     return new BlockAccessList(sortedChanges);
   }
 
+  /** Writes a new slot into every storage, which no block access list tells. */
+  public void changeEveryStorage(final Random random) {
+    accounts.values().stream()
+        .filter(account -> !account.storage.isEmpty())
+        .forEach(
+            account ->
+                account.storage.put(randomSlot(random), UInt256.valueOf(1 + random.nextInt(1000))));
+  }
+
+  /**
+   * Removes contracts with their storage, as SELFDESTRUCT did, and puts new contracts at the
+   * address of others, with other code and slots; no block access list tells these changes.
+   */
+  public void destroyAndRecreate(final Random random, final int destroyed, final int recreated) {
+    final List<Address> contracts =
+        new ArrayList<>(
+            accounts.entrySet().stream()
+                .filter(entry -> !entry.getValue().storage.isEmpty())
+                .map(Map.Entry::getKey)
+                .toList());
+    for (int i = 0; i < destroyed + recreated && !contracts.isEmpty(); i++) {
+      final Address address = contracts.remove(random.nextInt(contracts.size()));
+      if (i < destroyed) {
+        accounts.remove(address);
+      } else {
+        final Account account = new Account();
+        account.nonce = 1;
+        account.code = randomBytes(random, 30);
+        for (int s = 0; s < 5; s++) {
+          account.storage.put(randomSlot(random), UInt256.valueOf(1 + random.nextInt(1000)));
+        }
+        accounts.put(address, account);
+      }
+    }
+  }
+
   /** Applies a block that sets every slot to zero, and returns its block access list. */
   public BlockAccessList clearStorages() {
     final List<AccountChanges> changes = new ArrayList<>();
@@ -249,6 +288,23 @@ public final class TestWorld {
         new SimpleMerklePatriciaTrie<>(Function.identity());
     accountLeaves().forEach(trie::put);
     return trie.getRootHash();
+  }
+
+  /** Checks that the stored tries hold this world, reading every node at its location. */
+  public void assertStoredIn(final Storages storages) {
+    assertThat(storages.accountTrie(root()).entriesFrom(Bytes32.ZERO, Integer.MAX_VALUE))
+        .isEqualTo(accountLeaves());
+    accounts.forEach(
+        (address, account) -> {
+          if (!account.storage.isEmpty()) {
+            assertThat(
+                    storages
+                        .storageTrie(hash(address), storageRoot(account))
+                        .entriesFrom(Bytes32.ZERO, Integer.MAX_VALUE))
+                .as("storage trie of %s", address)
+                .isEqualTo(storageLeaves(account));
+          }
+        });
   }
 
   private static NavigableMap<Bytes32, Bytes> storageLeaves(final Account account) {
