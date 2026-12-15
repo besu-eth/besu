@@ -137,12 +137,18 @@ public class TransactionPoolFactory {
             blobCache,
             transactionEventNotifier);
 
+    final ProofGasBudget proofGasBudget = new ProofGasBudget(ethContext.getEthPeers()::getMaxPeers);
+    protocolContext.getBlockchain().observeBlockAdded(proofGasBudget);
+    final FrameClaimCheck frameClaimCheck =
+        new FrameClaimCheck(transactionPool, transactionTracker, proofGasBudget, metrics);
+
     final TransactionsMessageHandler transactionsMessageHandler =
         new TransactionsMessageHandler(
             ethContext.getScheduler(),
             new TransactionsMessageProcessor(
                 transactionTracker,
                 transactionPool,
+                frameClaimCheck,
                 metrics,
                 ethProtocolConfiguration.getMaxTransactionsPerMessage()),
             metrics,
@@ -155,6 +161,7 @@ public class TransactionPoolFactory {
             new NewPooledTransactionHashesMessageProcessor(
                 transactionTracker,
                 transactionPool,
+                frameClaimCheck,
                 transactionPoolConfiguration,
                 ethContext,
                 metrics,

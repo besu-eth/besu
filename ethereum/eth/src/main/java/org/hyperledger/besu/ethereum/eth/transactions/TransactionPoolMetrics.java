@@ -56,6 +56,7 @@ public class TransactionPoolMetrics {
   private final LabelledMetric<Counter> droppedMessagesCounter;
   private final Map<String, RunnableCounter> expiredMessagesRunnableCounters = new HashMap<>();
   private final LabelledMetric<Counter> alreadySeenTransactionsCounter;
+  private final Counter unverifiedFrameTransactionsCounter;
   private final Map<String, ReplaceableDoubleSupplier> spaceUsedSuppliers = new HashMap<>();
   private final Map<String, ReplaceableDoubleSupplier> transactionCountSuppliers = new HashMap<>();
   private final Map<Pair<String, TransactionType>, ReplaceableDoubleSupplier>
@@ -153,6 +154,12 @@ public class TransactionPoolMetrics {
             "remote_transactions_already_seen_total",
             "Total number of received transactions already seen",
             "message");
+
+    unverifiedFrameTransactionsCounter =
+        metricsSystem.createCounter(
+            BesuMetricCategory.TRANSACTION_POOL,
+            "remote_frame_transactions_unverified_total",
+            "Total number of received frame transactions dropped before their proofs were verified");
   }
 
   public MetricsSystem getMetricsSystem() {
@@ -295,6 +302,10 @@ public class TransactionPoolMetrics {
 
   public void incrementAlreadySeenTransactions(final String message, final long count) {
     alreadySeenTransactionsCounter.labels(message).inc(count);
+  }
+
+  public void incrementUnverifiedFrameTransactions(final long count) {
+    unverifiedFrameTransactionsCounter.inc(count);
   }
 
   private String location(final boolean receivedFromLocalSource) {

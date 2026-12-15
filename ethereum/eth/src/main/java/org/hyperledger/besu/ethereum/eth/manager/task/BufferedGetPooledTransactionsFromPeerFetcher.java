@@ -58,12 +58,13 @@ public class BufferedGetPooledTransactionsFromPeerFetcher {
       final EthPeer peer,
       final TransactionPool transactionPool,
       final PeerTransactionTracker transactionTracker,
+      final FrameClaimCheck frameClaimCheck,
       final int maxTransactionsMessageSize) {
     this.ethContext = ethContext;
     this.peer = peer;
     this.transactionPool = transactionPool;
     this.transactionTracker = transactionTracker;
-    this.frameClaimCheck = new FrameClaimCheck(transactionPool, transactionTracker);
+    this.frameClaimCheck = frameClaimCheck;
     this.maxTransactionsMessageSize = maxTransactionsMessageSize;
   }
 
@@ -152,15 +153,16 @@ public class BufferedGetPooledTransactionsFromPeerFetcher {
 
       } else {
         final List<Transaction> retrievedTransactions = taskResult.result().get();
-        final FrameClaimCheck.Outcome claims = frameClaimCheck.check(peer, retrievedTransactions);
-        if (claims.hasFalseClaim()) {
+        if (!frameClaimCheck.admit(
+            peer,
+            retrievedTransactions,
+            admitted ->
+                transactionPool.addRemoteTransactions(
+                    transactionTracker.receivedTransactions(peer, admitted)))) {
           LOG.debug("Proof whose claim does not hold received, disconnecting: {}", peer);
           peer.disconnect(DisconnectReason.SUBPROTOCOL_TRIGGERED_INVALID_PROOF);
           break;
         }
-        transactionTracker.markTransactionsAsSeen(peer, toHashList(claims.admitted()));
-        frameClaimCheck.settle(
-            peer, claims, transactionPool.addRemoteTransactions(claims.admitted()));
         final List<Hash> retrievedHashes = toHashList(retrievedTransactions);
 
         // From the specification:

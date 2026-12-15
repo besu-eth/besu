@@ -15,8 +15,10 @@
 package org.hyperledger.besu.ethereum.eth.transactions;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.hyperledger.besu.ethereum.eth.transactions.PeerTransactionTracker.PROOF_GAS_PER_HEAD;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.hyperledger.besu.ethereum.eth.transactions.ProofGasBudget.PEER_GAS;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -24,6 +26,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import org.hyperledger.besu.datatypes.Address;
+import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.chain.BlockAddedEvent;
@@ -37,6 +40,7 @@ import org.hyperledger.besu.ethereum.mainnet.ValidationResult;
 import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 import org.hyperledger.besu.evm.precompile.LeanSphincsProtocolVerifier;
 import org.hyperledger.besu.evm.precompile.Secp256k1ProtocolVerifier;
+import org.hyperledger.besu.metrics.StubMetricsSystem;
 import org.hyperledger.besu.testutil.DeterministicEthScheduler;
 
 import java.math.BigInteger;
@@ -44,6 +48,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Function;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.junit.jupiter.api.BeforeEach;
@@ -57,124 +62,198 @@ class FrameClaimCheckTest {
 
   private static final Address SENDER =
       Address.fromHexString("0x00000000000000000000000000000000000f4a3e");
+  private static final Bytes PEER_ID = Bytes.of(1);
   private static final ValidationResult<TransactionInvalidReason> REJECTED =
       ValidationResult.invalid(TransactionInvalidReason.NONCE_TOO_LOW);
+  private static final long SECP256K1_GAS = Secp256k1ProtocolVerifier.GAS_COST;
 
   @Mock private TransactionPool transactionPool;
-  private final EthPeer peer = mock(EthPeer.class);
   private final BlockDataGenerator generator = new BlockDataGenerator();
+  private final StubMetricsSystem metricsSystem = new StubMetricsSystem();
   private final PeerTransactionTracker tracker =
       new PeerTransactionTracker(
           TransactionPoolConfiguration.DEFAULT,
           mock(EthPeers.class),
           new DeterministicEthScheduler());
+  private final ProofGasBudget budget = new ProofGasBudget(() -> 25);
+  private final List<List<Transaction>> handedToPool = new ArrayList<>();
+  private EthPeer peer;
   private FrameClaimCheck frameClaimCheck;
 
   @BeforeEach
   void setUp() {
-    frameClaimCheck = new FrameClaimCheck(transactionPool, tracker);
+    peer = peerWithId(PEER_ID);
+    frameClaimCheck =
+        new FrameClaimCheck(
+            transactionPool, tracker, budget, new TransactionPoolMetrics(metricsSystem));
   }
 
   @Test
-  void transactionsWithoutFramesAreAdmittedWithoutAskingThePool() {
+  void handsTransactionsWithoutFramesOverWithoutAskingThePool() {
     final List<Transaction> transactions =
         List.of(generator.transaction(), generator.transaction());
 
-    final FrameClaimCheck.Outcome outcome = frameClaimCheck.check(peer, transactions);
+    assertThat(frameClaimCheck.admit(peer, transactions, pool(Map.of()))).isTrue();
 
-    assertThat(outcome.hasFalseClaim()).isFalse();
-    assertThat(outcome.admitted()).isEqualTo(transactions);
-    assertThat(outcome.reserved()).isEmpty();
+    assertThat(handedToPool).containsExactly(transactions);
     verifyNoInteractions(transactionPool);
   }
 
   @Test
-  void seenFrameTransactionsAreAdmittedUnverified() {
+  void handsSeenFrameTransactionsOverUnverified() {
     final Transaction frameTransaction = secp256k1Transaction(0);
-    final EthPeer otherPeer = mock(EthPeer.class);
+    final EthPeer otherPeer = peerWithId(Bytes.of(2));
     tracker.onPeerConnected(otherPeer);
     tracker.markTransactionsAsSeen(otherPeer, List.of(frameTransaction.getHash()));
 
-    final FrameClaimCheck.Outcome outcome = frameClaimCheck.check(peer, List.of(frameTransaction));
+    frameClaimCheck.admit(peer, List.of(frameTransaction), pool(Map.of()));
 
-    assertThat(outcome.admitted()).containsExactly(frameTransaction);
-    assertThat(outcome.reserved()).isEmpty();
+    assertThat(handedToPool).containsExactly(List.of(frameTransaction));
     verifyNoInteractions(transactionPool);
   }
 
   @Test
-  void reportsAFalseClaimOfAnUnseenFrameTransaction() {
+  void chargesEveryReservationOfAMessageWithAFalseClaim() {
     final Transaction legacy = generator.transaction();
     final Transaction frameTransaction = secp256k1Transaction(0);
     when(transactionPool.hasFalseClaim(List.of(frameTransaction))).thenReturn(true);
 
-    final FrameClaimCheck.Outcome outcome =
-        frameClaimCheck.check(peer, List.of(legacy, frameTransaction));
+    assertThat(frameClaimCheck.admit(peer, List.of(legacy, frameTransaction), pool(Map.of())))
+        .isFalse();
 
-    assertThat(outcome.hasFalseClaim()).isTrue();
-    assertThat(outcome.reserved()).containsExactly(frameTransaction);
+    assertThat(handedToPool).isEmpty();
+    assertGasLeft(PEER_GAS - SECP256K1_GAS);
   }
 
   @Test
   void dropsFrameTransactionsOverThePeersBudgetUnverified() {
-    tracker.reserveProofGas(peer, PROOF_GAS_PER_HEAD - Secp256k1ProtocolVerifier.GAS_COST + 1);
+    budget.reserve(PEER_ID, Hash.ZERO, PEER_GAS - SECP256K1_GAS + 1);
     final Transaction legacy = generator.transaction();
 
-    final FrameClaimCheck.Outcome outcome =
-        frameClaimCheck.check(peer, List.of(legacy, secp256k1Transaction(0)));
+    assertThat(
+            frameClaimCheck.admit(peer, List.of(legacy, secp256k1Transaction(0)), pool(Map.of())))
+        .isTrue();
 
-    assertThat(outcome.hasFalseClaim()).isFalse();
-    assertThat(outcome.admitted()).containsExactly(legacy);
-    assertThat(outcome.reserved()).isEmpty();
+    assertThat(handedToPool).containsExactly(List.of(legacy));
+    verifyNoInteractions(transactionPool);
+    assertThat(metricsSystem.getCounterValue("remote_frame_transactions_unverified_total"))
+        .isEqualTo(1);
+  }
+
+  @Test
+  void sharesTheBudgetOfAPeerThatReconnects() {
+    budget.reserve(PEER_ID, Hash.ZERO, PEER_GAS);
+    final EthPeer reconnected = peerWithId(PEER_ID);
+
+    frameClaimCheck.admit(reconnected, List.of(secp256k1Transaction(0)), pool(Map.of()));
+
+    assertThat(handedToPool).containsExactly(List.of());
     verifyNoInteractions(transactionPool);
   }
 
   @Test
-  void settleKeepsOnlyTheVerifiedProofsOfRejectedTransactionsCharged() {
-    final Transaction added = secp256k1Transaction(0);
-    final Transaction rejectedVerified = secp256k1Transaction(1);
-    final Transaction rejectedUnverified = secp256k1Transaction(2);
-    final Transaction notAdded = secp256k1Transaction(3);
-    when(transactionPool.verifiedProofGas(rejectedVerified))
-        .thenReturn(Secp256k1ProtocolVerifier.GAS_COST);
-    when(transactionPool.verifiedProofGas(rejectedUnverified)).thenReturn(0L);
-    final FrameClaimCheck.Outcome outcome =
-        frameClaimCheck.check(peer, List.of(added, rejectedVerified, rejectedUnverified, notAdded));
+  void verifiesOneCopyOfATransactionInAMessage() {
+    final Transaction frameTransaction = secp256k1Transaction(0);
 
-    frameClaimCheck.settle(
+    frameClaimCheck.admit(
         peer,
-        outcome,
-        Map.of(
-            added.getHash(), ValidationResult.valid(),
-            rejectedVerified.getHash(), REJECTED,
-            rejectedUnverified.getHash(), REJECTED));
+        List.of(frameTransaction, frameTransaction),
+        pool(Map.of(frameTransaction.getHash(), ValidationResult.valid())));
 
-    final long left = PROOF_GAS_PER_HEAD - Secp256k1ProtocolVerifier.GAS_COST;
-    assertThat(tracker.reserveProofGas(peer, left + 1)).isFalse();
-    assertThat(tracker.reserveProofGas(peer, left)).isTrue();
+    assertThat(handedToPool).containsExactly(List.of(frameTransaction));
+    verify(transactionPool).hasFalseClaim(List.of(frameTransaction));
   }
 
   @Test
-  void aPeerResendingRejectedTransactionsWithValidProofsIsThrottledUntilTheNextHead() {
+  void dropsATransactionAnotherPeerIsVerifying() {
+    final Transaction frameTransaction = secp256k1Transaction(0);
+    budget.reserve(Bytes.of(2), frameTransaction.getHash(), SECP256K1_GAS);
+
+    frameClaimCheck.admit(peer, List.of(frameTransaction), pool(Map.of()));
+
+    assertThat(handedToPool).containsExactly(List.of());
+    verifyNoInteractions(transactionPool);
+  }
+
+  @Test
+  void chargesOnlyTheProofsThatHeldInRejectedTransactions() {
+    final Transaction added = secp256k1Transaction(0);
+    final Transaction rejectedHeld = secp256k1Transaction(1);
+    final Transaction rejectedUnverified = secp256k1Transaction(2);
+    final Transaction notAdded = secp256k1Transaction(3);
+    when(transactionPool.proofsHold(rejectedHeld)).thenReturn(true);
+    when(transactionPool.proofsHold(rejectedUnverified)).thenReturn(false);
+
+    frameClaimCheck.admit(
+        peer,
+        List.of(added, rejectedHeld, rejectedUnverified, notAdded),
+        pool(
+            Map.of(
+                added.getHash(), ValidationResult.valid(),
+                rejectedHeld.getHash(), REJECTED,
+                rejectedUnverified.getHash(), REJECTED)));
+
+    assertGasLeft(PEER_GAS - SECP256K1_GAS);
+  }
+
+  @Test
+  void settlesTheReservationsWhenThePoolThrows() {
+    final Transaction frameTransaction = secp256k1Transaction(0);
+
+    assertThatThrownBy(
+            () ->
+                frameClaimCheck.admit(
+                    peer,
+                    List.of(frameTransaction),
+                    transactions -> {
+                      throw new IllegalStateException("simulated pool error");
+                    }))
+        .isInstanceOf(IllegalStateException.class);
+
+    assertGasLeft(PEER_GAS);
+    assertThat(budget.reserve(Bytes.of(2), frameTransaction.getHash(), SECP256K1_GAS)).isTrue();
+  }
+
+  @Test
+  void throttlesAPeerResendingRejectedTransactionsWithValidProofsUntilTheNextHead() {
     final long proofGas = 4 * LeanSphincsProtocolVerifier.GAS_COST;
-    when(transactionPool.verifiedProofGas(any()))
-        .thenAnswer(invocation -> FrameTransactionPoolPolicy.proofGas(invocation.getArgument(0)));
+    when(transactionPool.proofsHold(any())).thenReturn(true);
 
     int verified = 0;
     for (int nonce = 0; nonce < 100; nonce++) {
       final Transaction transaction = leanSphincsTransaction(nonce);
-      final FrameClaimCheck.Outcome outcome = frameClaimCheck.check(peer, List.of(transaction));
-      verified += outcome.reserved().size();
-      frameClaimCheck.settle(peer, outcome, Map.of(transaction.getHash(), REJECTED));
+      frameClaimCheck.admit(
+          peer, List.of(transaction), pool(Map.of(transaction.getHash(), REJECTED)));
+      verified += handedToPool.getLast().size();
     }
 
-    assertThat(verified).isEqualTo((int) (PROOF_GAS_PER_HEAD / proofGas));
+    assertThat(verified).isEqualTo((int) (PEER_GAS / proofGas));
     verify(transactionPool, times(verified)).hasFalseClaim(any());
 
-    tracker.onBlockAdded(
+    budget.onBlockAdded(
         BlockAddedEvent.createForHeadAdvancement(generator.block(), List.of(), List.of()));
-    assertThat(frameClaimCheck.check(peer, List.of(leanSphincsTransaction(100))).reserved())
-        .hasSize(1);
+    frameClaimCheck.admit(peer, List.of(leanSphincsTransaction(100)), pool(Map.of()));
+    assertThat(handedToPool.getLast()).hasSize(1);
+  }
+
+  // Records what the pool gets and answers with these results.
+  private Function<List<Transaction>, Map<Hash, ValidationResult<TransactionInvalidReason>>> pool(
+      final Map<Hash, ValidationResult<TransactionInvalidReason>> results) {
+    return transactions -> {
+      handedToPool.add(transactions);
+      return results;
+    };
+  }
+
+  private void assertGasLeft(final long gas) {
+    assertThat(budget.reserve(PEER_ID, Hash.ZERO, gas + 1)).isFalse();
+    assertThat(budget.reserve(PEER_ID, Hash.ZERO, gas)).isTrue();
+  }
+
+  private static EthPeer peerWithId(final Bytes id) {
+    final EthPeer peer = mock(EthPeer.class);
+    lenient().when(peer.getId()).thenReturn(id);
+    return peer;
   }
 
   private static Transaction secp256k1Transaction(final long nonce) {

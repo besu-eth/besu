@@ -22,7 +22,6 @@ import static java.util.Collections.singletonList;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hyperledger.besu.ethereum.eth.core.transactions.SetCodeTransactionFixture.createSetCodeTransaction;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeast;
@@ -35,6 +34,7 @@ import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import org.hyperledger.besu.datatypes.Address;
+import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.core.BlockDataGenerator;
@@ -81,20 +81,29 @@ public class TransactionsMessageProcessorTest {
       Bytes.fromHexString(
           "0xf9014db9014a04f9014683301824800285012a05f2008307a1209471562b71999873db5b286df957af199ec94617f78080c0f8d9f87ba101000000000000000000000000000000000000000000000000000000000000000094000000000000000000000000000000000000aaaa0101a0f7e3e597fc097e71ed6c26b14b25e5395bc8510d58b9136af439e12715f2d721a06cf7c3d7939bfdb784373effc0ebb0bd7549691a513f395e3cdabf8602724987f85a8094000000000000000000000000000000000000bbbb8001a05011890f198f0356a887b0779bde5afa1ed04e6acb1e3f37f8f18c7b6f521b98a056c3fa3456b103f3ef4a0acb4b647b9cab9ec4bc68fbcdf1e10b49fb2bcbcf6180a0df13441160d9e36a96c4f27f7be42f0a67de1b27345d32e562d7a7e80cc61332a04160c3339755fd0f41d852dff56da6b71a975eda6fefdf1d00ba6d8b3ce3e0d2");
 
+  private static final Bytes PEER_ID = Bytes.of(1);
+
   private TransactionsMessageProcessor messageHandler;
   private StubMetricsSystem metricsSystem;
+  private final ProofGasBudget budget = new ProofGasBudget(() -> 25);
+  private FrameClaimCheck frameClaimCheck;
 
   @BeforeEach
   public void setup() {
     lenient()
         .when(transactionPool.codeDelegationListLimit())
         .thenReturn(CodeDelegationListLimit.UNLIMITED);
+    lenient().when(peer1.getId()).thenReturn(PEER_ID);
     metricsSystem = new StubMetricsSystem();
+    frameClaimCheck =
+        new FrameClaimCheck(
+            transactionPool, transactionTracker, budget, new TransactionPoolMetrics(metricsSystem));
 
     messageHandler =
         new TransactionsMessageProcessor(
             transactionTracker,
             transactionPool,
+            frameClaimCheck,
             new TransactionPoolMetrics(metricsSystem),
             EthProtocolConfiguration.DEFAULT_MAX_TRANSACTIONS_PER_MESSAGE);
   }
@@ -166,7 +175,6 @@ public class TransactionsMessageProcessorTest {
   @Test
   public void shouldDisconnectPeerThatSendsAFalseClaimBeforeMarkingTransactionsAsSeen() {
     final Transaction frameTransaction = frameTransaction();
-    when(transactionTracker.reserveProofGas(eq(peer1), anyLong())).thenReturn(true);
     when(transactionPool.hasFalseClaim(any())).thenReturn(true);
 
     messageHandler.processTransactionsMessage(
@@ -202,8 +210,6 @@ public class TransactionsMessageProcessorTest {
   @Test
   public void shouldAddUnseenFrameTransactionWhoseClaimsHold() {
     final Transaction frameTransaction = frameTransaction();
-    when(transactionTracker.reserveProofGas(peer1, Secp256k1ProtocolVerifier.GAS_COST))
-        .thenReturn(true);
     when(transactionTracker.receivedTransactions(eq(peer1), any()))
         .thenAnswer(invocation -> invocation.getArgument(1));
     when(transactionPool.addRemoteTransactions(any()))
@@ -220,14 +226,12 @@ public class TransactionsMessageProcessorTest {
                 transactions ->
                     Transaction.toHashList(transactions)
                         .equals(List.of(frameTransaction.getHash()))));
-    verify(transactionTracker).releaseProofGas(peer1, Secp256k1ProtocolVerifier.GAS_COST);
+    assertThat(budget.reserve(PEER_ID, Hash.ZERO, ProofGasBudget.PEER_GAS)).isTrue();
   }
 
   @Test
   public void shouldKeepChargingTheVerifiedProofsOfARejectedFrameTransaction() {
     final Transaction frameTransaction = frameTransaction();
-    when(transactionTracker.reserveProofGas(peer1, Secp256k1ProtocolVerifier.GAS_COST))
-        .thenReturn(true);
     when(transactionTracker.receivedTransactions(eq(peer1), any()))
         .thenAnswer(invocation -> invocation.getArgument(1));
     when(transactionPool.addRemoteTransactions(any()))
@@ -235,17 +239,20 @@ public class TransactionsMessageProcessorTest {
             Map.of(
                 frameTransaction.getHash(),
                 ValidationResult.invalid(TransactionInvalidReason.NONCE_TOO_LOW)));
-    when(transactionPool.verifiedProofGas(any())).thenReturn(Secp256k1ProtocolVerifier.GAS_COST);
+    when(transactionPool.proofsHold(any())).thenReturn(true);
 
     messageHandler.processTransactionsMessage(
         peer1, TransactionsMessage.create(List.of(frameTransaction)), now(), ofMinutes(1));
 
-    verify(transactionTracker, never()).releaseProofGas(any(), anyLong());
+    final long gasLeft = ProofGasBudget.PEER_GAS - Secp256k1ProtocolVerifier.GAS_COST;
+    assertThat(budget.reserve(PEER_ID, Hash.ZERO, gasLeft + 1)).isFalse();
+    assertThat(budget.reserve(PEER_ID, Hash.ZERO, gasLeft)).isTrue();
   }
 
   @Test
   public void shouldDropFrameTransactionsOverThePeersBudgetUnverifiedAndUnseen() {
     final Transaction frameTransaction = frameTransaction();
+    budget.reserve(PEER_ID, Hash.ZERO, ProofGasBudget.PEER_GAS);
     when(transactionTracker.receivedTransactions(peer1, List.of(transaction1)))
         .thenReturn(List.of(transaction1));
 
@@ -267,6 +274,7 @@ public class TransactionsMessageProcessorTest {
         new TransactionsMessageProcessor(
             transactionTracker,
             transactionPool,
+            frameClaimCheck,
             new TransactionPoolMetrics(metricsSystem),
             maxPerMessage);
 
@@ -306,6 +314,7 @@ public class TransactionsMessageProcessorTest {
         new TransactionsMessageProcessor(
             transactionTracker,
             transactionPool,
+            frameClaimCheck,
             new TransactionPoolMetrics(metricsSystem),
             maxPerMessage);
     when(transactionTracker.receivedTransactions(peer1, asList(transaction1, transaction2)))

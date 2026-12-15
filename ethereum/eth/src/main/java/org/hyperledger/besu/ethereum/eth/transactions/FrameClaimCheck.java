@@ -23,82 +23,98 @@ import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
+
+import org.apache.tuweni.bytes.Bytes;
 
 /**
- * Verifies the proofs of the frame transactions a peer sends, within a budget of verifier gas per
- * peer and chain head, before they reach the pool.
+ * Verifies the proofs of the frame transactions a peer sends, within the {@link ProofGasBudget},
+ * before they reach the pool.
  */
 public final class FrameClaimCheck {
 
-  /**
-   * What a check found.
-   *
-   * @param hasFalseClaim whether a proof's claim does not hold, for which the peer is disconnected
-   * @param admitted the transactions to hand to the pool, without the frame transactions over
-   *     budget
-   * @param reserved the frame transactions whose proof gas was reserved, charged until settled
-   */
-  public record Outcome(
-      boolean hasFalseClaim, List<Transaction> admitted, List<Transaction> reserved) {}
-
   private final TransactionPool transactionPool;
   private final PeerTransactionTracker transactionTracker;
+  private final ProofGasBudget budget;
+  private final TransactionPoolMetrics metrics;
 
   /**
-   * Creates a check over the pool's chain head and the tracker's budgets.
+   * Creates a check over the pool's chain head.
    *
    * @param transactionPool the pool that verifies the proofs
-   * @param transactionTracker the tracker that holds the peers' budgets
+   * @param transactionTracker the tracker of the transactions already seen
+   * @param budget the verifier gas budget shared by every peer
+   * @param metrics the metrics that count the frame transactions dropped unverified
    */
   public FrameClaimCheck(
-      final TransactionPool transactionPool, final PeerTransactionTracker transactionTracker) {
+      final TransactionPool transactionPool,
+      final PeerTransactionTracker transactionTracker,
+      final ProofGasBudget budget,
+      final TransactionPoolMetrics metrics) {
     this.transactionPool = transactionPool;
     this.transactionTracker = transactionTracker;
+    this.budget = budget;
+    this.metrics = metrics;
   }
 
   /**
-   * Reserves the proof gas of the frame transactions not seen yet and verifies their proofs.
+   * Verifies the proofs of the frame transactions not seen yet, then hands the transactions to the
+   * pool unless a claim does not hold. A frame transaction over the budget, or already being
+   * verified, is dropped unverified and is not handed over.
    *
    * @param peer the peer that sent the transactions
    * @param transactions the transactions, before they are marked as seen
-   * @return the outcome, to settle once the pool has added the admitted transactions
+   * @param addToPool marks the transactions it gets as seen and adds them to the pool
+   * @return false if a claim does not hold, for which the peer is disconnected
    */
-  public Outcome check(final EthPeer peer, final List<Transaction> transactions) {
+  public boolean admit(
+      final EthPeer peer,
+      final List<Transaction> transactions,
+      final Function<List<Transaction>, Map<Hash, ValidationResult<TransactionInvalidReason>>>
+          addToPool) {
+    final Bytes peerId = peer.getId();
     final List<Transaction> admitted = new ArrayList<>(transactions.size());
     final List<Transaction> reserved = new ArrayList<>();
     for (final Transaction transaction : transactions) {
       if (!transaction.getType().supportsFrames()
           || transactionTracker.alreadySeenTransaction(transaction.getHash())) {
         admitted.add(transaction);
-      } else if (transactionTracker.reserveProofGas(
-          peer, FrameTransactionPoolPolicy.proofGas(transaction))) {
+      } else if (budget.reserve(
+          peerId, transaction.getHash(), FrameTransactionPoolPolicy.proofGas(transaction))) {
         admitted.add(transaction);
         reserved.add(transaction);
       }
     }
-    final boolean hasFalseClaim = !reserved.isEmpty() && transactionPool.hasFalseClaim(reserved);
-    return new Outcome(hasFalseClaim, admitted, reserved);
+    if (admitted.size() < transactions.size()) {
+      metrics.incrementUnverifiedFrameTransactions(transactions.size() - admitted.size());
+    }
+
+    boolean claimsHold = false;
+    Map<Hash, ValidationResult<TransactionInvalidReason>> results = Map.of();
+    try {
+      claimsHold = reserved.isEmpty() || !transactionPool.hasFalseClaim(reserved);
+      if (claimsHold) {
+        results = addToPool.apply(admitted);
+      }
+      return claimsHold;
+    } finally {
+      settle(peerId, reserved, claimsHold, results);
+    }
   }
 
-  /**
-   * Gives back the reserved proof gas, except for the verified proofs of rejected transactions.
-   *
-   * @param peer the peer that sent the transactions
-   * @param outcome the outcome of {@link #check}
-   * @param results what the pool returned when it added the admitted transactions
-   */
-  public void settle(
-      final EthPeer peer,
-      final Outcome outcome,
+  // A false claim charges all reservations, else only held proofs of rejected transactions.
+  private void settle(
+      final Bytes peerId,
+      final List<Transaction> reserved,
+      final boolean claimsHold,
       final Map<Hash, ValidationResult<TransactionInvalidReason>> results) {
-    for (final Transaction transaction : outcome.reserved()) {
+    for (final Transaction transaction : reserved) {
       final ValidationResult<TransactionInvalidReason> result = results.get(transaction.getHash());
-      final long charged =
-          result != null && !result.isValid() ? transactionPool.verifiedProofGas(transaction) : 0;
-      final long released = FrameTransactionPoolPolicy.proofGas(transaction) - charged;
-      if (released > 0) {
-        transactionTracker.releaseProofGas(peer, released);
-      }
+      final boolean charge =
+          !claimsHold
+              || (result != null && !result.isValid() && transactionPool.proofsHold(transaction));
+      budget.settle(
+          peerId, transaction.getHash(), FrameTransactionPoolPolicy.proofGas(transaction), charge);
     }
   }
 }

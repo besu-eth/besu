@@ -51,11 +51,15 @@ import org.hyperledger.besu.ethereum.eth.manager.peertask.PeerTaskExecutorRespon
 import org.hyperledger.besu.ethereum.eth.manager.peertask.PeerTaskExecutorResult;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.task.GetPooledTransactionsFromPeerTask;
 import org.hyperledger.besu.ethereum.eth.messages.GetPooledTransactionsMessage;
+import org.hyperledger.besu.ethereum.eth.transactions.FrameClaimCheck;
 import org.hyperledger.besu.ethereum.eth.transactions.PeerTransactionTracker;
+import org.hyperledger.besu.ethereum.eth.transactions.ProofGasBudget;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionAnnouncement;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPool;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPoolConfiguration;
+import org.hyperledger.besu.ethereum.eth.transactions.TransactionPoolMetrics;
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.messages.DisconnectMessage.DisconnectReason;
+import org.hyperledger.besu.metrics.StubMetricsSystem;
 import org.hyperledger.besu.testutil.DeterministicEthScheduler;
 
 import java.math.BigInteger;
@@ -102,6 +106,7 @@ public class BufferedGetPooledTransactionsFromPeerFetcherTest {
     when(ethContext.getScheduler()).thenReturn(ethScheduler);
     when(ethPeers.getMaxPeers()).thenReturn(25);
     when(ethPeer.isDisconnected()).thenReturn(false);
+    when(ethPeer.getId()).thenReturn(Bytes.of(1));
     transactionTracker =
         new PeerTransactionTracker(TransactionPoolConfiguration.DEFAULT, ethPeers, ethScheduler);
     transactionTracker.onPeerConnected(ethPeer);
@@ -112,6 +117,11 @@ public class BufferedGetPooledTransactionsFromPeerFetcherTest {
             ethPeer,
             transactionPool,
             transactionTracker,
+            new FrameClaimCheck(
+                transactionPool,
+                transactionTracker,
+                new ProofGasBudget(() -> 25),
+                new TransactionPoolMetrics(new StubMetricsSystem())),
             EthProtocolConfiguration.DEFAULT_MAX_TRANSACTIONS_MESSAGE_SIZE);
   }
 
@@ -164,7 +174,7 @@ public class BufferedGetPooledTransactionsFromPeerFetcherTest {
   @Test
   public void requestTransactionShouldDropAFrameTransactionOverThePeersProofGasBudget() {
     final Transaction transaction = generator.transaction();
-    final Transaction overBudget = frameTransactionWithLeanSphincsProofs(151);
+    final Transaction overBudget = frameTransactionWithLeanSphincsProofs(302);
     final List<Transaction> taskResult = List.of(transaction, overBudget);
     final PeerTaskExecutorResult<List<Transaction>> peerTaskResult =
         new PeerTaskExecutorResult<>(
@@ -185,7 +195,7 @@ public class BufferedGetPooledTransactionsFromPeerFetcherTest {
   }
 
   @Test
-  public void requestTransactionShouldNotCheckClaimsOfATransactionSeenWhileRequested() {
+  public void requestTransactionShouldNotVerifyATransactionSeenWhileRequested() {
     final Transaction transaction = frameTransaction();
     final List<Transaction> taskResult = List.of(transaction);
     final PeerTaskExecutorResult<List<Transaction>> peerTaskResult =
@@ -205,7 +215,7 @@ public class BufferedGetPooledTransactionsFromPeerFetcherTest {
 
     verify(transactionPool, never()).hasFalseClaim(any());
     verify(ethPeer, never()).disconnect(any(DisconnectReason.class));
-    verify(transactionPool).addRemoteTransactions(taskResult);
+    verify(transactionPool).addRemoteTransactions(List.of());
   }
 
   @Test
@@ -588,7 +598,7 @@ public class BufferedGetPooledTransactionsFromPeerFetcherTest {
                 CellMask.EMPTY)));
   }
 
-  // A peer's budget, 32 times MAX_VERIFY_GAS, covers 150 leanSPHINCS proofs.
+  // A peer's budget, 64 times MAX_VERIFY_GAS, covers 301 leanSPHINCS proofs.
   private static Transaction frameTransactionWithLeanSphincsProofs(final int count) {
     final List<Frame> proofs =
         IntStream.range(0, count)

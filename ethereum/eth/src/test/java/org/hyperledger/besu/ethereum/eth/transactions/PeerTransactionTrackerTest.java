@@ -549,62 +549,6 @@ public class PeerTransactionTrackerTest {
     assertThat(claimed).hasSize(queueCap);
   }
 
-  @Test
-  public void shouldReserveProofGasUpToThePeersBudget() {
-    assertThat(tracker.reserveProofGas(ethPeer1, PeerTransactionTracker.PROOF_GAS_PER_HEAD - 1))
-        .isTrue();
-    assertThat(tracker.reserveProofGas(ethPeer1, 2)).isFalse();
-    assertThat(tracker.reserveProofGas(ethPeer1, 1)).isTrue();
-    assertThat(tracker.reserveProofGas(ethPeer1, 1)).isFalse();
-    // another peer has a budget of its own
-    assertThat(tracker.reserveProofGas(ethPeer2, PeerTransactionTracker.PROOF_GAS_PER_HEAD))
-        .isTrue();
-  }
-
-  @Test
-  public void shouldReserveReleasedProofGasAgain() {
-    tracker.reserveProofGas(ethPeer1, PeerTransactionTracker.PROOF_GAS_PER_HEAD);
-
-    tracker.releaseProofGas(ethPeer1, 10);
-
-    assertThat(tracker.reserveProofGas(ethPeer1, 11)).isFalse();
-    assertThat(tracker.reserveProofGas(ethPeer1, 10)).isTrue();
-  }
-
-  @Test
-  public void shouldRefillProofGasBudgetsOnANewHead() {
-    tracker.reserveProofGas(ethPeer1, PeerTransactionTracker.PROOF_GAS_PER_HEAD);
-
-    tracker.onBlockAdded(BlockAddedEvent.createForFork(generator.block()));
-    assertThat(tracker.reserveProofGas(ethPeer1, 1)).isFalse();
-
-    tracker.onBlockAdded(
-        BlockAddedEvent.createForHeadAdvancement(generator.block(), List.of(), List.of()));
-    assertThat(tracker.reserveProofGas(ethPeer1, PeerTransactionTracker.PROOF_GAS_PER_HEAD))
-        .isTrue();
-  }
-
-  @Test
-  public void shouldForgetTheProofGasOfADisconnectedPeer() {
-    tracker.reserveProofGas(ethPeer1, PeerTransactionTracker.PROOF_GAS_PER_HEAD);
-
-    when(ethPeers.streamAllConnectedPeers()).thenReturn(Stream.of(ethPeer2));
-    tracker.onDisconnect(ethPeer1);
-
-    assertThat(tracker.reserveProofGas(ethPeer1, PeerTransactionTracker.PROOF_GAS_PER_HEAD))
-        .isTrue();
-  }
-
-  @Test
-  public void shouldForgetProofGasOnReset() {
-    tracker.reserveProofGas(ethPeer1, PeerTransactionTracker.PROOF_GAS_PER_HEAD);
-
-    tracker.reset();
-
-    assertThat(tracker.reserveProofGas(ethPeer1, PeerTransactionTracker.PROOF_GAS_PER_HEAD))
-        .isTrue();
-  }
-
   private List<Transaction> claimAllAnnouncementsToSend(
       final PeerTransactionTracker tracker, final EthPeer peer) {
     final List<Transaction> result = new ArrayList<>();

@@ -81,7 +81,6 @@ import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 import org.hyperledger.besu.evm.gascalculator.AmsterdamGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.CancunGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.OsakaGasCalculator;
-import org.hyperledger.besu.evm.precompile.Secp256k1ProtocolVerifier;
 import org.hyperledger.besu.plugin.services.TransactionPoolValidatorService;
 import org.hyperledger.besu.plugin.services.txvalidator.PluginTransactionPoolValidator;
 import org.hyperledger.besu.plugin.services.txvalidator.PluginTransactionPoolValidatorFactory;
@@ -1295,15 +1294,14 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
 
   @Test
   @EnabledIf("isLayeredBaseFeeMarket")
-  public void shouldCountTheProofGasOfAFrameTransactionOnceItsClaimsHold() {
+  public void shouldFindTheProofsOfAFrameTransactionHoldOnceVerified() {
     final Transaction frameTransaction = createFrameTransaction(0);
     givenTransactionIsValid(frameTransaction);
-    assertThat(transactionPool.verifiedProofGas(frameTransaction)).isZero();
+    assertThat(transactionPool.proofsHold(frameTransaction)).isFalse();
 
     assertThat(transactionPool.hasFalseClaim(List.of(frameTransaction))).isFalse();
 
-    assertThat(transactionPool.verifiedProofGas(frameTransaction))
-        .isEqualTo(Secp256k1ProtocolVerifier.GAS_COST);
+    assertThat(transactionPool.proofsHold(frameTransaction)).isTrue();
   }
 
   @Test
