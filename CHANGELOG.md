@@ -86,6 +86,7 @@
 - `eth_estimateGas`, `eth_createAccessList` and `debug_traceCall` accept an EIP-1898 `{"blockNumber": ...}` object as the block parameter, as `eth_call` does. They returned `Invalid block param` (`-32602`) for it. [#12185](https://github.com/besu-eth/besu/issues/12185)
 
 ### Additions and Improvements
+- Persist the Bonsai world state of the head through RocksDB write batches instead of an optimistic transaction, which cuts the time of `engine_forkchoiceUpdated`. [#12264](https://github.com/besu-eth/besu/pull/12264)
 - Add a `jmhJvmArgs` Gradle property to pass extra JVM args to the forked JMH benchmark JVMs. [#12217](https://github.com/besu-eth/besu/pull/12217)
 - `engine_forkchoiceUpdated` follows a reorg up to 262,144 blocks deep, the reorg retention window of EIP-8252, instead of answering `Too deep reorg` beyond 90,000. The state for such a reorg is already there: on proof of stake, Bonsai keeps the trie logs back to the finalized block. [#12196](https://github.com/besu-eth/besu/pull/12196)
 - BFT `pertxgaslimit` also overrides Amsterdam's EIP-8037 total gas cap. A positive value sets the `tx.gas` cap, the intrinsic/storage gas cap, and the runtime execution-gas cap to that value, so a transaction that fits the configured limit can finish regardless of how the gas is spent. [#12010](https://github.com/besu-eth/besu/pull/12010)
