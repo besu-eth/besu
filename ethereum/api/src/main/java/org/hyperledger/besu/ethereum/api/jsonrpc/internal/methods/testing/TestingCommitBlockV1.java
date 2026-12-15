@@ -22,7 +22,6 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.internal.exception.InvalidJsonR
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods.JsonRpcMethod;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.EnginePayloadAttributesParameter;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.JsonRpcParameter.JsonRpcParameterException;
-import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.WithdrawalParameter;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcError;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcErrorResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcResponse;
@@ -49,7 +48,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.stream.Collectors;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.slf4j.Logger;
@@ -158,11 +156,7 @@ public class TestingCommitBlockV1 implements JsonRpcMethod {
         transactionsProvided ? Optional.of(transactions) : Optional.empty();
 
     final List<Withdrawal> withdrawals =
-        payloadAttributes.getWithdrawals() != null
-            ? payloadAttributes.getWithdrawals().stream()
-                .map(WithdrawalParameter::toWithdrawal)
-                .collect(Collectors.toList())
-            : List.of();
+        Objects.requireNonNullElse(payloadAttributes.getWithdrawals(), List.of());
 
     // Always build on top of the current canonical head — no parentHash parameter.
     final BlockHeader parentHeader = protocolContext.getBlockchain().getChainHeadHeader();
