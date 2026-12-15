@@ -605,6 +605,35 @@ public class TransactionPool implements BlockAddedObserver {
         .getTransactionPoolPreProcessor();
   }
 
+  /**
+   * Whether a frame transaction of the admitted shape has a claim that a protocol verifier of the
+   * chain head rejects. Such a transaction can never become valid, so no honest peer sends it.
+   *
+   * @param transactions the transactions to check, in order, up to the first such claim
+   * @return true if one of them has such a claim
+   */
+  public boolean hasFalseClaim(final Collection<Transaction> transactions) {
+    final BlockHeader chainHeadBlockHeader = getChainHeadBlockHeader().orElse(null);
+    if (chainHeadBlockHeader == null) {
+      return false;
+    }
+    final ProtocolSpec chainHeadSpec = protocolSchedule.getByBlockHeader(chainHeadBlockHeader);
+    return transactions.stream()
+        .filter(transaction -> transaction.getType().supportsFrames())
+        .filter(
+            transaction ->
+                FrameTransactionPoolPolicy.checkStatic(
+                        transaction,
+                        configuration.getTxPoolImplementation(),
+                        chainHeadSpec.getGasCalculator(),
+                        chainHeadBlockHeader.getTimestamp())
+                    .isValid())
+        .anyMatch(
+            transaction ->
+                FrameTransactionPoolPolicy.hasFalseClaim(
+                    transaction, chainHeadSpec.getPrecompileContractRegistry()));
+  }
+
   private ValidationResultAndAccount validateTransaction(
       final Transaction transaction, final boolean isLocal, final boolean hasPriority) {
 

@@ -46,6 +46,7 @@ import org.hyperledger.besu.ethereum.eth.messages.GetPooledTransactionsMessage;
 import org.hyperledger.besu.ethereum.eth.transactions.PeerTransactionTracker;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPool;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPoolConfiguration;
+import org.hyperledger.besu.ethereum.p2p.rlpx.wire.messages.DisconnectMessage.DisconnectReason;
 import org.hyperledger.besu.testutil.DeterministicEthScheduler;
 
 import java.util.ArrayList;
@@ -125,6 +126,27 @@ public class BufferedGetPooledTransactionsFromPeerFetcherTest {
     verify(transactionPool, times(1)).addRemoteTransactions(taskResult);
 
     assertThat(transactionTracker.hasPeerSeenAnnouncement(ethPeer, transaction.getHash())).isTrue();
+  }
+
+  @Test
+  public void requestTransactionShouldDisconnectPeerThatReturnsAFalseClaim() {
+    final Transaction transaction = generator.transaction();
+    final List<Transaction> taskResult = List.of(transaction);
+    final PeerTaskExecutorResult<List<Transaction>> peerTaskResult =
+        new PeerTaskExecutorResult<>(
+            Optional.of(taskResult), PeerTaskExecutorResponseCode.SUCCESS, List.of(ethPeer));
+    when(peerTaskExecutor.executeAgainstPeer(
+            any(GetPooledTransactionsFromPeerTask.class), eq(ethPeer)))
+        .thenReturn(peerTaskResult);
+    when(transactionPool.hasFalseClaim(taskResult)).thenReturn(true);
+
+    transactionTracker.receivedAnnouncements(
+        ethPeer, TransactionAnnouncements.create(List.of(transaction)));
+    fetcher.requestTransactions();
+
+    verify(ethPeer).disconnect(DisconnectReason.BREACH_OF_PROTOCOL_INVALID_PROOF);
+    verify(transactionPool, never()).addRemoteTransactions(any());
+    assertThat(transactionTracker.hasPeerSeenTransaction(ethPeer, transaction.getHash())).isFalse();
   }
 
   @Test
@@ -489,9 +511,11 @@ public class BufferedGetPooledTransactionsFromPeerFetcherTest {
   }
 
   private void verifyNoMoreTransactionPoolInteractions() {
-    // Every message is decoded against the pool's authorization list limit, so reading it is
-    // expected; anything else, such as adding a transaction, still has to be verified.
+    // Every message is decoded against the pool's authorization list limit and its claims are
+    // checked, so these calls are expected; anything else, such as adding a transaction, still has
+    // to be verified.
     verify(transactionPool, atLeast(0)).codeDelegationListLimit();
+    verify(transactionPool, atLeast(0)).hasFalseClaim(any());
     verifyNoMoreInteractions(transactionPool);
   }
 }

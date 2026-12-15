@@ -26,6 +26,7 @@ import org.hyperledger.besu.ethereum.eth.manager.peertask.task.GetPooledTransact
 import org.hyperledger.besu.ethereum.eth.transactions.PeerTransactionTracker;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionAnnouncement;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPool;
+import org.hyperledger.besu.ethereum.p2p.rlpx.wire.messages.DisconnectMessage.DisconnectReason;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -148,6 +149,11 @@ public class BufferedGetPooledTransactionsFromPeerFetcher {
 
       } else {
         final List<Transaction> retrievedTransactions = taskResult.result().get();
+        if (transactionPool.hasFalseClaim(retrievedTransactions)) {
+          LOG.debug("Proof whose claim does not hold received, disconnecting: {}", peer);
+          peer.disconnect(DisconnectReason.BREACH_OF_PROTOCOL_INVALID_PROOF);
+          break;
+        }
         final List<Hash> retrievedHashes = toHashList(retrievedTransactions);
         transactionTracker.markTransactionsAsSeen(peer, retrievedHashes);
         transactionPool.addRemoteTransactions(retrievedTransactions);

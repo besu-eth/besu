@@ -22,6 +22,8 @@ import static java.util.Collections.singletonList;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hyperledger.besu.ethereum.eth.core.transactions.SetCodeTransactionFixture.createSetCodeTransaction;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
@@ -31,7 +33,12 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
+import org.hyperledger.besu.datatypes.Address;
+import org.hyperledger.besu.datatypes.TransactionType;
+import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.core.BlockDataGenerator;
+import org.hyperledger.besu.ethereum.core.Frame;
+import org.hyperledger.besu.ethereum.core.ProofFrames;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.encoding.CodeDelegationListLimit;
 import org.hyperledger.besu.ethereum.eth.EthProtocolConfiguration;
@@ -42,8 +49,10 @@ import org.hyperledger.besu.ethereum.p2p.rlpx.wire.RawMessage;
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.messages.DisconnectMessage.DisconnectReason;
 import org.hyperledger.besu.metrics.StubMetricsSystem;
 
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.junit.jupiter.api.BeforeEach;
@@ -150,6 +159,41 @@ public class TransactionsMessageProcessorTest {
   }
 
   @Test
+  public void shouldDisconnectPeerThatSendsAFalseClaimBeforeMarkingTransactionsAsSeen() {
+    final Transaction frameTransaction = frameTransaction();
+    when(transactionPool.hasFalseClaim(any())).thenReturn(true);
+
+    messageHandler.processTransactionsMessage(
+        peer1,
+        TransactionsMessage.create(asList(transaction1, frameTransaction)),
+        now(),
+        ofMinutes(1));
+
+    verify(transactionPool)
+        .hasFalseClaim(
+            argThat(
+                transactions ->
+                    Transaction.toHashList(transactions)
+                        .equals(List.of(frameTransaction.getHash()))));
+    verify(peer1).disconnect(DisconnectReason.BREACH_OF_PROTOCOL_INVALID_PROOF);
+    verify(transactionTracker, never()).receivedTransactions(any(), any());
+    verifyNoMoreTransactionPoolInteractions();
+  }
+
+  @Test
+  public void shouldNotCheckClaimsOfSeenFrameTransactions() {
+    final Transaction frameTransaction = frameTransaction();
+    when(transactionTracker.alreadySeenTransaction(frameTransaction.getHash())).thenReturn(true);
+    when(transactionTracker.receivedTransactions(eq(peer1), any())).thenReturn(List.of());
+
+    messageHandler.processTransactionsMessage(
+        peer1, TransactionsMessage.create(List.of(frameTransaction)), now(), ofMinutes(1));
+
+    verify(transactionPool, never()).hasFalseClaim(any());
+    verify(peer1, never()).disconnect(any());
+  }
+
+  @Test
   public void shouldDisconnectPeerWhenTooManyTransactionsInMessage() {
     final int maxPerMessage = 2;
     final TransactionsMessageProcessor strictHandler =
@@ -234,6 +278,30 @@ public class TransactionsMessageProcessorTest {
     verify(peer1).disconnect(DisconnectReason.BREACH_OF_PROTOCOL_MALFORMED_MESSAGE_RECEIVED);
     verifyNoMoreTransactionPoolInteractions();
     verifyNoInteractions(transactionTracker);
+  }
+
+  /** A frame transaction with an unsigned proof: the mocked pool judges its claim. */
+  private static Transaction frameTransaction() {
+    final Address sender = Address.fromHexString("0x00000000000000000000000000000000000f4a3e");
+    return Transaction.builder()
+        .type(TransactionType.FRAME)
+        .chainId(BigInteger.ONE)
+        .sender(sender)
+        .nonce(0)
+        .maxPriorityFeePerGas(Wei.of(1))
+        .maxFee(Wei.of(2))
+        .frames(
+            List.of(
+                ProofFrames.secp256k1(sender),
+                new Frame(
+                    Frame.MODE_VERIFY,
+                    Frame.APPROVE_SCOPE_MASK,
+                    Optional.empty(),
+                    5_000L,
+                    0L,
+                    Wei.ZERO,
+                    Bytes.EMPTY)))
+        .build();
   }
 
   private void verifyNoMoreTransactionPoolInteractions() {

@@ -91,6 +91,19 @@ class TransactionsMessageProcessor {
           transactionsMessage.transactions(
               maxTransactionsPerMessage, transactionPool.codeDelegationListLimit());
 
+      // Before marking as seen: a dropped message must not hide the valid transactions it carries.
+      final List<Transaction> unseenFrameTransactions =
+          incomingTransactions.stream()
+              .filter(tx -> tx.getType().supportsFrames())
+              .filter(tx -> !transactionTracker.alreadySeenTransaction(tx.getHash()))
+              .toList();
+      if (!unseenFrameTransactions.isEmpty()
+          && transactionPool.hasFalseClaim(unseenFrameTransactions)) {
+        LOG.debug("Proof whose claim does not hold received, disconnecting: {}", peer);
+        peer.disconnect(DisconnectReason.BREACH_OF_PROTOCOL_INVALID_PROOF);
+        return;
+      }
+
       final Collection<Transaction> freshTransactions =
           transactionTracker.receivedTransactions(peer, incomingTransactions);
 

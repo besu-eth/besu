@@ -30,6 +30,7 @@ import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 import org.hyperledger.besu.evm.precompile.LeanSphincsProtocolVerifier;
 import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
+import org.hyperledger.besu.evm.precompile.ProtocolVerifier;
 import org.hyperledger.besu.evm.precompile.Secp256k1ProtocolVerifier;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 import org.hyperledger.besu.evm.worldstate.WorldView;
@@ -185,6 +186,26 @@ public final class FrameTransactionPoolPolicy {
           "the claim of proof frame " + failedProof.getAsInt() + " does not hold");
     }
     return ValidationResult.valid();
+  }
+
+  /**
+   * Whether a protocol verifier of the chain head rejects the claim of a proof frame. Such a claim
+   * reads no state, so it can never hold.
+   *
+   * @param transaction the frame transaction, which passed {@link #checkStatic}
+   * @param precompiles the precompiles of the chain head's protocol spec
+   * @return true if a protocol verifier rejects a claim, false if all claims hold or the chain head
+   *     lacks a verifier
+   */
+  static boolean hasFalseClaim(
+      final Transaction transaction, final PrecompileContractRegistry precompiles) {
+    final OptionalInt failedProof = transaction.verifyProofs(precompiles);
+    if (failedProof.isEmpty()) {
+      return false;
+    }
+    final Frame proof = transaction.getFrames().orElseThrow().get(failedProof.getAsInt());
+    return precompiles.get(proof.resolvedTarget(transaction.getSender()))
+        instanceof ProtocolVerifier;
   }
 
   /**

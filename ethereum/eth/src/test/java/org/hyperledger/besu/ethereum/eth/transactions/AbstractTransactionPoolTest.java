@@ -1261,18 +1261,48 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
   @Test
   @EnabledIf("isLayeredBaseFeeMarket")
   public void shouldRejectFrameTransactionWhoseClaimDoesNotHold() {
-    // A proof of the right length keeps the signature hash; r = s = 1 recovers no signer.
-    final Transaction frameTransaction =
-        ProofFrames.withProof(
-            createFrameTransaction(0),
-            0,
-            Bytes.concatenate(
-                Bytes.of(0), Bytes32.leftPad(Bytes.of(1)), Bytes32.leftPad(Bytes.of(1))));
+    final Transaction frameTransaction = withFalseProof(createFrameTransaction(0));
     givenTransactionIsValid(frameTransaction);
 
     assertThat(addRemoteTransaction(frameTransaction).getInvalidReason())
         .isEqualTo(FRAME_VERIFICATION_FAILED);
     assertTransactionNotPending(frameTransaction);
+  }
+
+  @Test
+  @EnabledIf("isLayeredBaseFeeMarket")
+  public void shouldFindFrameTransactionWhoseClaimDoesNotHold() {
+    final Transaction holds = createFrameTransaction(0);
+    final Transaction falseClaim = withFalseProof(createFrameTransaction(1));
+
+    assertThat(transactionPool.hasFalseClaim(List.of(createTransaction(0), holds))).isFalse();
+    assertThat(transactionPool.hasFalseClaim(List.of(createTransaction(0), holds, falseClaim)))
+        .isTrue();
+  }
+
+  @Test
+  @EnabledIf("isLayeredBaseFeeMarket")
+  public void shouldNotVerifyClaimsOfFrameTransactionOutsideTheAdmittedShape() {
+    // A proof frame whose limit cannot cover its verifier fails the static check first.
+    final Frame underfundedProof =
+        new Frame(
+            Frame.MODE_PROOF,
+            0,
+            Optional.of(Address.SECP256K1_VERIFIER),
+            0L,
+            0L,
+            Wei.ZERO,
+            ProofFrames.secp256k1(FRAME_SENDER).data());
+    final Transaction frameTransaction =
+        withFalseProof(
+            createFrameTransaction(
+                FRAME_SENDER,
+                0,
+                List.of(underfundedProof, selfVerifyFrame()),
+                FRAME_FEE_PER_GAS.multiply(1_000_000L),
+                FRAME_PRIORITY_FEE));
+
+    assertThat(transactionPool.hasFalseClaim(List.of(frameTransaction))).isFalse();
   }
 
   @ParameterizedTest
@@ -1440,6 +1470,14 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
 
   private static List<Frame> withSenderProof(final List<Frame> frames) {
     return Stream.concat(Stream.of(ProofFrames.secp256k1(FRAME_SENDER)), frames.stream()).toList();
+  }
+
+  /** A proof of the right length keeps the signature hash; r = s = 1 recovers no signer. */
+  private static Transaction withFalseProof(final Transaction transaction) {
+    return ProofFrames.withProof(
+        transaction,
+        0,
+        Bytes.concatenate(Bytes.of(0), Bytes32.leftPad(Bytes.of(1)), Bytes32.leftPad(Bytes.of(1))));
   }
 
   /** A self_verify frame whose default code tests the sender's secp256k1 claim. */

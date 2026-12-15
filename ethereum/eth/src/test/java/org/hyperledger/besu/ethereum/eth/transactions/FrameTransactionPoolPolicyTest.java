@@ -378,10 +378,19 @@ class FrameTransactionPoolPolicyTest {
     return ProofFrames.sign(unsigned, 0, KEYS);
   }
 
-  private static ValidationResult<TransactionInvalidReason> checkClaims(final Transaction tx) {
+  private static PrecompileContractRegistry protocolVerifiers() {
     final PrecompileContractRegistry precompiles = new PrecompileContractRegistry();
     precompiles.put(Address.SECP256K1_VERIFIER, new Secp256k1ProtocolVerifier(GAS_CALCULATOR));
-    return FrameTransactionPoolPolicy.checkClaims(tx, precompiles);
+    return precompiles;
+  }
+
+  private static ValidationResult<TransactionInvalidReason> checkClaims(final Transaction tx) {
+    return FrameTransactionPoolPolicy.checkClaims(tx, protocolVerifiers());
+  }
+
+  /** The same signature, under fees that change the signature hash. */
+  private static Transaction signedOverAnotherHash() {
+    return Transaction.builder().copiedFrom(signedTransaction()).maxFee(MAX_FEE.add(1)).build();
   }
 
   @Test
@@ -391,14 +400,33 @@ class FrameTransactionPoolPolicyTest {
 
   @Test
   void claimsCheckRejectsASignatureOverAnotherHash() {
-    // The same signature, under fees that change the signature hash.
-    final Transaction tx =
-        Transaction.builder().copiedFrom(signedTransaction()).maxFee(MAX_FEE.add(1)).build();
-    final ValidationResult<TransactionInvalidReason> result = checkClaims(tx);
+    final ValidationResult<TransactionInvalidReason> result = checkClaims(signedOverAnotherHash());
 
     assertThat(result.getInvalidReason())
         .isEqualTo(TransactionInvalidReason.FRAME_VERIFICATION_FAILED);
     assertThat(result.getErrorMessage()).isEqualTo("the claim of proof frame 0 does not hold");
+  }
+
+  @Test
+  void falseClaimCheckFindsAClaimItsVerifierRejects() {
+    assertThat(
+            FrameTransactionPoolPolicy.hasFalseClaim(signedOverAnotherHash(), protocolVerifiers()))
+        .isTrue();
+  }
+
+  @Test
+  void falseClaimCheckPassesAClaimThatHolds() {
+    assertThat(FrameTransactionPoolPolicy.hasFalseClaim(signedTransaction(), protocolVerifiers()))
+        .isFalse();
+  }
+
+  @Test
+  void falseClaimCheckPassesAClaimWhoseVerifierTheChainHeadLacks() {
+    // Before the fork that adds the verifier, the claim is unchecked, not false.
+    assertThat(
+            FrameTransactionPoolPolicy.hasFalseClaim(
+                signedTransaction(), new PrecompileContractRegistry()))
+        .isFalse();
   }
 
   @Test
