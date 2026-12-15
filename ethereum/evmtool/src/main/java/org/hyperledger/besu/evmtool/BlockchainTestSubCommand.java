@@ -173,7 +173,8 @@ public class BlockchainTestSubCommand implements Runnable, IExitCodeGenerator {
       description =
           "Run each block's transactions in parallel, as besu does by default"
               + " (--bonsai-parallel-tx-processing-enabled; default: ${DEFAULT-VALUE})."
-              + " --parallel-tx-processing=false runs them one after the other.")
+              + " --parallel-tx-processing=false runs them one after the other, which --json"
+              + " and --trace require.")
   private boolean parallelTxProcessing = true;
 
   @Option(
@@ -226,6 +227,18 @@ public class BlockchainTestSubCommand implements Runnable, IExitCodeGenerator {
         exitCode = 1;
         return;
       }
+    }
+
+    // The parallel processor keeps a transaction's background result without passing it through
+    // the block-import tracer, so a parallel trace would silently miss those transactions. Tracing
+    // does not switch to sequential on its own either: these runs exist to exercise the parallel
+    // path, so the user has to choose.
+    if (parentCommand.showJsonResults && parallelTxProcessing) {
+      parentCommand.out.println(
+          "--json/--trace cannot trace transactions run in parallel:"
+              + " add --parallel-tx-processing=false");
+      exitCode = 1;
+      return;
     }
 
     if (parentCommand.showJsonResults && traceOutput != null) {
