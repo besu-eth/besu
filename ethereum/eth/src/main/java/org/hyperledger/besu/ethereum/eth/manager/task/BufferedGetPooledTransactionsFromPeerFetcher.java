@@ -157,7 +157,7 @@ public class BufferedGetPooledTransactionsFromPeerFetcher {
         if (!unseenFrameTransactions.isEmpty()
             && transactionPool.hasFalseClaim(unseenFrameTransactions)) {
           LOG.debug("Proof whose claim does not hold received, disconnecting: {}", peer);
-          peer.disconnect(DisconnectReason.BREACH_OF_PROTOCOL_INVALID_PROOF);
+          peer.disconnect(DisconnectReason.SUBPROTOCOL_TRIGGERED_INVALID_PROOF);
           break;
         }
         final List<Hash> retrievedHashes = toHashList(retrievedTransactions);

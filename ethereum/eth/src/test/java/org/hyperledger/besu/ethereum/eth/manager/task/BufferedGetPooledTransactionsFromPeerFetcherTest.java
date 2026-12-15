@@ -148,7 +148,7 @@ public class BufferedGetPooledTransactionsFromPeerFetcherTest {
     announceFrameTransaction(transaction);
     fetcher.requestTransactions();
 
-    verify(ethPeer).disconnect(DisconnectReason.BREACH_OF_PROTOCOL_INVALID_PROOF);
+    verify(ethPeer).disconnect(DisconnectReason.SUBPROTOCOL_TRIGGERED_INVALID_PROOF);
     verify(transactionPool, never()).addRemoteTransactions(any());
     assertThat(transactionTracker.hasPeerSeenTransaction(ethPeer, transaction.getHash())).isFalse();
   }

@@ -175,7 +175,7 @@ public class TransactionsMessageProcessorTest {
                 transactions ->
                     Transaction.toHashList(transactions)
                         .equals(List.of(frameTransaction.getHash()))));
-    verify(peer1).disconnect(DisconnectReason.BREACH_OF_PROTOCOL_INVALID_PROOF);
+    verify(peer1).disconnect(DisconnectReason.SUBPROTOCOL_TRIGGERED_INVALID_PROOF);
     verify(transactionTracker, never()).receivedTransactions(any(), any());
     verifyNoMoreTransactionPoolInteractions();
   }
