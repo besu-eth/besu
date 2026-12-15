@@ -14,7 +14,6 @@
  */
 package org.hyperledger.besu.ethereum.mainnet.systemcall;
 
-import static org.hyperledger.besu.evm.frame.MessageFrame.DEFAULT_MAX_STACK_SIZE;
 import static org.hyperledger.besu.evm.worldstate.CodeDelegationHelper.getTarget;
 import static org.hyperledger.besu.evm.worldstate.CodeDelegationHelper.hasCodeDelegation;
 
@@ -229,7 +228,7 @@ public class SystemCallProcessor {
 
     MessageFrame.Builder builder =
         MessageFrame.builder()
-            .maxStackSize(DEFAULT_MAX_STACK_SIZE)
+            .evmConfiguration(processor.getEvmConfiguration())
             .worldUpdater(worldUpdater)
             .initialGas(SYSTEM_CALL_GAS_LIMIT)
             .originator(SYSTEM_ADDRESS)
@@ -246,7 +245,6 @@ public class SystemCallProcessor {
             .inputData(inputData)
             .sender(SYSTEM_ADDRESS)
             .blockHashLookup(blockHashLookup)
-            .enableEvmV2(processor.runsOnEvmV2())
             // EIP-8037: seed the state-gas reservoir so state-gas growth alone cannot OOG the call.
             // The reservoir is sized to cover up to SYSTEM_MAX_SSTORES_PER_CALL storage-set
             // charges.

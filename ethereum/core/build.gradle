@@ -72,6 +72,7 @@ dependencies {
   annotationProcessor 'org.immutables:value'
 
   testImplementation project(path: ':config', configuration: 'testSupportArtifacts')
+  testImplementation project(path: ':evm', configuration: 'testArtifacts')
   testImplementation project(path: ':ethereum:api')
   testImplementation project(path: ':ethereum:blockcreation')
   testImplementation project(path: ':ethereum:referencetests')
@@ -104,6 +105,7 @@ dependencies {
   integrationTestRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 
   testSupportImplementation project(path: ':config', configuration: 'testSupportArtifacts')
+  testSupportImplementation project(path: ':evm', configuration: 'testArtifacts')
   testSupportImplementation project(':ethereum:eth')
   testSupportImplementation project(':testutil')
 

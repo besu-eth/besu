@@ -68,7 +68,7 @@ public class SelfBalanceOperationBenchmarkV2 {
 
     frame =
         MessageFrame.builder()
-            .enableEvmV2(true)
+            .evmConfiguration(BenchmarkHelperV2.EVM_V2)
             .worldUpdater(worldUpdater)
             .originator(Address.ZERO)
             .gasPrice(Wei.ONE)

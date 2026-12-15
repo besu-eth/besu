@@ -22,6 +22,7 @@ import org.hyperledger.besu.datatypes.VersionedHash;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
 import org.hyperledger.besu.evm.internal.AddressStorageSlotKey;
+import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.evm.tracing.OperationTracer;
 
 import java.util.ArrayDeque;
@@ -43,7 +44,7 @@ import org.apache.tuweni.bytes.Bytes32;
 public class TxContext {
 
   private final BlockHashLookup blockHashLookup;
-  private final int maxStackSize;
+  private final EvmConfiguration evmConfiguration;
   private final UndoSet<Address> warmedUpAddresses;
   private final UndoSet<AddressStorageSlotKey> warmedUpStorage;
   private final Address originator;
@@ -66,7 +67,7 @@ public class TxContext {
 
   TxContext(
       final BlockHashLookup blockHashLookup,
-      final int maxStackSize,
+      final EvmConfiguration evmConfiguration,
       final UndoSet<Address> warmedUpAddresses,
       final UndoSet<AddressStorageSlotKey> warmedUpStorage,
       final Address originator,
@@ -84,7 +85,7 @@ public class TxContext {
       final UndoScalar<Long> stateGasReservoir,
       final OperationTracer operationTracer) {
     this.blockHashLookup = blockHashLookup;
-    this.maxStackSize = maxStackSize;
+    this.evmConfiguration = evmConfiguration;
     this.warmedUpAddresses = warmedUpAddresses;
     this.warmedUpStorage = warmedUpStorage;
     this.originator = originator;
@@ -112,7 +113,7 @@ public class TxContext {
    * frame is constructed with its final value and no post-hoc setter is required.
    *
    * @param blockHashLookup block hash lookup function
-   * @param maxStackSize maximum stack size
+   * @param evmConfiguration the configuration of the EVM running the transaction
    * @param warmedUpAddresses pre-warmed addresses
    * @param originator the transaction originator
    * @param gasPrice the gas price
@@ -127,7 +128,7 @@ public class TxContext {
    */
   public static TxContext forTransaction(
       final BlockHashLookup blockHashLookup,
-      final int maxStackSize,
+      final EvmConfiguration evmConfiguration,
       final UndoSet<Address> warmedUpAddresses,
       final Address originator,
       final Wei gasPrice,
@@ -139,7 +140,7 @@ public class TxContext {
       final OperationTracer operationTracer) {
     return new TxContext(
         blockHashLookup,
-        maxStackSize,
+        evmConfiguration,
         warmedUpAddresses,
         UndoSet.of(new HashSet<>()),
         originator,
@@ -184,12 +185,23 @@ public class TxContext {
   }
 
   /**
-   * Returns the maximum stack size.
+   * Returns the configuration of the EVM running the transaction.
+   *
+   * @return the EVM configuration
+   */
+  public EvmConfiguration evmConfiguration() {
+    return evmConfiguration;
+  }
+
+  /**
+   * Returns the maximum stack size, {@link MessageFrame#DEFAULT_MAX_STACK_SIZE} when the
+   * configuration sets none.
    *
    * @return the maximum stack size
    */
   public int maxStackSize() {
-    return maxStackSize;
+    final Integer evmStackSize = evmConfiguration.evmStackSize();
+    return evmStackSize == null ? MessageFrame.DEFAULT_MAX_STACK_SIZE : evmStackSize;
   }
 
   /**

@@ -14,6 +14,7 @@
  */
 package org.hyperledger.besu.ethereum.vm.operations.v2;
 
+import org.hyperledger.besu.ethereum.vm.operations.BenchmarkHelper;
 import org.hyperledger.besu.ethereum.vm.operations.GasCostBenchmark;
 import org.hyperledger.besu.ethereum.vm.operations.UnaryOperationBenchmark;
 import org.hyperledger.besu.evm.frame.MessageFrame;
@@ -43,7 +44,7 @@ public class BlockHashOperationBenchmarkV1 extends UnaryOperationBenchmark
     final BlockHashBenchmarkChain chain = BlockHashBenchmarkChain.create();
     frame =
         BenchmarkHelperV2.messageCallFrameBuilder()
-            .enableEvmV2(false)
+            .evmConfiguration(BenchmarkHelper.EVM_V1)
             .blockValues(chain.currentHeader())
             .blockHashLookup(chain.blockHashLookup())
             .build();

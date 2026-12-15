@@ -14,8 +14,6 @@
  */
 package org.hyperledger.besu.evm.v2.testutils;
 
-import static org.hyperledger.besu.evm.frame.MessageFrame.DEFAULT_MAX_STACK_SIZE;
-
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.VersionedHash;
@@ -27,6 +25,7 @@ import org.hyperledger.besu.evm.frame.BlockValues;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.internal.Words;
 import org.hyperledger.besu.evm.testutils.FakeBlockValues;
+import org.hyperledger.besu.evm.testutils.TestEvmConfigurations;
 import org.hyperledger.besu.evm.toy.ToyWorld;
 import org.hyperledger.besu.evm.tracing.OperationTracer;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
@@ -40,7 +39,6 @@ import org.apache.tuweni.bytes.Bytes;
 public class TestMessageFrameBuilderV2 {
 
   public static final Address DEFAULT_ADDRESS = Address.fromHexString("0xe8f1b89");
-  private static final int maxStackSize = DEFAULT_MAX_STACK_SIZE;
 
   private MessageFrame parentMessageFrame;
   private Optional<BlockValues> blockValues = Optional.empty();
@@ -193,9 +191,8 @@ public class TestMessageFrameBuilderV2 {
             .blockHashLookup(
                 blockHashLookup.orElse((__, number) -> Hash.hash(Words.longBytes(number))))
             .versionedHashes(versionedHashes)
-            .maxStackSize(maxStackSize)
             .isStatic(isStatic)
-            .enableEvmV2(true)
+            .evmConfiguration(TestEvmConfigurations.EVM_V2)
             .operationTracer(operationTracer)
             .build();
     frame.setPC(pc);
