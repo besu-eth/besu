@@ -71,6 +71,14 @@ public class PeerTransactionTracker
       Collections.newSetFromMap(new SeededHashedMap<>());
   private final BiMap<EthPeer, Integer> peerToSlotIndexMap;
 
+  /**
+   * The proof verifier gas a peer may have reserved before the chain head moves, about 150
+   * leanSPHINCS verifications. Only the proofs of transactions the pool then rejects stay charged.
+   */
+  static final long PROOF_GAS_PER_HEAD = 32 * FrameTransactionPoolPolicy.MAX_VERIFY_GAS;
+
+  private final Map<EthPeer, Long> reservedProofGas = new HashMap<>();
+
   /** The stamp of a slot index that has never been handed to a peer. */
   private static final long NEVER_ASSIGNED = Long.MIN_VALUE;
 
@@ -112,6 +120,7 @@ public class PeerTransactionTracker
     announcementsToSend.clear();
     announcementsToRequestByHash.clear();
     inProgressAnnouncements.clear();
+    reservedProofGas.clear();
   }
 
   private synchronized void logStats() {
@@ -308,6 +317,33 @@ public class PeerTransactionTracker
     return freshTransactions;
   }
 
+  /**
+   * Reserves proof verifier gas from a peer's budget for the current chain head.
+   *
+   * @param peer the peer whose frame transactions are about to be verified
+   * @param gas the verifier gas of their proofs
+   * @return false, reserving nothing, if the budget left cannot cover it
+   */
+  synchronized boolean reserveProofGas(final EthPeer peer, final long gas) {
+    final long reserved = reservedProofGas.getOrDefault(peer, 0L);
+    if (reserved + gas > PROOF_GAS_PER_HEAD) {
+      return false;
+    }
+    reservedProofGas.put(peer, reserved + gas);
+    return true;
+  }
+
+  /**
+   * Gives back reserved proof verifier gas that a peer is not charged for.
+   *
+   * @param peer the peer
+   * @param gas the gas to give back
+   */
+  synchronized void releaseProofGas(final EthPeer peer, final long gas) {
+    reservedProofGas.computeIfPresent(
+        peer, (unused, reserved) -> reserved > gas ? reserved - gas : null);
+  }
+
   public synchronized boolean alreadySeenTransaction(final Hash txHash) {
     final PeersSeenState peersSeenState = reconciledStateOf(new TransactionHashKey(txHash));
 
@@ -366,6 +402,7 @@ public class PeerTransactionTracker
     trackedPeers.addAll(transactionsToSend.keySet());
     trackedPeers.addAll(announcementsToSend.keySet());
     trackedPeers.addAll(announcementsToRequestByHash.keySet());
+    trackedPeers.addAll(reservedProofGas.keySet());
 
     LOG.atTrace()
         .setMessage("{} tracked peers ({})")
@@ -389,6 +426,7 @@ public class PeerTransactionTracker
           transactionsToSend.remove(disconnectedPeer);
           announcementsToSend.remove(disconnectedPeer);
           announcementsToRequestByHash.remove(disconnectedPeer);
+          reservedProofGas.remove(disconnectedPeer);
           final Integer removedPeerIndex = peerToSlotIndexMap.remove(disconnectedPeer);
           LOG.atTrace()
               .setMessage(
@@ -511,6 +549,7 @@ public class PeerTransactionTracker
               removeFromSendQueues(transactionsToSend, confirmedTxs);
               removeFromSendQueues(announcementsToSend, confirmedTxs);
               removeAnnouncementsToRequest(confirmedTxHashes);
+              reservedProofGas.clear();
             }
           }
         });

@@ -136,7 +136,6 @@ public abstract class AbstractTransactionPoolTestBase extends TrustedSetupClassL
   @Mock protected ProtocolSpec protocolSpec;
 
   protected ProtocolSchedule protocolSchedule;
-  protected PrecompileContractRegistry protocolVerifiers;
 
   protected final MetricsSystem metricsSystem = new NoOpMetricsSystem();
   protected MutableBlockchain blockchain;
@@ -254,10 +253,10 @@ public abstract class AbstractTransactionPoolTestBase extends TrustedSetupClassL
     when(protocolSpec.getGasCalculator()).thenReturn(new AmsterdamGasCalculator());
     when(protocolSpec.getGasLimitCalculator()).thenReturn(GasLimitCalculator.constant());
     // EIP-8141: the pool verifies secp256k1 proof frames with the protocol verifier.
-    protocolVerifiers = new PrecompileContractRegistry();
-    protocolVerifiers.put(
+    final PrecompileContractRegistry precompiles = new PrecompileContractRegistry();
+    precompiles.put(
         Address.SECP256K1_VERIFIER, new Secp256k1ProtocolVerifier(new AmsterdamGasCalculator()));
-    when(protocolSpec.getPrecompileContractRegistry()).thenReturn(protocolVerifiers);
+    when(protocolSpec.getPrecompileContractRegistry()).thenReturn(precompiles);
     when(protocolSpec.getBlockGasAccountingStrategy())
         .thenReturn(BlockGasAccountingStrategy.AMSTERDAM);
     protocolSchedule = spy(executionContext.getProtocolSchedule());

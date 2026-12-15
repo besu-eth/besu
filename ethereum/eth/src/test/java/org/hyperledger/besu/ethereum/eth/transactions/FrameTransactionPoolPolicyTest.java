@@ -42,6 +42,7 @@ import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.fluent.SimpleAccount;
 import org.hyperledger.besu.evm.gascalculator.AmsterdamGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
+import org.hyperledger.besu.evm.precompile.LeanSphincsProtocolVerifier;
 import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
 import org.hyperledger.besu.evm.precompile.Secp256k1ProtocolVerifier;
 import org.hyperledger.besu.evm.worldstate.CodeDelegationHelper;
@@ -288,17 +289,10 @@ class FrameTransactionPoolPolicyTest {
                 proof(Address.LEANSPHINCS_VERIFIER, SENDER, 21_300L, 5_682),
                 SELF_VERIFY)),
         Arguments.of(
-            "a proof shorter than a claim, which its verifier rejects",
+            "a leanSPHINCS proof over an explicit msg",
             List.of(
                 SENDER_PROOF,
-                new Frame(
-                    Frame.MODE_PROOF,
-                    0,
-                    Optional.of(Address.SECP256K1_VERIFIER),
-                    3_100L,
-                    0L,
-                    Wei.ZERO,
-                    Bytes.concatenate(Bytes32.leftPad(OTHER.getBytes()), Bytes.of(1))),
+                proof(Address.LEANSPHINCS_VERIFIER, OTHER, EXPLICIT_MSG, 21_300L, 5_682),
                 SELF_VERIFY)));
   }
 
@@ -329,35 +323,27 @@ class FrameTransactionPoolPolicyTest {
     assertViolation(checkStatic(frameTx(frames)));
   }
 
-  /** A proof signs its transaction, and no claim is verified twice. */
-  static Stream<Arguments> explicitMsgsAndRepeatedClaims() {
-    return Stream.of(
-        Arguments.of(
-            "a secp256k1 proof over an explicit msg",
-            List.of(
-                proof(Address.SECP256K1_VERIFIER, SENDER, EXPLICIT_MSG, 3_100L, 65), SELF_VERIFY),
-            "proof frame 0 signs an explicit msg instead of the transaction"),
-        Arguments.of(
-            "a leanSPHINCS proof over an explicit msg",
-            List.of(
-                SENDER_PROOF,
-                proof(Address.LEANSPHINCS_VERIFIER, OTHER, EXPLICIT_MSG, 21_300L, 5_682),
-                SELF_VERIFY),
-            "proof frame 1 signs an explicit msg instead of the transaction"),
-        Arguments.of(
-            "the same claim twice",
-            List.of(SENDER_PROOF, SENDER_PROOF, SELF_VERIFY),
-            "proof frame 1 repeats the claim of an earlier proof frame"));
-  }
-
-  @ParameterizedTest(name = "{index}: {0}")
-  @MethodSource("explicitMsgsAndRepeatedClaims")
-  void staticCheckRejectsAProofOverAnExplicitMsgOrARepeatedClaim(
-      final String name, final List<Frame> frames, final String message) {
-    final ValidationResult<TransactionInvalidReason> result = checkStatic(frameTx(frames));
+  @Test
+  void staticCheckRejectsAClaimProvedTwice() {
+    final ValidationResult<TransactionInvalidReason> result =
+        checkStatic(frameTx(List.of(SENDER_PROOF, SENDER_PROOF, SELF_VERIFY)));
 
     assertViolation(result);
-    assertThat(result.getErrorMessage()).isEqualTo(message);
+    assertThat(result.getErrorMessage())
+        .isEqualTo("proof frame 1 repeats the claim of an earlier proof frame");
+  }
+
+  @Test
+  void proofGasSumsTheGasOfTheVerifiersTheProofFramesName() {
+    final Transaction transaction =
+        frameTx(
+            List.of(
+                SENDER_PROOF,
+                proof(Address.LEANSPHINCS_VERIFIER, OTHER, 21_300L, 5_682),
+                SELF_VERIFY));
+
+    assertThat(FrameTransactionPoolPolicy.proofGas(transaction))
+        .isEqualTo(Secp256k1ProtocolVerifier.GAS_COST + LeanSphincsProtocolVerifier.GAS_COST);
   }
 
   /** The default code approves only with the sender's secp256k1 proof over the signature hash. */
@@ -367,6 +353,10 @@ class FrameTransactionPoolPolicyTest {
         Arguments.of(
             "the proof of another key",
             List.of(proof(Address.SECP256K1_VERIFIER, OTHER, 3_100L, 65), SELF_VERIFY)),
+        Arguments.of(
+            "a proof over an explicit msg",
+            List.of(
+                proof(Address.SECP256K1_VERIFIER, SENDER, EXPLICIT_MSG, 3_100L, 65), SELF_VERIFY)),
         Arguments.of(
             "a leanSPHINCS proof of the sender",
             List.of(proof(Address.LEANSPHINCS_VERIFIER, SENDER, 21_300L, 5_682), SELF_VERIFY)),
@@ -453,6 +443,28 @@ class FrameTransactionPoolPolicyTest {
         .isEqualTo(TransactionInvalidReason.FRAME_MEMPOOL_POLICY_VIOLATION);
     assertThat(result.getErrorMessage())
         .isEqualTo("the chain head has no protocol verifier for proof frame 0");
+  }
+
+  @Test
+  void claimsCheckReportsALaterVerifierTheChainHeadLacksAsAPolicyViolation() {
+    final Address signer = Address.extract(KEYS.getPublicKey());
+    final Transaction unsigned =
+        Transaction.builder()
+            .copiedFrom(signedTransaction())
+            .frames(
+                List.of(
+                    ProofFrames.secp256k1(signer),
+                    proof(Address.LEANSPHINCS_VERIFIER, OTHER, 21_300L, 5_682),
+                    SELF_VERIFY))
+            .build();
+
+    final ValidationResult<TransactionInvalidReason> result =
+        checkClaims(ProofFrames.sign(unsigned, 0, KEYS));
+
+    assertThat(result.getInvalidReason())
+        .isEqualTo(TransactionInvalidReason.FRAME_MEMPOOL_POLICY_VIOLATION);
+    assertThat(result.getErrorMessage())
+        .isEqualTo("the chain head has no protocol verifier for proof frame 1");
   }
 
   @Test

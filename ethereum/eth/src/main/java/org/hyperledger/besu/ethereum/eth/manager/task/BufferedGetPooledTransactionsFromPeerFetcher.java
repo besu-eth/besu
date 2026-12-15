@@ -23,6 +23,7 @@ import org.hyperledger.besu.ethereum.eth.manager.EthPeer;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.PeerTaskExecutorResponseCode;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.PeerTaskExecutorResult;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.task.GetPooledTransactionsFromPeerTask;
+import org.hyperledger.besu.ethereum.eth.transactions.FrameClaimCheck;
 import org.hyperledger.besu.ethereum.eth.transactions.PeerTransactionTracker;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionAnnouncement;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPool;
@@ -47,6 +48,7 @@ public class BufferedGetPooledTransactionsFromPeerFetcher {
 
   private final TransactionPool transactionPool;
   private final PeerTransactionTracker transactionTracker;
+  private final FrameClaimCheck frameClaimCheck;
   private final EthContext ethContext;
   private final EthPeer peer;
   private final int maxTransactionsMessageSize;
@@ -61,6 +63,7 @@ public class BufferedGetPooledTransactionsFromPeerFetcher {
     this.peer = peer;
     this.transactionPool = transactionPool;
     this.transactionTracker = transactionTracker;
+    this.frameClaimCheck = new FrameClaimCheck(transactionPool, transactionTracker);
     this.maxTransactionsMessageSize = maxTransactionsMessageSize;
   }
 
@@ -149,20 +152,16 @@ public class BufferedGetPooledTransactionsFromPeerFetcher {
 
       } else {
         final List<Transaction> retrievedTransactions = taskResult.result().get();
-        final List<Transaction> unseenFrameTransactions =
-            retrievedTransactions.stream()
-                .filter(tx -> tx.getType().supportsFrames())
-                .filter(tx -> !transactionTracker.alreadySeenTransaction(tx.getHash()))
-                .toList();
-        if (!unseenFrameTransactions.isEmpty()
-            && transactionPool.hasFalseClaim(unseenFrameTransactions)) {
+        final FrameClaimCheck.Outcome claims = frameClaimCheck.check(peer, retrievedTransactions);
+        if (claims.hasFalseClaim()) {
           LOG.debug("Proof whose claim does not hold received, disconnecting: {}", peer);
           peer.disconnect(DisconnectReason.SUBPROTOCOL_TRIGGERED_INVALID_PROOF);
           break;
         }
+        transactionTracker.markTransactionsAsSeen(peer, toHashList(claims.admitted()));
+        frameClaimCheck.settle(
+            peer, claims, transactionPool.addRemoteTransactions(claims.admitted()));
         final List<Hash> retrievedHashes = toHashList(retrievedTransactions);
-        transactionTracker.markTransactionsAsSeen(peer, retrievedHashes);
-        transactionPool.addRemoteTransactions(retrievedTransactions);
 
         // From the specification:
         // The transactions must be in same order as in the request, but it is OK to

@@ -36,6 +36,7 @@ class TransactionsMessageProcessor {
   static final String METRIC_LABEL = "transactions";
   private final PeerTransactionTracker transactionTracker;
   private final TransactionPool transactionPool;
+  private final FrameClaimCheck frameClaimCheck;
 
   private final TransactionPoolMetrics metrics;
   private final int maxTransactionsPerMessage;
@@ -47,6 +48,7 @@ class TransactionsMessageProcessor {
       final int maxTransactionsPerMessage) {
     this.transactionTracker = transactionTracker;
     this.transactionPool = transactionPool;
+    this.frameClaimCheck = new FrameClaimCheck(transactionPool, transactionTracker);
     this.metrics = metrics;
     this.maxTransactionsPerMessage = maxTransactionsPerMessage;
     metrics.initExpiredMessagesCounter(METRIC_LABEL);
@@ -92,23 +94,18 @@ class TransactionsMessageProcessor {
               maxTransactionsPerMessage, transactionPool.codeDelegationListLimit());
 
       // Before marking as seen: a dropped message must not hide the valid transactions it carries.
-      final List<Transaction> unseenFrameTransactions =
-          incomingTransactions.stream()
-              .filter(tx -> tx.getType().supportsFrames())
-              .filter(tx -> !transactionTracker.alreadySeenTransaction(tx.getHash()))
-              .toList();
-      if (!unseenFrameTransactions.isEmpty()
-          && transactionPool.hasFalseClaim(unseenFrameTransactions)) {
+      final FrameClaimCheck.Outcome claims = frameClaimCheck.check(peer, incomingTransactions);
+      if (claims.hasFalseClaim()) {
         LOG.debug("Proof whose claim does not hold received, disconnecting: {}", peer);
         peer.disconnect(DisconnectReason.SUBPROTOCOL_TRIGGERED_INVALID_PROOF);
         return;
       }
 
       final Collection<Transaction> freshTransactions =
-          transactionTracker.receivedTransactions(peer, incomingTransactions);
+          transactionTracker.receivedTransactions(peer, claims.admitted());
 
       metrics.incrementAlreadySeenTransactions(
-          METRIC_LABEL, incomingTransactions.size() - freshTransactions.size());
+          METRIC_LABEL, claims.admitted().size() - freshTransactions.size());
       LOG.atTrace()
           .setMessage("Received transactions message: peer={} incoming hashes={}, fresh hashes={}")
           .addArgument(peer)
@@ -116,7 +113,8 @@ class TransactionsMessageProcessor {
           .addArgument(() -> toHashList(freshTransactions))
           .log();
 
-      transactionPool.addRemoteTransactions(freshTransactions);
+      frameClaimCheck.settle(
+          peer, claims, transactionPool.addRemoteTransactions(freshTransactions));
 
     } catch (final RLPException ex) {
       if (peer != null) {

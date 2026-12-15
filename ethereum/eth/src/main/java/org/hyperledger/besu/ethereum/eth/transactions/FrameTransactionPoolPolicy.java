@@ -50,11 +50,10 @@ import org.jspecify.annotations.Nullable;
  * The EIP-8141 public-mempool policy for frame transactions.
  *
  * <p>It admits {@code [proof*, expiry_verify?, self_verify, (SENDER|DEFAULT)*]} with protocol
- * verifiers, each proof over the signature hash with a claim of its own, and no blobs, and rejects
- * every other shape with {@link TransactionInvalidReason#FRAME_MEMPOOL_POLICY_VIOLATION}. The
- * validation prefix of a sender without code is evaluated directly, and that of a sender with code
- * is simulated at the chain head. A pending transaction is not checked again when the state its
- * prefix read changes.
+ * verifiers, each proof with a claim of its own, and no blobs, and rejects every other shape with
+ * {@link TransactionInvalidReason#FRAME_MEMPOOL_POLICY_VIOLATION}. The validation prefix of a
+ * sender without code is evaluated directly, and that of a sender with code is simulated at the
+ * chain head. A pending transaction is not checked again when the state its prefix read changes.
  */
 public final class FrameTransactionPoolPolicy {
 
@@ -130,13 +129,8 @@ public final class FrameTransactionPoolPolicy {
         return violation(
             "the execution limit of proof frame " + i + " is below " + minExecutionGas);
       }
-      // A proof over the signature hash holds in this transaction only, so it cannot be replayed.
-      final Bytes claim = proof.claim();
-      if (claim.size() == Frame.CLAIM_SIZE && !claim.slice(Bytes32.SIZE).isZero()) {
-        return violation("proof frame " + i + " signs an explicit msg instead of the transaction");
-      }
       // One proof satisfies a claim; a copy would only be verified again.
-      if (!claims.add(Bytes.concatenate(verifier.getBytes(), claim))) {
+      if (!claims.add(Bytes.concatenate(verifier.getBytes(), proof.claim()))) {
         return violation("proof frame " + i + " repeats the claim of an earlier proof frame");
       }
     }
@@ -384,6 +378,20 @@ public final class FrameTransactionPoolPolicy {
               + headTimestamp);
     }
     return ValidationResult.valid();
+  }
+
+  /**
+   * The verifier gas of the proof frames of a frame transaction.
+   *
+   * @param transaction the frame transaction
+   * @return the summed gas of the protocol verifiers its proof frames name
+   */
+  static long proofGas(final Transaction transaction) {
+    final Address sender = transaction.getSender();
+    final List<Frame> frames = transaction.getFrames().orElseThrow();
+    return frames.subList(0, proofCount(frames)).stream()
+        .mapToLong(proof -> VERIFIER_GAS.getOrDefault(proof.resolvedTarget(sender), 0L))
+        .sum();
   }
 
   // Proof frames lead the frames.

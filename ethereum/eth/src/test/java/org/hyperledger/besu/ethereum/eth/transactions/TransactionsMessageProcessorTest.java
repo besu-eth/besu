@@ -22,6 +22,7 @@ import static java.util.Collections.singletonList;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hyperledger.besu.ethereum.eth.core.transactions.SetCodeTransactionFixture.createSetCodeTransaction;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeast;
@@ -45,13 +46,17 @@ import org.hyperledger.besu.ethereum.eth.EthProtocolConfiguration;
 import org.hyperledger.besu.ethereum.eth.manager.EthPeer;
 import org.hyperledger.besu.ethereum.eth.messages.EthProtocolMessages;
 import org.hyperledger.besu.ethereum.eth.messages.TransactionsMessage;
+import org.hyperledger.besu.ethereum.mainnet.ValidationResult;
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.RawMessage;
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.messages.DisconnectMessage.DisconnectReason;
+import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
+import org.hyperledger.besu.evm.precompile.Secp256k1ProtocolVerifier;
 import org.hyperledger.besu.metrics.StubMetricsSystem;
 
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import org.apache.tuweni.bytes.Bytes;
@@ -161,6 +166,7 @@ public class TransactionsMessageProcessorTest {
   @Test
   public void shouldDisconnectPeerThatSendsAFalseClaimBeforeMarkingTransactionsAsSeen() {
     final Transaction frameTransaction = frameTransaction();
+    when(transactionTracker.reserveProofGas(eq(peer1), anyLong())).thenReturn(true);
     when(transactionPool.hasFalseClaim(any())).thenReturn(true);
 
     messageHandler.processTransactionsMessage(
@@ -196,8 +202,12 @@ public class TransactionsMessageProcessorTest {
   @Test
   public void shouldAddUnseenFrameTransactionWhoseClaimsHold() {
     final Transaction frameTransaction = frameTransaction();
+    when(transactionTracker.reserveProofGas(peer1, Secp256k1ProtocolVerifier.GAS_COST))
+        .thenReturn(true);
     when(transactionTracker.receivedTransactions(eq(peer1), any()))
         .thenAnswer(invocation -> invocation.getArgument(1));
+    when(transactionPool.addRemoteTransactions(any()))
+        .thenReturn(Map.of(frameTransaction.getHash(), ValidationResult.valid()));
 
     messageHandler.processTransactionsMessage(
         peer1, TransactionsMessage.create(List.of(frameTransaction)), now(), ofMinutes(1));
@@ -210,6 +220,44 @@ public class TransactionsMessageProcessorTest {
                 transactions ->
                     Transaction.toHashList(transactions)
                         .equals(List.of(frameTransaction.getHash()))));
+    verify(transactionTracker).releaseProofGas(peer1, Secp256k1ProtocolVerifier.GAS_COST);
+  }
+
+  @Test
+  public void shouldKeepChargingTheVerifiedProofsOfARejectedFrameTransaction() {
+    final Transaction frameTransaction = frameTransaction();
+    when(transactionTracker.reserveProofGas(peer1, Secp256k1ProtocolVerifier.GAS_COST))
+        .thenReturn(true);
+    when(transactionTracker.receivedTransactions(eq(peer1), any()))
+        .thenAnswer(invocation -> invocation.getArgument(1));
+    when(transactionPool.addRemoteTransactions(any()))
+        .thenReturn(
+            Map.of(
+                frameTransaction.getHash(),
+                ValidationResult.invalid(TransactionInvalidReason.NONCE_TOO_LOW)));
+    when(transactionPool.verifiedProofGas(any())).thenReturn(Secp256k1ProtocolVerifier.GAS_COST);
+
+    messageHandler.processTransactionsMessage(
+        peer1, TransactionsMessage.create(List.of(frameTransaction)), now(), ofMinutes(1));
+
+    verify(transactionTracker, never()).releaseProofGas(any(), anyLong());
+  }
+
+  @Test
+  public void shouldDropFrameTransactionsOverThePeersBudgetUnverifiedAndUnseen() {
+    final Transaction frameTransaction = frameTransaction();
+    when(transactionTracker.receivedTransactions(peer1, List.of(transaction1)))
+        .thenReturn(List.of(transaction1));
+
+    messageHandler.processTransactionsMessage(
+        peer1,
+        TransactionsMessage.create(asList(transaction1, frameTransaction)),
+        now(),
+        ofMinutes(1));
+
+    verify(transactionTracker).receivedTransactions(peer1, List.of(transaction1));
+    verify(transactionPool).addRemoteTransactions(List.of(transaction1));
+    verifyNoMoreTransactionPoolInteractions();
   }
 
   @Test

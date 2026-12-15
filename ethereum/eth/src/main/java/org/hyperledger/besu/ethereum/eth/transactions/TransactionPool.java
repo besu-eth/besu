@@ -643,6 +643,15 @@ public class TransactionPool implements BlockAddedObserver {
     }
   }
 
+  // The verifier gas of a frame transaction's proofs if this pool verified them to hold, else 0.
+  long verifiedProofGas(final Transaction transaction) {
+    return getChainHeadBlockHeader()
+        .map(protocolSchedule::getByBlockHeader)
+        .filter(spec -> transaction.proofsHoldUnder(spec.getPrecompileContractRegistry()))
+        .map(unused -> FrameTransactionPoolPolicy.proofGas(transaction))
+        .orElse(0L);
+  }
+
   private ValidationResultAndAccount validateTransaction(
       final Transaction transaction, final boolean isLocal, final boolean hasPriority) {
 

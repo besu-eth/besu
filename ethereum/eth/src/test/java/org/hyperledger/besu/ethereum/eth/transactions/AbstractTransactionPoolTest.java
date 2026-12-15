@@ -53,7 +53,6 @@ import static org.mockito.Mockito.when;
 import static org.mockito.quality.Strictness.LENIENT;
 
 import org.hyperledger.besu.crypto.KeyPair;
-import org.hyperledger.besu.crypto.SECPSignature;
 import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
@@ -82,6 +81,7 @@ import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 import org.hyperledger.besu.evm.gascalculator.AmsterdamGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.CancunGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.OsakaGasCalculator;
+import org.hyperledger.besu.evm.precompile.Secp256k1ProtocolVerifier;
 import org.hyperledger.besu.plugin.services.TransactionPoolValidatorService;
 import org.hyperledger.besu.plugin.services.txvalidator.PluginTransactionPoolValidator;
 import org.hyperledger.besu.plugin.services.txvalidator.PluginTransactionPoolValidatorFactory;
@@ -100,7 +100,6 @@ import java.util.stream.Stream;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
-import org.apache.tuweni.units.bigints.UInt256;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledIf;
 import org.junit.jupiter.api.condition.EnabledIf;
@@ -1296,37 +1295,15 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
 
   @Test
   @EnabledIf("isLayeredBaseFeeMarket")
-  public void shouldRejectAProofOverAnExplicitMsgWithoutVerifyingIt() {
-    final Bytes32 msg = Bytes32.leftPad(Bytes.of(1));
-    final SECPSignature signature =
-        SignatureAlgorithmFactory.getInstance().sign(msg, FRAME_SENDER_KEY_PAIR);
-    final Frame explicitMsgProof =
-        new Frame(
-            Frame.MODE_PROOF,
-            0,
-            Optional.of(Address.SECP256K1_VERIFIER),
-            ProofFrames.SECP256K1_PROOF_GAS,
-            0L,
-            Wei.ZERO,
-            Bytes.concatenate(
-                Bytes32.leftPad(FRAME_SENDER.getBytes()),
-                msg,
-                Bytes.of(signature.getRecId()),
-                UInt256.valueOf(signature.getR()),
-                UInt256.valueOf(signature.getS())));
-    final Transaction frameTransaction =
-        createFrameTransaction(
-            FRAME_SENDER,
-            0,
-            List.of(explicitMsgProof, selfVerifyFrame(), userOpFrame(50_000L, 0L)),
-            FRAME_PRIORITY_FEE);
+  public void shouldCountTheProofGasOfAFrameTransactionOnceItsClaimsHold() {
+    final Transaction frameTransaction = createFrameTransaction(0);
+    givenTransactionIsValid(frameTransaction);
+    assertThat(transactionPool.verifiedProofGas(frameTransaction)).isZero();
 
     assertThat(transactionPool.hasFalseClaim(List.of(frameTransaction))).isFalse();
-    assertThat(addRemoteTransaction(frameTransaction).getInvalidReason())
-        .isEqualTo(FRAME_MEMPOOL_POLICY_VIOLATION);
-    // Its claims hold, yet the pool never verified them.
-    assertThat(frameTransaction.proofsHoldUnder(protocolVerifiers)).isFalse();
-    assertThat(frameTransaction.verifyProofs(protocolVerifiers)).isEmpty();
+
+    assertThat(transactionPool.verifiedProofGas(frameTransaction))
+        .isEqualTo(Secp256k1ProtocolVerifier.GAS_COST);
   }
 
   @Test
@@ -1362,6 +1339,26 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
             .get()
             .validate(eq(falseClaim), any(Optional.class), any(Optional.class), any()))
         .thenReturn(ValidationResult.invalid(INVALID_TRANSACTION_FORMAT));
+
+    assertThat(transactionPool.hasFalseClaim(List.of(falseClaim))).isFalse();
+  }
+
+  @Test
+  @EnabledIf("isLayeredBaseFeeMarket")
+  public void shouldNotVerifyClaimsOfFrameTransactionAboveTheP2pFeeCap() {
+    transactionPool = createTransactionPool(b -> b.p2pTxFeeCap(FRAME_FEE_PER_GAS.subtract(1)));
+    final Transaction falseClaim = withFalseProof(createFrameTransaction(0));
+    givenTransactionIsValid(falseClaim);
+
+    assertThat(transactionPool.hasFalseClaim(List.of(falseClaim))).isFalse();
+  }
+
+  @Test
+  @EnabledIf("isLayeredBaseFeeMarket")
+  public void shouldNotVerifyClaimsOfFrameTransactionBelowTheMinGasPrice() {
+    transactionPool = createTransactionPool(b -> b.minGasPrice(FRAME_FEE_PER_GAS.add(1)));
+    final Transaction falseClaim = withFalseProof(createFrameTransaction(0));
+    givenTransactionIsValid(falseClaim);
 
     assertThat(transactionPool.hasFalseClaim(List.of(falseClaim))).isFalse();
   }
