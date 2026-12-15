@@ -46,6 +46,8 @@ public enum BlockStateCallError {
   GAS_PRICE_TOO_LOW(-32602, "Gas price too low"),
   /** Max fee per gas is below the block base fee. */
   GAS_PRICE_BELOW_BASE_FEE(-38012, "BaseFeePerGas too low"),
+  /** Transaction gas limit exceeds the EIP-7825 cap. */
+  TRANSACTION_GAS_LIMIT_TOO_HIGH(-32602, "Transaction gas limit too high"),
   /** Intrinsic gas exceeds gas limit. */
   INTRINSIC_GAS_EXCEEDS_GAS_LIMIT(-38013, "Intrinsic gas exceeds gas limit"),
   /** Unknown error. */
