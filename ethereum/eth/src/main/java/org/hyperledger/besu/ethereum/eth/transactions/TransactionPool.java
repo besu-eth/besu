@@ -606,21 +606,22 @@ public class TransactionPool implements BlockAddedObserver {
   }
 
   /**
-   * Whether a remote frame transaction that passes the checks reading no state has a claim that a
-   * protocol verifier of the chain head rejects.
+   * Finds the first remote frame transaction that passes the checks reading no state and has a
+   * claim that a protocol verifier of the chain head rejects.
    *
    * @param transactions the transactions to check, in order, up to the first such claim
-   * @return true if one of them has such a claim
+   * @return the first transaction with such a claim, or empty
    */
-  public boolean hasFalseClaim(final Collection<Transaction> transactions) {
+  public Optional<Transaction> firstFalseClaim(final Collection<Transaction> transactions) {
     final BlockHeader chainHeadBlockHeader = getChainHeadBlockHeader().orElse(null);
     if (chainHeadBlockHeader == null) {
-      return false;
+      return Optional.empty();
     }
     final ProtocolSpec chainHeadSpec = protocolSchedule.getByBlockHeader(chainHeadBlockHeader);
     return transactions.stream()
         .filter(transaction -> transaction.getType().supportsFrames())
-        .anyMatch(transaction -> hasFalseClaim(transaction, chainHeadBlockHeader, chainHeadSpec));
+        .filter(transaction -> hasFalseClaim(transaction, chainHeadBlockHeader, chainHeadSpec))
+        .findFirst();
   }
 
   private boolean hasFalseClaim(

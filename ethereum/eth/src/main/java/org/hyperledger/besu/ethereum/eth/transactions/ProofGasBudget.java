@@ -45,7 +45,8 @@ public final class ProofGasBudget implements BlockAddedObserver {
   private long charged;
 
   /**
-   * Creates a budget whose total is {@link #PEER_GAS} for each peer the node may have.
+   * Creates a budget whose total is {@link #PEER_GAS} times the maximum number of peers, or one
+   * peer's budget if that is 0.
    *
    * @param maxPeers the maximum number of peers
    */
@@ -67,7 +68,7 @@ public final class ProofGasBudget implements BlockAddedObserver {
         inFlightByPeer.getOrDefault(peerId, 0L) + chargedByPeer.getOrDefault(peerId, 0L);
     if (inFlightTransactions.contains(transaction)
         || peerUsed + gas > PEER_GAS
-        || inFlight + charged + gas > maxPeers.getAsInt() * PEER_GAS) {
+        || inFlight + charged + gas > Math.max(1, maxPeers.getAsInt()) * PEER_GAS) {
       return false;
     }
     inFlightTransactions.add(transaction);

@@ -161,7 +161,7 @@ public class BufferedGetPooledTransactionsFromPeerFetcherTest {
     when(peerTaskExecutor.executeAgainstPeer(
             any(GetPooledTransactionsFromPeerTask.class), eq(ethPeer)))
         .thenReturn(peerTaskResult);
-    when(transactionPool.hasFalseClaim(taskResult)).thenReturn(true);
+    when(transactionPool.firstFalseClaim(taskResult)).thenReturn(Optional.of(transaction));
 
     announceFrameTransaction(transaction);
     fetcher.requestTransactions();
@@ -188,7 +188,7 @@ public class BufferedGetPooledTransactionsFromPeerFetcherTest {
     announceFrameTransaction(overBudget);
     fetcher.requestTransactions();
 
-    verify(transactionPool, never()).hasFalseClaim(any());
+    verify(transactionPool, never()).firstFalseClaim(any());
     verify(transactionPool).addRemoteTransactions(List.of(transaction));
     assertThat(transactionTracker.hasPeerSeenTransaction(ethPeer, transaction.getHash())).isTrue();
     assertThat(transactionTracker.hasPeerSeenTransaction(ethPeer, overBudget.getHash())).isFalse();
@@ -213,7 +213,7 @@ public class BufferedGetPooledTransactionsFromPeerFetcherTest {
     announceFrameTransaction(transaction);
     fetcher.requestTransactions();
 
-    verify(transactionPool, never()).hasFalseClaim(any());
+    verify(transactionPool, never()).firstFalseClaim(any());
     verify(ethPeer, never()).disconnect(any(DisconnectReason.class));
     verify(transactionPool).addRemoteTransactions(List.of());
   }

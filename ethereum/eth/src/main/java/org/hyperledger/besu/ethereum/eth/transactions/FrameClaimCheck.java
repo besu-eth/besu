@@ -23,6 +23,7 @@ import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.Function;
 
 import org.apache.tuweni.bytes.Bytes;
@@ -75,6 +76,7 @@ public final class FrameClaimCheck {
     final Bytes peerId = peer.getId();
     final List<Transaction> admitted = new ArrayList<>(transactions.size());
     final List<Transaction> reserved = new ArrayList<>();
+    final List<Transaction> dropped = new ArrayList<>();
     for (final Transaction transaction : transactions) {
       if (!transaction.getType().supportsFrames()
           || transactionTracker.alreadySeenTransaction(transaction.getHash())) {
@@ -83,36 +85,43 @@ public final class FrameClaimCheck {
           peerId, transaction.getHash(), FrameTransactionPoolPolicy.proofGas(transaction))) {
         admitted.add(transaction);
         reserved.add(transaction);
+      } else {
+        dropped.add(transaction);
       }
     }
-    if (admitted.size() < transactions.size()) {
-      metrics.incrementUnverifiedFrameTransactions(transactions.size() - admitted.size());
+    if (!dropped.isEmpty()) {
+      // The peer has them, so they are not sent back to it.
+      transactionTracker.markAnnouncementsAsSeenByTransaction(peer, dropped);
+      metrics.incrementUnverifiedFrameTransactions(dropped.size());
     }
 
-    boolean claimsHold = false;
+    Optional<Transaction> falseClaim = Optional.empty();
     Map<Hash, ValidationResult<TransactionInvalidReason>> results = Map.of();
     try {
-      claimsHold = reserved.isEmpty() || !transactionPool.hasFalseClaim(reserved);
-      if (claimsHold) {
+      falseClaim =
+          reserved.isEmpty() ? Optional.empty() : transactionPool.firstFalseClaim(reserved);
+      if (falseClaim.isEmpty()) {
         results = addToPool.apply(admitted);
       }
-      return claimsHold;
+      return falseClaim.isEmpty();
     } finally {
-      settle(peerId, reserved, claimsHold, results);
+      settle(peerId, reserved, falseClaim, results);
     }
   }
 
-  // A false claim charges all reservations, else only held proofs of rejected transactions.
+  // Verified proofs stay charged unless the pool added their transaction.
   private void settle(
       final Bytes peerId,
       final List<Transaction> reserved,
-      final boolean claimsHold,
+      final Optional<Transaction> falseClaim,
       final Map<Hash, ValidationResult<TransactionInvalidReason>> results) {
     for (final Transaction transaction : reserved) {
       final ValidationResult<TransactionInvalidReason> result = results.get(transaction.getHash());
+      final boolean added = result != null && result.isValid();
       final boolean charge =
-          !claimsHold
-              || (result != null && !result.isValid() && transactionPool.proofsHold(transaction));
+          !added
+              && (falseClaim.filter(transaction::equals).isPresent()
+                  || transactionPool.proofsHold(transaction));
       budget.settle(
           peerId, transaction.getHash(), FrameTransactionPoolPolicy.proofGas(transaction), charge);
     }

@@ -1277,9 +1277,9 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
     givenTransactionIsValid(holds);
     givenTransactionIsValid(falseClaim);
 
-    assertThat(transactionPool.hasFalseClaim(List.of(createTransaction(0), holds))).isFalse();
-    assertThat(transactionPool.hasFalseClaim(List.of(createTransaction(0), holds, falseClaim)))
-        .isTrue();
+    assertThat(transactionPool.firstFalseClaim(List.of(createTransaction(0), holds))).isEmpty();
+    assertThat(transactionPool.firstFalseClaim(List.of(createTransaction(0), holds, falseClaim)))
+        .contains(falseClaim);
   }
 
   @Test
@@ -1289,7 +1289,7 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
     final Transaction copy = ProofFrames.withProof(createFrameTransaction(1), 0, signature);
     givenTransactionIsValid(copy);
 
-    assertThat(transactionPool.hasFalseClaim(List.of(copy))).isTrue();
+    assertThat(transactionPool.firstFalseClaim(List.of(copy))).contains(copy);
   }
 
   @Test
@@ -1299,7 +1299,7 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
     givenTransactionIsValid(frameTransaction);
     assertThat(transactionPool.proofsHold(frameTransaction)).isFalse();
 
-    assertThat(transactionPool.hasFalseClaim(List.of(frameTransaction))).isFalse();
+    assertThat(transactionPool.firstFalseClaim(List.of(frameTransaction))).isEmpty();
 
     assertThat(transactionPool.proofsHold(frameTransaction)).isTrue();
   }
@@ -1326,7 +1326,7 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
                 FRAME_FEE_PER_GAS.multiply(1_000_000L),
                 FRAME_PRIORITY_FEE));
 
-    assertThat(transactionPool.hasFalseClaim(List.of(frameTransaction))).isFalse();
+    assertThat(transactionPool.firstFalseClaim(List.of(frameTransaction))).isEmpty();
   }
 
   @Test
@@ -1338,7 +1338,7 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
             .validate(eq(falseClaim), any(Optional.class), any(Optional.class), any()))
         .thenReturn(ValidationResult.invalid(INVALID_TRANSACTION_FORMAT));
 
-    assertThat(transactionPool.hasFalseClaim(List.of(falseClaim))).isFalse();
+    assertThat(transactionPool.firstFalseClaim(List.of(falseClaim))).isEmpty();
   }
 
   @Test
@@ -1348,7 +1348,7 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
     final Transaction falseClaim = withFalseProof(createFrameTransaction(0));
     givenTransactionIsValid(falseClaim);
 
-    assertThat(transactionPool.hasFalseClaim(List.of(falseClaim))).isFalse();
+    assertThat(transactionPool.firstFalseClaim(List.of(falseClaim))).isEmpty();
   }
 
   @Test
@@ -1358,7 +1358,7 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
     final Transaction falseClaim = withFalseProof(createFrameTransaction(0));
     givenTransactionIsValid(falseClaim);
 
-    assertThat(transactionPool.hasFalseClaim(List.of(falseClaim))).isFalse();
+    assertThat(transactionPool.firstFalseClaim(List.of(falseClaim))).isEmpty();
   }
 
   @Test
@@ -1370,7 +1370,7 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
             .validate(eq(falseClaim), any(Optional.class), any(Optional.class), any()))
         .thenThrow(new RuntimeException("simulated unexpected validation error"));
 
-    assertThat(transactionPool.hasFalseClaim(List.of(falseClaim))).isFalse();
+    assertThat(transactionPool.firstFalseClaim(List.of(falseClaim))).isEmpty();
   }
 
   @ParameterizedTest

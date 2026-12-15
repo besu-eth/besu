@@ -175,7 +175,7 @@ public class TransactionsMessageProcessorTest {
   @Test
   public void shouldDisconnectPeerThatSendsAFalseClaimBeforeMarkingTransactionsAsSeen() {
     final Transaction frameTransaction = frameTransaction();
-    when(transactionPool.hasFalseClaim(any())).thenReturn(true);
+    when(transactionPool.firstFalseClaim(any())).thenReturn(Optional.of(frameTransaction));
 
     messageHandler.processTransactionsMessage(
         peer1,
@@ -184,7 +184,7 @@ public class TransactionsMessageProcessorTest {
         ofMinutes(1));
 
     verify(transactionPool)
-        .hasFalseClaim(
+        .firstFalseClaim(
             argThat(
                 transactions ->
                     Transaction.toHashList(transactions)
@@ -203,7 +203,7 @@ public class TransactionsMessageProcessorTest {
     messageHandler.processTransactionsMessage(
         peer1, TransactionsMessage.create(List.of(frameTransaction)), now(), ofMinutes(1));
 
-    verify(transactionPool, never()).hasFalseClaim(any());
+    verify(transactionPool, never()).firstFalseClaim(any());
     verify(peer1, never()).disconnect(any());
   }
 
@@ -218,7 +218,7 @@ public class TransactionsMessageProcessorTest {
     messageHandler.processTransactionsMessage(
         peer1, TransactionsMessage.create(List.of(frameTransaction)), now(), ofMinutes(1));
 
-    verify(transactionPool).hasFalseClaim(any());
+    verify(transactionPool).firstFalseClaim(any());
     verify(peer1, never()).disconnect(any());
     verify(transactionPool)
         .addRemoteTransactions(
