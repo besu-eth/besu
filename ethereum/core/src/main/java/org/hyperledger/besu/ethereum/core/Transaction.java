@@ -1552,7 +1552,7 @@ public class Transaction
             detachedTo,
             value,
             signature,
-            payload,
+            payload.detachedCopy(),
             detachedAccessList,
             sender,
             chainId,

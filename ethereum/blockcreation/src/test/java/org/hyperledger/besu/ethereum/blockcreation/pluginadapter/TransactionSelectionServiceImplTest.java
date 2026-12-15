@@ -14,22 +14,175 @@
  */
 package org.hyperledger.besu.ethereum.blockcreation.pluginadapter;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import org.hyperledger.besu.datatypes.Address;
+import org.hyperledger.besu.datatypes.Log;
+import org.hyperledger.besu.datatypes.Transaction;
 import org.hyperledger.besu.evm.frame.MessageFrame;
+import org.hyperledger.besu.evm.worldstate.WorldView;
 import org.hyperledger.besu.plugin.data.ProcessableBlockHeader;
 import org.hyperledger.besu.plugin.services.tracer.BlockAwareOperationTracer;
 import org.hyperledger.besu.plugin.services.txselection.PluginTransactionSelector;
 import org.hyperledger.besu.plugin.services.txselection.PluginTransactionSelectorFactory;
 import org.hyperledger.besu.plugin.services.txselection.SelectorsStateManager;
 
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import org.apache.tuweni.bytes.Bytes;
 import org.junit.jupiter.api.Test;
 
 class TransactionSelectionServiceImplTest {
+
+  /**
+   * A selector plugin that keeps the default {@code NO_TRACING} tracer must not force block
+   * building onto the traced interpreter path: the canonical {@code NO_TRACING} is returned, which
+   * the block transaction selector recognizes by identity.
+   */
+  @Test
+  void aggregatedTracerOfNonTracingSelectorsIsTheCanonicalNoTracing() {
+    final TransactionSelectionServiceImpl service = new TransactionSelectionServiceImpl();
+    // a selector that evaluates transactions but keeps the default NO_TRACING tracer
+    service.registerPluginTransactionSelectorFactory(factory(selector()));
+
+    final BlockAwareOperationTracer tracer =
+        service
+            .createPluginTransactionSelector(
+                mock(ProcessableBlockHeader.class), mock(SelectorsStateManager.class))
+            .getOperationTracer();
+
+    assertThat(tracer).isSameAs(BlockAwareOperationTracer.NO_TRACING);
+  }
+
+  /**
+   * A plugin tracer that reports itself disabled may still rely on the transaction-level callbacks,
+   * which are not gated on its enablement, so it is kept and called.
+   */
+  @Test
+  void aggregatedTracerKeepsADisabledPluginTracer() {
+    final AtomicInteger endedTransactions = new AtomicInteger();
+    final TransactionSelectionServiceImpl service = new TransactionSelectionServiceImpl();
+    service.registerPluginTransactionSelectorFactory(factory(selector()));
+    service.registerPluginTransactionSelectorFactory(
+        factory(
+            selector(
+                new BlockAwareOperationTracer() {
+                  @Override
+                  public boolean isEnabled() {
+                    return false;
+                  }
+
+                  @Override
+                  public void traceEndTransaction(
+                      final WorldView worldView,
+                      final Transaction tx,
+                      final boolean status,
+                      final Bytes output,
+                      final List<Log> logs,
+                      final long gasUsed,
+                      final Set<Address> selfDestructs,
+                      final long timeNs) {
+                    endedTransactions.incrementAndGet();
+                  }
+                })));
+
+    final BlockAwareOperationTracer tracer =
+        service
+            .createPluginTransactionSelector(
+                mock(ProcessableBlockHeader.class), mock(SelectorsStateManager.class))
+            .getOperationTracer();
+
+    assertThat(tracer).isNotSameAs(BlockAwareOperationTracer.NO_TRACING);
+    tracer.traceEndTransaction(null, null, true, Bytes.EMPTY, List.of(), 0, Set.of(), 0);
+    assertThat(endedTransactions).hasValue(1);
+  }
+
+  @Test
+  void aggregatedTracerOfATracingSelectorIsEnabled() {
+    final TransactionSelectionServiceImpl service = new TransactionSelectionServiceImpl();
+    service.registerPluginTransactionSelectorFactory(
+        factory(
+            selector(
+                new BlockAwareOperationTracer() {
+                  @Override
+                  public boolean isEnabled() {
+                    return true;
+                  }
+                })));
+
+    final BlockAwareOperationTracer tracer =
+        service
+            .createPluginTransactionSelector(
+                mock(ProcessableBlockHeader.class), mock(SelectorsStateManager.class))
+            .getOperationTracer();
+
+    assertThat(tracer.isEnabled()).isTrue();
+  }
+
+  private static PluginTransactionSelectorFactory factory(
+      final PluginTransactionSelector selector) {
+    return new PluginTransactionSelectorFactory() {
+      @Override
+      public PluginTransactionSelector create(
+          final ProcessableBlockHeader pendingBlockHeader,
+          final SelectorsStateManager selectorsStateManager) {
+        return selector;
+      }
+    };
+  }
+
+  private static PluginTransactionSelector selector() {
+    return new PluginTransactionSelector() {
+      @Override
+      public org.hyperledger.besu.plugin.data.TransactionSelectionResult
+          evaluateTransactionPreProcessing(
+              final org.hyperledger.besu.plugin.services.txselection.TransactionEvaluationContext
+                  evaluationContext) {
+        return org.hyperledger.besu.plugin.data.TransactionSelectionResult.SELECTED;
+      }
+
+      @Override
+      public org.hyperledger.besu.plugin.data.TransactionSelectionResult
+          evaluateTransactionPostProcessing(
+              final org.hyperledger.besu.plugin.services.txselection.TransactionEvaluationContext
+                  evaluationContext,
+              final org.hyperledger.besu.plugin.data.TransactionProcessingResult processingResult) {
+        return org.hyperledger.besu.plugin.data.TransactionSelectionResult.SELECTED;
+      }
+    };
+  }
+
+  private static PluginTransactionSelector selector(final BlockAwareOperationTracer tracer) {
+    return new PluginTransactionSelector() {
+      @Override
+      public BlockAwareOperationTracer getOperationTracer() {
+        return tracer;
+      }
+
+      @Override
+      public org.hyperledger.besu.plugin.data.TransactionSelectionResult
+          evaluateTransactionPreProcessing(
+              final org.hyperledger.besu.plugin.services.txselection.TransactionEvaluationContext
+                  evaluationContext) {
+        return org.hyperledger.besu.plugin.data.TransactionSelectionResult.SELECTED;
+      }
+
+      @Override
+      public org.hyperledger.besu.plugin.data.TransactionSelectionResult
+          evaluateTransactionPostProcessing(
+              final org.hyperledger.besu.plugin.services.txselection.TransactionEvaluationContext
+                  evaluationContext,
+              final org.hyperledger.besu.plugin.data.TransactionProcessingResult processingResult) {
+        return org.hyperledger.besu.plugin.data.TransactionSelectionResult.SELECTED;
+      }
+    };
+  }
 
   /** Every plugin's tracer learns of an account a precompile reads, such as an EIP-8151 signer. */
   @Test

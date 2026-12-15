@@ -497,31 +497,58 @@ public class LayeredPendingTransactions implements PendingTransactions {
         .log();
 
     final var maxConfirmedNonceBySender = maxNonceBySender(blockHeader, confirmedTransactions);
+    blockAdded(blockHeader, maxConfirmedNonceBySender, reorgTransactions, feeMarket);
+  }
 
-    synchronized (this) {
-      // Before blockAdded, so that its promotions refill the slots the expired ones free.
-      try {
-        dropExpiredTransactions(blockHeader.getTimestamp());
-      } catch (final Throwable throwable) {
-        LOG.warn(
-            "Unexpected error when dropping expired transactions for block {}",
-            blockHeader.toLogString(),
-            throwable);
-      }
-      try {
-        prioritizedTransactions.blockAdded(feeMarket, blockHeader, maxConfirmedNonceBySender);
-      } catch (final Throwable throwable) {
-        LOG.warn(
-            "Unexpected error {} when managing added block {}, maxNonceBySender {}, reorgNonceRangeBySender {}",
-            throwable,
-            blockHeader.toLogString(),
-            maxConfirmedNonceBySender,
-            reorgTransactions);
-        LOG.warn("Stack trace", throwable);
-      }
+  @Override
+  public void manageDeepChainReorg(
+      final BlockHeader blockHeader,
+      final Map<Address, Long> senderNonces,
+      final FeeMarket feeMarket) {
+    LOG.atTrace()
+        .setMessage("Managing deep chain reorg to {}")
+        .addArgument(blockHeader::toLogString)
+        .log();
 
-      logConfirmed(blockHeader, maxConfirmedNonceBySender, reorgTransactions);
+    // the nonce of a sender is the one after its highest confirmed nonce
+    final Map<Address, Long> maxConfirmedNonceBySender = HashMap.newHashMap(senderNonces.size());
+    senderNonces.forEach(
+        (sender, nonce) -> {
+          if (nonce > 0) {
+            maxConfirmedNonceBySender.put(sender, nonce - 1);
+          }
+        });
+
+    blockAdded(blockHeader, maxConfirmedNonceBySender, List.of(), feeMarket);
+  }
+
+  private synchronized void blockAdded(
+      final BlockHeader blockHeader,
+      final Map<Address, Long> maxConfirmedNonceBySender,
+      final List<Transaction> reorgTransactions,
+      final FeeMarket feeMarket) {
+    // Before the layers' blockAdded, so that its promotions refill the slots the expired ones free.
+    try {
+      dropExpiredTransactions(blockHeader.getTimestamp());
+    } catch (final Throwable throwable) {
+      LOG.warn(
+          "Unexpected error when dropping expired transactions for block {}",
+          blockHeader.toLogString(),
+          throwable);
     }
+    try {
+      prioritizedTransactions.blockAdded(feeMarket, blockHeader, maxConfirmedNonceBySender);
+    } catch (final Throwable throwable) {
+      LOG.warn(
+          "Unexpected error {} when managing added block {}, maxNonceBySender {}, reorgNonceRangeBySender {}",
+          throwable,
+          blockHeader.toLogString(),
+          maxConfirmedNonceBySender,
+          reorgTransactions);
+      LOG.warn("Stack trace", throwable);
+    }
+
+    logConfirmed(blockHeader, maxConfirmedNonceBySender, reorgTransactions);
   }
 
   private Map<Address, Long> maxNonceBySender(

@@ -431,8 +431,8 @@ public class BlockDataGenerator {
   }
 
   public BlockHeader header(final long number, final BlockBody body, final BlockOptions options) {
-    final int gasLimit = random.nextInt() & Integer.MAX_VALUE;
-    final int gasUsed = Math.max(0, gasLimit - 1);
+    final long gasLimit = options.getGasLimit(random.nextInt() & Integer.MAX_VALUE);
+    final long gasUsed = Math.max(0, gasLimit - 1);
     final long blockNonce = random.nextLong();
 
     final BlockHeaderBuilder blockHeaderBuilder =
@@ -920,6 +920,7 @@ public class BlockDataGenerator {
     private Optional<BlockHeaderFunctions> blockHeaderFunctions = Optional.empty();
     private Optional<Hash> receiptsRoot = Optional.empty();
     private Optional<Long> gasUsed = Optional.empty();
+    private Optional<Long> gasLimit = Optional.empty();
     private Optional<LogsBloomFilter> logsBloom = Optional.empty();
     private Optional<Long> timestamp = Optional.empty();
     private boolean hasOmmers = true;
@@ -986,6 +987,10 @@ public class BlockDataGenerator {
 
     public long getGasUsed(final long defaultValue) {
       return gasUsed.orElse(defaultValue);
+    }
+
+    public long getGasLimit(final long defaultValue) {
+      return gasLimit.orElse(defaultValue);
     }
 
     public LogsBloomFilter getLogsBloom(final LogsBloomFilter defaultValue) {
@@ -1106,6 +1111,11 @@ public class BlockDataGenerator {
 
     public BlockOptions setReceiptsRoot(final Hash receiptsRoot) {
       this.receiptsRoot = Optional.of(receiptsRoot);
+      return this;
+    }
+
+    public BlockOptions setGasLimit(final long gasLimit) {
+      this.gasLimit = Optional.of(gasLimit);
       return this;
     }
 
