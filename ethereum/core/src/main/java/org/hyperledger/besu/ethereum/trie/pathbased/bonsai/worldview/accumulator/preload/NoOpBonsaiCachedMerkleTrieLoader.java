@@ -19,11 +19,9 @@ import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.StorageSlotKey;
 import org.hyperledger.besu.ethereum.trie.MerkleTrie;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiWorldStateKeyValueStorage;
-import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.trienode.TrieNodeKey;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 
-import java.util.Optional;
-
+import com.google.common.cache.Cache;
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
 import org.jspecify.annotations.Nullable;
@@ -76,29 +74,9 @@ public class NoOpBonsaiCachedMerkleTrieLoader extends BonsaiCachedMerkleTrieLoad
     // noop
   }
 
-  // nothing is ever cached, so the reads go straight to the storage
-
+  // nothing is ever cached, so only the empty node skips the storage read
   @Override
-  public Optional<Bytes> getAccountStateTrieNode(
-      final BonsaiWorldStateKeyValueStorage worldStateKeyValueStorage,
-      final Bytes location,
-      final Bytes32 nodeHash) {
-    if (isEmptyTrieNode(nodeHash)) {
-      return Optional.of(MerkleTrie.EMPTY_TRIE_NODE);
-    }
-    return worldStateKeyValueStorage.getTrieNodeFromCacheOrStorage(location, nodeHash);
-  }
-
-  @Override
-  public Optional<Bytes> getAccountStorageTrieNode(
-      final BonsaiWorldStateKeyValueStorage worldStateKeyValueStorage,
-      final Hash accountHash,
-      final Bytes location,
-      final Bytes32 nodeHash) {
-    if (isEmptyTrieNode(nodeHash)) {
-      return Optional.of(MerkleTrie.EMPTY_TRIE_NODE);
-    }
-    return worldStateKeyValueStorage.getTrieNodeFromCacheOrStorage(
-        TrieNodeKey.of(accountHash, location), nodeHash);
+  @Nullable Bytes cachedNode(final Cache<NodeHashKey, Bytes> cache, final Bytes32 nodeHash) {
+    return isEmptyTrieNode(nodeHash) ? MerkleTrie.EMPTY_TRIE_NODE : null;
   }
 }

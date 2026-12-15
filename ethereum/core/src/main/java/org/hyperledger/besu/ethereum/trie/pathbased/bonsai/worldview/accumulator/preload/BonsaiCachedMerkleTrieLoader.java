@@ -180,7 +180,7 @@ public class BonsaiCachedMerkleTrieLoader implements StorageSubscriber {
   }
 
   /** Only a node that was not cached yet is put, so a hit costs no write. */
-  private static Optional<Bytes> loadAndCache(
+  private Optional<Bytes> loadAndCache(
       final Cache<NodeHashKey, Bytes> cache,
       final Bytes32 nodeHash,
       final Supplier<Optional<Bytes>> loader) {
@@ -194,8 +194,7 @@ public class BonsaiCachedMerkleTrieLoader implements StorageSubscriber {
   }
 
   /** The empty trie node, which is not stored, or the cached node with this hash, or null. */
-  private static @Nullable Bytes cachedNode(
-      final Cache<NodeHashKey, Bytes> cache, final Bytes32 nodeHash) {
+  @Nullable Bytes cachedNode(final Cache<NodeHashKey, Bytes> cache, final Bytes32 nodeHash) {
     if (isEmptyTrieNode(nodeHash)) {
       return MerkleTrie.EMPTY_TRIE_NODE;
     }
