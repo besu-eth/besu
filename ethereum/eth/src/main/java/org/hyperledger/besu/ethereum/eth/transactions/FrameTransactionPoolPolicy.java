@@ -35,10 +35,12 @@ import org.hyperledger.besu.evm.precompile.Secp256k1ProtocolVerifier;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 import org.hyperledger.besu.evm.worldstate.WorldView;
 
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.OptionalInt;
 import java.util.OptionalLong;
+import java.util.Set;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
@@ -48,10 +50,11 @@ import org.jspecify.annotations.Nullable;
  * The EIP-8141 public-mempool policy for frame transactions.
  *
  * <p>It admits {@code [proof*, expiry_verify?, self_verify, (SENDER|DEFAULT)*]} with protocol
- * verifiers and no blobs, and rejects every other shape with {@link
- * TransactionInvalidReason#FRAME_MEMPOOL_POLICY_VIOLATION}. The validation prefix of a sender
- * without code is evaluated directly, and that of a sender with code is simulated at the chain
- * head. A pending transaction is not checked again when the state its prefix read changes.
+ * verifiers, each proof over the signature hash with a claim of its own, and no blobs, and rejects
+ * every other shape with {@link TransactionInvalidReason#FRAME_MEMPOOL_POLICY_VIOLATION}. The
+ * validation prefix of a sender without code is evaluated directly, and that of a sender with code
+ * is simulated at the chain head. A pending transaction is not checked again when the state its
+ * prefix read changes.
  */
 public final class FrameTransactionPoolPolicy {
 
@@ -114,9 +117,11 @@ public final class FrameTransactionPoolPolicy {
     final Address sender = transaction.getSender();
     final List<Frame> frames = transaction.getFrames().orElseThrow();
     final int proofCount = proofCount(frames);
+    final Set<Bytes> claims = new HashSet<>();
     for (int i = 0; i < proofCount; i++) {
       final Frame proof = frames.get(i);
-      final Long verifierGas = VERIFIER_GAS.get(proof.resolvedTarget(sender));
+      final Address verifier = proof.resolvedTarget(sender);
+      final Long verifierGas = VERIFIER_GAS.get(verifier);
       if (verifierGas == null) {
         return violation("the verifier of proof frame " + i + " is not a protocol verifier");
       }
@@ -124,6 +129,15 @@ public final class FrameTransactionPoolPolicy {
       if (Long.compareUnsigned(proof.executionGasLimit(), minExecutionGas) < 0) {
         return violation(
             "the execution limit of proof frame " + i + " is below " + minExecutionGas);
+      }
+      // A proof over the signature hash holds in this transaction only, so it cannot be replayed.
+      final Bytes claim = proof.claim();
+      if (claim.size() == Frame.CLAIM_SIZE && !claim.slice(Bytes32.SIZE).isZero()) {
+        return violation("proof frame " + i + " signs an explicit msg instead of the transaction");
+      }
+      // One proof satisfies a claim; a copy would only be verified again.
+      if (!claims.add(Bytes.concatenate(verifier.getBytes(), claim))) {
+        return violation("proof frame " + i + " repeats the claim of an earlier proof frame");
       }
     }
 

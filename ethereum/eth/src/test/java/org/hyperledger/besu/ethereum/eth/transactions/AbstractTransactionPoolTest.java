@@ -53,6 +53,7 @@ import static org.mockito.Mockito.when;
 import static org.mockito.quality.Strictness.LENIENT;
 
 import org.hyperledger.besu.crypto.KeyPair;
+import org.hyperledger.besu.crypto.SECPSignature;
 import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
@@ -99,6 +100,7 @@ import java.util.stream.Stream;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
+import org.apache.tuweni.units.bigints.UInt256;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledIf;
 import org.junit.jupiter.api.condition.EnabledIf;
@@ -1280,6 +1282,51 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
     assertThat(transactionPool.hasFalseClaim(List.of(createTransaction(0), holds))).isFalse();
     assertThat(transactionPool.hasFalseClaim(List.of(createTransaction(0), holds, falseClaim)))
         .isTrue();
+  }
+
+  @Test
+  @EnabledIf("isLayeredBaseFeeMarket")
+  public void shouldFindAProofCopiedFromAnotherFrameTransaction() {
+    final Bytes signature = createFrameTransaction(0).getFrames().orElseThrow().getFirst().proof();
+    final Transaction copy = ProofFrames.withProof(createFrameTransaction(1), 0, signature);
+    givenTransactionIsValid(copy);
+
+    assertThat(transactionPool.hasFalseClaim(List.of(copy))).isTrue();
+  }
+
+  @Test
+  @EnabledIf("isLayeredBaseFeeMarket")
+  public void shouldRejectAProofOverAnExplicitMsgWithoutVerifyingIt() {
+    final Bytes32 msg = Bytes32.leftPad(Bytes.of(1));
+    final SECPSignature signature =
+        SignatureAlgorithmFactory.getInstance().sign(msg, FRAME_SENDER_KEY_PAIR);
+    final Frame explicitMsgProof =
+        new Frame(
+            Frame.MODE_PROOF,
+            0,
+            Optional.of(Address.SECP256K1_VERIFIER),
+            ProofFrames.SECP256K1_PROOF_GAS,
+            0L,
+            Wei.ZERO,
+            Bytes.concatenate(
+                Bytes32.leftPad(FRAME_SENDER.getBytes()),
+                msg,
+                Bytes.of(signature.getRecId()),
+                UInt256.valueOf(signature.getR()),
+                UInt256.valueOf(signature.getS())));
+    final Transaction frameTransaction =
+        createFrameTransaction(
+            FRAME_SENDER,
+            0,
+            List.of(explicitMsgProof, selfVerifyFrame(), userOpFrame(50_000L, 0L)),
+            FRAME_PRIORITY_FEE);
+
+    assertThat(transactionPool.hasFalseClaim(List.of(frameTransaction))).isFalse();
+    assertThat(addRemoteTransaction(frameTransaction).getInvalidReason())
+        .isEqualTo(FRAME_MEMPOOL_POLICY_VIOLATION);
+    // Its claims hold, yet the pool never verified them.
+    assertThat(frameTransaction.proofsHoldUnder(protocolVerifiers)).isFalse();
+    assertThat(frameTransaction.verifyProofs(protocolVerifiers)).isEmpty();
   }
 
   @Test

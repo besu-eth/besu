@@ -88,6 +88,7 @@ class FrameTransactionPoolPolicyTest {
   private static final Frame USER_OP = frame(MODE_SENDER, 0, Optional.of(OTHER), 50_000L);
   private static final Frame POST_OP = frame(MODE_DEFAULT, 0, Optional.of(OTHER), 50_000L);
   private static final Frame SENDER_PROOF = ProofFrames.secp256k1(SENDER);
+  private static final Bytes32 EXPLICIT_MSG = Bytes32.leftPad(Bytes.of(1));
   private static final Frame EXPIRY_VERIFY = expiryVerify(5_000L, MIN_DEADLINE);
 
   static Stream<Arguments> admittedShapes() {
@@ -279,6 +280,25 @@ class FrameTransactionPoolPolicyTest {
                 SENDER_PROOF,
                 proof(Address.LEANSPHINCS_VERIFIER, OTHER, 21_300L, 5_682),
                 EXPIRY_VERIFY,
+                SELF_VERIFY)),
+        Arguments.of(
+            "the claims of one key at two verifiers",
+            List.of(
+                SENDER_PROOF,
+                proof(Address.LEANSPHINCS_VERIFIER, SENDER, 21_300L, 5_682),
+                SELF_VERIFY)),
+        Arguments.of(
+            "a proof shorter than a claim, which its verifier rejects",
+            List.of(
+                SENDER_PROOF,
+                new Frame(
+                    Frame.MODE_PROOF,
+                    0,
+                    Optional.of(Address.SECP256K1_VERIFIER),
+                    3_100L,
+                    0L,
+                    Wei.ZERO,
+                    Bytes.concatenate(Bytes32.leftPad(OTHER.getBytes()), Bytes.of(1))),
                 SELF_VERIFY)));
   }
 
@@ -309,6 +329,37 @@ class FrameTransactionPoolPolicyTest {
     assertViolation(checkStatic(frameTx(frames)));
   }
 
+  /** A proof signs its transaction, and no claim is verified twice. */
+  static Stream<Arguments> explicitMsgsAndRepeatedClaims() {
+    return Stream.of(
+        Arguments.of(
+            "a secp256k1 proof over an explicit msg",
+            List.of(
+                proof(Address.SECP256K1_VERIFIER, SENDER, EXPLICIT_MSG, 3_100L, 65), SELF_VERIFY),
+            "proof frame 0 signs an explicit msg instead of the transaction"),
+        Arguments.of(
+            "a leanSPHINCS proof over an explicit msg",
+            List.of(
+                SENDER_PROOF,
+                proof(Address.LEANSPHINCS_VERIFIER, OTHER, EXPLICIT_MSG, 21_300L, 5_682),
+                SELF_VERIFY),
+            "proof frame 1 signs an explicit msg instead of the transaction"),
+        Arguments.of(
+            "the same claim twice",
+            List.of(SENDER_PROOF, SENDER_PROOF, SELF_VERIFY),
+            "proof frame 1 repeats the claim of an earlier proof frame"));
+  }
+
+  @ParameterizedTest(name = "{index}: {0}")
+  @MethodSource("explicitMsgsAndRepeatedClaims")
+  void staticCheckRejectsAProofOverAnExplicitMsgOrARepeatedClaim(
+      final String name, final List<Frame> frames, final String message) {
+    final ValidationResult<TransactionInvalidReason> result = checkStatic(frameTx(frames));
+
+    assertViolation(result);
+    assertThat(result.getErrorMessage()).isEqualTo(message);
+  }
+
   /** The default code approves only with the sender's secp256k1 proof over the signature hash. */
   static Stream<Arguments> rejectedProofs() {
     return Stream.of(
@@ -316,21 +367,6 @@ class FrameTransactionPoolPolicyTest {
         Arguments.of(
             "the proof of another key",
             List.of(proof(Address.SECP256K1_VERIFIER, OTHER, 3_100L, 65), SELF_VERIFY)),
-        Arguments.of(
-            "a proof over an explicit msg",
-            List.of(
-                new Frame(
-                    Frame.MODE_PROOF,
-                    0,
-                    Optional.of(Address.SECP256K1_VERIFIER),
-                    3_100L,
-                    0L,
-                    Wei.ZERO,
-                    Bytes.concatenate(
-                        Bytes32.leftPad(SENDER.getBytes()),
-                        Bytes32.leftPad(Bytes.of(1)),
-                        Bytes.wrap(new byte[65]))),
-                SELF_VERIFY)),
         Arguments.of(
             "a leanSPHINCS proof of the sender",
             List.of(proof(Address.LEANSPHINCS_VERIFIER, SENDER, 21_300L, 5_682), SELF_VERIFY)),
@@ -623,6 +659,16 @@ class FrameTransactionPoolPolicyTest {
   /** A proof frame over the signature hash, with a zero proof of the given size. */
   private static Frame proof(
       final Address verifier, final Address key, final long executionGasLimit, final int size) {
+    return proof(verifier, key, Bytes32.ZERO, executionGasLimit, size);
+  }
+
+  /** A proof frame over the given msg, with a zero proof of the given size. */
+  private static Frame proof(
+      final Address verifier,
+      final Address key,
+      final Bytes32 msg,
+      final long executionGasLimit,
+      final int size) {
     return new Frame(
         Frame.MODE_PROOF,
         0,
@@ -630,8 +676,7 @@ class FrameTransactionPoolPolicyTest {
         executionGasLimit,
         0L,
         Wei.ZERO,
-        Bytes.concatenate(
-            Bytes32.leftPad(key.getBytes()), Bytes32.ZERO, Bytes.wrap(new byte[size])));
+        Bytes.concatenate(Bytes32.leftPad(key.getBytes()), msg, Bytes.wrap(new byte[size])));
   }
 
   private static Frame expiryVerify(final long executionGasLimit, final long deadline) {
