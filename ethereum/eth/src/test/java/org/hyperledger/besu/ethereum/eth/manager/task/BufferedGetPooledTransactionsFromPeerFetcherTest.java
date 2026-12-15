@@ -27,11 +27,14 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
+import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.ethereum.core.BlockDataGenerator;
 import org.hyperledger.besu.ethereum.core.Transaction;
+import org.hyperledger.besu.ethereum.core.TransactionTestFixture;
 import org.hyperledger.besu.ethereum.core.encoding.CodeDelegationListLimit;
+import org.hyperledger.besu.ethereum.core.kzg.CellMask;
 import org.hyperledger.besu.ethereum.eth.EthProtocolConfiguration;
 import org.hyperledger.besu.ethereum.eth.core.transactions.TransactionAnnouncements;
 import org.hyperledger.besu.ethereum.eth.manager.EthContext;
@@ -44,6 +47,7 @@ import org.hyperledger.besu.ethereum.eth.manager.peertask.PeerTaskExecutorResult
 import org.hyperledger.besu.ethereum.eth.manager.peertask.task.GetPooledTransactionsFromPeerTask;
 import org.hyperledger.besu.ethereum.eth.messages.GetPooledTransactionsMessage;
 import org.hyperledger.besu.ethereum.eth.transactions.PeerTransactionTracker;
+import org.hyperledger.besu.ethereum.eth.transactions.TransactionAnnouncement;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPool;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPoolConfiguration;
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.messages.DisconnectMessage.DisconnectReason;
@@ -69,6 +73,7 @@ import org.mockito.quality.Strictness;
 public class BufferedGetPooledTransactionsFromPeerFetcherTest {
 
   private @Mock EthPeer ethPeer;
+  private @Mock EthPeer otherPeer;
   private @Mock TransactionPool transactionPool;
   private @Mock EthContext ethContext;
   private @Mock EthPeers ethPeers;
@@ -130,7 +135,7 @@ public class BufferedGetPooledTransactionsFromPeerFetcherTest {
 
   @Test
   public void requestTransactionShouldDisconnectPeerThatReturnsAFalseClaim() {
-    final Transaction transaction = generator.transaction();
+    final Transaction transaction = frameTransaction();
     final List<Transaction> taskResult = List.of(transaction);
     final PeerTaskExecutorResult<List<Transaction>> peerTaskResult =
         new PeerTaskExecutorResult<>(
@@ -140,13 +145,36 @@ public class BufferedGetPooledTransactionsFromPeerFetcherTest {
         .thenReturn(peerTaskResult);
     when(transactionPool.hasFalseClaim(taskResult)).thenReturn(true);
 
-    transactionTracker.receivedAnnouncements(
-        ethPeer, TransactionAnnouncements.create(List.of(transaction)));
+    announceFrameTransaction(transaction);
     fetcher.requestTransactions();
 
     verify(ethPeer).disconnect(DisconnectReason.BREACH_OF_PROTOCOL_INVALID_PROOF);
     verify(transactionPool, never()).addRemoteTransactions(any());
     assertThat(transactionTracker.hasPeerSeenTransaction(ethPeer, transaction.getHash())).isFalse();
+  }
+
+  @Test
+  public void requestTransactionShouldNotCheckClaimsOfATransactionSeenWhileRequested() {
+    final Transaction transaction = frameTransaction();
+    final List<Transaction> taskResult = List.of(transaction);
+    final PeerTaskExecutorResult<List<Transaction>> peerTaskResult =
+        new PeerTaskExecutorResult<>(
+            Optional.of(taskResult), PeerTaskExecutorResponseCode.SUCCESS, List.of(ethPeer));
+    transactionTracker.onPeerConnected(otherPeer);
+    when(peerTaskExecutor.executeAgainstPeer(
+            any(GetPooledTransactionsFromPeerTask.class), eq(ethPeer)))
+        .thenAnswer(
+            unused -> {
+              transactionTracker.markTransactionsAsSeen(otherPeer, List.of(transaction.getHash()));
+              return peerTaskResult;
+            });
+
+    announceFrameTransaction(transaction);
+    fetcher.requestTransactions();
+
+    verify(transactionPool, never()).hasFalseClaim(any());
+    verify(ethPeer, never()).disconnect(any(DisconnectReason.class));
+    verify(transactionPool).addRemoteTransactions(taskResult);
   }
 
   @Test
@@ -511,9 +539,27 @@ public class BufferedGetPooledTransactionsFromPeerFetcherTest {
   }
 
   private void verifyNoMoreTransactionPoolInteractions() {
-    // Reading the decode limit and checking claims are expected; anything else must be verified.
+    // Every message is decoded against the pool's authorization list limit, so reading it is
+    // expected; anything else, such as adding a transaction, still has to be verified.
     verify(transactionPool, atLeast(0)).codeDelegationListLimit();
-    verify(transactionPool, atLeast(0)).hasFalseClaim(any());
     verifyNoMoreInteractions(transactionPool);
+  }
+
+  // Without blobs, a frame transaction holds no cells.
+  private void announceFrameTransaction(final Transaction transaction) {
+    transactionTracker.receivedAnnouncements(
+        ethPeer,
+        List.of(
+            new TransactionAnnouncement(
+                transaction.getHash(),
+                transaction.getType(),
+                (long) transaction.getSizeForAnnouncement(),
+                CellMask.EMPTY)));
+  }
+
+  private static Transaction frameTransaction() {
+    return new TransactionTestFixture()
+        .type(TransactionType.FRAME)
+        .createTransaction(SignatureAlgorithmFactory.getInstance().generateKeyPair());
   }
 }

@@ -149,7 +149,13 @@ public class BufferedGetPooledTransactionsFromPeerFetcher {
 
       } else {
         final List<Transaction> retrievedTransactions = taskResult.result().get();
-        if (transactionPool.hasFalseClaim(retrievedTransactions)) {
+        final List<Transaction> unseenFrameTransactions =
+            retrievedTransactions.stream()
+                .filter(tx -> tx.getType().supportsFrames())
+                .filter(tx -> !transactionTracker.alreadySeenTransaction(tx.getHash()))
+                .toList();
+        if (!unseenFrameTransactions.isEmpty()
+            && transactionPool.hasFalseClaim(unseenFrameTransactions)) {
           LOG.debug("Proof whose claim does not hold received, disconnecting: {}", peer);
           peer.disconnect(DisconnectReason.BREACH_OF_PROTOCOL_INVALID_PROOF);
           break;

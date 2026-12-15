@@ -48,6 +48,19 @@ class ProtocolVerifiersTest {
     return Bytes.concatenate(Bytes32.leftPad(key), msg, proof);
   }
 
+  @Test
+  void theNextForkKeepsTheProtocolVerifiers() {
+    final PrecompileContractRegistry bogota = MainnetPrecompiledContracts.bogota(GAS_CALCULATOR);
+    final PrecompileContractRegistry next = MainnetPrecompiledContracts.futureEIPs(GAS_CALCULATOR);
+
+    assertThat(next.get(Address.SECP256K1_VERIFIER))
+        .isInstanceOf(ProtocolVerifier.class)
+        .hasSameClassAs(bogota.get(Address.SECP256K1_VERIFIER));
+    assertThat(next.get(Address.LEANSPHINCS_VERIFIER))
+        .isInstanceOf(ProtocolVerifier.class)
+        .hasSameClassAs(bogota.get(Address.LEANSPHINCS_VERIFIER));
+  }
+
   // secp256k1
 
   private static final SignatureAlgorithm SECP256K1 = SignatureAlgorithmFactory.getInstance();

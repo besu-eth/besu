@@ -175,36 +175,25 @@ public final class FrameTransactionPoolPolicy {
    *
    * @param transaction the frame transaction, which passed {@link #checkStatic}
    * @param precompiles the precompiles of the chain head's protocol spec
-   * @return valid if every claim holds
+   * @return valid if every claim holds, {@link TransactionInvalidReason#FRAME_VERIFICATION_FAILED}
+   *     if a protocol verifier rejects one, or a policy violation if the chain head has no protocol
+   *     verifier for it
    */
   static ValidationResult<TransactionInvalidReason> checkClaims(
       final Transaction transaction, final PrecompileContractRegistry precompiles) {
     final OptionalInt failedProof = transaction.verifyProofs(precompiles);
-    if (failedProof.isPresent()) {
-      return ValidationResult.invalid(
-          TransactionInvalidReason.FRAME_VERIFICATION_FAILED,
-          "the claim of proof frame " + failedProof.getAsInt() + " does not hold");
-    }
-    return ValidationResult.valid();
-  }
-
-  /**
-   * Whether the first proof frame whose claim does not hold names a protocol verifier of the chain
-   * head.
-   *
-   * @param transaction the frame transaction, which passed {@link #checkStatic}
-   * @param precompiles the precompiles of the chain head's protocol spec
-   * @return true if that proof frame's verifier is a protocol verifier of the chain head
-   */
-  static boolean hasFalseClaim(
-      final Transaction transaction, final PrecompileContractRegistry precompiles) {
-    final OptionalInt failedProof = transaction.verifyProofs(precompiles);
     if (failedProof.isEmpty()) {
-      return false;
+      return ValidationResult.valid();
     }
-    final Frame proof = transaction.getFrames().orElseThrow().get(failedProof.getAsInt());
-    return precompiles.get(proof.resolvedTarget(transaction.getSender()))
-        instanceof ProtocolVerifier;
+    final int index = failedProof.getAsInt();
+    final Frame proof = transaction.getFrames().orElseThrow().get(index);
+    if (!(precompiles.get(proof.resolvedTarget(transaction.getSender()))
+        instanceof ProtocolVerifier)) {
+      return violation("the chain head has no protocol verifier for proof frame " + index);
+    }
+    return ValidationResult.invalid(
+        TransactionInvalidReason.FRAME_VERIFICATION_FAILED,
+        "the claim of proof frame " + index + " does not hold");
   }
 
   /**

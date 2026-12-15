@@ -408,25 +408,15 @@ class FrameTransactionPoolPolicyTest {
   }
 
   @Test
-  void falseClaimCheckFindsAClaimItsVerifierRejects() {
-    assertThat(
-            FrameTransactionPoolPolicy.hasFalseClaim(signedOverAnotherHash(), protocolVerifiers()))
-        .isTrue();
-  }
+  void claimsCheckReportsAVerifierTheChainHeadLacksAsAPolicyViolation() {
+    final ValidationResult<TransactionInvalidReason> result =
+        FrameTransactionPoolPolicy.checkClaims(
+            signedTransaction(), new PrecompileContractRegistry());
 
-  @Test
-  void falseClaimCheckPassesAClaimThatHolds() {
-    assertThat(FrameTransactionPoolPolicy.hasFalseClaim(signedTransaction(), protocolVerifiers()))
-        .isFalse();
-  }
-
-  @Test
-  void falseClaimCheckPassesAClaimWhoseVerifierTheChainHeadLacks() {
-    // Before the fork that adds the verifier, the claim is unchecked, not false.
-    assertThat(
-            FrameTransactionPoolPolicy.hasFalseClaim(
-                signedTransaction(), new PrecompileContractRegistry()))
-        .isFalse();
+    assertThat(result.getInvalidReason())
+        .isEqualTo(TransactionInvalidReason.FRAME_MEMPOOL_POLICY_VIOLATION);
+    assertThat(result.getErrorMessage())
+        .isEqualTo("the chain head has no protocol verifier for proof frame 0");
   }
 
   @Test

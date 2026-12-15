@@ -1274,6 +1274,8 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
   public void shouldFindFrameTransactionWhoseClaimDoesNotHold() {
     final Transaction holds = createFrameTransaction(0);
     final Transaction falseClaim = withFalseProof(createFrameTransaction(1));
+    givenTransactionIsValid(holds);
+    givenTransactionIsValid(falseClaim);
 
     assertThat(transactionPool.hasFalseClaim(List.of(createTransaction(0), holds))).isFalse();
     assertThat(transactionPool.hasFalseClaim(List.of(createTransaction(0), holds, falseClaim)))
@@ -1303,6 +1305,30 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
                 FRAME_PRIORITY_FEE));
 
     assertThat(transactionPool.hasFalseClaim(List.of(frameTransaction))).isFalse();
+  }
+
+  @Test
+  @EnabledIf("isLayeredBaseFeeMarket")
+  public void shouldNotVerifyClaimsOfFrameTransactionThatFailsAnEarlierCheck() {
+    final Transaction falseClaim = withFalseProof(createFrameTransaction(0));
+    when(transactionValidatorFactory
+            .get()
+            .validate(eq(falseClaim), any(Optional.class), any(Optional.class), any()))
+        .thenReturn(ValidationResult.invalid(INVALID_TRANSACTION_FORMAT));
+
+    assertThat(transactionPool.hasFalseClaim(List.of(falseClaim))).isFalse();
+  }
+
+  @Test
+  @EnabledIf("isLayeredBaseFeeMarket")
+  public void shouldLeaveAFrameTransactionWhoseCheckThrowsToThePool() {
+    final Transaction falseClaim = withFalseProof(createFrameTransaction(0));
+    when(transactionValidatorFactory
+            .get()
+            .validate(eq(falseClaim), any(Optional.class), any(Optional.class), any()))
+        .thenThrow(new RuntimeException("simulated unexpected validation error"));
+
+    assertThat(transactionPool.hasFalseClaim(List.of(falseClaim))).isFalse();
   }
 
   @ParameterizedTest
