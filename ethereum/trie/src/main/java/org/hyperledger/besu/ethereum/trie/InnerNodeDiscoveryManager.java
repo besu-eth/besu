@@ -25,6 +25,7 @@ import org.hyperledger.besu.ethereum.trie.patricia.StoredNodeFactory;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -71,7 +72,9 @@ public class InnerNodeDiscoveryManager<V> extends StoredNodeFactory<V> {
       final Supplier<String> errMessage) {
     final ExtensionNode<V> vNode =
         (ExtensionNode<V>) super.decodeExtension(location, path, valueRlp, errMessage);
-    final Bytes resolvedLocation = location == null ? Bytes.EMPTY : location;
+    // Bonsai healing always supplies a location; Bytes.EMPTY is the root. Do not coerce null to
+    // EMPTY or a missing location would be treated as the root path.
+    final Bytes resolvedLocation = Objects.requireNonNull(location, "location");
     if (isInRange(Bytes.concatenate(resolvedLocation, Bytes.of(0)), startKeyPath, endKeyPath)) {
       innerNodes.add(
           ImmutableInnerNode.builder()
@@ -86,7 +89,7 @@ public class InnerNodeDiscoveryManager<V> extends StoredNodeFactory<V> {
   protected BranchNode<V> decodeBranch(
       final @Nullable Bytes location, final RLPInput nodeRLPs, final Supplier<String> errMessage) {
     final BranchNode<V> vBranchNode = super.decodeBranch(location, nodeRLPs, errMessage);
-    final Bytes resolvedLocation = location == null ? Bytes.EMPTY : location;
+    final Bytes resolvedLocation = Objects.requireNonNull(location, "location");
     final List<Node<V>> children = vBranchNode.getChildren();
     for (int i = 0; i < children.size(); i++) {
       if (isInRange(Bytes.concatenate(resolvedLocation, Bytes.of(i)), startKeyPath, endKeyPath)) {
@@ -107,7 +110,7 @@ public class InnerNodeDiscoveryManager<V> extends StoredNodeFactory<V> {
       final RLPInput valueRlp,
       final Supplier<String> errMessage) {
     final LeafNode<V> vLeafNode = super.decodeLeaf(location, path, valueRlp, errMessage);
-    final Bytes resolvedLocation = location == null ? Bytes.EMPTY : location;
+    final Bytes resolvedLocation = Objects.requireNonNull(location, "location");
     final Bytes concatenatePath = Bytes.concatenate(resolvedLocation, path);
     if (isInRange(concatenatePath.slice(0, concatenatePath.size() - 1), startKeyPath, endKeyPath)) {
       innerNodes.add(ImmutableInnerNode.builder().location(resolvedLocation).path(path).build());

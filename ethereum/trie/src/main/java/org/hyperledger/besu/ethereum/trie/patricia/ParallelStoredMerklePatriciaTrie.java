@@ -818,7 +818,9 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
     private final Map<Bytes, NodeData> cache = new ConcurrentHashMap<>();
 
     void store(final @Nullable Bytes location, final Bytes32 hash, final Bytes encodedBytes) {
-      cache.put(location == null ? Bytes.EMPTY : location, new NodeData(hash, encodedBytes));
+      // Bonsai paths always pass a location; Bytes.EMPTY is the root. Mapping null to EMPTY would
+      // silently overwrite the root cache entry.
+      cache.put(Objects.requireNonNull(location, "location"), new NodeData(hash, encodedBytes));
     }
 
     void flushTo(final NodeUpdater nodeUpdater) {
