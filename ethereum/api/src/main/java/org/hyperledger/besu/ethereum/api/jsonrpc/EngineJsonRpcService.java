@@ -35,7 +35,6 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods.ExecutionEngin
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods.JsonRpcMethod;
 import org.hyperledger.besu.ethereum.api.jsonrpc.websocket.WebSocketConfiguration;
 import org.hyperledger.besu.ethereum.api.jsonrpc.websocket.WebSocketMessageHandler;
-import org.hyperledger.besu.ethereum.api.jsonrpc.websocket.subscription.SubscriptionManager;
 import org.hyperledger.besu.ethereum.api.tls.TlsClientAuthConfiguration;
 import org.hyperledger.besu.ethereum.api.tls.TlsConfiguration;
 import org.hyperledger.besu.ethereum.eth.manager.EthScheduler;
@@ -422,7 +421,6 @@ public class EngineJsonRpcService {
         .onSuccess(
             websocket -> {
               final SocketAddress socketAddress = websocket.remoteAddress();
-              final String connectionId = websocket.textHandlerID();
 
               final Handler<Buffer> socketHandler = handlerForUser(socketAddress, websocket, user);
               websocket.textMessageHandler(text -> socketHandler.handle(Buffer.buffer(text)));
@@ -435,11 +433,6 @@ public class EngineJsonRpcService {
                   v -> {
                     releaseActiveConnection(socketAddress);
                     LOG.debug("Websocket Disconnected ({})", socketAddressAsString(socketAddress));
-                    vertx
-                        .eventBus()
-                        .publish(
-                            SubscriptionManager.EVENTBUS_REMOVE_SUBSCRIPTIONS_ADDRESS,
-                            connectionId);
                   });
 
               websocket.endHandler(v -> releaseActiveConnection(socketAddress));

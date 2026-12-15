@@ -160,6 +160,7 @@ public class RunnerBuilder {
   private static final Logger LOG = LoggerFactory.getLogger(RunnerBuilder.class);
 
   private Vertx vertx;
+  private Vertx engineVertx;
   private BesuController besuController;
 
   private NetworkingConfiguration networkingConfiguration = NetworkingConfiguration.DEFAULT;
@@ -215,6 +216,17 @@ public class RunnerBuilder {
    */
   public RunnerBuilder vertx(final Vertx vertx) {
     this.vertx = vertx;
+    return this;
+  }
+
+  /**
+   * Add the Vertx dedicated to the engine API.
+   *
+   * @param engineVertx the engine vertx instance
+   * @return runner builder
+   */
+  public RunnerBuilder engineVertx(final Vertx engineVertx) {
+    this.engineVertx = engineVertx;
     return this;
   }
 
@@ -696,6 +708,7 @@ public class RunnerBuilder {
   public Runner build() {
 
     Preconditions.checkNotNull(besuController);
+    Preconditions.checkNotNull(engineVertx);
 
     final int effectiveDiscoveryPort =
         p2pDiscoveryListenPort != null ? p2pDiscoveryListenPort : p2pListenPort;
@@ -1022,7 +1035,7 @@ public class RunnerBuilder {
           engineJsonRpcConfiguration.get().isAuthenticationEnabled()
               ? Optional.of(
                   new EngineAuthService(
-                      vertx,
+                      engineVertx,
                       Optional.ofNullable(
                           engineJsonRpcConfiguration.get().getAuthenticationPublicKeyFile()),
                       dataDir))
@@ -1033,19 +1046,15 @@ public class RunnerBuilder {
               ? webSocketConfiguration
               : WebSocketConfiguration.createEngineDefault();
 
-      final WebSocketMethodsFactory websocketMethodsFactory =
-          new WebSocketMethodsFactory(
-              subscriptionManager, engineMethods, apiConfiguration.getMaxFilterAddresses());
-
       engineJsonRpcService =
           Optional.of(
               new EngineJsonRpcService(
-                  vertx,
+                  engineVertx,
                   dataDir,
                   engineJsonRpcConfiguration.orElse(JsonRpcConfiguration.createEngineDefault()),
                   metricsSystem,
                   natService,
-                  websocketMethodsFactory.methods(),
+                  engineMethods,
                   Optional.ofNullable(engineSocketConfig),
                   besuController.getProtocolManager().ethContext().getScheduler(),
                   authToUse,
@@ -1238,6 +1247,7 @@ public class RunnerBuilder {
 
     return new Runner(
         vertx,
+        engineVertx,
         networkRunner,
         natService,
         jsonRpcHttpService,
@@ -1402,8 +1412,7 @@ public class RunnerBuilder {
     // pool, except engine_forkchoiceUpdated and engine_newPayload calls, which are processed in
     // the order received — each series runs on a single-threaded executor of its own (see
     // OrderedExecutionJsonRpcMethod)
-    final Vertx consensusEngineServer =
-        Vertx.vertx(new io.vertx.core.VertxOptions().setWorkerPoolSize(1).setEventLoopPoolSize(1));
+    final Vertx consensusEngineServer = engineVertx;
 
     final Map<String, JsonRpcMethod> methods =
         new JsonRpcMethodsFactory()
