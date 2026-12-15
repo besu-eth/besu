@@ -87,6 +87,19 @@ public abstract class AbstractBlockParameterOrBlockHashMethod implements JsonRpc
     return new JsonRpcSuccessResponse(requestContext.getRequest().getId(), null);
   }
 
+  /**
+   * Returns {@code Resource not found} (-32001), the error EIP-1898 recommends for a block that is
+   * not found. Methods that report an unknown block as an error return this from {@link
+   * #blockNotFoundResponse}.
+   *
+   * @param requestContext the JSON-RPC request
+   * @return a {@code Resource not found} error response
+   */
+  protected JsonRpcResponse resourceNotFoundResponse(final JsonRpcRequestContext requestContext) {
+    return new JsonRpcErrorResponse(
+        requestContext.getRequest().getId(), RpcErrorType.RESOURCE_NOT_FOUND);
+  }
+
   protected Object pendingResult(final JsonRpcRequestContext request) {
     // TODO: Update once we mine and better understand pending semantics.
     // For now act like we are not mining and just return latest.

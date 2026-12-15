@@ -56,6 +56,11 @@ public class EthGetProof extends AbstractBlockParameterOrBlockHashMethod {
   }
 
   @Override
+  protected JsonRpcResponse blockNotFoundResponse(final JsonRpcRequestContext requestContext) {
+    return resourceNotFoundResponse(requestContext);
+  }
+
+  @Override
   protected BlockParameterOrBlockHash blockParameterOrBlockHash(
       final JsonRpcRequestContext request) {
     return blockParameterOrBlockHashWithLatestDefault(request, 2);

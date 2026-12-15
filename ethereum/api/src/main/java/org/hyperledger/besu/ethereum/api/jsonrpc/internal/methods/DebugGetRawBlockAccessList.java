@@ -57,8 +57,7 @@ public class DebugGetRawBlockAccessList extends AbstractBlockParameterOrBlockHas
 
   @Override
   protected JsonRpcResponse blockNotFoundResponse(final JsonRpcRequestContext requestContext) {
-    return new JsonRpcErrorResponse(
-        requestContext.getRequest().getId(), RpcErrorType.RESOURCE_NOT_FOUND);
+    return resourceNotFoundResponse(requestContext);
   }
 
   @Override
