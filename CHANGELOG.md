@@ -35,6 +35,7 @@
 - The `evmstacksize` genesis option is deprecated and will be removed in a future release; system calls already ignore it and use a stack size of 1024. [#11871](https://github.com/besu-eth/besu/pull/11871)
 
 ### Bug fixes
+- `besu operator generate-log-bloom-cache` now writes the cache segment containing the chain head when the head is the first block in that segment. This includes chains containing only the genesis block. [#12274](https://github.com/besu-eth/besu/pull/12274)
 - Besu no longer executes each block it builds a second time before offering it as the payload, and `engine_getPayload` now waits up to 250ms by defaulting `--Xpos-block-finalization-timeout-ms` to 250. Set `--Xpos-block-proposal-validate-execution` to execute them again. [#12222](https://github.com/besu-eth/besu/pull/12222)
 - The config file accepts unquoted numbers and booleans for options that are unset by default, such as `Xplugin-rocksdb-max-open-files=6500`. Before, startup failed with `TomlInvalidTypeException` and the value had to be quoted (`"6500"`). [#12221](https://github.com/besu-eth/besu/pull/12221)
 - `testing_buildBlockV1` and `testing_commitBlockV1` answer a malformed or null entry in `payloadAttributes.withdrawals` with `Invalid params` (`-32602`). It was an `Internal error` (`-32603`) logged at ERROR. [#12203](https://github.com/besu-eth/besu/pull/12203)
@@ -82,8 +83,10 @@
 - Some tracer calls are not controlled by `OperationTracer.isEnabled()`. [#12127](https://github.com/besu-eth/besu/pull/12127)
 - A chain with `fixedBaseFee` in its genesis now keeps `requestsHash` in its block headers from Prague on. Besu used a fee market without blob support for it, so blocks left out the blob gas fields, and the encoded header stops before `requestsHash` without them. Blocks now include the blob gas fields from Cancun on, and the blob base fee stays 0 as before. [#11274](https://github.com/besu-eth/besu/issues/11274)
 - Syncing peers are no longer disconnected for an empty eth/70 receipts answer, and SNAP2 no longer asks peers at the genesis block for later blocks. [#12064](https://github.com/besu-eth/besu/pull/12064)
+- `eth_estimateGas`, `eth_createAccessList` and `debug_traceCall` accept an EIP-1898 `{"blockNumber": ...}` object as the block parameter, as `eth_call` does. They returned `Invalid block param` (`-32602`) for it. [#12185](https://github.com/besu-eth/besu/issues/12185)
 
 ### Additions and Improvements
+- Persist the Bonsai world state of the head through RocksDB write batches instead of an optimistic transaction, which cuts the time of `engine_forkchoiceUpdated`. [#12264](https://github.com/besu-eth/besu/pull/12264)
 - Add a `jmhJvmArgs` Gradle property to pass extra JVM args to the forked JMH benchmark JVMs. [#12217](https://github.com/besu-eth/besu/pull/12217)
 - `engine_forkchoiceUpdated` follows a reorg up to 262,144 blocks deep, the reorg retention window of EIP-8252, instead of answering `Too deep reorg` beyond 90,000. The state for such a reorg is already there: on proof of stake, Bonsai keeps the trie logs back to the finalized block. [#12196](https://github.com/besu-eth/besu/pull/12196)
 - BFT `pertxgaslimit` also overrides Amsterdam's EIP-8037 total gas cap. A positive value sets the `tx.gas` cap, the intrinsic/storage gas cap, and the runtime execution-gas cap to that value, so a transaction that fits the configured limit can finish regardless of how the gas is spent. [#12010](https://github.com/besu-eth/besu/pull/12010)
