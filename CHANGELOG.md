@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Breaking Changes
+- `eth_subscribe("logs")` filters live notifications by `blockHash` and returns `Invalid filter params` (`-32602`) if a request combines `blockHash` with `fromBlock` or `toBlock`. It previously ignored the hash. [Reported in #12270](https://github.com/besu-eth/besu/pull/12270#issuecomment-7729006998)
 - BFT `pertxgaslimit` of `0` no longer disables Osaka's EIP-7825 per-transaction gas caps; those fork caps apply instead. Previously `0` meant no per-transaction gas limit. A chain that already includes a transaction above Osaka's `2^24` cap and uses `pertxgaslimit: 0` will fail to sync unless it sets an explicit large `pertxgaslimit`. [#12010](https://github.com/besu-eth/besu/pull/12010)
 - `trace_call`, `trace_callMany` and `trace_rawTransaction` no longer report a successful contract creation when `--rpc-max-trace-steps` truncates an out-of-gas CREATE mid-initcode. The flat trace now takes the error (and root `gasUsed`) from the transaction result for any call/create context still open when the frame walk ends. [#12082](https://github.com/besu-eth/besu/issues/12082)
 - `eth_simulateV1` with `traceTransfers: true` on pre-Amsterdam blocks now returns contract logs together with synthetic ETH transfer logs, in execution order. Previously only the transfer logs were returned. [#12021](https://github.com/besu-eth/besu/pull/12021)

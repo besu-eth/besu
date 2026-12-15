@@ -51,10 +51,13 @@ public class EthSubscribe extends AbstractSubscriptionMethod {
     try {
       final SubscribeRequest subscribeRequest = getMapper().mapSubscribeRequest(requestContext);
 
-      if (maxFilterAddresses > 0
-          && subscribeRequest.getSubscriptionType() == SubscriptionType.LOGS) {
-        final FilterParameter fp = subscribeRequest.getFilterParameter();
-        if (fp != null && fp.getAddresses().size() > maxFilterAddresses) {
+      final FilterParameter filter = subscribeRequest.getFilterParameter();
+      if (subscribeRequest.getSubscriptionType() == SubscriptionType.LOGS && filter != null) {
+        if (!filter.isValid()) {
+          return new JsonRpcErrorResponse(
+              requestContext.getRequest().getId(), RpcErrorType.INVALID_FILTER_PARAMS);
+        }
+        if (maxFilterAddresses > 0 && filter.getAddresses().size() > maxFilterAddresses) {
           return new JsonRpcErrorResponse(
               requestContext.getRequest().getId(), RpcErrorType.EXCEEDS_RPC_MAX_FILTER_ADDRESSES);
         }
