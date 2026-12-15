@@ -85,6 +85,8 @@
 - A chain with `fixedBaseFee` in its genesis now keeps `requestsHash` in its block headers from Prague on. Besu used a fee market without blob support for it, so blocks left out the blob gas fields, and the encoded header stops before `requestsHash` without them. Blocks now include the blob gas fields from Cancun on, and the blob base fee stays 0 as before. [#11274](https://github.com/besu-eth/besu/issues/11274)
 - Syncing peers are no longer disconnected for an empty eth/70 receipts answer, and SNAP2 no longer asks peers at the genesis block for later blocks. [#12064](https://github.com/besu-eth/besu/pull/12064)
 - `eth_estimateGas`, `eth_createAccessList` and `debug_traceCall` accept an EIP-1898 `{"blockNumber": ...}` object as the block parameter, as `eth_call` does. They returned `Invalid block param` (`-32602`) for it. [#12185](https://github.com/besu-eth/besu/issues/12185)
+- `GetBlockHeaders` requests with a limit of 0 now get an empty response, and a limit or `skip` from 2^31 to 2^32 - 1 is no longer read as a negative number, which made Besu return only the start header, repeat it, or return headers in the wrong direction. [#12125](https://github.com/besu-eth/besu/pull/12125)
+- An eth/70 `GetReceipts` request with a `firstBlockReceiptIndex` from 2^31 to 2^32 - 1 now disconnects the peer, as any other index past the end of the block's receipts does. The index was read as a negative number, and Besu served the block's receipts from index 0. [#12125](https://github.com/besu-eth/besu/pull/12125)
 
 ### Additions and Improvements
 - Persist the Bonsai world state of the head through RocksDB write batches instead of an optimistic transaction, which cuts the time of `engine_forkchoiceUpdated`. [#12264](https://github.com/besu-eth/besu/pull/12264)
