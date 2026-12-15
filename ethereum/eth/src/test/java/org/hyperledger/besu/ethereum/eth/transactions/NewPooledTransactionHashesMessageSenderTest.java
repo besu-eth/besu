@@ -262,6 +262,31 @@ public class NewPooledTransactionHashesMessageSenderTest {
   }
 
   @Test
+  public void shouldAnnounceAFrameTransactionWithoutBlobsToAnEth72Peer() throws Exception {
+    when(peer2.getConnection())
+        .thenReturn(
+            new MockPeerConnection(
+                Set.of(EthProtocolVersion.V72.getCapability()), (cap, msg, conn) -> {}));
+    final Transaction frameTransaction =
+        new TransactionTestFixture()
+            .type(TransactionType.FRAME)
+            .createTransaction(SignatureAlgorithmFactory.getInstance().generateKeyPair());
+
+    transactionTracker.addToPeerAnnouncementsSendQueue(
+        peer2, List.of(frameTransaction, transaction1));
+
+    messageSender.sendTransactionAnnouncementsToPeer(peer2);
+
+    // With no blobs there is no availability to announce, so it shares the non-blob message.
+    final ArgumentCaptor<MessageData> captor = ArgumentCaptor.forClass(MessageData.class);
+    verify(peer2).send(captor.capture());
+    assertThat(getAnnouncementsFromMessage(captor.getValue()))
+        .containsExactlyInAnyOrder(
+            eth72AnnouncementOf(frameTransaction, CellMask.EMPTY),
+            eth72AnnouncementOf(transaction1, null));
+  }
+
+  @Test
   public void shouldAnnounceACellsOnlyTransactionToAnEth72Peer() throws Exception {
     when(peer2.getConnection())
         .thenReturn(
