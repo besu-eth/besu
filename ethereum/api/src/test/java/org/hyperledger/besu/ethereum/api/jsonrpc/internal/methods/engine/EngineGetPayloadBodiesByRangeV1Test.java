@@ -340,6 +340,23 @@ public class EngineGetPayloadBodiesByRangeV1Test extends AbstractScheduledApiTes
         .isEqualTo(INVALID_RANGE_REQUEST_TOO_LARGE.getCode());
   }
 
+  @Test
+  public void shouldReturnInvalidParamsIfStartIsNegativeNumber() {
+    assertThat(fromErrorResp(resp(-1, "0x1")).getCode()).isEqualTo(INVALID_PARAMS.getCode());
+  }
+
+  @Test
+  public void shouldReturnInvalidParamsIfCountIsNegativeNumber() {
+    assertThat(fromErrorResp(resp("0x1", -1)).getCode()).isEqualTo(INVALID_PARAMS.getCode());
+  }
+
+  @Test
+  public void shouldAcceptPositiveNumbers() {
+    when(blockchain.getChainHeadBlockNumber()).thenReturn(123L);
+    final List<ExecutionPayloadBodiesV1> result = fromSuccessResp(resp(124, 1));
+    assertThat(result).isEmpty();
+  }
+
   static Block blockWithBody(final long blockNumber, final BlockBody body) {
     return new Block(new BlockHeaderTestFixture().number(blockNumber).buildHeader(), body);
   }
@@ -349,7 +366,7 @@ public class EngineGetPayloadBodiesByRangeV1Test extends AbstractScheduledApiTes
     when(blockchain.getBlockBody(block.getHash())).thenReturn(Optional.of(block.getBody()));
   }
 
-  private JsonRpcResponse resp(final String startBlockNumber, final String range) {
+  private JsonRpcResponse resp(final Object startBlockNumber, final Object range) {
     return method.response(
         new JsonRpcRequestContext(
             new JsonRpcRequest(

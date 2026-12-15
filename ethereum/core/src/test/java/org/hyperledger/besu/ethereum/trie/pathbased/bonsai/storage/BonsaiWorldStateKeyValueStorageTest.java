@@ -24,6 +24,7 @@ import static org.hyperledger.besu.ethereum.worldstate.ExtraStorageConfiguration
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -43,6 +44,8 @@ import org.hyperledger.besu.ethereum.trie.StorageEntriesCollector;
 import org.hyperledger.besu.ethereum.trie.common.PatriciaTrieAccountValue;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.account.BonsaiAccount;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.code.BonsaiCodeCache;
+import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.cache.FlatDbCacheManager;
+import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.flat.BonsaiFlatDbStrategyProvider;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.flat.BonsaiFullFlatDbStrategy;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.flat.FlatDbStrategy;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.trienode.TrieNodeKey;
@@ -895,6 +898,53 @@ public class BonsaiWorldStateKeyValueStorageTest {
         .putFlatCode(any(), any(), eq(accountHashA), eq(codeHash), eq(code));
     verify(flatDbStrategy, times(codeByCodeHash ? 0 : 2))
         .putFlatCode(any(), any(), eq(accountHashB), eq(codeHash), eq(code));
+  }
+
+  @Test
+  void batchUpdater_commitsThroughBatchTransactions() {
+    final SegmentedKeyValueStorage worldStorage = mock(SegmentedKeyValueStorage.class);
+    final KeyValueStorage trieLogStorage = mock(KeyValueStorage.class);
+    final SegmentedKeyValueStorageTransaction worldTransaction =
+        mock(SegmentedKeyValueStorageTransaction.class);
+    final KeyValueStorageTransaction trieLogTransaction = mock(KeyValueStorageTransaction.class);
+    when(worldStorage.startBatchTransaction()).thenReturn(worldTransaction);
+    when(trieLogStorage.startBatchTransaction()).thenReturn(trieLogTransaction);
+    final BonsaiFlatDbStrategyProvider flatDbStrategyProvider =
+        mock(BonsaiFlatDbStrategyProvider.class);
+    when(flatDbStrategyProvider.getFlatDbStrategy(worldStorage))
+        .thenReturn(mock(BonsaiFullFlatDbStrategy.class));
+    final BonsaiWorldStateKeyValueStorage storage =
+        new BonsaiWorldStateKeyValueStorage(
+            flatDbStrategyProvider,
+            worldStorage,
+            trieLogStorage,
+            mock(FlatDbCacheManager.class),
+            0L);
+
+    final Bytes node = Bytes.fromHexString("0x123456");
+    storage
+        .batchUpdater()
+        .saveWorldState(Bytes32.fromHexString("0x01"), Bytes32.fromHexString("0x02"), node)
+        .commit();
+
+    verify(worldTransaction).put(eq(TRIE_BRANCH_STORAGE), any(), eq(node.toArrayUnsafe()));
+    verify(worldTransaction).commit();
+    verify(trieLogTransaction).commit();
+    verify(worldStorage, never()).startTransaction();
+    verify(trieLogStorage, never()).startTransaction();
+  }
+
+  @Test
+  void batchUpdater_ofALayerWritesToTheLayer() {
+    final BonsaiWorldStateKeyValueStorage parent = emptyStorage();
+    final BonsaiWorldStateLayerStorage layer = new BonsaiWorldStateLayerStorage(parent);
+    final Hash accountHash = Address.fromHexString("0x1").addressHash();
+    final Bytes account = Bytes.fromHexString("0x1234");
+
+    layer.batchUpdater().putAccountInfoState(accountHash, account).commit();
+
+    assertThat(layer.getAccount(accountHash)).contains(account);
+    assertThat(parent.getAccount(accountHash)).isEmpty();
   }
 
   @ParameterizedTest

@@ -449,19 +449,77 @@ public class TransactionPool implements BlockAddedObserver {
 
   private void processBlockAddedEvent(final BlockAddedEvent e) {
     final long started = System.currentTimeMillis();
-    pendingTransactions.manageBlockAdded(
-        e.getHeader(),
-        e.getAddedTransactions(),
-        e.getRemovedTransactions(),
-        protocolSchedule.getByBlockHeader(e.getHeader()).getFeeMarket());
-    delegationLimits.ifPresent(
-        limits -> limits.blockAdded(e.getHeader(), e.getAddedTransactions()));
+    final FeeMarket feeMarket = protocolSchedule.getByBlockHeader(e.getHeader()).getFeeMarket();
+    if (e.isDeepChainReorg()) {
+      manageDeepChainReorg(e, feeMarket);
+    } else {
+      pendingTransactions.manageBlockAdded(
+          e.getHeader(), e.getAddedTransactions(), e.getRemovedTransactions(), feeMarket);
+      delegationLimits.ifPresent(
+          limits -> limits.blockAdded(e.getHeader(), e.getAddedTransactions()));
+    }
+
     reAddTransactions(e.getRemovedTransactions());
     LOG.atTrace()
         .setMessage("Block added event {} processed in {}ms")
         .addArgument(e)
         .addArgument(() -> System.currentTimeMillis() - started)
         .log();
+  }
+
+  private void manageDeepChainReorg(final BlockAddedEvent e, final FeeMarket feeMarket) {
+    final Set<Address> senders = pendingTransactions.getSenders();
+    final Optional<Map<Address, Long>> maybeSenderNonces = senderNoncesAt(e.getHeader(), senders);
+    if (maybeSenderNonces.isPresent()) {
+      pendingTransactions.manageDeepChainReorg(e.getHeader(), maybeSenderNonces.get(), feeMarket);
+    } else {
+      pendingTransactions.manageBlockAdded(
+          e.getHeader(), e.getAddedTransactions(), e.getRemovedTransactions(), feeMarket);
+    }
+
+    delegationLimits.ifPresent(limits -> limits.deepChainReorg(e.getHeader(), senders));
+  }
+
+  /**
+   * Reads the nonces at a block of the senders with pending transactions.
+   *
+   * @param blockHeader the block to read the nonces at
+   * @param senders the senders with pending transactions
+   * @return the nonces, or empty if the world state at the block can not be read
+   */
+  private Optional<Map<Address, Long>> senderNoncesAt(
+      final BlockHeader blockHeader, final Set<Address> senders) {
+    try {
+      final var maybeWorldState =
+          protocolContext
+              .getWorldStateArchive()
+              .getWorldState(withBlockHeaderAndNoUpdateNodeHead(blockHeader));
+      if (maybeWorldState.isEmpty()) {
+        LOG.atDebug()
+            .setMessage(
+                "World state at {} unavailable, only the transactions of the new head are confirmed")
+            .addArgument(blockHeader::toLogString)
+            .log();
+        return Optional.empty();
+      }
+
+      try (final var worldState = maybeWorldState.get()) {
+        final Map<Address, Long> senderNonces = HashMap.newHashMap(senders.size());
+        for (final Address sender : senders) {
+          final Account account = worldState.get(sender);
+          if (account != null) {
+            senderNonces.put(sender, account.getNonce());
+          }
+        }
+        return Optional.of(senderNonces);
+      }
+    } catch (final Exception ex) {
+      LOG.error(
+          "Error reading the sender nonces at {}, only the transactions of the new head are confirmed",
+          blockHeader.toLogString(),
+          ex);
+      return Optional.empty();
+    }
   }
 
   private void reAddTransactions(final List<Transaction> reAddTransactions) {
