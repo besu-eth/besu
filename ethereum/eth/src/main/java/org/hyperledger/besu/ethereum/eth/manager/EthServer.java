@@ -566,11 +566,12 @@ class EthServer {
 
       final Transaction tx = maybeTx.get();
 
-      if (!tx.getType().supportsBlob()) {
+      final Optional<BlobsWithCommitments> maybeBlobs = tx.getBlobsWithCommitments();
+      if (maybeBlobs.isEmpty()) {
         continue;
       }
 
-      final BlobsWithCommitments bwc = tx.getBlobsWithCommitments().orElseThrow();
+      final BlobsWithCommitments bwc = maybeBlobs.get();
 
       if (!bwc.hasCells()) {
         // A blob type from before cells existed. Its mask reads as full, so this has to be asked

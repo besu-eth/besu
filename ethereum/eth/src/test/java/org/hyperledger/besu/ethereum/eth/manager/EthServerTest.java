@@ -864,6 +864,30 @@ public class EthServerTest {
   }
 
   @Test
+  public void shouldOmitAFrameTransactionWithoutBlobsFromCellsResponse() {
+    final Transaction frameTx =
+        new TransactionTestFixture()
+            .type(TransactionType.FRAME)
+            .createTransaction(SignatureAlgorithmFactory.getInstance().generateKeyPair());
+    when(transactionPool.getTransactionByHash(frameTx.getHash())).thenReturn(Optional.of(frameTx));
+    final List<Transaction> blobTxs = setupBlobTransactions(1, 1);
+
+    final List<Transaction> requested = new ArrayList<>(List.of(frameTx));
+    requested.addAll(blobTxs);
+
+    final MessageData response =
+        EthServer.constructGetCellsResponse(
+            transactionPool,
+            ethPeer,
+            GetCellsMessage.create(requested, CellMask.FULL),
+            16,
+            EthProtocolConfiguration.DEFAULT_MAX_MESSAGE_SIZE);
+
+    final CellsMessage cells = CellsMessage.readFrom(response);
+    assertThat(cells.txHashes()).containsExactly(blobTxs.getFirst().getHash());
+  }
+
+  @Test
   public void shouldOmitABlobTransactionThatCarriesNoCells() {
     // A pre-Osaka blob transaction has no cells, and its mask reads as full because there is
     // nothing missing from one that was never meant to have any. Serving it by that mask would
