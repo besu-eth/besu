@@ -582,7 +582,7 @@ dependencies {
     )
   bogotaDevnetTarConfig(
     group: 'ethereum', name: 'execution-specs',
-    version: 'tests-bogota-devnet@v2.0.0', classifier: 'fixtures_bogota-devnet', ext: 'tar.gz'
+    version: 'tests-hegota-devnet@v0.1.0', classifier: 'fixtures_hegota-devnet', ext: 'tar.gz'
     )
   zkevmTarConfig(
     'ethereum:execution-specs-zkevm:tests-zkevm@v21.0.7:fixtures_zkevm@tar.gz'
