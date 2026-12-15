@@ -157,6 +157,16 @@ public class EngineTestSubCommand implements Runnable, IExitCodeGenerator {
   private boolean jsonArray = false;
 
   @Option(
+      names = {"--parallel-tx-processing"},
+      paramLabel = "<Boolean>",
+      arity = "1",
+      description =
+          "Run each block's transactions in parallel, as besu does by default"
+              + " (--bonsai-parallel-tx-processing-enabled; default: ${DEFAULT-VALUE})."
+              + " --parallel-tx-processing=false runs them one after the other.")
+  private boolean parallelTxProcessing = true;
+
+  @Option(
       names = {"--verbose"},
       description =
           "Print per-test progress output. By default only failing tests and the final summary are"
@@ -438,7 +448,9 @@ public class EngineTestSubCommand implements Runnable, IExitCodeGenerator {
     try {
       schedule =
           ReferenceTestProtocolSchedules.cached(
-                  parentCommand.getEvmConfiguration(), spec.getBlobScheduleOptions().orElse(null))
+                  parentCommand.getEvmConfiguration(),
+                  spec.getBlobScheduleOptions().orElse(null),
+                  parallelTxProcessing)
               .getByName(spec.getNetwork());
     } catch (final RuntimeException e) {
       recordResult(

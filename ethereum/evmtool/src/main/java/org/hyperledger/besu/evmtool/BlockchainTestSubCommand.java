@@ -167,6 +167,16 @@ public class BlockchainTestSubCommand implements Runnable, IExitCodeGenerator {
   private Boolean useBlockAccessList = true;
 
   @Option(
+      names = {"--parallel-tx-processing"},
+      paramLabel = "<Boolean>",
+      arity = "1",
+      description =
+          "Run each block's transactions in parallel, as besu does by default"
+              + " (--bonsai-parallel-tx-processing-enabled; default: ${DEFAULT-VALUE})."
+              + " --parallel-tx-processing=false runs them one after the other.")
+  private boolean parallelTxProcessing = true;
+
+  @Option(
       names = {"--verbose"},
       description = "Verbose logs, listing all skipped tests")
   private final Boolean verbose = false;
@@ -388,7 +398,9 @@ public class BlockchainTestSubCommand implements Runnable, IExitCodeGenerator {
     // test is validated against the wrong parameters.
     final ProtocolSchedule schedule =
         ReferenceTestProtocolSchedules.cached(
-                parentCommand.getEvmConfiguration(), spec.getBlobScheduleOptions().orElse(null))
+                parentCommand.getEvmConfiguration(),
+                spec.getBlobScheduleOptions().orElse(null),
+                parallelTxProcessing)
             .getByName(spec.getNetwork());
     if (schedule == null) {
       // Recorded against this test, as engine-test does. Left to throw, it escaped the whole file,

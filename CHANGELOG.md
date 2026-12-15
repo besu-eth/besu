@@ -111,6 +111,7 @@
 - Block import hashes the transactions and receipts roots of a large block in parallel; `--Xparallel-block-roots-enabled=false` turns this off. [#11925](https://github.com/besu-eth/besu/pull/11925)
 - Bonsai rolls the world state of a deep reorg in batches, and a fork choice to a head more than 512 blocks away moves to it in the background instead of timing out, with `engine_forkchoiceUpdated` and `engine_newPayload` answering `SYNCING` until it is done. [#11585](https://github.com/besu-eth/besu/pull/11585)
 - Deep chain reorgs update the chain index in linear time and bounded memory, committed in chunks, and reorgs deeper than 64 blocks no longer return their transactions to the transaction pool. [#11586](https://github.com/besu-eth/besu/pull/11586)
+- `evmtool engine-test` and `block-test` run each block's transactions in parallel by default, as Besu does, and `--parallel-tx-processing=false` runs them one after the other. `engine-test` now moves the head world state on `engine_forkchoiceUpdated` instead of `engine_newPayload`, and answers `Failed to set new head` when it cannot, so a block whose saved state change does not reproduce its state root fails the test as it fails a node. [#NNNN](https://github.com/besu-eth/besu/pull/NNNN)
 
 ## 26.11.3
 
