@@ -234,6 +234,7 @@ public abstract class AbstractPendingTransactionsSorter implements PendingTransa
       final FeeMarket feeMarket) {
     lock.lock();
     try {
+      reorgTransactions.forEach(this::transactionReorged);
       confirmedTransactions.forEach(this::transactionAddedToBlock);
       manageBlockAdded(blockHeader);
     } finally {
@@ -246,7 +247,8 @@ public abstract class AbstractPendingTransactionsSorter implements PendingTransa
       final BlockHeader blockHeader,
       final Map<Address, Long> senderNonces,
       final FeeMarket feeMarket) {
-    synchronized (lock) {
+    lock.lock();
+    try {
       senderNonces.forEach(
           (sender, nonce) -> {
             final PendingTransactionsForSender senderTxs = transactionsBySender.get(sender);
@@ -257,17 +259,41 @@ public abstract class AbstractPendingTransactionsSorter implements PendingTransa
                   .map(PendingTransaction::getTransaction)
                   .toList()
                   .forEach(this::transactionAddedToBlock);
+              final PendingTransactionsForSender remaining = transactionsBySender.get(sender);
+              if (remaining != null) {
+                remaining.updateCurrentNonce(nonce);
+              }
             }
           });
 
       manageBlockAdded(blockHeader);
+    } finally {
+      lock.unlock();
     }
   }
 
   protected abstract void manageBlockAdded(final BlockHeader blockHeader);
 
   public void transactionAddedToBlock(final Transaction transaction) {
-    removeTransaction(transaction, true);
+    lock.lock();
+    try {
+      removeTransaction(transaction, true);
+      final PendingTransactionsForSender senderTxs =
+          transactionsBySender.get(transaction.getSender());
+      if (senderTxs != null) {
+        senderTxs.advanceNoncePast(transaction.getNonce());
+      }
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  private void transactionReorged(final Transaction transaction) {
+    final PendingTransactionsForSender senderTxs =
+        transactionsBySender.get(transaction.getSender());
+    if (senderTxs != null) {
+      senderTxs.rewindNonceTo(transaction.getNonce());
+    }
   }
 
   private void incrementTransactionRemovedCounter(

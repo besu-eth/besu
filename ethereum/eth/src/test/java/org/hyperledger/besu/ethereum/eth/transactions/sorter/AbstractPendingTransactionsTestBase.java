@@ -50,6 +50,7 @@ import org.hyperledger.besu.ethereum.eth.transactions.PendingTransactionDroppedL
 import org.hyperledger.besu.ethereum.eth.transactions.PendingTransactions;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionEventNotifier;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPoolConfiguration;
+import org.hyperledger.besu.ethereum.mainnet.feemarket.FeeMarket;
 import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.metrics.StubMetricsSystem;
@@ -1311,6 +1312,49 @@ public abstract class AbstractPendingTransactionsTestBase {
               assertThat(pendingTxs)
                   .map(PendingTransaction::getTransaction)
                   .containsExactly(tx0, tx1);
+              return Collections.emptyMap();
+            }));
+  }
+
+  @Test
+  public void selectTransactionsOffersValidTxsAfterConfirmedReplacementPassesGap() {
+    final Account accountAtNonce0 = mock(Account.class);
+    when(accountAtNonce0.getNonce()).thenReturn(0L);
+
+    final Transaction tx0 = transactionWithNonceSenderAndGasPrice(0, KEYS1, 10);
+    final Transaction tx2 = transactionWithNonceSenderAndGasPrice(2, KEYS1, 10);
+    final Transaction tx3 = transactionWithNonceSenderAndGasPrice(3, KEYS1, 10);
+    final Transaction tx5 = transactionWithNonceSenderAndGasPrice(5, KEYS1, 10);
+
+    transactions.addTransaction(createRemotePendingTransaction(tx0), Optional.of(accountAtNonce0));
+    transactions.addTransaction(createRemotePendingTransaction(tx2), Optional.of(accountAtNonce0));
+    transactions.addTransaction(createRemotePendingTransaction(tx3), Optional.of(accountAtNonce0));
+    transactions.addTransaction(createRemotePendingTransaction(tx5), Optional.of(accountAtNonce0));
+
+    // A block confirms a different hash at nonce 0 and nonce 1; no new tx arrives from the sender
+    final Transaction tx0Replacement = transactionWithNonceSenderAndGasPrice(0, KEYS1, 20);
+    final Transaction tx1 = transactionWithNonceSenderAndGasPrice(1, KEYS1, 20);
+    transactions.manageBlockAdded(
+        mockBlockHeader(), List.of(tx0Replacement, tx1), List.of(), FeeMarket.legacy());
+
+    // Valid txs 2 and 3 must not be hidden behind the stale tx0/gap-at-1, while tx5 stays skipped
+    transactions.selectTransactions(
+        completedResults(
+            pendingTxs -> {
+              assertThat(pendingTxs)
+                  .map(PendingTransaction::getTransaction)
+                  .containsExactly(tx0, tx2, tx3);
+              return Collections.emptyMap();
+            }));
+
+    // Reorging those confirmed txs out rewinds the tracked nonce back behind the gap at 1
+    transactions.manageBlockAdded(
+        mockBlockHeader(), List.of(), List.of(tx0Replacement, tx1), FeeMarket.legacy());
+
+    transactions.selectTransactions(
+        completedResults(
+            pendingTxs -> {
+              assertThat(pendingTxs).map(PendingTransaction::getTransaction).containsExactly(tx0);
               return Collections.emptyMap();
             }));
   }
