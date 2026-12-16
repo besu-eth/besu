@@ -1482,7 +1482,43 @@ public class LayersTest extends BaseTransactionPoolTest {
                 .replaceForSender(S2, 0)
                 // S2 txs are demoted and S1 takes their place without waiting for the next block
                 .expectedPrioritizedForSenders(S3, 0, S1, 0)
-                .expectedReadyForSender(S2, 0, 1)));
+                .expectedReadyForSender(S2, 0, 1)),
+        Arguments.of(
+            new Scenario(
+                    "affordable replacement stays while its unaffordable successors are demoted")
+                .addForSender(S1, 0, 1, 2)
+                .expectedPrioritizedForSender(S1, 0, 1, 2)
+                // with the replacement in place the sender can no longer afford nonce 1
+                .hasSenderEnoughBalance(S1, 1, false)
+                .replaceForSender(S1, 0)
+                // so only the successors are demoted, from the first one that fails
+                .expectedPrioritizedForSender(S1, 0)
+                .expectedReadyForSender(S1, 1, 2)
+                // and they are promoted back on the next block once affordable
+                .hasSenderEnoughBalance(S1, 1, true)
+                .confirmedForSenders()
+                .expectedPrioritizedForSender(S1, 0, 1, 2)
+                .expectedReadyForSenders()),
+        Arguments.of(
+            new Scenario("replacing a middle nonce rechecks only it and its successors")
+                .addForSender(S1, 0, 1, 2)
+                .expectedPrioritizedForSender(S1, 0, 1, 2)
+                // nonce 0 would fail now, but it is not rechecked since the replacement is after it
+                .hasSenderEnoughBalance(S1, 0, false)
+                .hasSenderEnoughBalance(S1, 2, false)
+                .replaceForSender(S1, 1)
+                .expectedPrioritizedForSender(S1, 0, 1)
+                .expectedReadyForSender(S1, 2)),
+        Arguments.of(
+            new Scenario("replacement in the ready layer is not rechecked for prioritized")
+                .hasSenderEnoughBalance(S1, 1, false)
+                .addForSender(S1, 0, 1)
+                .expectedPrioritizedForSender(S1, 0)
+                .expectedReadyForSender(S1, 1)
+                .replaceForSender(S1, 1)
+                // the replacement takes the place of the replaced tx in the ready layer
+                .expectedPrioritizedForSender(S1, 0)
+                .expectedReadyForSender(S1, 1)));
   }
 
   static Stream<Arguments> providerPromotionFilter() {
