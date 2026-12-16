@@ -252,6 +252,7 @@ public class FilterManagerTest {
             filterId,
             BlockParameter.LATEST,
             BlockParameter.LATEST,
+            Optional.empty(),
             logsQuery,
             DEFAULT_FILTER_TIMEOUT));
 
