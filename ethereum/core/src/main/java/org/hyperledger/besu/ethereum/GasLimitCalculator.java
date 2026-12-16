@@ -14,6 +14,8 @@
  */
 package org.hyperledger.besu.ethereum;
 
+import org.hyperledger.besu.evm.gascalculator.GasCalculator;
+
 /** The GasLimitCalculator interface defines methods for calculating the gas limit. */
 public interface GasLimitCalculator {
 
@@ -135,5 +137,18 @@ public interface GasLimitCalculator {
    */
   default long blockBuilderBlobGasLimit() {
     return currentBlobGasLimit();
+  }
+
+  /**
+   * Optionally wraps {@code gasCalculator} when this calculator also overrides runtime execution
+   * gas (for example BFT {@code pertxgaslimit}). The default returns {@code gasCalculator}
+   * unchanged.
+   *
+   * @param gasCalculator the fork gas calculator
+   * @return {@code gasCalculator}, or a wrapper that applies this calculator's execution-gas
+   *     override
+   */
+  default GasCalculator maybeOverrideGasCalculator(final GasCalculator gasCalculator) {
+    return gasCalculator;
   }
 }

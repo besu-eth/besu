@@ -20,10 +20,10 @@ import org.hyperledger.besu.evm.ModificationNotAllowedException;
 import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.account.MutableAccount;
 import org.hyperledger.besu.evm.contractvalidation.ContractValidationRule;
+import org.hyperledger.besu.evm.frame.Eip7928AccessList;
 import org.hyperledger.besu.evm.frame.ExceptionalHaltReason;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.log.TransferLogEmitter;
-import org.hyperledger.besu.evm.tracing.OperationTracer;
 
 import java.util.Collections;
 import java.util.List;
@@ -124,7 +124,7 @@ public class ContractCreationProcessor extends AbstractMessageProcessor {
   }
 
   @Override
-  public void start(final MessageFrame frame, final OperationTracer operationTracer) {
+  public void start(final MessageFrame frame) {
     if (LOG.isTraceEnabled()) {
       LOG.trace("Executing contract-creation");
     }
@@ -135,15 +135,23 @@ public class ContractCreationProcessor extends AbstractMessageProcessor {
 
       Address contractAddress = frame.getContractAddress();
       final MutableAccount contract = frame.getWorldUpdater().getOrCreate(contractAddress);
-      frame.getEip7928AccessList().ifPresent(t -> t.addTouchedAccount(contractAddress));
+      final Optional<Eip7928AccessList> accessList = frame.getEip7928AccessList();
+      if (accessList.isPresent()) {
+        accessList.get().addTouchedAccount(contractAddress);
+      }
+
       if (accountExists(contract)) {
         LOG.trace(
             "Contract creation error: account has already been created for address {}",
             contractAddress);
         frame.setExceptionalHaltReason(Optional.of(ExceptionalHaltReason.ILLEGAL_STATE_CHANGE));
         frame.setState(MessageFrame.State.EXCEPTIONAL_HALT);
-        operationTracer.traceAccountCreationResult(
-            frame, Optional.of(ExceptionalHaltReason.ILLEGAL_STATE_CHANGE));
+        if (frame.isTracingEnabled()) {
+          frame
+              .getOperationTracer()
+              .traceAccountCreationResult(
+                  frame, Optional.of(ExceptionalHaltReason.ILLEGAL_STATE_CHANGE));
+        }
       } else {
         frame.addCreate(contractAddress);
         LOG.atTrace()
@@ -169,7 +177,7 @@ public class ContractCreationProcessor extends AbstractMessageProcessor {
   }
 
   @Override
-  public void codeSuccess(final MessageFrame frame, final OperationTracer operationTracer) {
+  public void codeSuccess(final MessageFrame frame) {
     final Bytes contractCode =
         frame.getCreatedCode() == null ? frame.getOutputData() : frame.getCreatedCode().getBytes();
 
@@ -187,7 +195,9 @@ public class ContractCreationProcessor extends AbstractMessageProcessor {
       // put them beyond the undo mark before execution started.
       frame.setExceptionalHaltReason(firstValidationFailure);
       frame.setState(MessageFrame.State.EXCEPTIONAL_HALT);
-      operationTracer.traceAccountCreationResult(frame, firstValidationFailure);
+      if (frame.isTracingEnabled()) {
+        frame.getOperationTracer().traceAccountCreationResult(frame, firstValidationFailure);
+      }
       return;
     }
 
@@ -204,8 +214,12 @@ public class ContractCreationProcessor extends AbstractMessageProcessor {
         LOG.trace("Contract creation error: insufficient funds for code deposit");
         frame.setExceptionalHaltReason(Optional.of(ExceptionalHaltReason.INSUFFICIENT_GAS));
         frame.setState(MessageFrame.State.EXCEPTIONAL_HALT);
-        operationTracer.traceAccountCreationResult(
-            frame, Optional.of(ExceptionalHaltReason.INSUFFICIENT_GAS));
+        if (frame.isTracingEnabled()) {
+          frame
+              .getOperationTracer()
+              .traceAccountCreationResult(
+                  frame, Optional.of(ExceptionalHaltReason.INSUFFICIENT_GAS));
+        }
       } else {
         frame.setState(MessageFrame.State.COMPLETED_SUCCESS);
       }
@@ -223,8 +237,11 @@ public class ContractCreationProcessor extends AbstractMessageProcessor {
       // beyond the undo mark before execution started.
       frame.setExceptionalHaltReason(Optional.of(ExceptionalHaltReason.INSUFFICIENT_GAS));
       frame.setState(MessageFrame.State.EXCEPTIONAL_HALT);
-      operationTracer.traceAccountCreationResult(
-          frame, Optional.of(ExceptionalHaltReason.INSUFFICIENT_GAS));
+      if (frame.isTracingEnabled()) {
+        frame
+            .getOperationTracer()
+            .traceAccountCreationResult(frame, Optional.of(ExceptionalHaltReason.INSUFFICIENT_GAS));
+      }
       return;
     }
 
@@ -242,8 +259,8 @@ public class ContractCreationProcessor extends AbstractMessageProcessor {
         contractCode.size(),
         frame.getRemainingGas());
     frame.setState(MessageFrame.State.COMPLETED_SUCCESS);
-    if (operationTracer.isExtendedTracing()) {
-      operationTracer.traceAccountCreationResult(frame, Optional.empty());
+    if (frame.isTracingEnabled() && frame.isExtendedTracingEnabled()) {
+      frame.getOperationTracer().traceAccountCreationResult(frame, Optional.empty());
     }
   }
 }

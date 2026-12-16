@@ -51,6 +51,7 @@ import java.util.function.Function;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.tuweni.bytes.Bytes;
+import org.apache.tuweni.bytes.Bytes32;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -91,6 +92,18 @@ class HandoffParallelBlockProcessorIntegrationTest {
     }
   }
 
+  /**
+   * A contract with a pointer in slot 0, at 1 in the genesis. Called with a word, it sets the
+   * pointer to it; called without one, it increments the slot the pointer names. Slots 1 and 2 hold
+   * 10 and 20.
+   */
+  static final Address POINTER_CONTRACT =
+      Address.fromHexString("0x00000000000000000000000000000000000eeee1");
+
+  // CALLDATASIZE PUSH1 0x0f JUMPI PUSH1 0 SLOAD DUP1 SLOAD PUSH1 1 ADD SWAP1 SSTORE STOP
+  // JUMPDEST PUSH1 0 CALLDATALOAD PUSH1 0 SSTORE STOP
+  private static final String POINTER_CODE = "0x36600f5760005480546001019055005b60003560005500";
+
   /** The integration test genesis before Amsterdam, with the extra senders funded. */
   static ExecutionContextTestFixture createOsakaContext(final boolean evmV2) {
     return createContext(false, evmV2);
@@ -122,6 +135,14 @@ class HandoffParallelBlockProcessorIntegrationTest {
         .put("balance", "0x0")
         .put("code", BALANCE_GATE_CODE);
 
+    final ObjectNode pointer = alloc.putObject(POINTER_CONTRACT.toHexString());
+    pointer.put("balance", "0x0");
+    pointer.put("code", POINTER_CODE);
+    final ObjectNode storage = pointer.putObject("storage");
+    storage.put(slot(0), slot(1));
+    storage.put(slot(1), slot(10));
+    storage.put(slot(2), slot(20));
+
     final GenesisConfig genesisConfig = GenesisConfig.fromConfig(genesis);
     final ExecutionContextTestFixture.Builder fixture =
         ExecutionContextTestFixture.builder(genesisConfig)
@@ -144,6 +165,10 @@ class HandoffParallelBlockProcessorIntegrationTest {
     }
 
     return fixture.build();
+  }
+
+  private static String slot(final long value) {
+    return Bytes32.leftPad(Bytes.ofUnsignedLong(value)).toHexString();
   }
 
   private static String variant(final boolean evmV2, final String refreshes) {
@@ -513,6 +538,39 @@ class HandoffParallelBlockProcessorIntegrationTest {
 
       assertContractStorageMatches(result.seqWorldState(), result.parWorldState(), counter, 0);
       assertContractStorage(result.parWorldState(), counter, 0, 105);
+    }
+
+    private Transaction callPointer(final KeyPair sender, final Bytes payload) {
+      return Transaction.builder()
+          .type(TransactionType.EIP1559)
+          .nonce(0)
+          .maxPriorityFeePerGas(Wei.of(0))
+          .maxFeePerGas(Wei.of(5))
+          .gasLimit(100_000L)
+          .to(POINTER_CONTRACT)
+          .value(Wei.ZERO)
+          .payload(payload)
+          .chainId(BigInteger.valueOf(42))
+          .signAndBuild(sender);
+    }
+
+    @Test
+    @DisplayName(
+        "A refresh reading a slot beyond its seeds starts from what the block leaves there")
+    void refreshReadingBeyondItsSeedsStartsFromThePredictedValue() {
+      // the first moves the pointer to slot 2, so the increments' refreshes read slot 2, which
+      // their runs on the parent state did not, and the second must start from the first's 21
+      final ComparisonResult result =
+          executeAndCompare(
+              Wei.of(5),
+              callPointer(SENDERS.get(0), Bytes32.leftPad(Bytes.of(2))),
+              callPointer(SENDERS.get(1), Bytes.EMPTY),
+              callPointer(SENDERS.get(2), Bytes.EMPTY));
+
+      assertContractStorageMatches(
+          result.seqWorldState(), result.parWorldState(), POINTER_CONTRACT, 2);
+      assertContractStorage(result.parWorldState(), POINTER_CONTRACT, 2, 22);
+      assertThat(result.parResult().getNbParallelizedTransactions()).hasValue(3);
     }
   }
 

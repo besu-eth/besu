@@ -145,6 +145,7 @@ public class TransactionPoolFactory {
                 transactionPool,
                 metrics,
                 ethProtocolConfiguration.getMaxTransactionsPerMessage()),
+            metrics,
             transactionPoolConfiguration.getUnstable().getTxMessageKeepAliveSeconds(),
             ethProtocolConfiguration.getMaxTransactionsMessageSize());
 
@@ -159,6 +160,7 @@ public class TransactionPoolFactory {
                 metrics,
                 ethProtocolConfiguration.getMaxTransactionsMessageSize(),
                 ethProtocolConfiguration.getMaxAnnouncementsPerMessage()),
+            metrics,
             transactionPoolConfiguration.getUnstable().getTxMessageKeepAliveSeconds(),
             ethProtocolConfiguration.getMaxNewPooledTransactionHashesMessageSize());
 

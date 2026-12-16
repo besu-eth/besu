@@ -152,7 +152,7 @@ public class RocksDBCLIOptions {
       hidden = true,
       paramLabel = "<BOOLEAN>",
       description =
-          "At startup, open the table readers of all live SST files to populate the RocksDB table cache with their footers, indexes and filters (default: ${DEFAULT-VALUE})")
+          "At startup, open the table readers of the live SST files, or of as many upper-level ones as the RocksDB table cache holds, to populate it with their footers, indexes and filters (default: ${DEFAULT-VALUE})")
   boolean isTableCacheWarmupEnabled = DEFAULT_IS_TABLE_CACHE_WARMUP_ENABLED;
 
   /** The Blob blockchain garbage collection enabled. */

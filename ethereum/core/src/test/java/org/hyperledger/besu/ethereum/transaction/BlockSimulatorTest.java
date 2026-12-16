@@ -29,6 +29,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import org.hyperledger.besu.datatypes.Address;
+import org.hyperledger.besu.datatypes.BlobGas;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.StateOverride;
 import org.hyperledger.besu.datatypes.StateOverrideMap;
@@ -40,19 +41,25 @@ import org.hyperledger.besu.ethereum.chain.Blockchain;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.BlockHeaderBuilder;
 import org.hyperledger.besu.ethereum.core.Difficulty;
+import org.hyperledger.besu.ethereum.core.InMemoryKeyValueStorageProvider;
 import org.hyperledger.besu.ethereum.core.MiningConfiguration;
+import org.hyperledger.besu.ethereum.core.ProcessableBlockHeader;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.TransactionReceipt;
 import org.hyperledger.besu.ethereum.mainnet.AbstractBlockProcessor;
 import org.hyperledger.besu.ethereum.mainnet.BlockGasAccountingStrategy;
 import org.hyperledger.besu.ethereum.mainnet.BlockRewardProcessor;
+import org.hyperledger.besu.ethereum.mainnet.BodyValidation;
 import org.hyperledger.besu.ethereum.mainnet.MainnetBlockHeaderFunctions;
+import org.hyperledger.besu.ethereum.mainnet.MainnetBlockRewardProcessor;
 import org.hyperledger.besu.ethereum.mainnet.MainnetTransactionProcessor;
 import org.hyperledger.besu.ethereum.mainnet.MiningBeneficiaryCalculator;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
 import org.hyperledger.besu.ethereum.mainnet.TransactionValidationParams;
 import org.hyperledger.besu.ethereum.mainnet.ValidationResult;
+import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
+import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessListFactory;
 import org.hyperledger.besu.ethereum.mainnet.blockhash.FrontierPreExecutionProcessor;
 import org.hyperledger.besu.ethereum.mainnet.blockhash.PreExecutionProcessor;
 import org.hyperledger.besu.ethereum.mainnet.feemarket.FeeMarket;
@@ -81,6 +88,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
+import java.util.function.BiFunction;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
@@ -143,6 +151,34 @@ public class BlockSimulatorTest {
     when(gasCalculator.stateGasCostCalculator()).thenReturn(StateGasCostCalculator.NONE);
     when(protocolSpec.getGasCalculator()).thenReturn(gasCalculator);
     when(gasLimitCalculator.computeExcessBlobGas(anyLong(), anyLong(), anyLong())).thenReturn(0L);
+  }
+
+  @Test
+  public void simulationIncludesRewardInBlockAccessListHash() {
+    final MutableWorldState worldState = InMemoryKeyValueStorageProvider.createInMemoryWorldState();
+    final Wei reward = Wei.fromEth(2);
+    when(protocolSpec.getBlockAccessListFactory())
+        .thenReturn(Optional.of(new BlockAccessListFactory()));
+    when(protocolSpec.getBlockRewardProcessor())
+        .thenReturn(new MainnetBlockRewardProcessor(reward));
+
+    final BlockStateCall call = new BlockStateCall(List.of(), null, null);
+    final BlockSimulationResult result =
+        blockSimulator.process(blockHeader, createSimulationParameter(call), worldState).getFirst();
+    final Address beneficiary = result.getBlock().getHeader().getCoinbase();
+    final BlockAccessList bal = result.getBlockAccessList().orElseThrow();
+
+    assertThat(worldState.get(beneficiary).getBalance()).isEqualTo(reward);
+    assertThat(bal.accountChanges())
+        .anySatisfy(
+            changes -> {
+              assertThat(changes.address()).isEqualTo(beneficiary);
+              assertThat(changes.balanceChanges())
+                  .containsExactly(new BlockAccessList.BalanceChange(1, reward));
+            });
+    assertThat(result.getBlock().getHeader().getBalHash()).contains(BodyValidation.balHash(bal));
+    assertThat(result.getBlock().getHeader().getStateRoot())
+        .isEqualTo(worldState.frontierRootHash());
   }
 
   @Test
@@ -914,6 +950,73 @@ public class BlockSimulatorTest {
 
     assertThat(tracerCaptor.getValue()).isNotInstanceOf(EthTransferLogOperationTracer.class);
     assertThat(tracerCaptor.getValue()).isEqualTo(OperationTracer.NO_TRACING);
+  }
+
+  @Test
+  public void shouldPriceBlobGasOfLaterBlockFromPreviousSimulatedBlock() {
+    // The excess blob gas of a block is the excess plus the blob gas used of its parent, and the
+    // blob gas price is the excess plus 1, so each price shows which excess it came from.
+    FeeMarket feeMarket = mock(FeeMarket.class);
+    when(feeMarket.implementsBlobFee()).thenReturn(true);
+    when(feeMarket.blobGasPricePerGas(any()))
+        .thenAnswer(invocation -> Wei.of(invocation.<BlobGas>getArgument(0).toLong() + 1));
+    when(protocolSpec.getFeeMarket()).thenReturn(feeMarket);
+    when(gasLimitCalculator.computeExcessBlobGas(anyLong(), anyLong(), anyLong()))
+        .thenAnswer(
+            invocation -> invocation.<Long>getArgument(0) + invocation.<Long>getArgument(1));
+    when(protocolSpec.getBlockRewardProcessor()).thenReturn(mock(BlockRewardProcessor.class));
+    when(mutableWorldState.updater()).thenReturn(updater);
+    when(mutableWorldState.frontierRootHash()).thenReturn(Hash.EMPTY_TRIE_HASH);
+
+    // The base block has an excess blob gas of 1000 and used 500, so the first simulated block
+    // has an excess of 1500, and so does the second one, whose parent used no blob gas.
+    BlockHeader baseHeader =
+        BlockHeaderBuilder.createDefault()
+            .excessBlobGas(BlobGas.of(1000))
+            .blobGasUsed(500L)
+            .buildBlockHeader();
+
+    CallParameter callParameter = mock(CallParameter.class);
+    when(callParameter.getGas()).thenReturn(OptionalLong.empty());
+    BlockStateCall firstBlock = new BlockStateCall(List.of(), null, null);
+    BlockStateCall secondBlock = new BlockStateCall(List.of(callParameter), null, null);
+
+    @SuppressWarnings("unchecked")
+    ArgumentCaptor<BiFunction<ProtocolSpec, Optional<BlockHeader>, Wei>> blobGasPriceCaptor =
+        ArgumentCaptor.forClass(BiFunction.class);
+    ArgumentCaptor<ProcessableBlockHeader> headerCaptor =
+        ArgumentCaptor.forClass(ProcessableBlockHeader.class);
+    when(transactionSimulator.processWithWorldUpdater(
+            any(),
+            any(),
+            any(),
+            any(),
+            headerCaptor.capture(),
+            any(),
+            any(),
+            anyLong(),
+            any(),
+            blobGasPriceCaptor.capture(),
+            any(),
+            any(),
+            any()))
+        .thenReturn(Optional.empty());
+
+    BlockSimulationParameter parameter =
+        new BlockSimulationParameter.BlockSimulationParameterBuilder()
+            .blockStateCalls(List.of(firstBlock, secondBlock))
+            .validation(true)
+            .build();
+
+    assertThrows(
+        BlockStateCallException.class,
+        () -> blockSimulator.process(baseHeader, parameter, mutableWorldState));
+
+    // The parent of the second block is the first simulated block, which the transaction
+    // simulator does not find in the blockchain, so it passes no parent header.
+    assertThat(headerCaptor.getValue().getParentHash()).isNotEqualTo(baseHeader.getHash());
+    assertThat(blobGasPriceCaptor.getValue().apply(protocolSpec, Optional.empty()))
+        .isEqualTo(Wei.of(1501));
   }
 
   @Test
