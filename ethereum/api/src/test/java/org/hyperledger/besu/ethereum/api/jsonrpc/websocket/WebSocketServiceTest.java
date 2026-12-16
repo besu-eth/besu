@@ -32,7 +32,11 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcRespon
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcSuccessResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.websocket.methods.WebSocketMethodsFactory;
 import org.hyperledger.besu.ethereum.api.jsonrpc.websocket.subscription.SubscriptionManager;
+import org.hyperledger.besu.ethereum.api.jsonrpc.websocket.subscription.logs.LogsSubscriptionService;
 import org.hyperledger.besu.ethereum.api.util.TestJsonRpcMethodsUtil;
+import org.hyperledger.besu.ethereum.core.Block;
+import org.hyperledger.besu.ethereum.core.BlockDataGenerator;
+import org.hyperledger.besu.ethereum.core.InMemoryKeyValueStorageProvider;
 import org.hyperledger.besu.ethereum.eth.manager.EthScheduler;
 import org.hyperledger.besu.metrics.StubMetricsSystem;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
@@ -42,9 +46,12 @@ import java.net.Socket;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -68,6 +75,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 @ExtendWith(VertxExtension.class)
 public class WebSocketServiceTest {
@@ -78,6 +87,7 @@ public class WebSocketServiceTest {
   private VertxTestContext testContext;
   private WebSocketConfiguration websocketConfiguration;
   private WebSocketMessageHandler webSocketMessageHandlerSpy;
+  private SubscriptionManager subscriptionManager;
   private Map<String, JsonRpcMethod> websocketMethods;
   private WebSocketService websocketService;
   private StubMetricsSystem metricsSystem;
@@ -118,12 +128,9 @@ public class WebSocketServiceTest {
   }
 
   private void startWebSocketService() {
+    subscriptionManager = new SubscriptionManager(new NoOpMetricsSystem(), websocketConfiguration);
     websocketMethods =
-        new WebSocketMethodsFactory(
-                new SubscriptionManager(new NoOpMetricsSystem(), websocketConfiguration),
-                new HashMap<>(),
-                0)
-            .methods();
+        new WebSocketMethodsFactory(subscriptionManager, new HashMap<>(), 0).methods();
     webSocketMessageHandlerSpy =
         spy(
             new WebSocketMessageHandler(
@@ -142,6 +149,83 @@ public class WebSocketServiceTest {
   public void after() {
     reset(webSocketMessageHandlerSpy);
     websocketService.stop();
+  }
+
+  @Test
+  public void logSubscriptionWithBlockHashOnlyNotifiesForMatchingBlock() throws Exception {
+    vertx
+        .deployVerticle(subscriptionManager)
+        .toCompletionStage()
+        .toCompletableFuture()
+        .get(VERTX_AWAIT_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+    final BlockDataGenerator generator = new BlockDataGenerator(1);
+    final Block genesis = generator.genesisBlock();
+    final List<Block> blocks = generator.blockSequence(genesis, 2);
+    final Block targetBlock = blocks.getLast();
+    final var blockchain = InMemoryKeyValueStorageProvider.createInMemoryBlockchain(genesis);
+    blockchain.observeBlockAdded(new LogsSubscriptionService(subscriptionManager));
+
+    final WebSocket socket =
+        webSocketClient
+            .connect("/")
+            .toCompletionStage()
+            .toCompletableFuture()
+            .get(VERTX_AWAIT_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+    final BlockingQueue<JsonObject> messages = new LinkedBlockingQueue<>();
+    socket.textMessageHandler(text -> messages.add(new JsonObject(text)));
+    try {
+      socket.writeTextMessage(
+          """
+          {"jsonrpc":"2.0","id":1,"method":"eth_subscribe","params":["logs",{"blockHash":"%s"}]}
+          """
+              .formatted(targetBlock.getHash().getBytes().toHexString()));
+      final JsonObject response = messages.poll(VERTX_AWAIT_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+      assertThat(response).isNotNull();
+      final String subscriptionId = response.getString("result");
+      assertThat(subscriptionId).isNotNull();
+
+      for (final Block block : blocks) {
+        blockchain.appendBlock(block, generator.receipts(block));
+      }
+
+      final JsonObject notification =
+          messages.poll(VERTX_AWAIT_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+      assertThat(notification).isNotNull();
+      assertThat(notification.getString("method")).isEqualTo("eth_subscription");
+      final JsonObject params = notification.getJsonObject("params");
+      assertThat(params.getString("subscription")).isEqualTo(subscriptionId);
+      assertThat(params.getJsonObject("result").getString("blockHash"))
+          .isEqualTo(targetBlock.getHash().getBytes().toHexString());
+    } finally {
+      socket.close();
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"fromBlock", "toBlock"})
+  public void logSubscriptionRejectsBlockHashWithRange(final String bound) throws Exception {
+    final WebSocket socket =
+        webSocketClient
+            .connect("/")
+            .toCompletionStage()
+            .toCompletableFuture()
+            .get(VERTX_AWAIT_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+    final CompletableFuture<JsonObject> response = new CompletableFuture<>();
+    socket.textMessageHandler(text -> response.complete(new JsonObject(text)));
+    try {
+      socket.writeTextMessage(
+          """
+          {"jsonrpc":"2.0","id":1,"method":"eth_subscribe","params":["logs",{"blockHash":"0x%s","%s":"latest"}]}
+          """
+              .formatted("01".repeat(32), bound));
+
+      final JsonObject result = response.get(VERTX_AWAIT_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+      assertThat(result.getJsonObject("error")).isNotNull();
+      assertThat(result.getJsonObject("error").getInteger("code")).isEqualTo(-32602);
+      assertThat(result.containsKey("result")).isFalse();
+    } finally {
+      socket.close();
+    }
   }
 
   @Test
