@@ -206,17 +206,24 @@ public class SnapProtocolManager implements ProtocolManager {
   public void processMessage(final Capability cap, final Message message) {
     final int code = message.getData().getCode();
     LOG.trace("Process snap message {}, {}", cap, code);
-    final EthPeer ethPeer = ethPeers.peer(message.getConnection());
+    final PeerConnection connection = message.getConnection();
+    final EthPeer ethPeer = ethPeers.peer(connection);
     if (ethPeer == null) {
-      LOG.debug(
-          "Ignoring message received from unknown peer connection: {}", message.getConnection());
+      LOG.debug("Ignoring message received from unknown peer connection: {}", connection);
+      return;
+    }
+
+    if (!ethPeer.statusHasBeenReceived(connection)) {
+      LOG.debug("Received snap message before status from {}, disconnection", ethPeer);
+      connection.disconnect(
+          DisconnectReason.BREACH_OF_PROTOCOL_RECEIVED_OTHER_MESSAGE_BEFORE_STATUS);
       return;
     }
 
     final EthMessage ethMessage = new EthMessage(ethPeer, message.getData());
     if (!ethPeer.validateReceivedMessage(ethMessage, getSupportedProtocol())) {
       LOG.debug("Unsolicited message {} received from, disconnecting: {}", code, ethPeer);
-      ethPeer.disconnect(DisconnectReason.BREACH_OF_PROTOCOL_UNSOLICITED_MESSAGE_RECEIVED);
+      connection.disconnect(DisconnectReason.BREACH_OF_PROTOCOL_UNSOLICITED_MESSAGE_RECEIVED);
       return;
     }
 
@@ -231,7 +238,7 @@ public class SnapProtocolManager implements ProtocolManager {
           .addArgument(code)
           .setCause(e)
           .log();
-      ethPeer.disconnect(DisconnectReason.BREACH_OF_PROTOCOL_MALFORMED_MESSAGE_RECEIVED);
+      connection.disconnect(DisconnectReason.BREACH_OF_PROTOCOL_MALFORMED_MESSAGE_RECEIVED);
       return;
     }
     final EthMessage decodedEthMessage = new EthMessage(ethPeer, messageData);
@@ -242,7 +249,7 @@ public class SnapProtocolManager implements ProtocolManager {
     // GET_* requests are served by the snap server threads, off the Netty event loop and off the
     // threads of the node, so that peers neither block ETH protocol traffic nor slow the node.
     if (SnapV1.REQUEST_CODES.contains(code) || SnapV2.REQUEST_CODES.contains(code)) {
-      scheduleSnapRequest(ethPeer, decodedEthMessage, cap, code);
+      scheduleSnapRequest(ethPeer, decodedEthMessage, cap, code, connection);
     }
   }
 
@@ -250,24 +257,28 @@ public class SnapProtocolManager implements ProtocolManager {
       final EthPeer ethPeer,
       final EthMessage decodedEthMessage,
       final Capability cap,
-      final int code) {
-    if (!reserveSnapRequestSlot(ethPeer)) {
-      respondEmpty(ethPeer, decodedEthMessage, code);
+      final int code,
+      final PeerConnection connection) {
+    if (!reserveSnapRequestSlot(ethPeer, connection)) {
+      respondEmpty(ethPeer, decodedEthMessage, code, connection);
       return;
     }
     try {
-      scheduleReservedSnapRequest(ethPeer, decodedEthMessage, cap, code);
+      scheduleReservedSnapRequest(ethPeer, decodedEthMessage, cap, code, connection);
     } catch (final RuntimeException e) {
       // Only reachable during shutdown: the snap server executor rejects synchronously once shut
       // down. Release the slot so it isn't leaked.
-      releaseSnapRequestSlot(ethPeer);
+      releaseSnapRequestSlot(connection);
       throw e;
     }
   }
 
   /** Replies empty to a request not served, instead of leaving the peer to time out. */
   private void respondEmpty(
-      final EthPeer ethPeer, final EthMessage decodedEthMessage, final int code) {
+      final EthPeer ethPeer,
+      final EthMessage decodedEthMessage,
+      final int code,
+      final PeerConnection connection) {
     final BigInteger requestId;
     try {
       requestId = decodedEthMessage.getData().unwrapMessageData().getKey();
@@ -277,10 +288,10 @@ public class SnapProtocolManager implements ProtocolManager {
           code,
           ethPeer,
           e);
-      ethPeer.disconnect(DisconnectReason.BREACH_OF_PROTOCOL_MALFORMED_MESSAGE_RECEIVED);
+      connection.disconnect(DisconnectReason.BREACH_OF_PROTOCOL_MALFORMED_MESSAGE_RECEIVED);
       return;
     }
-    sendSnapResponse(ethPeer, emptyResponseFor(code).wrapMessageData(requestId));
+    sendSnapResponse(ethPeer, emptyResponseFor(code).wrapMessageData(requestId), connection);
   }
 
   private static MessageData emptyResponseFor(final int code) {
@@ -298,7 +309,8 @@ public class SnapProtocolManager implements ProtocolManager {
       final EthPeer ethPeer,
       final EthMessage decodedEthMessage,
       final Capability cap,
-      final int code) {
+      final int code,
+      final PeerConnection connection) {
     final long queuedAt = nanoTime.getAsLong();
     ethScheduler
         .scheduleSnapServerTask(
@@ -306,7 +318,7 @@ public class SnapProtocolManager implements ProtocolManager {
               if (nanoTime.getAsLong() - queuedAt > MAX_QUEUE_WAIT_NANOS) {
                 // the peer is about to give the request up: reading for it would be wasted
                 expiredRequestsCounter.inc();
-                respondEmpty(ethPeer, decodedEthMessage, code);
+                respondEmpty(ethPeer, decodedEthMessage, code, connection);
                 return;
               }
               Optional<MessageData> maybeResponseData = Optional.empty();
@@ -325,9 +337,11 @@ public class SnapProtocolManager implements ProtocolManager {
                     code,
                     ethPeer,
                     e);
-                ethPeer.disconnect(DisconnectReason.BREACH_OF_PROTOCOL_MALFORMED_MESSAGE_RECEIVED);
+                connection.disconnect(
+                    DisconnectReason.BREACH_OF_PROTOCOL_MALFORMED_MESSAGE_RECEIVED);
               }
-              maybeResponseData.ifPresent(responseData -> sendSnapResponse(ethPeer, responseData));
+              maybeResponseData.ifPresent(
+                  responseData -> sendSnapResponse(ethPeer, responseData, connection));
             })
         .exceptionally(
             e -> {
@@ -341,7 +355,7 @@ public class SnapProtocolManager implements ProtocolManager {
               }
               return null;
             })
-        .whenComplete((result, error) -> releaseSnapRequestSlot(ethPeer));
+        .whenComplete((result, error) -> releaseSnapRequestSlot(connection));
   }
 
   /**
@@ -350,7 +364,7 @@ public class SnapProtocolManager implements ProtocolManager {
    *
    * @return true if reserved; false if a cap was hit (request answered empty instead).
    */
-  private boolean reserveSnapRequestSlot(final EthPeer ethPeer) {
+  private boolean reserveSnapRequestSlot(final EthPeer ethPeer, final PeerConnection connection) {
     final int reservedGlobal = globalInFlightRequests.incrementAndGet();
     if (maxConcurrentRequestsGlobal > 0 && reservedGlobal > maxConcurrentRequestsGlobal) {
       globalInFlightRequests.decrementAndGet();
@@ -359,8 +373,7 @@ public class SnapProtocolManager implements ProtocolManager {
     }
     if (maxConcurrentRequestsPerPeer > 0) {
       final AtomicInteger perPeerCount =
-          perPeerInFlightRequests.computeIfAbsent(
-              ethPeer.getConnection(), unused -> new AtomicInteger(0));
+          perPeerInFlightRequests.computeIfAbsent(connection, unused -> new AtomicInteger(0));
       final int reservedPerPeer = perPeerCount.incrementAndGet();
       if (reservedPerPeer > maxConcurrentRequestsPerPeer) {
         perPeerCount.decrementAndGet();
@@ -372,10 +385,10 @@ public class SnapProtocolManager implements ProtocolManager {
     return true;
   }
 
-  private void releaseSnapRequestSlot(final EthPeer ethPeer) {
+  private void releaseSnapRequestSlot(final PeerConnection connection) {
     globalInFlightRequests.decrementAndGet();
     if (maxConcurrentRequestsPerPeer > 0) {
-      final AtomicInteger perPeerCount = perPeerInFlightRequests.get(ethPeer.getConnection());
+      final AtomicInteger perPeerCount = perPeerInFlightRequests.get(connection);
       if (perPeerCount != null) {
         perPeerCount.decrementAndGet();
       }
@@ -391,9 +404,10 @@ public class SnapProtocolManager implements ProtocolManager {
         .log();
   }
 
-  private void sendSnapResponse(final EthPeer ethPeer, final MessageData responseData) {
+  private void sendSnapResponse(
+      final EthPeer ethPeer, final MessageData responseData, final PeerConnection connection) {
     try {
-      ethPeer.send(responseData, getSupportedProtocol());
+      ethPeer.send(responseData, getSupportedProtocol(), connection);
     } catch (final PeerConnection.PeerNotConnected e) {
       LOG.atTrace()
           .setMessage("Peer disconnected before we could respond - nothing to do {}")

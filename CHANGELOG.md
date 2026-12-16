@@ -36,6 +36,7 @@
 - The `evmstacksize` genesis option is deprecated and will be removed in a future release; system calls already ignore it and use a stack size of 1024. [#11871](https://github.com/besu-eth/besu/pull/11871)
 
 ### Bug fixes
+- ETH and SNAP replies to a duplicate RLPx connection are sent on the connection that received the request. An ETH or SNAP message before STATUS disconnects that connection. [#12060](https://github.com/besu-eth/besu/pull/12060)
 - `besu operator generate-log-bloom-cache` now writes the cache segment containing the chain head when the head is the first block in that segment. This includes chains containing only the genesis block. [#12274](https://github.com/besu-eth/besu/pull/12274)
 - DiscV5 no longer stops dialing discovered peers when one of its node records has no IP address. Such records are skipped instead of failing the whole peer connection sweep or DiscV5 discovery round.
 - DiscV5 now removes peers from its table when they stop being permitted (for example, a node added to the denylist). The removal used the peer's public key where the table is keyed by node ID, so it had no effect.

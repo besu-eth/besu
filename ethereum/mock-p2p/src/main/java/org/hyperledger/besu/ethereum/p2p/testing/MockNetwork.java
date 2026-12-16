@@ -364,6 +364,11 @@ public final class MockNetwork {
     }
 
     @Override
+    public boolean getStatusReceived() {
+      return statusReceived;
+    }
+
+    @Override
     public boolean getStatusExchanged() {
       return statusSent && statusReceived;
     }
