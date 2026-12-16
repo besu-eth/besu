@@ -100,7 +100,8 @@ public class EthSimulateV1TrielogTest {
                 MiningConfiguration.MINING_DISABLED,
                 Long.MAX_VALUE),
             MiningConfiguration.MINING_DISABLED,
-            ImmutableApiConfiguration.builder().build());
+            ImmutableApiConfiguration.builder().build(),
+            false);
   }
 
   @Test

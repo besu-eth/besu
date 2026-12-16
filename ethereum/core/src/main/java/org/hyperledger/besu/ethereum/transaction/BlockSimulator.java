@@ -113,6 +113,7 @@ public class BlockSimulator {
   private final MiningConfiguration miningConfiguration;
   private final Blockchain blockchain;
   private final long rpcGasCap;
+  private final boolean useConsensusBlockPeriod;
 
   public BlockSimulator(
       final WorldStateArchive worldStateArchive,
@@ -121,12 +122,50 @@ public class BlockSimulator {
       final MiningConfiguration miningConfiguration,
       final Blockchain blockchain,
       final long rpcGasCap) {
+    this(
+        worldStateArchive,
+        protocolSchedule,
+        transactionSimulator,
+        miningConfiguration,
+        blockchain,
+        rpcGasCap,
+        false);
+  }
+
+  public BlockSimulator(
+      final WorldStateArchive worldStateArchive,
+      final ProtocolSchedule protocolSchedule,
+      final TransactionSimulator transactionSimulator,
+      final MiningConfiguration miningConfiguration,
+      final Blockchain blockchain,
+      final long rpcGasCap,
+      final boolean useConsensusBlockPeriod) {
+    this.useConsensusBlockPeriod = useConsensusBlockPeriod;
     this.worldStateArchive = worldStateArchive;
     this.protocolSchedule = protocolSchedule;
     this.transactionSimulator = transactionSimulator;
     this.miningConfiguration = miningConfiguration;
     this.blockchain = blockchain;
     this.rpcGasCap = rpcGasCap;
+  }
+
+  private long timestampStepSeconds(
+      final BlockHeader baseHeader, final long number, final long parentTimestamp) {
+    final long period = blockPeriodSeconds(baseHeader, number, parentTimestamp);
+    // Like the BFT timer, retain the longer period when crossing a timestamp transition.
+    return Math.max(period, blockPeriodSeconds(baseHeader, number, parentTimestamp + period));
+  }
+
+  private long blockPeriodSeconds(
+      final BlockHeader baseHeader, final long number, final long timestamp) {
+    final BlockHeader lookupHeader =
+        BlockHeaderBuilder.fromHeader(baseHeader)
+            .number(number)
+            .timestamp(timestamp)
+            .blockHeaderFunctions(new MainnetBlockHeaderFunctions())
+            .buildBlockHeader();
+    final var duration = protocolSchedule.getByBlockHeader(lookupHeader).getSlotDuration();
+    return Math.max(1L, duration.toSeconds());
   }
 
   /**
@@ -196,7 +235,12 @@ public class BlockSimulator {
 
     // Fill gaps between blocks and set the correct block number and timestamp
     List<BlockStateCall> blockStateCalls =
-        fillBlockStateCalls(simulationParameter.getBlockStateCalls(), blockHeader);
+        useConsensusBlockPeriod
+            ? fillBlockStateCalls(
+                simulationParameter.getBlockStateCalls(),
+                blockHeader,
+                (number, timestamp) -> timestampStepSeconds(blockHeader, number, timestamp))
+            : fillBlockStateCalls(simulationParameter.getBlockStateCalls(), blockHeader);
 
     BlockHeader currentBlockHeader = blockHeader;
     HashMap<Long, Hash> blockHashCache = HashMap.newHashMap(countStateCalls + 1);

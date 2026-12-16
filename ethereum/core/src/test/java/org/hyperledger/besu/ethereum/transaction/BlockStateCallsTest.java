@@ -46,6 +46,18 @@ class BlockStateCallsTest {
     when(mockBlockHeader.getNumber()).thenReturn(1L);
   }
 
+  @Test
+  void shouldResumeAutomaticTimestampsAfterExplicitOverride() {
+    var calls =
+        BlockStateCalls.fillBlockStateCalls(
+            List.of(createBlockStateCall(null, 1050L), createBlockStateCall(5L, null)),
+            mockBlockHeader,
+            (number, timestamp) -> number < 4 ? 2L : 5L);
+    assertThat(calls)
+        .extracting(call -> call.getBlockOverrides().getTimestamp().orElseThrow())
+        .containsExactly(1050L, 1052L, 1057L, 1062L);
+  }
+
   /** Tests that gaps between block numbers are filled correctly when adding a BlockStateCall. */
   @Test
   void shouldFillGapsBetweenBlockNumbers() {
