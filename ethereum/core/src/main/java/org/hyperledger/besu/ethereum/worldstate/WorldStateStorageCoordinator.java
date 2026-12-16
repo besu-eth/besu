@@ -180,6 +180,9 @@ public class WorldStateStorageCoordinator {
    * Returns an updater committed as one write batch, for writes that never conflict, such as sync
    * writing nodes keyed by their hash. On Forest a transaction locks each key from its first write
    * until its commit, so concurrent sync writers of the same node time out on each other's locks.
+   * Bonsai keeps its transactional updater on purpose: it keys nodes by location and flat entries
+   * by account, so concurrent sync writers of a key can write different values, and its conflict
+   * check makes one of them retry.
    */
   public WorldStateKeyValueStorage.Updater batchUpdater() {
     return this.<WorldStateKeyValueStorage.Updater>applyForStrategy(

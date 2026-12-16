@@ -29,9 +29,9 @@ import org.hyperledger.besu.evm.gascalculator.BogotaGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.evm.internal.UnderflowException;
+import org.hyperledger.besu.evm.testutils.TestEvmConfigurations;
 import org.hyperledger.besu.evm.testutils.TestMessageFrameBuilder;
 import org.hyperledger.besu.evm.toy.ToyWorld;
-import org.hyperledger.besu.evm.v2.operation.OperationsV2;
 import org.hyperledger.besu.evm.v2.operation.SetSelfDelegateOperationV2;
 import org.hyperledger.besu.evm.v2.testutils.TestMessageFrameBuilderV2;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
@@ -355,13 +355,12 @@ class SetSelfDelegateOperationTest {
   }
 
   private static Operation operation(final Interpreter interpreter) {
-    final EVM evm = MainnetEVMs.bogota(GAS_CALCULATOR, BigInteger.ONE, EvmConfiguration.DEFAULT);
-    final Operation[] operations = evm.getOperationsUnsafe();
-    return switch (interpreter) {
-      case V1 -> operations[SetSelfDelegateOperation.OPCODE];
-      case V2 ->
-          OperationsV2.of(operations, evm.getGasCalculator(), evm.getEvmVersion())[
-              SetSelfDelegateOperation.OPCODE];
-    };
+    final EvmConfiguration evmConfiguration =
+        switch (interpreter) {
+          case V1 -> TestEvmConfigurations.EVM_V1;
+          case V2 -> TestEvmConfigurations.EVM_V2;
+        };
+    return MainnetEVMs.bogota(GAS_CALCULATOR, BigInteger.ONE, evmConfiguration)
+        .getOperationsUnsafe()[SetSelfDelegateOperation.OPCODE];
   }
 }
