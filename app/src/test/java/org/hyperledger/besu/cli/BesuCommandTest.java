@@ -73,6 +73,7 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.websocket.WebSocketConfiguratio
 import org.hyperledger.besu.ethereum.core.ChainId;
 import org.hyperledger.besu.ethereum.core.Difficulty;
 import org.hyperledger.besu.ethereum.core.MiningConfiguration;
+import org.hyperledger.besu.ethereum.core.Util;
 import org.hyperledger.besu.ethereum.eth.sync.SyncMode;
 import org.hyperledger.besu.ethereum.eth.sync.SynchronizerConfiguration;
 import org.hyperledger.besu.ethereum.eth.sync.common.checkpoint.ImmutableCheckpoint;
@@ -2812,6 +2813,26 @@ public class BesuCommandTest extends CommandTestAbstract {
   }
 
   @Test
+  public void parallelBlockRootsAreEnabledByDefault() {
+    parseCommand();
+
+    assertThat(Util.isParallelRootHashingEnabled()).isTrue();
+    assertThat(commandErrorOutput.toString(UTF_8)).isEmpty();
+  }
+
+  @Test
+  public void parallelBlockRootsCanBeDisabled() {
+    try {
+      parseCommand("--Xparallel-block-roots-enabled", "false");
+
+      assertThat(Util.isParallelRootHashingEnabled()).isFalse();
+      assertThat(commandErrorOutput.toString(UTF_8)).isEmpty();
+    } finally {
+      Util.setParallelRootHashingEnabled(true);
+    }
+  }
+
+  @Test
   public void logsWarningWhenFailToLoadJemalloc() {
     assumeTrue(PlatformDetector.getOSType().equals("linux"));
     setEnvironmentVariable("BESU_USING_JEMALLOC", "false");
@@ -2919,6 +2940,41 @@ public class BesuCommandTest extends CommandTestAbstract {
     assertThat(commandOutput.toString(UTF_8)).isEmpty();
     assertThat(commandErrorOutput.toString(UTF_8))
         .contains("--kzg-trusted-setup can only be specified on networks with data blobs enabled");
+  }
+
+  @Test
+  public void evmV2RejectsAGenesisStackSize() throws IOException {
+    parseCommand("--genesis-file", genesisWithEvmStackSize(2048).toString(), "--Xevm-v2=true");
+
+    assertThat(commandOutput.toString(UTF_8)).isEmpty();
+    assertThat(commandErrorOutput.toString(UTF_8))
+        .contains("--Xevm-v2 supports only an evmstacksize of 1024");
+  }
+
+  @Test
+  public void evmV2AcceptsTheDefaultGenesisStackSize() throws IOException {
+    parseCommand("--genesis-file", genesisWithEvmStackSize(1024).toString(), "--Xevm-v2=true");
+
+    verify(mockControllerBuilder).build();
+    assertThat(commandErrorOutput.toString(UTF_8)).isEmpty();
+  }
+
+  @Test
+  public void evmV1AcceptsAGenesisStackSize() throws IOException {
+    parseCommand("--genesis-file", genesisWithEvmStackSize(2048).toString());
+
+    verify(mockControllerBuilder).build();
+    assertThat(commandErrorOutput.toString(UTF_8)).isEmpty();
+  }
+
+  private Path genesisWithEvmStackSize(final int evmStackSize) throws IOException {
+    return createFakeGenesisFile(
+        new JsonObject()
+            .put(
+                "config",
+                new JsonObject()
+                    .put("chainId", GENESIS_CONFIG_TEST_CHAINID)
+                    .put("evmstacksize", evmStackSize)));
   }
 
   @Test

@@ -139,6 +139,12 @@ public class CallTracer implements OperationTracer {
   }
 
   @Override
+  public boolean allowsJournal() {
+    // reads the frames only, never the world state
+    return true;
+  }
+
+  @Override
   public void traceStartTransaction(final WorldView worldView, final Transaction transaction) {
     this.rootType = transaction.isContractCreation() ? CREATE : CALL;
     this.rootGas = transaction.getGasLimit();
@@ -390,7 +396,11 @@ public class CallTracer implements OperationTracer {
     rootBuilder.error(errorMessage);
     if (tx.isContractCreation()) {
       rootBuilder.to(null);
-      result.getRevertReason().ifPresent(rootBuilder::revertReason);
+      result
+          .getRevertReason()
+          .filter(revertBytes -> !revertBytes.isEmpty())
+          .flatMap(JsonRpcErrorResponse::decodeRevertReason)
+          .ifPresent(rootBuilder::revertReasonDecoded);
     } else if (result.getExceptionalHaltReason().isEmpty()) {
       // Geth omits "output" when the revert carries no return data.
       result

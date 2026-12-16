@@ -19,17 +19,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.hyperledger.besu.datatypes.HardforkId.MainnetHardforkId.CANCUN;
 import static org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods.ExecutionEngineJsonRpcMethod.EngineStatus.INVALID;
 import static org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods.engine.EngineTestSupport.fromErrorResp;
-import static org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.WithdrawalParameterTestFixture.WITHDRAWAL_PARAM_1;
 import static org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType.INVALID_PARAMS;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import org.hyperledger.besu.datatypes.Address;
+import org.hyperledger.besu.datatypes.GWei;
 import org.hyperledger.besu.ethereum.BlockProcessingOutputs;
 import org.hyperledger.besu.ethereum.BlockProcessingResult;
+import org.hyperledger.besu.ethereum.api.jsonrpc.JsonRpcObjectMapperFactory;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods.ConstructorArgumentsBuilder;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods.ExecutionEngineJsonRpcMethod;
-import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.WithdrawalParameter;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcError;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.BlockHeaderTestFixture;
@@ -44,9 +45,11 @@ import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.function.UnaryOperator;
 
-import io.vertx.core.json.JsonObject;
+import org.apache.tuweni.units.bigints.UInt64;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
@@ -91,7 +94,8 @@ public class EngineNewPayloadV2Test extends EngineNewPayloadV1Test {
 
   @Test
   public void shouldReturnValidIfWithdrawalsIsNotNull_WhenWithdrawalsAllowed() {
-    final List<Withdrawal> withdrawals = List.of(WITHDRAWAL_PARAM_1.toWithdrawal());
+    final List<Withdrawal> withdrawals =
+        List.of(new Withdrawal(UInt64.ZERO, UInt64.valueOf(0xffff), Address.ZERO, GWei.ZERO));
     BlockHeader mockHeader =
         setupPayloadV2(
             getMinSupportedTimestamp(),
@@ -130,15 +134,22 @@ public class EngineNewPayloadV2Test extends EngineNewPayloadV1Test {
     verify(engineCallListener, times(1)).executionEngineCalled();
   }
 
-  @Test
-  public void shouldReturnInvalidIfWithdrawalsIsNull_WhenWithdrawalsAllowed() {
+  @ParameterizedTest(name = "{0} transactions over the bound")
+  @ValueSource(ints = {0, 1})
+  public void shouldReturnInvalidIfWithdrawalsIsNull_WhenWithdrawalsAllowed(
+      final int overTheBound) {
     final List<Withdrawal> withdrawals = null;
     BlockHeader mockHeader =
         setupPayloadV2(
             getMinSupportedTimestamp(),
             new BlockProcessingResult(Optional.of(new BlockProcessingOutputs(null, List.of()))),
-            withdrawals);
-    var resp = resp(requestParams(mockEnginePayloadParam(mockHeader, emptyList(), withdrawals)));
+            withdrawals,
+            fixture -> fixture.gasLimit(minimumGasPerTransaction()));
+    var resp =
+        resp(
+            requestParams(
+                mockEnginePayloadParam(
+                    mockHeader, junkTransactions(2 * overTheBound), withdrawals)));
 
     assertThat(fromErrorResp(resp).getCode()).isEqualTo(INVALID_PARAMS.getCode());
     verify(engineCallListener, times(1)).executionEngineCalled();
@@ -151,9 +162,7 @@ public class EngineNewPayloadV2Test extends EngineNewPayloadV1Test {
       param.put(
           "withdrawals",
           withdrawals.stream()
-              .map(WithdrawalParameter::fromWithdrawal)
-              .map(WithdrawalParameter::asJsonObject)
-              .map(JsonObject::getMap)
+              .map(w -> JsonRpcObjectMapperFactory.getBaseMapper().convertValue(w, Map.class))
               .toList());
     } else {
       param.remove("withdrawals");

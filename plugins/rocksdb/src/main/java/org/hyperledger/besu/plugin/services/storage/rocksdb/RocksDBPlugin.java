@@ -127,8 +127,8 @@ public class RocksDBPlugin implements BesuPlugin {
   }
 
   /**
-   * Returns the max open files value that will be used, either explicitly set or derived from
-   * available memory.
+   * Returns the max open files value that will be used, either explicitly set or derived from the
+   * memory.
    *
    * @return the resolved max open files value
    */
@@ -139,10 +139,29 @@ public class RocksDBPlugin implements BesuPlugin {
   /**
    * Returns whether max open files was explicitly set via CLI.
    *
-   * @return true if max open files was set via CLI, false if derived from available memory
+   * @return true if max open files was set via CLI, false if derived from the memory
    */
   public boolean isMaxOpenFilesExplicitlySet() {
     return options.isMaxOpenFilesExplicitlySet();
+  }
+
+  /**
+   * Returns the memory that max open files is derived from.
+   *
+   * @return the derivation, or empty if max open files is set via CLI or memory information is
+   *     unavailable
+   */
+  public Optional<RocksDBCLIOptions.MaxOpenFilesDerivation> getMaxOpenFilesDerivation() {
+    return options.getMaxOpenFilesDerivation();
+  }
+
+  /**
+   * Returns a warning if the high spec block caches are enabled with too little memory for them.
+   *
+   * @return the warning, or empty if there is nothing to warn about
+   */
+  public Optional<String> getHighSpecMemoryWarning() {
+    return options.getHighSpecMemoryWarning();
   }
 
   private void createAndRegister(final StorageService service) {

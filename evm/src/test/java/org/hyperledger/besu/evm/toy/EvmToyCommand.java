@@ -197,6 +197,7 @@ public class EvmToyCommand implements Runnable {
               .completer(c -> {})
               .miningBeneficiary(Address.ZERO)
               .blockHashLookup((__, ___) -> null)
+              .operationTracer(tracer)
               .build();
 
       final MessageCallProcessor mcp = new MessageCallProcessor(evm, precompileContractRegistry);
@@ -206,8 +207,8 @@ public class EvmToyCommand implements Runnable {
       while (!messageFrameStack.isEmpty()) {
         final MessageFrame messageFrame = messageFrameStack.peek();
         switch (messageFrame.getType()) {
-          case CONTRACT_CREATION -> ccp.process(messageFrame, tracer);
-          case MESSAGE_CALL -> mcp.process(messageFrame, tracer);
+          case CONTRACT_CREATION -> ccp.process(messageFrame);
+          case MESSAGE_CALL -> mcp.process(messageFrame);
         }
         if (lastLoop) {
           if (messageFrame.getExceptionalHaltReason().isPresent()) {

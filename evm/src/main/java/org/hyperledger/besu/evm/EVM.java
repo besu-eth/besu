@@ -23,6 +23,7 @@ import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.frame.MessageFrame.State;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
+import org.hyperledger.besu.evm.internal.EvmKillSwitch;
 import org.hyperledger.besu.evm.internal.JumpDestOnlyCodeCache;
 import org.hyperledger.besu.evm.internal.OverflowException;
 import org.hyperledger.besu.evm.internal.UnderflowException;
@@ -90,6 +91,7 @@ import org.hyperledger.besu.evm.v2.operation.AddModOperationV2;
 import org.hyperledger.besu.evm.v2.operation.AddOperationV2;
 import org.hyperledger.besu.evm.v2.operation.AndOperationV2;
 import org.hyperledger.besu.evm.v2.operation.ByteOperationV2;
+import org.hyperledger.besu.evm.v2.operation.ChainIdOperationV2;
 import org.hyperledger.besu.evm.v2.operation.CountLeadingZerosOperationV2;
 import org.hyperledger.besu.evm.v2.operation.DivOperationV2;
 import org.hyperledger.besu.evm.v2.operation.DupNOperationV2;
@@ -108,7 +110,6 @@ import org.hyperledger.besu.evm.v2.operation.ModOperationV2;
 import org.hyperledger.besu.evm.v2.operation.MulModOperationV2;
 import org.hyperledger.besu.evm.v2.operation.MulOperationV2;
 import org.hyperledger.besu.evm.v2.operation.NotOperationV2;
-import org.hyperledger.besu.evm.v2.operation.OperationsV2;
 import org.hyperledger.besu.evm.v2.operation.OrOperationV2;
 import org.hyperledger.besu.evm.v2.operation.PopOperationV2;
 import org.hyperledger.besu.evm.v2.operation.PushOperationV2;
@@ -131,7 +132,6 @@ import java.util.Optional;
 import java.util.function.Function;
 
 import org.apache.tuweni.bytes.Bytes;
-import org.jspecify.annotations.NonNull;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -197,8 +197,6 @@ public class EVM {
 
   private final JumpDestOnlyCodeCache jumpDestOnlyCodeCache;
 
-  private final Operation[] operationsV2;
-
   /**
    * Instantiates a new Evm.
    *
@@ -223,11 +221,6 @@ public class EVM {
     enableShanghai = EvmSpecVersion.SHANGHAI.ordinal() <= evmSpecVersion.ordinal();
     enableAmsterdam = EvmSpecVersion.AMSTERDAM.ordinal() <= evmSpecVersion.ordinal();
     enableOsaka = EvmSpecVersion.OSAKA.ordinal() <= evmSpecVersion.ordinal();
-
-    operationsV2 =
-        evmConfiguration.enableEvmV2()
-            ? OperationsV2.of(operations.getOperations(), gasCalculator, evmSpecVersion)
-            : null;
   }
 
   /**
@@ -276,6 +269,17 @@ public class EVM {
   }
 
   /**
+   * Returns whether a call to an account with an EIP-7702 delegation designator runs the code of
+   * the delegation target. Before Prague the designator is ordinary code that starts with the
+   * undefined opcode 0xef, so the call halts exceptionally.
+   *
+   * @return true from Prague on
+   */
+  public boolean followsCodeDelegation() {
+    return evmSpecVersion.compareTo(EvmSpecVersion.PRAGUE) >= 0;
+  }
+
+  /**
    * Return the ChainId this Executor is using, or empty if the EVM version does not expose chain
    * ID.
    *
@@ -285,6 +289,8 @@ public class EVM {
     Operation op = operations.get(ChainIdOperation.OPCODE);
     if (op instanceof ChainIdOperation chainIdOperation) {
       return Optional.of(chainIdOperation.getChainId());
+    } else if (op instanceof ChainIdOperationV2 chainIdOperationV2) {
+      return Optional.of(chainIdOperationV2.getChainId());
     } else {
       return Optional.empty();
     }
@@ -294,29 +300,22 @@ public class EVM {
    * Run to halt.
    *
    * @param frame the frame
-   * @param operationTracer the tracing
    */
   // Note to maintainers: lots of Java idioms and OO principals are being set aside in the
   // name of performance. This is one of the hottest sections of code.
   //
   // Please benchmark before refactoring.
-  public void runToHalt(final MessageFrame frame, @NonNull final OperationTracer operationTracer) {
-    // do not remove assert! A single, monomorphic tracer, is allowed in the EVM execution if
-    // tracing is disabled for
-    // optimization purposes
-    assert operationTracer.isEnabled() || operationTracer == OperationTracer.NO_TRACING;
-
+  public void runToHalt(final MessageFrame frame) {
     if (evmConfiguration.enableEvmV2()) {
-      runToHaltV2(frame, operationTracer);
+      runToHaltV2(frame);
       return;
     }
     evmSpecVersion.maybeWarnVersion();
 
     byte[] code = frame.getCode().getBytes().toArrayUnsafe();
     Operation[] operationArray = operations.getOperations();
-    // A node that builds blocks also runs this loop with the interruptible selection tracer, so the
-    // tracer call sites are not monomorphic; skip them entirely when tracing is disabled.
-    final boolean tracingEnabled = operationTracer.isEnabled();
+    final boolean tracingEnabled = frame.traceOperations();
+    final OperationTracer operationTracer = frame.getOperationTracer();
     while (frame.getState() == MessageFrame.State.CODE_EXECUTING) {
       Operation currentOperation;
       int opcode;
@@ -427,7 +426,11 @@ public class EVM {
               case 0x50 -> PopOperation.staticOperation(frame);
               case 0x56 -> JumpOperation.staticOperation(frame);
               case 0x57 -> JumpiOperation.staticOperation(frame);
-              case 0x5b -> JumpDestOperation.JUMPDEST_SUCCESS;
+              case 0x5b -> {
+                // cancellation poll on every jump target: free while the kill switch is disarmed
+                EvmKillSwitch.poll();
+                yield JumpDestOperation.JUMPDEST_SUCCESS;
+              }
               case 0x5f ->
                   enableShanghai
                       ? Push0Operation.staticOperation(frame)
@@ -512,6 +515,9 @@ public class EVM {
                       ? ExchangeOperation.staticOperation(frame, code, pc)
                       : InvalidOperation.invalidOperationResult(opcode);
               default -> { // unoptimized operations
+                // covers code without jumps: straight-line runs are bounded by the code size, and
+                // calls into further frames all dispatch here
+                EvmKillSwitch.poll();
                 frame.setCurrentOperation(currentOperation);
                 yield currentOperation.execute(frame, this);
               }
@@ -542,12 +548,12 @@ public class EVM {
   }
 
   /** EVM v2 execution loop using long[] stack representation. */
-  private void runToHaltV2(final MessageFrame frame, final OperationTracer operationTracer) {
+  private void runToHaltV2(final MessageFrame frame) {
     evmSpecVersion.maybeWarnVersion();
-    final boolean tracing = operationTracer.tracesOperations();
+    final boolean tracing = frame.traceOperations();
     frame.setRecordsUpdatesForTracerV2(tracing);
     if (tracing) {
-      runToHaltV2Traced(frame, operationTracer);
+      runToHaltV2Traced(frame, frame.getOperationTracer());
     } else {
       runToHaltV2Untraced(frame);
     }
@@ -646,6 +652,9 @@ public class EVM {
           sp = frame.stackTopV2();
         }
         case 0x5b -> { // JUMPDEST
+          // cancellation poll on every jump target: free while the kill switch is disarmed; when
+          // it throws, the frame's pc, gas and stack top are stale, and the frame is discarded
+          EvmKillSwitch.poll();
           // rebuilt from base, so that only base, not sp as well, needs a register through the
           // switch
           sp = base ^ 0x5b;
@@ -730,6 +739,9 @@ public class EVM {
           pc = frame.getPC();
         }
         default -> {
+          // cancellation poll, covering code without jumps: straight-line runs are bounded by the
+          // code size, and calls into further frames all dispatch here
+          EvmKillSwitch.poll();
           // executeOperationV2 is too big to inline, so this is a real call, and no local may be
           // needed after it. That is why this case completes the operation itself, reads all three
           // back from the frame, and has its own catch blocks. Its bias is 0, so base is the stack
@@ -775,6 +787,8 @@ public class EVM {
     final byte[] code = frame.getCode().getBytes().toArrayUnsafe();
     final Operation[] operationArray = operations.getOperations();
     while (frame.getState() == State.CODE_EXECUTING) {
+      // cancellation poll: free while the kill switch is disarmed
+      EvmKillSwitch.poll();
       final int pc = frame.getPC();
       final int opcode = pc < code.length ? code[pc] & 0xff : 0;
       frame.setCurrentOperation(pc < code.length ? operationArray[opcode] : endOfScriptStop);
@@ -933,7 +947,7 @@ public class EVM {
           enableAmsterdam
               ? ExchangeOperationV2.staticOperation(frame, code, pc)
               : InvalidOperationV2.invalidOperationResult(opcode);
-      default -> operationsV2[opcode].execute(frame, this);
+      default -> operations.get(opcode).execute(frame, this);
     };
   }
 

@@ -15,6 +15,9 @@
 package org.hyperledger.besu.ethereum.eth.manager;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+
+import org.hyperledger.besu.testutil.DeterministicEthScheduler;
 
 import java.time.Duration;
 import java.util.concurrent.ExecutorService;
@@ -33,6 +36,7 @@ public class EthSchedulerShutdownTest {
   private ExecutorService servicesExecutor;
   private ExecutorService computationExecutor;
   private ExecutorService blockCreationExecutor;
+  private ExecutorService snapServerExecutor;
 
   @BeforeEach
   public void setup() {
@@ -42,6 +46,7 @@ public class EthSchedulerShutdownTest {
     servicesExecutor = Executors.newSingleThreadExecutor();
     computationExecutor = Executors.newSingleThreadExecutor();
     blockCreationExecutor = Executors.newSingleThreadExecutor();
+    snapServerExecutor = Executors.newSingleThreadExecutor();
     ethScheduler =
         new EthScheduler(
             syncWorkerExecutor,
@@ -49,7 +54,11 @@ public class EthSchedulerShutdownTest {
             txWorkerExecutor,
             servicesExecutor,
             computationExecutor,
-            blockCreationExecutor);
+            blockCreationExecutor,
+            snapServerExecutor,
+            DeterministicEthScheduler.MAX_IN_FLIGHT_TX_TASKS_PER_PEER,
+            0,
+            Integer.MAX_VALUE);
   }
 
   @Test
@@ -90,8 +99,9 @@ public class EthSchedulerShutdownTest {
     final MockEthTask task1 = new MockEthTask(1);
     final MockEthTask task2 = new MockEthTask();
 
-    ethScheduler.scheduleTxWorkerTask(task1::executeTask);
-    ethScheduler.scheduleTxWorkerTask(task2::executeTask);
+    final EthPeer peer = mock(EthPeer.class);
+    ethScheduler.scheduleTxWorkerTask(peer, task1::executeTask);
+    ethScheduler.scheduleTxWorkerTask(peer, task2::executeTask);
     ethScheduler.stop();
 
     assertThat(txWorkerExecutor.isShutdown()).isTrue();
@@ -162,6 +172,24 @@ public class EthSchedulerShutdownTest {
 
     assertThat(blockCreationExecutor.isShutdown()).isTrue();
     assertThat(blockCreationExecutor.isTerminated()).isTrue();
+    assertThat(task2.hasBeenStarted()).isFalse();
+  }
+
+  @Test
+  public void shutdown_snapServerShutsDown() throws InterruptedException {
+    final MockEthTask task1 = new MockEthTask(1);
+    final MockEthTask task2 = new MockEthTask();
+
+    ethScheduler.scheduleSnapServerTask(task1::executeTask);
+    ethScheduler.scheduleSnapServerTask(task2::executeTask);
+    ethScheduler.stop();
+
+    assertThat(snapServerExecutor.isShutdown()).isTrue();
+
+    ethScheduler.awaitStop();
+
+    assertThat(snapServerExecutor.isShutdown()).isTrue();
+    assertThat(snapServerExecutor.isTerminated()).isTrue();
     assertThat(task2.hasBeenStarted()).isFalse();
   }
 }

@@ -41,6 +41,7 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.PayloadPostExecutionValidationResultV1;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.PayloadStatusV1;
 import org.hyperledger.besu.ethereum.chain.BadBlockCause;
+import org.hyperledger.besu.ethereum.chain.Blockchain;
 import org.hyperledger.besu.ethereum.core.Block;
 import org.hyperledger.besu.ethereum.core.BlockBody;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
@@ -51,6 +52,11 @@ import org.hyperledger.besu.ethereum.eth.manager.EthPeers;
 import org.hyperledger.besu.ethereum.mainnet.MainnetBlockHeaderFunctions;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
 import org.hyperledger.besu.ethereum.mainnet.ValidationResult;
+import org.hyperledger.besu.ethereum.mainnet.feemarket.BaseFeeMarket;
+import org.hyperledger.besu.ethereum.mainnet.feemarket.FeeMarket;
+import org.hyperledger.besu.ethereum.mainnet.headervalidationrules.GasLimitRangeAndDeltaValidationRule;
+import org.hyperledger.besu.ethereum.mainnet.parallelization.MainnetParallelBlockProcessor;
+import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -67,10 +73,9 @@ import org.slf4j.LoggerFactory;
 
 /**
  * Extends {@link OrderedExecutionJsonRpcMethod} so that {@code engine_newPayload} calls (and those
- * of the whole sealed V1-V5 hierarchy) are processed in the order they have been received,
- * consistent with {@code engine_forkchoiceUpdated}: both affect canonical chain state and a
- * newPayload racing ahead of (or behind) an FCU for the same or a related block could otherwise be
- * observed out of order.
+ * of the whole sealed V1-V5 hierarchy) are processed in the order they have been received, and
+ * after the {@code engine_forkchoiceUpdated} calls received before them: a newPayload racing ahead
+ * of an FCU for the same or a related block could otherwise be observed out of order.
  */
 public sealed class EngineNewPayloadV1<
         EP extends ExecutionPayloadV1, NPRP extends NewPayloadRequestParametersV1<? extends EP>>
@@ -93,7 +98,11 @@ public sealed class EngineNewPayloadV1<
       final ConstructorArguments constructorArguments,
       final HardforkId minSupportedFork,
       final HardforkId firstUnsupportedFork) {
-    super(constructorArguments, minSupportedFork, firstUnsupportedFork);
+    super(
+        constructorArguments,
+        minSupportedFork,
+        firstUnsupportedFork,
+        EngineOrderPrecedence.NEW_PAYLOAD);
     this.mergeCoordinator =
         checkNotNull(constructorArguments.mergeCoordinator(), "mergeCoordinator must not be null");
     this.ethPeers = constructorArguments.ethPeers();
@@ -147,6 +156,12 @@ public sealed class EngineNewPayloadV1<
 
     if (!parameterValidationResult.isValid()) {
       return new JsonRpcErrorResponse(reqId, parameterValidationResult.getInvalidReason());
+    }
+
+    final Optional<String> maybeTransactionCountError = requestParameters.transactionCountError();
+    if (maybeTransactionCountError.isPresent()) {
+      // the payload is invalid whatever its hash, which has not been checked
+      return respondWithInvalid(reqId, blockParam, null, INVALID, maybeTransactionCountError.get());
     }
 
     // 2. Client software MUST validate blockHash value as being equivalent to
@@ -227,10 +242,17 @@ public sealed class EngineNewPayloadV1<
     final ValidationResult<RpcErrorType> versionSpecificBlockValidationResult =
         validateNewBlock(unvalidatedBlock, protocolSpec, maybeParentHeader, requestParameters);
     if (!versionSpecificBlockValidationResult.isValid()) {
+      // engine_newPayloadV3, step 3.2: a mismatch of the blob versioned hashes is answered with
+      // {status: INVALID, latestValidHash: null, validationError: errorMessage | null}
+      final Hash latestValidHash =
+          versionSpecificBlockValidationResult.getInvalidReason()
+                  == RpcErrorType.INVALID_VERSIONED_HASH_PARAMS
+              ? null
+              : mergeCoordinator.getLatestValidAncestor(blockParam.getParentHash()).orElse(null);
       return respondWithInvalid(
           reqId,
           blockParam,
-          mergeCoordinator.getLatestValidAncestor(blockParam.getParentHash()).orElse(null),
+          latestValidHash,
           INVALID,
           versionSpecificBlockValidationResult.getErrorMessage());
     }
@@ -274,7 +296,9 @@ public sealed class EngineNewPayloadV1<
     // yet, so the recovery is stopped as soon as execution ends, whatever its outcome
     final SignatureRecoveryPrecomputation signatureRecovery =
         SignatureRecoveryPrecomputation.start(
-            mergeCoordinator.getEthScheduler(), blockParam.getTransactions());
+            mergeCoordinator.getEthScheduler(),
+            blockParam.getTransactions(),
+            protocolSpec.getBlockProcessor() instanceof MainnetParallelBlockProcessor);
 
     // execute block and return result response
     final long startTimeNs = System.nanoTime();
@@ -338,7 +362,22 @@ public sealed class EngineNewPayloadV1<
               .formatted(getNumberOfParameters(), requestNumOfParams),
           RpcErrorType.INVALID_PARAM_COUNT);
     }
-    return (NPRP) new NewPayloadRequestParametersV1<>(readPayloadParameter(requestContext));
+    final ExecutionPayloadV1 blockParam = readPayloadParameter(requestContext);
+    // decoding the transactions and building their trie for the block hash check both cost time
+    // linear in their number, so first rule out a count that the gas limit cannot pay for; such a
+    // payload is answered once the fork and the other parameters are checked
+    final Optional<String> maybeTransactionCountError = validateTransactionCount(blockParam);
+    if (maybeTransactionCountError.isEmpty()) {
+      try {
+        blockParam.decodeTransactions();
+      } catch (final RuntimeException e) {
+        throw new InvalidRequestParametersException(
+            "Invalid engine payload parameter (index 0)",
+            RpcErrorType.INVALID_ENGINE_NEW_PAYLOAD_PARAMS,
+            e);
+      }
+    }
+    return (NPRP) new NewPayloadRequestParametersV1<>(blockParam, maybeTransactionCountError);
   }
 
   protected int getNumberOfParameters() {
@@ -500,6 +539,73 @@ public sealed class EngineNewPayloadV1<
     return ValidationResult.valid();
   }
 
+  /**
+   * Rejects a payload carrying more transactions than its gas limit can pay for.
+   *
+   * <p>Every transaction is charged at least the fork's minimum transaction cost, and a refund
+   * returns at most {@code 1 / maxRefundQuotient} of the gas a transaction used (EIP-3529), so each
+   * one takes at least {@code minimumCost - minimumCost / maxRefundQuotient} of the block gas
+   * limit. From Prague the EIP-7623 floor, and from Amsterdam the pre-refund accounting of
+   * EIP-7778, only raise that lower bound, so no valid block exceeds the resulting count.
+   *
+   * <p>The payload's own gas limit is unchecked at this point, so the bound uses at most the
+   * largest gas limit that the parent allows a child under the gas limit delta rule. If the parent
+   * is unknown, as while syncing, only the payload's own gas limit bounds it, so a payload that
+   * fits that limit goes on to the sync path.
+   *
+   * @param blockParam the execution payload
+   * @return the validation error if the payload has too many transactions, empty otherwise
+   */
+  private Optional<String> validateTransactionCount(final ExecutionPayloadV1 blockParam) {
+    final int transactionCount = blockParam.countTransactions();
+    // the block number is a uint64 carried in a long, and one above Long.MAX_VALUE, which the
+    // builder rejects, is past every block milestone just as Long.MAX_VALUE is
+    final long specBlockNumber =
+        blockParam.getBlockNumber() < 0 ? Long.MAX_VALUE : blockParam.getBlockNumber();
+    // the fork has not been checked yet, so the block may fall outside the schedule
+    final ProtocolSpec protocolSpec =
+        protocolSchedule.getByBlockHeader(
+            BlockHeaderBuilder.createDefault()
+                .number(specBlockNumber)
+                .timestamp(blockParam.getTimestamp())
+                .buildBlockHeader());
+    if (protocolSpec == null) {
+      return Optional.empty();
+    }
+    final GasCalculator gasCalculator = protocolSpec.getGasCalculator();
+    final long minimumCost = gasCalculator.getMinimumTransactionCost();
+    final long minimumGasPerTransaction =
+        minimumCost - minimumCost / gasCalculator.getMaxRefundQuotient();
+    final long gasLimit = boundingGasLimit(blockParam, protocolSpec);
+    final long maxTransactions = Long.divideUnsigned(gasLimit, minimumGasPerTransaction);
+    if (transactionCount > maxTransactions) {
+      return Optional.of(
+          String.format(
+              "Block has %d transactions, more than gas limit %s can pay for (at most %d)",
+              transactionCount, Long.toUnsignedString(gasLimit), maxTransactions));
+    }
+    return Optional.empty();
+  }
+
+  private long boundingGasLimit(
+      final ExecutionPayloadV1 blockParam, final ProtocolSpec protocolSpec) {
+    final long payloadGasLimit = blockParam.getGasLimit();
+    final Optional<BaseFeeMarket> baseFeeMarket =
+        Optional.of(protocolSpec.getFeeMarket())
+            .filter(FeeMarket::implementsBaseFee)
+            .map(BaseFeeMarket.class::cast);
+    final Blockchain blockchain = protocolContext.getBlockchain();
+    // a payload without a parent hash is rejected later, the lookup must not fail on it first
+    return Optional.ofNullable(blockParam.getParentHash())
+        .flatMap(blockchain::getBlockHeader)
+        .map(
+            parent ->
+                GasLimitRangeAndDeltaValidationRule.maxGasLimitAfter(
+                    parent, blockParam.getBlockNumber(), baseFeeMarket))
+        .filter(parentAllowed -> Long.compareUnsigned(parentAllowed, payloadGasLimit) < 0)
+        .orElse(payloadGasLimit);
+  }
+
   protected void setBlockHeaderFields(
       final BlockHeaderBuilder blockHeaderBuilder, final NPRP requestParameters) {
     final ExecutionPayloadV1 blockParam = requestParameters.payloadParameter();
@@ -539,7 +645,7 @@ public sealed class EngineNewPayloadV1<
    */
   protected Executor writeAfterReply(final Block block) {
     return writes ->
-        queueOnOrderedThread(
+        queueAfterReply(
             () -> {
               try {
                 writes.run();

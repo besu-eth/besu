@@ -32,6 +32,7 @@ import org.hyperledger.besu.plugin.services.storage.rocksdb.RocksDBWriteBatchTra
 import org.hyperledger.besu.plugin.services.storage.rocksdb.RocksDbIterator;
 import org.hyperledger.besu.plugin.services.storage.rocksdb.RocksDbSegmentIdentifier;
 import org.hyperledger.besu.plugin.services.storage.rocksdb.RocksDbUtil;
+import org.hyperledger.besu.plugin.services.storage.rocksdb.configuration.RocksDBCLIOptions;
 import org.hyperledger.besu.plugin.services.storage.rocksdb.configuration.RocksDBConfiguration;
 import org.hyperledger.besu.services.kvstore.SegmentedKeyValueStorageTransactionValidatorDecorator;
 
@@ -72,6 +73,7 @@ import org.rocksdb.CompressionType;
 import org.rocksdb.ConfigOptions;
 import org.rocksdb.DBOptions;
 import org.rocksdb.Env;
+import org.rocksdb.FlushOptions;
 import org.rocksdb.IngestExternalFileOptions;
 import org.rocksdb.LRUCache;
 import org.rocksdb.LiveFileMetaData;
@@ -84,6 +86,7 @@ import org.rocksdb.RocksDBException;
 import org.rocksdb.RocksIterator;
 import org.rocksdb.Statistics;
 import org.rocksdb.Status;
+import org.rocksdb.TickerType;
 import org.rocksdb.TransactionDBOptions;
 import org.rocksdb.WriteOptions;
 import org.slf4j.Logger;
@@ -97,13 +100,11 @@ public abstract class RocksDBColumnarKeyValueStorage implements SegmentedKeyValu
   private static final long ROCKSDB_BLOCK_SIZE = 32768;
 
   /** RocksDb blockcache size when using the high spec option */
-  protected static final long ROCKSDB_BLOCKCACHE_SIZE_HIGH_SPEC = 1_073_741_824L;
+  protected static final long ROCKSDB_BLOCKCACHE_SIZE_HIGH_SPEC =
+      RocksDBCLIOptions.HIGH_SPEC_CACHE_CAPACITY;
 
   /** Max total size of all WAL file, after which a flush is triggered */
   protected static final long WAL_MAX_TOTAL_SIZE = 1_073_741_824L;
-
-  /** Expected size of a single WAL file, to determine how many WAL files to keep around */
-  protected static final long EXPECTED_WAL_FILE_SIZE = 67_108_864L;
 
   /** RocksDb number of log files to keep on disk */
   private static final long NUMBER_OF_LOG_FILES_TO_KEEP = 7;
@@ -111,11 +112,18 @@ public abstract class RocksDBColumnarKeyValueStorage implements SegmentedKeyValu
   /** RocksDb Time to roll a log file (1 day = 3600 * 24 seconds) */
   private static final long TIME_TO_ROLL_LOG_FILE = 86_400L;
 
-  /** Number of threads used to parallelize table cache warm-up seeks */
+  /** Number of threads used to parallelize the table cache warm-up */
   private static final int TABLE_CACHE_WARMUP_THREAD_COUNT = 8;
+
+  /** Files RocksDB keeps out of the table cache, which holds max open files minus these */
+  private static final int NON_TABLE_CACHE_FILES = 10;
 
   /** Values from this size on go to blob files, in the column families that use them */
   static final long MIN_BLOB_SIZE = 100;
+
+  private static final String IMMUTABLE_MEMTABLES_PROPERTY = "rocksdb.num-immutable-mem-table";
+  private static final String DELAYED_WRITE_RATE_PROPERTY = "rocksdb.actual-delayed-write-rate";
+  private static final String WRITE_STOPPED_PROPERTY = "rocksdb.is-write-stopped";
 
   static {
     RocksDbUtil.loadNativeLibrary();
@@ -394,7 +402,11 @@ public abstract class RocksDBColumnarKeyValueStorage implements SegmentedKeyValu
         .setKeepLogFileNum(NUMBER_OF_LOG_FILES_TO_KEEP)
         .setEnv(Env.getDefault().setBackgroundThreads(configuration.getBackgroundThreadCount()))
         .setMaxTotalWalSize(WAL_MAX_TOTAL_SIZE)
-        .setRecycleLogFileNum(WAL_MAX_TOTAL_SIZE / EXPECTED_WAL_FILE_SIZE);
+        // RocksDB refuses the writes of unlogged batch transactions while it reuses log files
+        .setRecycleLogFileNum(0)
+        // after an unlogged write RocksDB would flush every column family on close; what such a
+        // write left in memory is lost by design, and the rest is in the log
+        .setAvoidFlushDuringShutdown(true);
   }
 
   /**
@@ -517,36 +529,46 @@ public abstract class RocksDBColumnarKeyValueStorage implements SegmentedKeyValu
   }
 
   /**
-   * Warms the RocksDB table cache by seeking to the smallest key of each live SST file, forcing
-   * RocksDB to open the table readers and load their footers, indexes and filters.
+   * Warms the RocksDB table cache by opening the table readers of the live SST files.
    *
-   * <p>Files are warmed deepest LSM level first (L0 last) so that if the LRU table cache
-   * self-evicts during the warm-up, the readers still cached at the end are the ones probed by
-   * every read. Seeks are parallelized: the table cache is thread-safe and reader opens are
-   * IO-bound. Best-effort: any failure is logged and never fails startup.
+   * <p>When they don't all fit, only as many upper-level files as the table cache holds are warmed,
+   * with a point lookup instead of a seek: a seek opens a file in every level and would evict the
+   * upper levels again. When they all fit, seeks are kept, since a lookup stops at the newest
+   * version of a key and never opens the files with older ones.
+   *
+   * <p>Best-effort: any failure is logged and never fails startup.
+   *
+   * @return the number of files opened during the warm-up
    */
-  protected void warmUpTableCache() {
+  protected long warmUpTableCache() {
+    final long fileOpensBefore = stats.getTickerCount(TickerType.NO_FILE_OPENS);
     ExecutorService pool = null;
     ReadOptions warmUpReadOptions = null;
     try {
       final long start = System.currentTimeMillis();
       final List<LiveFileMetaData> files = getDB().getLiveFilesMetaData();
       LOG.debug("Table cache warm-up starting: {} live files", files.size());
-      final int maxOpenFiles = configuration.getMaxOpenFiles();
-      if (maxOpenFiles > 0 && files.size() > maxOpenFiles) {
-        LOG.warn(
-            "Table cache warm-up: {} live files exceed max open files ({}), the table cache will self-evict during warm-up and only the most recently opened readers will stay cached",
+
+      // RocksDB raises the configured value to at least 20 and caps it at the open-file limit
+      final int maxOpenFiles = getDB().getDBOptions().maxOpenFiles();
+      final List<LiveFileMetaData> filesToWarm = filesToWarmUp(files, maxOpenFiles);
+      final boolean allFilesFit = filesToWarm.size() == files.size();
+      if (!allFilesFit) {
+        LOG.info(
+            "Table cache warm-up: {} live files and max open files {}, warming only the {} files of the upper levels, as many as the table cache holds",
             files.size(),
-            maxOpenFiles);
+            maxOpenFiles,
+            filesToWarm.size());
       }
-      // Deepest level first, L0 last: what remains in the LRU table cache at the end are the
-      // readers of the upper levels, which are probed by every read.
-      files.sort(Comparator.comparingInt(LiveFileMetaData::level).reversed());
+
+      // A segment reset closes the handle that columnHandles still holds
       final Map<Bytes, ColumnFamilyHandle> handlesByName = new HashMap<>();
-      for (final ColumnFamilyHandle handle : columnHandles) {
-        handlesByName.put(Bytes.of(handle.getName()), handle);
-      }
-      final AtomicInteger seeks = new AtomicInteger();
+      getColumnHandlesBySegmentIdentifier()
+          .forEach(
+              (segment, handle) -> handlesByName.put(Bytes.wrap(segment.getId()), handle.get()));
+
+      final AtomicInteger processed = new AtomicInteger();
+      final AtomicInteger failures = new AtomicInteger();
       pool =
           Executors.newFixedThreadPool(
               TABLE_CACHE_WARMUP_THREAD_COUNT,
@@ -557,19 +579,33 @@ public abstract class RocksDBColumnarKeyValueStorage implements SegmentedKeyValu
               });
       warmUpReadOptions = new ReadOptions().setVerifyChecksums(false);
       final ReadOptions readOptionsForWarmup = warmUpReadOptions;
-      for (final LiveFileMetaData file : files) {
+      for (final LiveFileMetaData file : filesToWarm) {
         final ColumnFamilyHandle handle = handlesByName.get(Bytes.of(file.columnFamilyName()));
         if (handle == null) {
           continue;
         }
-        pool.submit(
+        pool.execute(
             () -> {
-              try (final RocksIterator it = getDB().newIterator(handle, readOptionsForWarmup)) {
-                it.seek(file.smallestKey());
+              try {
+                if (allFilesFit) {
+                  try (final RocksIterator it = getDB().newIterator(handle, readOptionsForWarmup)) {
+                    it.seek(file.smallestKey());
+                    it.status();
+                  }
+                } else {
+                  // In a column family with blob files this also opens the blob file of the value,
+                  // which takes a table cache entry too
+                  getDB().get(handle, readOptionsForWarmup, file.smallestKey());
+                }
+              } catch (final RocksDBException e) {
+                if (failures.getAndIncrement() == 0) {
+                  LOG.warn("Table cache warm-up could not read {}", file.fileName(), e);
+                }
               }
-              final int done = seeks.incrementAndGet();
+
+              final int done = processed.incrementAndGet();
               if (done % 1000 == 0) {
-                LOG.debug("Table cache warm-up progress: {}/{} files", done, files.size());
+                LOG.debug("Table cache warm-up progress: {}/{} files", done, filesToWarm.size());
               }
             });
       }
@@ -578,10 +614,13 @@ public abstract class RocksDBColumnarKeyValueStorage implements SegmentedKeyValu
         LOG.warn("Table cache warm-up did not complete in time, continuing startup");
       } else {
         LOG.debug(
-            "Table cache warm-up complete: {} files in {} ms; table readers mem: {}",
-            seeks.get(),
+            "Table cache warm-up complete: {} files opened in {} ms; table readers mem: {}",
+            stats.getTickerCount(TickerType.NO_FILE_OPENS) - fileOpensBefore,
             System.currentTimeMillis() - start,
             getDB().getProperty("rocksdb.estimate-table-readers-mem"));
+      }
+      if (failures.get() > 1) {
+        LOG.warn("Table cache warm-up could not read {} files", failures.get());
       }
     } catch (final InterruptedException e) {
       Thread.currentThread().interrupt();
@@ -596,6 +635,32 @@ public abstract class RocksDBColumnarKeyValueStorage implements SegmentedKeyValu
         warmUpReadOptions.close();
       }
     }
+
+    return stats.getTickerCount(TickerType.NO_FILE_OPENS) - fileOpensBefore;
+  }
+
+  /**
+   * Returns the live files the warm-up opens, deepest level first: all of them when the table cache
+   * holds them, otherwise as many of the upper levels as it holds.
+   *
+   * @param files the live files
+   * @param maxOpenFiles the max open files RocksDB uses, -1 for no limit
+   * @return the files to warm up
+   */
+  static List<LiveFileMetaData> filesToWarmUp(
+      final List<LiveFileMetaData> files, final int maxOpenFiles) {
+    final List<LiveFileMetaData> sorted = new ArrayList<>(files);
+    // Deepest level first, L0 last, so the files of the upper levels are at the end
+    sorted.sort(Comparator.comparingInt(LiveFileMetaData::level).reversed());
+
+    final int tableCacheCapacity = Math.max(0, maxOpenFiles - NON_TABLE_CACHE_FILES);
+    if (maxOpenFiles < 0 || sorted.size() <= tableCacheCapacity) {
+      return sorted;
+    }
+
+    // The cache's shards evict on their own, so a few of these are evicted again, but warming
+    // fewer would leave fewer of them cached
+    return sorted.subList(sorted.size() - tableCacheCapacity, sorted.size());
   }
 
   /**
@@ -821,13 +886,51 @@ public abstract class RocksDBColumnarKeyValueStorage implements SegmentedKeyValu
   // writes that never conflict skip the conflict checks of a transaction
   @Override
   public SegmentedKeyValueStorageTransaction startBatchTransaction() throws StorageException {
+    return startBatchTransaction(false);
+  }
+
+  @Override
+  public SegmentedKeyValueStorageTransaction startUnloggedBatchTransaction()
+      throws StorageException {
+    return startBatchTransaction(true);
+  }
+
+  private SegmentedKeyValueStorageTransaction startBatchTransaction(final boolean unlogged) {
     throwIfClosed();
     final WriteOptions writeOptions = new WriteOptions();
     writeOptions.setIgnoreMissingColumnFamilies(true);
+    writeOptions.setDisableWAL(unlogged);
     return new SegmentedKeyValueStorageTransactionValidatorDecorator(
         new RocksDBWriteBatchTransaction(
             this::safeColumnHandle, getDB(), writeOptions, getMetrics()),
         this.closed::get);
+  }
+
+  @Override
+  public void flush(final SegmentIdentifier segmentIdentifier) throws StorageException {
+    throwIfClosed();
+    try (FlushOptions options = new FlushOptions().setWaitForFlush(true)) {
+      getDB().flush(options, safeColumnHandle(segmentIdentifier));
+    } catch (final RocksDBException e) {
+      throw new StorageException(e);
+    }
+  }
+
+  // a full memtable waits in memory until it is flushed, and RocksDB stops the writes to the whole
+  // database once the next one fills up as well; it also slows them down, then stops them, while
+  // the files to compact pile up in any column family
+  @Override
+  public boolean isBehindOnWrites(final SegmentIdentifier segmentIdentifier) {
+    throwIfClosed();
+    try {
+      final RocksDB db = getDB();
+      return db.getLongProperty(safeColumnHandle(segmentIdentifier), IMMUTABLE_MEMTABLES_PROPERTY)
+              > 0
+          || db.getLongProperty(DELAYED_WRITE_RATE_PROPERTY) > 0
+          || db.getLongProperty(WRITE_STOPPED_PROPERTY) > 0;
+    } catch (final RocksDBException e) {
+      throw new StorageException(e);
+    }
   }
 
   @Override

@@ -74,30 +74,29 @@ public sealed class EngineGetPayloadBodiesByRangeV1<EPB extends ExecutionPayload
     LOG.atTrace()
         .setMessage("{} parameters: start block number {} count {}")
         .addArgument(this::getName)
-        .addArgument(startBlockNumber)
-        .addArgument(count)
+        .addArgument(() -> Long.toUnsignedString(startBlockNumber))
+        .addArgument(() -> Long.toUnsignedString(count))
         .log();
 
-    if (startBlockNumber < 1) {
+    // start and count are unsigned 64-bit quantities, so the comparisons below are unsigned.
+    if (startBlockNumber == 0) {
       throw new InvalidJsonRpcParameters(
-          "start block number %d < 1".formatted(startBlockNumber),
-          RpcErrorType.INVALID_BLOCK_NUMBER_PARAMS);
+          "start block number 0 < 1", RpcErrorType.INVALID_BLOCK_NUMBER_PARAMS);
     }
 
-    if (count < 1) {
-      throw new InvalidJsonRpcParameters(
-          "count %d < 1".formatted(count), RpcErrorType.INVALID_BLOCK_COUNT_PARAMS);
+    if (count == 0) {
+      throw new InvalidJsonRpcParameters("count 0 < 1", RpcErrorType.INVALID_BLOCK_COUNT_PARAMS);
     }
 
-    if (count > maxRequestBlocks) {
+    if (Long.compareUnsigned(count, maxRequestBlocks) > 0) {
       throw new InvalidJsonRpcParameters(
-          "count %d > %d ".formatted(count, maxRequestBlocks),
+          "count %s > %d ".formatted(Long.toUnsignedString(count), maxRequestBlocks),
           RpcErrorType.INVALID_RANGE_REQUEST_TOO_LARGE);
     }
 
     final long chainHeadBlockNumber = blockchain.getChainHeadBlockNumber();
 
-    if (chainHeadBlockNumber < startBlockNumber) {
+    if (Long.compareUnsigned(chainHeadBlockNumber, startBlockNumber) < 0) {
       return List.of();
     }
 

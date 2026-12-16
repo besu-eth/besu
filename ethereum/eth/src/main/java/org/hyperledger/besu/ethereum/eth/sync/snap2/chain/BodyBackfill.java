@@ -29,7 +29,9 @@ import org.hyperledger.besu.ethereum.core.SyncBlock;
 import org.hyperledger.besu.ethereum.core.SyncBlockWithReceipts;
 import org.hyperledger.besu.ethereum.core.SyncTransactionReceipt;
 import org.hyperledger.besu.ethereum.core.encoding.receipt.SyncTransactionReceiptEncoder;
+import org.hyperledger.besu.ethereum.eth.manager.EthPeer;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.PeerTask;
+import org.hyperledger.besu.ethereum.eth.manager.peertask.task.CutBlockContinuation;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.task.GetSyncBlockBodiesFromPeerTask;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.task.GetSyncReceiptsFromPeerTask;
 import org.hyperledger.besu.ethereum.eth.sync.StorageExceptionManager;
@@ -52,12 +54,14 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongUnaryOperator;
 import java.util.function.Supplier;
@@ -78,7 +82,13 @@ public final class BodyBackfill {
   private static final Duration LOG_INTERVAL = Duration.ofMinutes(1);
   private static final Duration POLL_INTERVAL = Duration.ofSeconds(1);
   private static final Duration RETRY_DELAY = Duration.ofSeconds(5);
-  private static final long RECORD_BYTES = 64L * 1024 * 1024;
+  // each record flushes the blocks stored before it to disk
+  private static final long RECORD_BYTES = 256L * 1024 * 1024;
+  private static final long HOLD_BACK_POLL_MILLIS = 10;
+  // storage that is behind with its writes holds a worker back this long at most
+  private static final long MAX_HOLD_BACK_MILLIS = 30_000;
+  // the progress line counts a hold-back in the interval each step of it falls in
+  private static final long HOLD_BACK_STEP_MILLIS = 1_000;
   // peers cap a body or receipt response around 2 MiB
   private static final double RESPONSE_BYTES = 2 * 1024 * 1024;
   private static final int MIN_RANGE_BLOCKS = 8;
@@ -160,16 +170,23 @@ public final class BodyBackfill {
   private final CompletableFuture<Void> done = new CompletableFuture<>();
   private final AtomicLong blocksStored = new AtomicLong();
   private final AtomicLong bytesStored = new AtomicLong();
+  // summed over the workers
+  private final AtomicLong heldBackMillis = new AtomicLong();
   private final AtomicLong lastLogNanos = new AtomicLong();
   // the lowest block at the start, which the share done counts from
   private final long initialLowest;
   private final Object averages = new Object();
+  // a worker records outside the lock, as the flush before the record waits for the disk; one
+  // record at a time, and a stop waits for the one under way
+  private final ReentrantLock recordLock = new ReentrantLock();
 
   // guarded by this
   private final BackfillRanges ranges;
-  // the lowest block stored with every block above it, as last recorded
-  private long recordedLowest;
   private long bytesSinceRecord;
+  // guarded by recordLock: the lowest block stored with every block above it, as last recorded
+  private long recordedLowest;
+  // ranges.lowest(), for the metrics and the checks that take no lock
+  private volatile long currentLowest;
   // guarded by averages: the sizes of the downloaded blocks, the receipts' 0 until known
   private double averageBodyBytes = INITIAL_BODY_BYTES;
   private double averageReceiptBytes;
@@ -181,6 +198,7 @@ public final class BodyBackfill {
 
   private volatile Instant started = Instant.now();
   private volatile long loggedBytes;
+  private volatile long loggedHeldBackMillis;
 
   /**
    * Creates the back-fill.
@@ -214,7 +232,10 @@ public final class BodyBackfill {
         Thread::sleep);
   }
 
-  /** Creates the back-fill whose last record waits {@code pause} between two tries. */
+  /**
+   * Creates the back-fill that waits with {@code pause} between two tries of its last record and
+   * while the storage is behind with its writes.
+   */
   @VisibleForTesting
   BodyBackfill(
       final MutableBlockchain blockchain,
@@ -238,6 +259,7 @@ public final class BodyBackfill {
     this.ranges = new BackfillRanges(lowest);
     this.initialLowest = lowest;
     this.recordedLowest = lowest;
+    this.currentLowest = lowest;
     this.lowestNeeded = lowestNeeded;
     this.settings = settings;
     this.pause = pause;
@@ -290,8 +312,9 @@ public final class BodyBackfill {
   }
 
   /**
-   * Stops the back-fill, recording what it stored; nothing is written afterwards. The workers are
-   * interrupted, not awaited: the caller awaits them before it closes the storage they read.
+   * Stops the back-fill, recording what it stored once a record under way is done; nothing is
+   * written afterwards. The workers are interrupted, not awaited: the caller awaits them before it
+   * closes the storage they read.
    */
   public void stop() {
     end(cancellation());
@@ -318,8 +341,8 @@ public final class BodyBackfill {
   /**
    * Returns the lowest block whose body and receipts are stored, with those of every block above.
    */
-  public synchronized long lowestStored() {
-    return ranges.lowest();
+  public long lowestStored() {
+    return currentLowest;
   }
 
   /** Returns the number of blocks whose body and receipts are still to store. */
@@ -376,7 +399,9 @@ public final class BodyBackfill {
     try {
       final List<SyncBlockWithReceipts> blocks = receipts(bodies(headers(range)));
       updateAverages(blocks);
-      store(range, blocks);
+      if (storeInTurn(range, blocks)) {
+        recordStored();
+      }
     } catch (final RuntimeException e) {
       if (e instanceof StorageException storage
           && !StorageExceptionManager.canRetryOnError(storage)) {
@@ -395,6 +420,70 @@ public final class BodyBackfill {
     } finally {
       release(range);
     }
+  }
+
+  // The import comes first. A node behind the chain head needs the disk to catch up, and RocksDB
+  // stops every write to the database, the commit of an imported block included, once it falls too
+  // far behind with the writes of the blocks. A worker stores once neither is the case; the window
+  // stores at once, as nothing is imported yet. Returns whether the lowest block is due to be
+  // recorded.
+  private boolean storeInTurn(final Gap range, final List<SyncBlockWithReceipts> blocks)
+      throws InterruptedException {
+    if (!settings.background()) {
+      return store(range, blocks);
+    }
+
+    boolean turnCame = false;
+    boolean recordDue = false;
+    while (!turnCame) {
+      final boolean heldBackLongest = awaitTurnToStore();
+      // checked again under the lock of the stores: the workers queued behind a batch that left
+      // the storage behind hold back as well
+      synchronized (this) {
+        turnCame = ended || heldBackLongest || !blockchain.isBlockStorageBehindOnWrites();
+        if (turnCame) {
+          recordDue = store(range, blocks);
+        }
+      }
+    }
+
+    return recordDue;
+  }
+
+  // returns whether the last hold-back lasted as long as one can
+  private boolean awaitTurnToStore() throws InterruptedException {
+    boolean heldBackLongest = holdBackWhileStorageBehind();
+
+    // the node may have fallen behind the head while the blocks downloaded or the worker held back
+    while (!ended && !inSync.getAsBoolean()) {
+      pause();
+      Thread.sleep(settings.pollInterval().toMillis());
+      heldBackLongest = holdBackWhileStorageBehind();
+    }
+
+    return heldBackLongest;
+  }
+
+  // nothing stored while the storage is behind, then nothing as long again, so that the back-fill
+  // is never what stops an import and leaves the disk to the storage while it catches up; returns
+  // whether it gave up waiting for the storage
+  private boolean holdBackWhileStorageBehind() throws InterruptedException {
+    long waited = 0;
+    while (!ended && waited < MAX_HOLD_BACK_MILLIS && blockchain.isBlockStorageBehindOnWrites()) {
+      holdBack(HOLD_BACK_POLL_MILLIS);
+      waited += HOLD_BACK_POLL_MILLIS;
+    }
+
+    for (long left = waited; !ended && left > 0; left -= HOLD_BACK_STEP_MILLIS) {
+      holdBack(Math.min(left, HOLD_BACK_STEP_MILLIS));
+    }
+
+    return waited >= MAX_HOLD_BACK_MILLIS;
+  }
+
+  private void holdBack(final long millis) throws InterruptedException {
+    pause.sleep(millis);
+    heldBackMillis.addAndGet(millis);
   }
 
   private long floor() {
@@ -467,35 +556,60 @@ public final class BodyBackfill {
     }
   }
 
-  // drops a range a reorg replaced, and the blocks a pruner would remove
-  private synchronized void store(final Gap range, final List<SyncBlockWithReceipts> blocks) {
+  // drops a range a reorg replaced, and the blocks a pruner would remove; returns whether the
+  // lowest block is due to be recorded
+  private synchronized boolean store(final Gap range, final List<SyncBlockWithReceipts> blocks) {
     if (ended) {
-      return;
+      return false;
     }
     final long floor = floor();
     final List<SyncBlockWithReceipts> kept =
         blocks.stream().filter(block -> block.getNumber() >= floor).toList();
     if (kept.isEmpty() || !canonical(kept)) {
-      return;
+      return false;
     }
     blockchain.unsafeStoreSyncBodiesAndReceipts(kept, settings.indexTransactions());
     ranges.store(kept.getFirst().getNumber(), range.to());
+    currentLowest = ranges.lowest();
     final long bytes = bodyBytes(kept) + receiptBytes(kept);
     blocksStored.addAndGet(kept.size());
     bytesStored.addAndGet(bytes);
     bytesSinceRecord += bytes;
-    if (bytesSinceRecord >= settings.recordBytes()) {
-      recordLowest();
+    return bytesSinceRecord >= settings.recordBytes();
+  }
+
+  // the other workers go on storing meanwhile, and leave the record to the one under way
+  private void recordStored() {
+    if (!recordLock.tryLock()) {
+      return;
+    }
+
+    try {
+      if (!ended) {
+        recordLowest();
+      }
+    } finally {
+      recordLock.unlock();
     }
   }
 
-  // records the lowest block stored with every block above it, once it moved
-  private synchronized void recordLowest() {
-    final long lowest = ranges.lowest();
-    if (lowest < recordedLowest) {
-      blockchain.unsafeSetBodiesFrom(lowest);
-      recordedLowest = lowest;
-      bytesSinceRecord = 0;
+  // records the lowest block stored with every block above it, once it moved; under recordLock
+  private void recordLowest() {
+    final long stored;
+    final long bytes;
+    synchronized (this) {
+      stored = ranges.lowest();
+      bytes = bytesSinceRecord;
+    }
+
+    if (stored >= recordedLowest) {
+      return;
+    }
+
+    blockchain.unsafeSetBodiesFrom(stored);
+    recordedLowest = stored;
+    synchronized (this) {
+      bytesSinceRecord -= bytes;
     }
   }
 
@@ -508,13 +622,16 @@ public final class BodyBackfill {
   private void end(final Exception error) {
     final ExecutorService running;
     Exception failure = error;
-    synchronized (this) {
-      if (ended) {
-        return;
+    // after the record under way, so that a stop finds what was stored recorded
+    recordLock.lock();
+    try {
+      synchronized (this) {
+        if (ended) {
+          return;
+        }
+        ended = true;
+        running = workers;
       }
-      ended = true;
-      running = workers;
-      // under the lock, so that a stop finds it recorded
       try {
         WriteRetry.run(this::recordLowest, pause);
       } catch (final RuntimeException e) {
@@ -524,7 +641,10 @@ public final class BodyBackfill {
           failure = e;
         }
       }
+      // no worker changes the state once the back-fill ended
       state = failure == null ? State.DONE : State.STOPPED;
+    } finally {
+      recordLock.unlock();
     }
     if (running != null) {
       running.shutdown();
@@ -586,22 +706,46 @@ public final class BodyBackfill {
     // about one response per group, a block cut by the peer completed with the next request
     for (final List<SyncBlock> group : Lists.partition(needed, receiptBlocks())) {
       List<SyncBlock> remaining = group;
-      List<SyncTransactionReceipt> partial = List.of();
+      // a restart of the first block leaves out the peers that failed it while another peer serves
+      // it: the scheduler would otherwise favor the peer that cut it
+      final CutBlockContinuation continuation = new CutBlockContinuation();
       while (!remaining.isEmpty()) {
+        // a block the peer that cut it left, or keeps cut, is asked for again from its first
+        // receipt; holding it is blamed on that peer
+        continuation.restartAtLimit(remaining.getFirst().getHeader());
+        if (continuation.peer().filter(EthPeer::isDisconnected).isPresent()) {
+          continuation.restart();
+        }
+        final Optional<EthPeer> partialPeer = continuation.peer();
         final GetSyncReceiptsFromPeerTask.Request request =
-            new GetSyncReceiptsFromPeerTask.Request(List.copyOf(remaining), partial);
-        final GetSyncReceiptsFromPeerTask.Response response =
-            send(
-                "receipts",
-                remaining.getLast().getHeader().getNumber(),
-                () -> new GetSyncReceiptsFromPeerTask(request, protocolSchedule, receiptEncoder));
+            new GetSyncReceiptsFromPeerTask.Request(
+                List.copyOf(remaining), continuation.partialReceipts(), partialPeer);
+        final RequestSender.Response<GetSyncReceiptsFromPeerTask.Response> answer;
+        try {
+          // the rest of a cut block is asked once, of the peer that cut it
+          answer =
+              ask(
+                  "receipts",
+                  remaining.getLast().getHeader().getNumber(),
+                  () -> new GetSyncReceiptsFromPeerTask(request, protocolSchedule, receiptEncoder),
+                  partialPeer,
+                  continuation.excludedPeers());
+        } catch (final CompletionException e) {
+          if (partialPeer.isEmpty()) {
+            throw e;
+          }
+          // that peer failed to complete it: the block is asked for again from its first receipt
+          continuation.restartWithoutPeer();
+          continue;
+        }
+        final GetSyncReceiptsFromPeerTask.Response response = answer.value();
         // the task refuses an answer that completes no block and adds no receipt
         response
             .completeReceiptsByBlock()
             .forEach((block, blockReceipts) -> receipts.put(block.getHash(), blockReceipts));
+        continuation.onAnswer(response, Optional.of(answer.peer()));
         // a peer completes the first blocks asked
         remaining = remaining.subList(response.completeCount(), remaining.size());
-        partial = response.lastBlockPartialReceipts();
       }
     }
     return blocks.stream()
@@ -612,13 +756,29 @@ public final class BodyBackfill {
   // the answer of the scheduler, which retries the request on other peers
   private <T> T send(final String name, final long highestBlock, final Supplier<PeerTask<T>> task)
       throws InterruptedException {
+    return ask(name, highestBlock, task, Optional.empty(), Set.of()).value();
+  }
+
+  // the answer and the peer that gave it, asked of that peer alone without retry when given one,
+  // and otherwise of the other peers than excluded while one serves it
+  private <T> RequestSender.Response<T> ask(
+      final String name,
+      final long highestBlock,
+      final Supplier<PeerTask<T>> task,
+      final Optional<EthPeer> only,
+      final Set<EthPeer> excluded)
+      throws InterruptedException {
     if (ended) {
       throw cancellation();
     }
+    final PeerTaskRequest<T> request =
+        new PeerTaskRequest<>(task, Priority.BODIES, name, highestBlock);
     final CompletableFuture<RequestSender.Response<T>> answer =
-        sender.submitWithRetries(new PeerTaskRequest<>(task, Priority.BODIES, name, highestBlock));
+        only.isPresent()
+            ? sender.submitTo(request, only.get())
+            : sender.submitWithRetries(request, excluded);
     try {
-      return answer.get().value();
+      return answer.get();
     } catch (final InterruptedException e) {
       // nobody waits for it anymore, so the scheduler stops retrying it
       answer.cancel(false);
@@ -672,11 +832,20 @@ public final class BodyBackfill {
     line.append(" | ")
         .append(settings.label())
         .append(' ')
-        .append(mibPerSecond((bytes - loggedBytes) / seconds))
-        .append(" | ")
-        .append(doing);
+        .append(mibPerSecond((bytes - loggedBytes) / seconds));
+    final long heldBack = heldBackMillis.get();
+    if (heldBack > loggedHeldBackMillis) {
+      // the share of the workers' time
+      line.append(", held back for the disk ")
+          .append(
+              percent(
+                  heldBack - loggedHeldBackMillis,
+                  (long) (seconds * 1000 * settings.parallelism())));
+    }
+    line.append(" | ").append(doing);
     LOG.info("{}", line);
     loggedBytes = bytes;
+    loggedHeldBackMillis = heldBack;
   }
 
   private void registerMetrics(final MetricsSystem metricsSystem) {
