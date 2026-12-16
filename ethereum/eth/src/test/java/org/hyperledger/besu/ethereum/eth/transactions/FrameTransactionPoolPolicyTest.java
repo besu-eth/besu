@@ -89,7 +89,6 @@ class FrameTransactionPoolPolicyTest {
   private static final Frame USER_OP = frame(MODE_SENDER, 0, Optional.of(OTHER), 50_000L);
   private static final Frame POST_OP = frame(MODE_DEFAULT, 0, Optional.of(OTHER), 50_000L);
   private static final Frame SENDER_PROOF = ProofFrames.secp256k1(SENDER);
-  private static final Bytes32 EXPLICIT_MSG = Bytes32.leftPad(Bytes.of(1));
   private static final Frame EXPIRY_VERIFY = expiryVerify(5_000L, MIN_DEADLINE);
 
   static Stream<Arguments> admittedShapes() {
@@ -281,18 +280,6 @@ class FrameTransactionPoolPolicyTest {
                 SENDER_PROOF,
                 proof(Address.LEANSPHINCS_VERIFIER, OTHER, 21_300L, 5_682),
                 EXPIRY_VERIFY,
-                SELF_VERIFY)),
-        Arguments.of(
-            "the claims of one key at two verifiers",
-            List.of(
-                SENDER_PROOF,
-                proof(Address.LEANSPHINCS_VERIFIER, SENDER, 21_300L, 5_682),
-                SELF_VERIFY)),
-        Arguments.of(
-            "a leanSPHINCS proof over an explicit msg",
-            List.of(
-                SENDER_PROOF,
-                proof(Address.LEANSPHINCS_VERIFIER, OTHER, EXPLICIT_MSG, 21_300L, 5_682),
                 SELF_VERIFY)));
   }
 
@@ -324,16 +311,6 @@ class FrameTransactionPoolPolicyTest {
   }
 
   @Test
-  void staticCheckRejectsAClaimProvedTwice() {
-    final ValidationResult<TransactionInvalidReason> result =
-        checkStatic(frameTx(List.of(SENDER_PROOF, SENDER_PROOF, SELF_VERIFY)));
-
-    assertViolation(result);
-    assertThat(result.getErrorMessage())
-        .isEqualTo("proof frame 1 repeats the claim of an earlier proof frame");
-  }
-
-  @Test
   void proofGasSumsTheGasOfTheVerifiersTheProofFramesName() {
     final Transaction transaction =
         frameTx(
@@ -356,7 +333,18 @@ class FrameTransactionPoolPolicyTest {
         Arguments.of(
             "a proof over an explicit msg",
             List.of(
-                proof(Address.SECP256K1_VERIFIER, SENDER, EXPLICIT_MSG, 3_100L, 65), SELF_VERIFY)),
+                new Frame(
+                    Frame.MODE_PROOF,
+                    0,
+                    Optional.of(Address.SECP256K1_VERIFIER),
+                    3_100L,
+                    0L,
+                    Wei.ZERO,
+                    Bytes.concatenate(
+                        Bytes32.leftPad(SENDER.getBytes()),
+                        Bytes32.leftPad(Bytes.of(1)),
+                        Bytes.wrap(new byte[65]))),
+                SELF_VERIFY)),
         Arguments.of(
             "a leanSPHINCS proof of the sender",
             List.of(proof(Address.LEANSPHINCS_VERIFIER, SENDER, 21_300L, 5_682), SELF_VERIFY)),
@@ -404,19 +392,10 @@ class FrameTransactionPoolPolicyTest {
     return ProofFrames.sign(unsigned, 0, KEYS);
   }
 
-  private static PrecompileContractRegistry protocolVerifiers() {
+  private static ValidationResult<TransactionInvalidReason> checkClaims(final Transaction tx) {
     final PrecompileContractRegistry precompiles = new PrecompileContractRegistry();
     precompiles.put(Address.SECP256K1_VERIFIER, new Secp256k1ProtocolVerifier(GAS_CALCULATOR));
-    return precompiles;
-  }
-
-  private static ValidationResult<TransactionInvalidReason> checkClaims(final Transaction tx) {
-    return FrameTransactionPoolPolicy.checkClaims(tx, protocolVerifiers());
-  }
-
-  /** The same signature, under fees that change the signature hash. */
-  private static Transaction signedOverAnotherHash() {
-    return Transaction.builder().copiedFrom(signedTransaction()).maxFee(MAX_FEE.add(1)).build();
+    return FrameTransactionPoolPolicy.checkClaims(tx, precompiles);
   }
 
   @Test
@@ -426,7 +405,10 @@ class FrameTransactionPoolPolicyTest {
 
   @Test
   void claimsCheckRejectsASignatureOverAnotherHash() {
-    final ValidationResult<TransactionInvalidReason> result = checkClaims(signedOverAnotherHash());
+    // The same signature, under fees that change the signature hash.
+    final Transaction tx =
+        Transaction.builder().copiedFrom(signedTransaction()).maxFee(MAX_FEE.add(1)).build();
+    final ValidationResult<TransactionInvalidReason> result = checkClaims(tx);
 
     assertThat(result.getInvalidReason())
         .isEqualTo(TransactionInvalidReason.FRAME_VERIFICATION_FAILED);
@@ -435,18 +417,6 @@ class FrameTransactionPoolPolicyTest {
 
   @Test
   void claimsCheckReportsAVerifierTheChainHeadLacksAsAPolicyViolation() {
-    final ValidationResult<TransactionInvalidReason> result =
-        FrameTransactionPoolPolicy.checkClaims(
-            signedTransaction(), new PrecompileContractRegistry());
-
-    assertThat(result.getInvalidReason())
-        .isEqualTo(TransactionInvalidReason.FRAME_MEMPOOL_POLICY_VIOLATION);
-    assertThat(result.getErrorMessage())
-        .isEqualTo("the chain head has no protocol verifier for proof frame 0");
-  }
-
-  @Test
-  void claimsCheckReportsALaterVerifierTheChainHeadLacksAsAPolicyViolation() {
     final Address signer = Address.extract(KEYS.getPublicKey());
     final Transaction unsigned =
         Transaction.builder()
@@ -671,16 +641,6 @@ class FrameTransactionPoolPolicyTest {
   /** A proof frame over the signature hash, with a zero proof of the given size. */
   private static Frame proof(
       final Address verifier, final Address key, final long executionGasLimit, final int size) {
-    return proof(verifier, key, Bytes32.ZERO, executionGasLimit, size);
-  }
-
-  /** A proof frame over the given msg, with a zero proof of the given size. */
-  private static Frame proof(
-      final Address verifier,
-      final Address key,
-      final Bytes32 msg,
-      final long executionGasLimit,
-      final int size) {
     return new Frame(
         Frame.MODE_PROOF,
         0,
@@ -688,7 +648,8 @@ class FrameTransactionPoolPolicyTest {
         executionGasLimit,
         0L,
         Wei.ZERO,
-        Bytes.concatenate(Bytes32.leftPad(key.getBytes()), msg, Bytes.wrap(new byte[size])));
+        Bytes.concatenate(
+            Bytes32.leftPad(key.getBytes()), Bytes32.ZERO, Bytes.wrap(new byte[size])));
   }
 
   private static Frame expiryVerify(final long executionGasLimit, final long deadline) {

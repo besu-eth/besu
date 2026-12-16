@@ -98,7 +98,6 @@ class TransactionsMessageProcessor {
           transactionsMessage.transactions(
               maxTransactionsPerMessage, transactionPool.codeDelegationListLimit());
 
-      // Before marking as seen: a dropped message must not hide the valid transactions it carries.
       if (!frameClaimCheck.admit(
           peer, incomingTransactions, admitted -> addFreshTransactions(peer, admitted))) {
         LOG.debug("Proof whose claim does not hold received, disconnecting: {}", peer);

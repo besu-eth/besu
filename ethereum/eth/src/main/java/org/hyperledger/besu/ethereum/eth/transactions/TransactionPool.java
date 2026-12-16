@@ -605,45 +605,6 @@ public class TransactionPool implements BlockAddedObserver {
         .getTransactionPoolPreProcessor();
   }
 
-  /**
-   * Finds the first remote frame transaction that passes the checks reading no state and has a
-   * claim that a protocol verifier of the chain head rejects.
-   *
-   * @param transactions the transactions to check, in order, up to the first such claim
-   * @return the first transaction with such a claim, or empty
-   */
-  public Optional<Transaction> firstFalseClaim(final Collection<Transaction> transactions) {
-    final BlockHeader chainHeadBlockHeader = getChainHeadBlockHeader().orElse(null);
-    if (chainHeadBlockHeader == null) {
-      return Optional.empty();
-    }
-    final ProtocolSpec chainHeadSpec = protocolSchedule.getByBlockHeader(chainHeadBlockHeader);
-    return transactions.stream()
-        .filter(transaction -> transaction.getType().supportsFrames())
-        .filter(transaction -> hasFalseClaim(transaction, chainHeadBlockHeader, chainHeadSpec))
-        .findFirst();
-  }
-
-  private boolean hasFalseClaim(
-      final Transaction transaction,
-      final BlockHeader chainHeadBlockHeader,
-      final ProtocolSpec chainHeadSpec) {
-    try {
-      final ValidationResult<TransactionInvalidReason> result =
-          validateWithoutState(
-              transaction,
-              false,
-              isPriorityTransaction(transaction, false),
-              chainHeadBlockHeader,
-              chainHeadSpec);
-      return !result.isValid()
-          && result.getInvalidReason() == TransactionInvalidReason.FRAME_VERIFICATION_FAILED;
-    } catch (final RuntimeException e) {
-      // The pool reports the error when it adds the transaction.
-      return false;
-    }
-  }
-
   // Whether this pool verified every claim of a frame transaction to hold at the chain head.
   boolean proofsHold(final Transaction transaction) {
     return getChainHeadBlockHeader()
@@ -664,14 +625,113 @@ public class TransactionPool implements BlockAddedObserver {
       return ValidationResultAndAccount.invalid(CHAIN_HEAD_NOT_AVAILABLE);
     }
 
-    final ProtocolSpec chainHeadSpec = protocolSchedule.getByBlockHeader(chainHeadBlockHeader);
-    final ValidationResult<TransactionInvalidReason> statelessResult =
-        validateWithoutState(
-            transaction, isLocal, hasPriority, chainHeadBlockHeader, chainHeadSpec);
-    if (!statelessResult.isValid()) {
-      return new ValidationResultAndAccount(statelessResult);
+    final int txSizeForBlockInclusion = transaction.getSizeForBlockInclusion();
+    if (txSizeForBlockInclusion > configuration.getTxPoolMaxTxBytes()) {
+      LOG.atDebug()
+          .setMessage("rejecting transaction {} with {} bytes > max tx bytes of {}")
+          .addArgument(transaction::getHash)
+          .addArgument(txSizeForBlockInclusion)
+          .addArgument(configuration::getTxPoolMaxTxBytes)
+          .log();
+      return ValidationResultAndAccount.invalid(EXCEEDS_MAX_TX_BYTES);
     }
+
+    final ProtocolSpec chainHeadSpec = protocolSchedule.getByBlockHeader(chainHeadBlockHeader);
     final boolean isFrameTransaction = transaction.getType().supportsFrames();
+    if (isFrameTransaction) {
+      final ValidationResult<TransactionInvalidReason> policyResult =
+          FrameTransactionPoolPolicy.checkStatic(
+              transaction,
+              configuration.getTxPoolImplementation(),
+              chainHeadSpec.getGasCalculator(),
+              chainHeadBlockHeader.getTimestamp());
+      if (!policyResult.isValid()) {
+        return new ValidationResultAndAccount(policyResult);
+      }
+    }
+
+    final FeeMarket feeMarket = chainHeadSpec.getFeeMarket();
+    final TransactionInvalidReason priceInvalidReason =
+        validatePrice(transaction, isLocal, hasPriority, feeMarket);
+    if (priceInvalidReason != null) {
+      return ValidationResultAndAccount.invalid(priceInvalidReason);
+    }
+
+    final ValidationResult<TransactionInvalidReason> basicValidationResult =
+        getTransactionValidator()
+            .validate(
+                transaction,
+                chainHeadBlockHeader.getBaseFee(),
+                Optional.of(
+                    Wei.ZERO), // TransactionValidationParams.transactionPool() allows underpriced
+                // txs
+                TransactionValidationParams.transactionPool());
+    if (!basicValidationResult.isValid()) {
+      return new ValidationResultAndAccount(basicValidationResult);
+    }
+
+    final TransactionInvalidReason blobCountInvalidReason =
+        validateBlobCountForBlockBuilding(transaction);
+    if (blobCountInvalidReason != null) {
+      return ValidationResultAndAccount.invalid(
+          blobCountInvalidReason,
+          String.format("Blob transaction has too many blobs: %d", transaction.getBlobCount()));
+    }
+
+    if (isLocal
+        && hasPriority
+        && strictReplayProtectionShouldBeEnforcedLocally(chainHeadBlockHeader)
+        && transaction.getChainIdentifier().isAbsent()) {
+      // Strict replay protection is enabled but the tx is not replay-protected
+      return ValidationResultAndAccount.invalid(
+          TransactionInvalidReason.REPLAY_PROTECTED_SIGNATURE_REQUIRED);
+    }
+    if (isFrameTransaction) {
+      // A frame transaction's gas limit sums its execution and state budgets, which a block
+      // bounds separately.
+      if (!chainHeadSpec
+          .getBlockGasAccountingStrategy()
+          .hasBlockCapacity(
+              transaction,
+              chainHeadSpec
+                  .getGasCalculator()
+                  .stateGasCostCalculator()
+                  .transactionExecutionGasLimit(),
+              0L,
+              0L,
+              chainHeadBlockHeader.getGasLimit())) {
+        return ValidationResultAndAccount.invalid(
+            TransactionInvalidReason.EXCEEDS_BLOCK_GAS_LIMIT,
+            String.format(
+                "Frame transaction execution or state gas reservation exceeds block gas limit of %s",
+                chainHeadBlockHeader.getGasLimit()));
+      }
+    } else if (transaction.getGasLimit() > chainHeadBlockHeader.getGasLimit()) {
+      return ValidationResultAndAccount.invalid(
+          TransactionInvalidReason.EXCEEDS_BLOCK_GAS_LIMIT,
+          String.format(
+              "Transaction gas limit of %s exceeds block gas limit of %s",
+              transaction.getGasLimit(), chainHeadBlockHeader.getGasLimit()));
+    }
+    if (transaction.getType().equals(TransactionType.EIP1559) && !feeMarket.implementsBaseFee()) {
+      return ValidationResultAndAccount.invalid(
+          TransactionInvalidReason.INVALID_TRANSACTION_FORMAT,
+          "EIP-1559 transaction are not allowed yet");
+    } else if (transaction.getType().equals(TransactionType.BLOB)
+        && transaction.getBlobsWithCommitments().isEmpty()) {
+      return ValidationResultAndAccount.invalid(
+          TransactionInvalidReason.INVALID_BLOBS, "Blob transaction must have at least one blob");
+    }
+
+    // EIP-8141: claims are verified before any state is read.
+    if (isFrameTransaction) {
+      final ValidationResult<TransactionInvalidReason> claimsResult =
+          FrameTransactionPoolPolicy.checkClaims(
+              transaction, chainHeadSpec.getPrecompileContractRegistry());
+      if (!claimsResult.isValid()) {
+        return new ValidationResultAndAccount(claimsResult);
+      }
+    }
 
     // Call the transaction validator plugin
     final Optional<String> maybePluginInvalid =
@@ -714,116 +774,6 @@ public class TransactionPool implements BlockAddedObserver {
     } catch (Exception ex) {
       return ValidationResultAndAccount.invalid(CHAIN_HEAD_WORLD_STATE_NOT_AVAILABLE);
     }
-  }
-
-  // The checks that read no state; EIP-8141 verifies the claims last, before any state is read.
-  private ValidationResult<TransactionInvalidReason> validateWithoutState(
-      final Transaction transaction,
-      final boolean isLocal,
-      final boolean hasPriority,
-      final BlockHeader chainHeadBlockHeader,
-      final ProtocolSpec chainHeadSpec) {
-    final int txSizeForBlockInclusion = transaction.getSizeForBlockInclusion();
-    if (txSizeForBlockInclusion > configuration.getTxPoolMaxTxBytes()) {
-      LOG.atDebug()
-          .setMessage("rejecting transaction {} with {} bytes > max tx bytes of {}")
-          .addArgument(transaction::getHash)
-          .addArgument(txSizeForBlockInclusion)
-          .addArgument(configuration::getTxPoolMaxTxBytes)
-          .log();
-      return ValidationResult.invalid(EXCEEDS_MAX_TX_BYTES);
-    }
-
-    final boolean isFrameTransaction = transaction.getType().supportsFrames();
-    if (isFrameTransaction) {
-      final ValidationResult<TransactionInvalidReason> policyResult =
-          FrameTransactionPoolPolicy.checkStatic(
-              transaction,
-              configuration.getTxPoolImplementation(),
-              chainHeadSpec.getGasCalculator(),
-              chainHeadBlockHeader.getTimestamp());
-      if (!policyResult.isValid()) {
-        return policyResult;
-      }
-    }
-
-    final FeeMarket feeMarket = chainHeadSpec.getFeeMarket();
-    final TransactionInvalidReason priceInvalidReason =
-        validatePrice(transaction, isLocal, hasPriority, feeMarket);
-    if (priceInvalidReason != null) {
-      return ValidationResult.invalid(priceInvalidReason);
-    }
-
-    final ValidationResult<TransactionInvalidReason> basicValidationResult =
-        getTransactionValidator()
-            .validate(
-                transaction,
-                chainHeadBlockHeader.getBaseFee(),
-                Optional.of(
-                    Wei.ZERO), // TransactionValidationParams.transactionPool() allows underpriced
-                // txs
-                TransactionValidationParams.transactionPool());
-    if (!basicValidationResult.isValid()) {
-      return basicValidationResult;
-    }
-
-    final TransactionInvalidReason blobCountInvalidReason =
-        validateBlobCountForBlockBuilding(transaction);
-    if (blobCountInvalidReason != null) {
-      return ValidationResult.invalid(
-          blobCountInvalidReason,
-          String.format("Blob transaction has too many blobs: %d", transaction.getBlobCount()));
-    }
-
-    if (isLocal
-        && hasPriority
-        && strictReplayProtectionShouldBeEnforcedLocally(chainHeadBlockHeader)
-        && transaction.getChainIdentifier().isAbsent()) {
-      // Strict replay protection is enabled but the tx is not replay-protected
-      return ValidationResult.invalid(TransactionInvalidReason.REPLAY_PROTECTED_SIGNATURE_REQUIRED);
-    }
-    if (isFrameTransaction) {
-      // A frame transaction's gas limit sums its execution and state budgets, which a block
-      // bounds separately.
-      if (!chainHeadSpec
-          .getBlockGasAccountingStrategy()
-          .hasBlockCapacity(
-              transaction,
-              chainHeadSpec
-                  .getGasCalculator()
-                  .stateGasCostCalculator()
-                  .transactionExecutionGasLimit(),
-              0L,
-              0L,
-              chainHeadBlockHeader.getGasLimit())) {
-        return ValidationResult.invalid(
-            TransactionInvalidReason.EXCEEDS_BLOCK_GAS_LIMIT,
-            String.format(
-                "Frame transaction execution or state gas reservation exceeds block gas limit of %s",
-                chainHeadBlockHeader.getGasLimit()));
-      }
-    } else if (transaction.getGasLimit() > chainHeadBlockHeader.getGasLimit()) {
-      return ValidationResult.invalid(
-          TransactionInvalidReason.EXCEEDS_BLOCK_GAS_LIMIT,
-          String.format(
-              "Transaction gas limit of %s exceeds block gas limit of %s",
-              transaction.getGasLimit(), chainHeadBlockHeader.getGasLimit()));
-    }
-    if (transaction.getType().equals(TransactionType.EIP1559) && !feeMarket.implementsBaseFee()) {
-      return ValidationResult.invalid(
-          TransactionInvalidReason.INVALID_TRANSACTION_FORMAT,
-          "EIP-1559 transaction are not allowed yet");
-    } else if (transaction.getType().equals(TransactionType.BLOB)
-        && transaction.getBlobsWithCommitments().isEmpty()) {
-      return ValidationResult.invalid(
-          TransactionInvalidReason.INVALID_BLOBS, "Blob transaction must have at least one blob");
-    }
-
-    if (isFrameTransaction) {
-      return FrameTransactionPoolPolicy.checkClaims(
-          transaction, chainHeadSpec.getPrecompileContractRegistry());
-    }
-    return ValidationResult.valid();
   }
 
   // --max-blobs-per-transaction limits the pool and block building only, the transaction validator

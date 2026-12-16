@@ -95,9 +95,7 @@ public class TransactionsMessageProcessorTest {
         .thenReturn(CodeDelegationListLimit.UNLIMITED);
     lenient().when(peer1.getId()).thenReturn(PEER_ID);
     metricsSystem = new StubMetricsSystem();
-    frameClaimCheck =
-        new FrameClaimCheck(
-            transactionPool, transactionTracker, budget, new TransactionPoolMetrics(metricsSystem));
+    frameClaimCheck = new FrameClaimCheck(transactionPool, transactionTracker, budget);
 
     messageHandler =
         new TransactionsMessageProcessor(
@@ -173,9 +171,15 @@ public class TransactionsMessageProcessorTest {
   }
 
   @Test
-  public void shouldDisconnectPeerThatSendsAFalseClaimBeforeMarkingTransactionsAsSeen() {
+  public void shouldDisconnectPeerThatSendsAFalseClaim() {
     final Transaction frameTransaction = frameTransaction();
-    when(transactionPool.firstFalseClaim(any())).thenReturn(Optional.of(frameTransaction));
+    when(transactionTracker.receivedTransactions(eq(peer1), any()))
+        .thenAnswer(invocation -> invocation.getArgument(1));
+    when(transactionPool.addRemoteTransactions(any()))
+        .thenReturn(
+            Map.of(
+                frameTransaction.getHash(),
+                ValidationResult.invalid(TransactionInvalidReason.FRAME_VERIFICATION_FAILED)));
 
     messageHandler.processTransactionsMessage(
         peer1,
@@ -183,28 +187,7 @@ public class TransactionsMessageProcessorTest {
         now(),
         ofMinutes(1));
 
-    verify(transactionPool)
-        .firstFalseClaim(
-            argThat(
-                transactions ->
-                    Transaction.toHashList(transactions)
-                        .equals(List.of(frameTransaction.getHash()))));
     verify(peer1).disconnect(DisconnectReason.SUBPROTOCOL_TRIGGERED_INVALID_PROOF);
-    verify(transactionTracker, never()).receivedTransactions(any(), any());
-    verifyNoMoreTransactionPoolInteractions();
-  }
-
-  @Test
-  public void shouldNotCheckClaimsOfSeenFrameTransactions() {
-    final Transaction frameTransaction = frameTransaction();
-    when(transactionTracker.alreadySeenTransaction(frameTransaction.getHash())).thenReturn(true);
-    when(transactionTracker.receivedTransactions(eq(peer1), any())).thenReturn(List.of());
-
-    messageHandler.processTransactionsMessage(
-        peer1, TransactionsMessage.create(List.of(frameTransaction)), now(), ofMinutes(1));
-
-    verify(transactionPool, never()).firstFalseClaim(any());
-    verify(peer1, never()).disconnect(any());
   }
 
   @Test
@@ -218,7 +201,6 @@ public class TransactionsMessageProcessorTest {
     messageHandler.processTransactionsMessage(
         peer1, TransactionsMessage.create(List.of(frameTransaction)), now(), ofMinutes(1));
 
-    verify(transactionPool).firstFalseClaim(any());
     verify(peer1, never()).disconnect(any());
     verify(transactionPool)
         .addRemoteTransactions(
@@ -247,24 +229,6 @@ public class TransactionsMessageProcessorTest {
     final long gasLeft = ProofGasBudget.PEER_GAS - Secp256k1ProtocolVerifier.GAS_COST;
     assertThat(budget.reserve(PEER_ID, Hash.ZERO, gasLeft + 1)).isFalse();
     assertThat(budget.reserve(PEER_ID, Hash.ZERO, gasLeft)).isTrue();
-  }
-
-  @Test
-  public void shouldDropFrameTransactionsOverThePeersBudgetUnverifiedAndUnseen() {
-    final Transaction frameTransaction = frameTransaction();
-    budget.reserve(PEER_ID, Hash.ZERO, ProofGasBudget.PEER_GAS);
-    when(transactionTracker.receivedTransactions(peer1, List.of(transaction1)))
-        .thenReturn(List.of(transaction1));
-
-    messageHandler.processTransactionsMessage(
-        peer1,
-        TransactionsMessage.create(asList(transaction1, frameTransaction)),
-        now(),
-        ofMinutes(1));
-
-    verify(transactionTracker).receivedTransactions(peer1, List.of(transaction1));
-    verify(transactionPool).addRemoteTransactions(List.of(transaction1));
-    verifyNoMoreTransactionPoolInteractions();
   }
 
   @Test

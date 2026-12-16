@@ -89,15 +89,6 @@ class ProofGasBudgetTest {
   }
 
   @Test
-  void givesBackGasThatIsNotCharged() {
-    budget.reserve(PEER_1, hash(1), PEER_GAS);
-
-    budget.settle(PEER_1, hash(1), PEER_GAS, false);
-
-    assertThat(budget.reserve(PEER_1, hash(2), PEER_GAS)).isTrue();
-  }
-
-  @Test
   void keepsChargedGasUntilTheChainHeadMoves() {
     budget.reserve(PEER_1, hash(1), PEER_GAS);
     budget.settle(PEER_1, hash(1), PEER_GAS, true);

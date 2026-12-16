@@ -29,13 +29,9 @@ import static org.mockito.Mockito.when;
 
 import org.hyperledger.besu.crypto.SignatureAlgorithm;
 import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
-import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.TransactionType;
-import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.core.BlockDataGenerator;
-import org.hyperledger.besu.ethereum.core.Frame;
-import org.hyperledger.besu.ethereum.core.ProofFrames;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.TransactionTestFixture;
 import org.hyperledger.besu.ethereum.core.encoding.CodeDelegationListLimit;
@@ -57,20 +53,20 @@ import org.hyperledger.besu.ethereum.eth.transactions.ProofGasBudget;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionAnnouncement;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPool;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPoolConfiguration;
-import org.hyperledger.besu.ethereum.eth.transactions.TransactionPoolMetrics;
+import org.hyperledger.besu.ethereum.mainnet.ValidationResult;
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.messages.DisconnectMessage.DisconnectReason;
-import org.hyperledger.besu.metrics.StubMetricsSystem;
+import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 import org.hyperledger.besu.testutil.DeterministicEthScheduler;
 
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.IntStream;
 
 import org.apache.tuweni.bytes.Bytes;
-import org.apache.tuweni.bytes.Bytes32;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -117,11 +113,7 @@ public class BufferedGetPooledTransactionsFromPeerFetcherTest {
             ethPeer,
             transactionPool,
             transactionTracker,
-            new FrameClaimCheck(
-                transactionPool,
-                transactionTracker,
-                new ProofGasBudget(() -> 25),
-                new TransactionPoolMetrics(new StubMetricsSystem())),
+            new FrameClaimCheck(transactionPool, transactionTracker, new ProofGasBudget(() -> 25)),
             EthProtocolConfiguration.DEFAULT_MAX_TRANSACTIONS_MESSAGE_SIZE);
   }
 
@@ -161,37 +153,16 @@ public class BufferedGetPooledTransactionsFromPeerFetcherTest {
     when(peerTaskExecutor.executeAgainstPeer(
             any(GetPooledTransactionsFromPeerTask.class), eq(ethPeer)))
         .thenReturn(peerTaskResult);
-    when(transactionPool.firstFalseClaim(taskResult)).thenReturn(Optional.of(transaction));
+    when(transactionPool.addRemoteTransactions(taskResult))
+        .thenReturn(
+            Map.of(
+                transaction.getHash(),
+                ValidationResult.invalid(TransactionInvalidReason.FRAME_VERIFICATION_FAILED)));
 
     announceFrameTransaction(transaction);
     fetcher.requestTransactions();
 
     verify(ethPeer).disconnect(DisconnectReason.SUBPROTOCOL_TRIGGERED_INVALID_PROOF);
-    verify(transactionPool, never()).addRemoteTransactions(any());
-    assertThat(transactionTracker.hasPeerSeenTransaction(ethPeer, transaction.getHash())).isFalse();
-  }
-
-  @Test
-  public void requestTransactionShouldDropAFrameTransactionOverThePeersProofGasBudget() {
-    final Transaction transaction = generator.transaction();
-    final Transaction overBudget = frameTransactionWithLeanSphincsProofs(302);
-    final List<Transaction> taskResult = List.of(transaction, overBudget);
-    final PeerTaskExecutorResult<List<Transaction>> peerTaskResult =
-        new PeerTaskExecutorResult<>(
-            Optional.of(taskResult), PeerTaskExecutorResponseCode.SUCCESS, List.of(ethPeer));
-    when(peerTaskExecutor.executeAgainstPeer(
-            any(GetPooledTransactionsFromPeerTask.class), eq(ethPeer)))
-        .thenReturn(peerTaskResult);
-
-    transactionTracker.receivedAnnouncements(
-        ethPeer, TransactionAnnouncements.create(List.of(transaction)));
-    announceFrameTransaction(overBudget);
-    fetcher.requestTransactions();
-
-    verify(transactionPool, never()).firstFalseClaim(any());
-    verify(transactionPool).addRemoteTransactions(List.of(transaction));
-    assertThat(transactionTracker.hasPeerSeenTransaction(ethPeer, transaction.getHash())).isTrue();
-    assertThat(transactionTracker.hasPeerSeenTransaction(ethPeer, overBudget.getHash())).isFalse();
   }
 
   @Test
@@ -213,7 +184,6 @@ public class BufferedGetPooledTransactionsFromPeerFetcherTest {
     announceFrameTransaction(transaction);
     fetcher.requestTransactions();
 
-    verify(transactionPool, never()).firstFalseClaim(any());
     verify(ethPeer, never()).disconnect(any(DisconnectReason.class));
     verify(transactionPool).addRemoteTransactions(List.of());
   }
@@ -596,32 +566,6 @@ public class BufferedGetPooledTransactionsFromPeerFetcherTest {
                 transaction.getType(),
                 (long) transaction.getSizeForAnnouncement(),
                 CellMask.EMPTY)));
-  }
-
-  // A peer's budget, 64 times MAX_VERIFY_GAS, covers 301 leanSPHINCS proofs.
-  private static Transaction frameTransactionWithLeanSphincsProofs(final int count) {
-    final List<Frame> proofs =
-        IntStream.range(0, count)
-            .mapToObj(
-                key ->
-                    new Frame(
-                        Frame.MODE_PROOF,
-                        0,
-                        Optional.of(Address.LEANSPHINCS_VERIFIER),
-                        ProofFrames.LEANSPHINCS_PROOF_GAS,
-                        0L,
-                        Wei.ZERO,
-                        Bytes.concatenate(Bytes32.leftPad(Bytes.ofUnsignedInt(key)), Bytes32.ZERO)))
-            .toList();
-    return Transaction.builder()
-        .type(TransactionType.FRAME)
-        .chainId(BigInteger.ONE)
-        .sender(Address.fromHexString("0x00000000000000000000000000000000000f4a3e"))
-        .nonce(0)
-        .maxPriorityFeePerGas(Wei.of(1))
-        .maxFee(Wei.of(2))
-        .frames(proofs)
-        .build();
   }
 
   private static Transaction frameTransaction() {

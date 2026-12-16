@@ -1261,7 +1261,13 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
   @Test
   @EnabledIf("isLayeredBaseFeeMarket")
   public void shouldRejectFrameTransactionWhoseClaimDoesNotHold() {
-    final Transaction frameTransaction = withFalseProof(createFrameTransaction(0));
+    // A proof of the right length keeps the signature hash; r = s = 1 recovers no signer.
+    final Transaction frameTransaction =
+        ProofFrames.withProof(
+            createFrameTransaction(0),
+            0,
+            Bytes.concatenate(
+                Bytes.of(0), Bytes32.leftPad(Bytes.of(1)), Bytes32.leftPad(Bytes.of(1))));
     givenTransactionIsValid(frameTransaction);
 
     assertThat(addRemoteTransaction(frameTransaction).getInvalidReason())
@@ -1271,106 +1277,14 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
 
   @Test
   @EnabledIf("isLayeredBaseFeeMarket")
-  public void shouldFindFrameTransactionWhoseClaimDoesNotHold() {
-    final Transaction holds = createFrameTransaction(0);
-    final Transaction falseClaim = withFalseProof(createFrameTransaction(1));
-    givenTransactionIsValid(holds);
-    givenTransactionIsValid(falseClaim);
-
-    assertThat(transactionPool.firstFalseClaim(List.of(createTransaction(0), holds))).isEmpty();
-    assertThat(transactionPool.firstFalseClaim(List.of(createTransaction(0), holds, falseClaim)))
-        .contains(falseClaim);
-  }
-
-  @Test
-  @EnabledIf("isLayeredBaseFeeMarket")
-  public void shouldFindAProofCopiedFromAnotherFrameTransaction() {
-    final Bytes signature = createFrameTransaction(0).getFrames().orElseThrow().getFirst().proof();
-    final Transaction copy = ProofFrames.withProof(createFrameTransaction(1), 0, signature);
-    givenTransactionIsValid(copy);
-
-    assertThat(transactionPool.firstFalseClaim(List.of(copy))).contains(copy);
-  }
-
-  @Test
-  @EnabledIf("isLayeredBaseFeeMarket")
   public void shouldFindTheProofsOfAFrameTransactionHoldOnceVerified() {
     final Transaction frameTransaction = createFrameTransaction(0);
     givenTransactionIsValid(frameTransaction);
     assertThat(transactionPool.proofsHold(frameTransaction)).isFalse();
 
-    assertThat(transactionPool.firstFalseClaim(List.of(frameTransaction))).isEmpty();
+    addRemoteTransaction(frameTransaction);
 
     assertThat(transactionPool.proofsHold(frameTransaction)).isTrue();
-  }
-
-  @Test
-  @EnabledIf("isLayeredBaseFeeMarket")
-  public void shouldNotVerifyClaimsOfFrameTransactionOutsideTheAdmittedShape() {
-    // A proof frame whose limit cannot cover its verifier fails the static check first.
-    final Frame underfundedProof =
-        new Frame(
-            Frame.MODE_PROOF,
-            0,
-            Optional.of(Address.SECP256K1_VERIFIER),
-            0L,
-            0L,
-            Wei.ZERO,
-            ProofFrames.secp256k1(FRAME_SENDER).data());
-    final Transaction frameTransaction =
-        withFalseProof(
-            createFrameTransaction(
-                FRAME_SENDER,
-                0,
-                List.of(underfundedProof, selfVerifyFrame()),
-                FRAME_FEE_PER_GAS.multiply(1_000_000L),
-                FRAME_PRIORITY_FEE));
-
-    assertThat(transactionPool.firstFalseClaim(List.of(frameTransaction))).isEmpty();
-  }
-
-  @Test
-  @EnabledIf("isLayeredBaseFeeMarket")
-  public void shouldNotVerifyClaimsOfFrameTransactionThatFailsAnEarlierCheck() {
-    final Transaction falseClaim = withFalseProof(createFrameTransaction(0));
-    when(transactionValidatorFactory
-            .get()
-            .validate(eq(falseClaim), any(Optional.class), any(Optional.class), any()))
-        .thenReturn(ValidationResult.invalid(INVALID_TRANSACTION_FORMAT));
-
-    assertThat(transactionPool.firstFalseClaim(List.of(falseClaim))).isEmpty();
-  }
-
-  @Test
-  @EnabledIf("isLayeredBaseFeeMarket")
-  public void shouldNotVerifyClaimsOfFrameTransactionAboveTheP2pFeeCap() {
-    transactionPool = createTransactionPool(b -> b.p2pTxFeeCap(FRAME_FEE_PER_GAS.subtract(1)));
-    final Transaction falseClaim = withFalseProof(createFrameTransaction(0));
-    givenTransactionIsValid(falseClaim);
-
-    assertThat(transactionPool.firstFalseClaim(List.of(falseClaim))).isEmpty();
-  }
-
-  @Test
-  @EnabledIf("isLayeredBaseFeeMarket")
-  public void shouldNotVerifyClaimsOfFrameTransactionBelowTheMinGasPrice() {
-    transactionPool = createTransactionPool(b -> b.minGasPrice(FRAME_FEE_PER_GAS.add(1)));
-    final Transaction falseClaim = withFalseProof(createFrameTransaction(0));
-    givenTransactionIsValid(falseClaim);
-
-    assertThat(transactionPool.firstFalseClaim(List.of(falseClaim))).isEmpty();
-  }
-
-  @Test
-  @EnabledIf("isLayeredBaseFeeMarket")
-  public void shouldLeaveAFrameTransactionWhoseCheckThrowsToThePool() {
-    final Transaction falseClaim = withFalseProof(createFrameTransaction(0));
-    when(transactionValidatorFactory
-            .get()
-            .validate(eq(falseClaim), any(Optional.class), any(Optional.class), any()))
-        .thenThrow(new RuntimeException("simulated unexpected validation error"));
-
-    assertThat(transactionPool.firstFalseClaim(List.of(falseClaim))).isEmpty();
   }
 
   @ParameterizedTest
@@ -1538,14 +1452,6 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
 
   private static List<Frame> withSenderProof(final List<Frame> frames) {
     return Stream.concat(Stream.of(ProofFrames.secp256k1(FRAME_SENDER)), frames.stream()).toList();
-  }
-
-  /** A proof of the right length keeps the signature hash; r = s = 1 recovers no signer. */
-  private static Transaction withFalseProof(final Transaction transaction) {
-    return ProofFrames.withProof(
-        transaction,
-        0,
-        Bytes.concatenate(Bytes.of(0), Bytes32.leftPad(Bytes.of(1)), Bytes32.leftPad(Bytes.of(1))));
   }
 
   /** A self_verify frame whose default code tests the sender's secp256k1 claim. */
