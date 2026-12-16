@@ -95,21 +95,21 @@ class FrameClaimCheckTest {
   }
 
   @Test
-  void handsSeenFrameTransactionsOverUnverified() {
+  void handsSeenFrameTransactionsOverWithoutReservingGas() {
     final Transaction frameTransaction = secp256k1Transaction(0);
     final EthPeer otherPeer = peerWithId(Bytes.of(2));
     tracker.onPeerConnected(otherPeer);
     tracker.markTransactionsAsSeen(otherPeer, List.of(frameTransaction.getHash()));
+    budget.reserve(PEER_ID, Hash.ZERO, PEER_GAS);
 
     frameClaimCheck.admit(peer, List.of(frameTransaction), pool(Map.of()));
 
     assertThat(handedToPool).containsExactly(List.of(frameTransaction));
-    assertGasLeft(PEER_GAS);
   }
 
   @Test
   void reportsAFalseClaimAndChargesItsProofs() {
-    final Transaction added = secp256k1Transaction(0);
+    final Transaction added = verified(secp256k1Transaction(0));
     final Transaction falseClaim = secp256k1Transaction(1);
     final Transaction unverified = leanSphincsTransaction(2);
 
@@ -169,7 +169,7 @@ class FrameClaimCheckTest {
 
   @Test
   void chargesTheProofsThatHeldInTransactionsThePoolDidNotAdd() {
-    final Transaction added = secp256k1Transaction(0);
+    final Transaction added = verified(secp256k1Transaction(0));
     final Transaction rejectedHeld = verified(secp256k1Transaction(1));
     final Transaction rejectedUnverified = secp256k1Transaction(2);
     final Transaction withoutResult = verified(secp256k1Transaction(3));

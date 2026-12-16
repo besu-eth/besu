@@ -144,30 +144,39 @@ public class BufferedGetPooledTransactionsFromPeerFetcherTest {
   }
 
   @Test
-  public void requestTransactionShouldDisconnectPeerThatReturnsAFalseClaim() {
-    final Transaction transaction = frameTransaction();
-    final List<Transaction> taskResult = List.of(transaction);
-    final PeerTaskExecutorResult<List<Transaction>> peerTaskResult =
-        new PeerTaskExecutorResult<>(
-            Optional.of(taskResult), PeerTaskExecutorResponseCode.SUCCESS, List.of(ethPeer));
+  public void requestTransactionShouldDisconnectPeerThatReturnsAFalseClaimAndAskItNoMore() {
+    final Transaction falseClaim = frameTransaction(0);
+    final Transaction notReturned = frameTransaction(1);
     when(peerTaskExecutor.executeAgainstPeer(
             any(GetPooledTransactionsFromPeerTask.class), eq(ethPeer)))
-        .thenReturn(peerTaskResult);
-    when(transactionPool.addRemoteTransactions(taskResult))
+        .thenReturn(
+            new PeerTaskExecutorResult<>(
+                Optional.of(List.of(falseClaim)),
+                PeerTaskExecutorResponseCode.SUCCESS,
+                List.of(ethPeer)))
+        .thenReturn(
+            new PeerTaskExecutorResult<>(
+                Optional.of(List.of(notReturned)),
+                PeerTaskExecutorResponseCode.SUCCESS,
+                List.of(ethPeer)));
+    when(transactionPool.addRemoteTransactions(List.of(falseClaim)))
         .thenReturn(
             Map.of(
-                transaction.getHash(),
+                falseClaim.getHash(),
                 ValidationResult.invalid(TransactionInvalidReason.FRAME_VERIFICATION_FAILED)));
 
-    announceFrameTransaction(transaction);
+    announceFrameTransaction(falseClaim);
+    announceFrameTransaction(notReturned);
     fetcher.requestTransactions();
 
     verify(ethPeer).disconnect(DisconnectReason.SUBPROTOCOL_TRIGGERED_INVALID_PROOF);
+    verify(peerTaskExecutor)
+        .executeAgainstPeer(any(GetPooledTransactionsFromPeerTask.class), eq(ethPeer));
   }
 
   @Test
   public void requestTransactionShouldNotVerifyATransactionSeenWhileRequested() {
-    final Transaction transaction = frameTransaction();
+    final Transaction transaction = frameTransaction(0);
     final List<Transaction> taskResult = List.of(transaction);
     final PeerTaskExecutorResult<List<Transaction>> peerTaskResult =
         new PeerTaskExecutorResult<>(
@@ -568,10 +577,11 @@ public class BufferedGetPooledTransactionsFromPeerFetcherTest {
                 CellMask.EMPTY)));
   }
 
-  private static Transaction frameTransaction() {
+  private static Transaction frameTransaction(final long nonce) {
     final SignatureAlgorithm algorithm = SignatureAlgorithmFactory.getInstance();
     return new TransactionTestFixture()
         .type(TransactionType.FRAME)
+        .nonce(nonce)
         .createTransaction(
             algorithm.createKeyPair(algorithm.createPrivateKey(BigInteger.valueOf(0x8141))));
   }
