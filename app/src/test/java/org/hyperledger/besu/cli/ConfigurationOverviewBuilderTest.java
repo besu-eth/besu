@@ -18,11 +18,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.hyperledger.besu.ethereum.eth.transactions.TransactionPoolConfiguration.Implementation.LAYERED;
 import static org.hyperledger.besu.ethereum.eth.transactions.TransactionPoolConfiguration.Implementation.LEGACY;
 import static org.hyperledger.besu.ethereum.eth.transactions.TransactionPoolConfiguration.Implementation.SEQUENCED;
+import static org.hyperledger.besu.plugin.services.storage.rocksdb.configuration.RocksDBCLIOptions.GIB;
 import static org.mockito.Mockito.mock;
 
 import org.hyperledger.besu.cli.config.InternalProfileName;
 import org.hyperledger.besu.ethereum.chain.ChainDataPruner.ChainPruningStrategy;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
+import org.hyperledger.besu.plugin.services.storage.rocksdb.configuration.RocksDBCLIOptions;
 
 import java.math.BigInteger;
 import java.util.ArrayList;
@@ -358,10 +360,20 @@ class ConfigurationOverviewBuilderTest {
 
   @Test
   void setRocksDbMaxOpenFilesDerived() {
-    builder.setRocksDbMaxOpenFiles(4096, false);
+    builder.setRocksDbMaxOpenFiles(9200, false);
+    builder.setRocksDbMaxOpenFilesDerivation(
+        new RocksDBCLIOptions.MaxOpenFilesDerivation(32L * GIB, 8L * GIB, GIB / 2, 12L * GIB));
     final String overview = builder.build();
     assertThat(overview)
-        .contains("RocksDB max open files: 4096 (derived from available resources)");
+        .contains("RocksDB max open files: 9200 (derived)")
+        .contains("  32.00 GB memory - 8.00 GB max heap - 0.50 GB caches - 12.00 GB reserve");
+  }
+
+  @Test
+  void setRocksDbMaxOpenFilesDefault() {
+    builder.setRocksDbMaxOpenFiles(1024, false);
+    final String overview = builder.build();
+    assertThat(overview).contains("RocksDB max open files: 1024 (default)");
   }
 
   @Test

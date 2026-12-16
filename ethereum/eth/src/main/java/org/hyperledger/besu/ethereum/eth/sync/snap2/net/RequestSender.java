@@ -47,14 +47,37 @@ public interface RequestSender {
   }
 
   /**
+   * Sends a request that only {@code peer} serves to that peer, and fails it with {@link
+   * RequestFailedException.Reason#NO_PEER} once the peer disconnects before taking it. A sender
+   * that does not queue requests sends it as {@link #submit(SyncRequest)} does.
+   */
+  default <T> CompletableFuture<Response<T>> submitTo(
+      final SyncRequest<T> request, final EthPeer peer) {
+    return submit(request);
+  }
+
+  /**
    * Sends a request until a peer answers it correctly, switching peer after each failure, and
    * starting over with every peer after a pause once all those that serve it failed it.
    */
   <T> CompletableFuture<Response<T>> submitWithRetries(SyncRequest<T> request, int attempts);
 
+  /** The attempts of a request the sync cannot do without. */
+  int DEFAULT_ATTEMPTS = 10;
+
   /** Sends a request the sync cannot do without, with the default number of attempts. */
   default <T> CompletableFuture<Response<T>> submitWithRetries(final SyncRequest<T> request) {
-    return submitWithRetries(request, 10);
+    return submitWithRetries(request, DEFAULT_ATTEMPTS);
+  }
+
+  /**
+   * Sends a request the sync cannot do without as {@link #submitWithRetries(SyncRequest)} does,
+   * leaving out {@code excluded} until only they serve it. A sender that does not choose among
+   * peers ignores them.
+   */
+  default <T> CompletableFuture<Response<T>> submitWithRetries(
+      final SyncRequest<T> request, final Set<EthPeer> excluded) {
+    return submitWithRetries(request);
   }
 
   /** Returns the number of usable peers for a protocol. */

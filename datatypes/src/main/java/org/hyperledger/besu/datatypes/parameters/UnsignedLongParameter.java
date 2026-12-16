@@ -40,12 +40,17 @@ public class UnsignedLongParameter {
   }
 
   /**
-   * Create a new UnsignedLongParameter
+   * Create a new UnsignedLongParameter from a JSON number.
+   *
+   * <p>A negative number is rejected, since it would otherwise read as a value of 2^63 or more.
+   * Values of 2^63 or more come as hex strings, through the String constructor.
    *
    * @param value the value
+   * @throws IllegalArgumentException if the value is negative
    */
   @JsonCreator
-  public UnsignedLongParameter(final @Unsigned long value) {
+  public UnsignedLongParameter(final long value) {
+    checkArgument(value >= 0, "negative value %s for an unsigned quantity", value);
     this.value = value;
   }
 

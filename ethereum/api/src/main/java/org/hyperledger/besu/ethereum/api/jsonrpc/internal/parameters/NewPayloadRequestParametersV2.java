@@ -29,7 +29,7 @@ public sealed class NewPayloadRequestParametersV2<EP extends ExecutionPayloadV3>
       final NewPayloadRequestParametersV1<? extends EP> requestParametersV1,
       final List<VersionedHash> expectedBlobVersionedHashes,
       final Bytes32 parentBeaconBlockRoot) {
-    super(requestParametersV1.payloadParameter());
+    super(requestParametersV1.payloadParameter(), requestParametersV1.transactionCountError());
     this.expectedBlobVersionedHashes = expectedBlobVersionedHashes;
     this.parentBeaconBlockRoot = parentBeaconBlockRoot;
   }

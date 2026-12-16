@@ -21,13 +21,13 @@ import org.hyperledger.besu.ethereum.core.Block;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.BlockHeaderFunctions;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
+import org.hyperledger.besu.ethereum.rlp.RLPException;
 import org.hyperledger.besu.ethereum.storage.StorageProvider;
 import org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueSegmentIdentifier;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -35,6 +35,7 @@ import java.util.Optional;
 import java.util.Queue;
 
 import com.google.common.annotations.VisibleForTesting;
+import org.apache.tuweni.bytes.Bytes;
 import org.slf4j.Logger;
 
 public class BackwardChain {
@@ -42,27 +43,32 @@ public class BackwardChain {
 
   private static final String FIRST_STORED_ANCESTOR_KEY = "firstStoredAncestor";
   private static final String LAST_STORED_PIVOT_KEY = "lastStoredPivot";
+  // BALs share the blocks segment and are keyed by the same block hash
+  private static final Bytes BLOCK_ACCESS_LIST_KEY_PREFIX = Bytes.of(1);
 
   private final GenericKeyValueStorageFacade<Hash, BlockHeader> headers;
   private final GenericKeyValueStorageFacade<Hash, Block> blocks;
   private final GenericKeyValueStorageFacade<Hash, Hash> chainStorage;
   private final GenericKeyValueStorageFacade<String, BlockHeader> sessionDataStorage;
+  // BALs received with trusted blocks (engine newPayload), kept until the block is processed:
+  // best-effort, a missing BAL is reconstructed during execution. On disk, since a long sync
+  // receives one with every newPayload long before it reaches the block.
+  private final GenericKeyValueStorageFacade<Hash, BlockAccessList> blockAccessLists;
   private Optional<BlockHeader> firstStoredAncestor;
   private Optional<BlockHeader> lastStoredPivot;
   private final Queue<Hash> hashesToAppend = new ArrayDeque<>();
-  // BALs received with trusted blocks (engine newPayload), kept in memory until the block is
-  // processed: best-effort, a missing BAL is reconstructed during execution
-  private final Map<Hash, BlockAccessList> trustedBlockAccessLists = new HashMap<>();
 
   public BackwardChain(
       final GenericKeyValueStorageFacade<Hash, BlockHeader> headersStorage,
       final GenericKeyValueStorageFacade<Hash, Block> blocksStorage,
       final GenericKeyValueStorageFacade<Hash, Hash> chainStorage,
-      final GenericKeyValueStorageFacade<String, BlockHeader> sessionDataStorage) {
+      final GenericKeyValueStorageFacade<String, BlockHeader> sessionDataStorage,
+      final GenericKeyValueStorageFacade<Hash, BlockAccessList> blockAccessListsStorage) {
     this.headers = headersStorage;
     this.blocks = blocksStorage;
     this.chainStorage = chainStorage;
     this.sessionDataStorage = sessionDataStorage;
+    this.blockAccessLists = blockAccessListsStorage;
     firstStoredAncestor =
         sessionDataStorage
             .get(FIRST_STORED_ANCESTOR_KEY)
@@ -112,7 +118,13 @@ public class BackwardChain {
             key -> key.getBytes(StandardCharsets.UTF_8),
             BlocksHeadersConvertor.of(blockHeaderFunctions),
             storageProvider.getStorageBySegmentIdentifier(
-                KeyValueSegmentIdentifier.BACKWARD_SYNC_CHAIN)));
+                KeyValueSegmentIdentifier.BACKWARD_SYNC_CHAIN)),
+        new GenericKeyValueStorageFacade<>(
+            hash ->
+                Bytes.concatenate(BLOCK_ACCESS_LIST_KEY_PREFIX, hash.getBytes()).toArrayUnsafe(),
+            new BlockAccessListConvertor(),
+            storageProvider.getStorageBySegmentIdentifier(
+                KeyValueSegmentIdentifier.BACKWARD_SYNC_BLOCKS)));
   }
 
   public synchronized Optional<BlockHeader> getFirstAncestorHeader() {
@@ -215,7 +227,7 @@ public class BackwardChain {
       return;
     }
     headers.drop(firstStoredAncestor.get().getHash());
-    trustedBlockAccessLists.remove(firstStoredAncestor.get().getHash());
+    blockAccessLists.drop(firstStoredAncestor.get().getHash());
     final Optional<Hash> hash = chainStorage.get(firstStoredAncestor.get().getHash());
     chainStorage.drop(firstStoredAncestor.get().getHash());
     updateFirstStoredAncestor(hash.flatMap(headers::get));
@@ -230,7 +242,7 @@ public class BackwardChain {
 
   public synchronized void appendTrustedBlock(
       final Block newPivot, final Optional<BlockAccessList> blockAccessList) {
-    blockAccessList.ifPresent(bal -> trustedBlockAccessLists.put(newPivot.getHash(), bal));
+    blockAccessList.ifPresent(bal -> blockAccessLists.put(newPivot.getHash(), bal));
     LOG.atDebug().setMessage("Appending trusted block {}").addArgument(newPivot::toLogString).log();
     headers.put(newPivot.getHash(), newPivot.getHeader());
     blocks.put(newPivot.getHash(), newPivot);
@@ -265,7 +277,18 @@ public class BackwardChain {
   }
 
   public synchronized Optional<BlockAccessList> getTrustedBlockAccessList(final Hash hash) {
-    return Optional.ofNullable(trustedBlockAccessLists.get(hash));
+    try {
+      return blockAccessLists.get(hash);
+    } catch (final RLPException e) {
+      // stored BALs survive restarts, so one may come from a version with a different decoder
+      LOG.atDebug()
+          .setMessage("Ignoring stored BAL of block {} that can't be decoded: {}")
+          .addArgument(hash)
+          .addArgument(e::getMessage)
+          .log();
+
+      return Optional.empty();
+    }
   }
 
   public synchronized void clear() {
@@ -276,7 +299,7 @@ public class BackwardChain {
     firstStoredAncestor = Optional.empty();
     lastStoredPivot = Optional.empty();
     hashesToAppend.clear();
-    trustedBlockAccessLists.clear();
+    blockAccessLists.clear();
   }
 
   public synchronized Optional<Hash> getDescendant(final Hash blockHash) {

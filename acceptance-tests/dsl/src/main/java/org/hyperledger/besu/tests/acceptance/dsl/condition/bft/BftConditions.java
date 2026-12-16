@@ -19,6 +19,7 @@ import org.hyperledger.besu.tests.acceptance.dsl.condition.Condition;
 import org.hyperledger.besu.tests.acceptance.dsl.node.BesuNode;
 import org.hyperledger.besu.tests.acceptance.dsl.node.Node;
 import org.hyperledger.besu.tests.acceptance.dsl.transaction.bft.BftTransactions;
+import org.hyperledger.besu.tests.acceptance.dsl.transaction.bft.ConsensusType;
 
 import java.util.Arrays;
 import java.util.Comparator;
@@ -46,7 +47,14 @@ public class BftConditions {
   }
 
   public ExpectValidators validatorsEqual(final BesuNode... validators) {
-    return new ExpectValidators(bft, validatorAddresses(validators));
+    return new ExpectValidators(
+        bft.createGetValidators(BftTransactions.LATEST), validatorAddresses(validators));
+  }
+
+  public ExpectValidators validatorsEqual(
+      final ConsensusType consensusType, final String blockNumber, final BesuNode... validators) {
+    return new ExpectValidators(
+        bft.createGetValidators(blockNumber, consensusType), validatorAddresses(validators));
   }
 
   private Address[] validatorAddresses(final BesuNode[] validators) {

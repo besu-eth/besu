@@ -19,6 +19,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import org.hyperledger.besu.datatypes.Hash;
+import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.ethereum.chain.BlockAddedEvent;
 import org.hyperledger.besu.ethereum.core.Block;
 import org.hyperledger.besu.ethereum.core.BlockDataGenerator;
@@ -92,6 +93,35 @@ public class PeerTransactionTrackerTest {
     assertThat(claimAllTransactionsToSend(tracker, ethPeer1))
         .containsOnly(transaction1, transaction2);
     assertThat(claimAllTransactionsToSend(tracker, ethPeer2)).containsOnly(transaction3);
+  }
+
+  @Test
+  public void shouldTrackAnnouncementsWhoseHashesShareAHashCode() {
+    final List<Hash> hashes = TransactionHashKeyTest.collidingHashes(4096);
+    final List<TransactionAnnouncement> announcements =
+        hashes.stream()
+            .map(hash -> new TransactionAnnouncement(hash, TransactionType.EIP1559, 100L, null))
+            .toList();
+
+    assertThat(tracker.receivedAnnouncements(ethPeer1, announcements)).hasSize(hashes.size());
+    assertThat(tracker.hasPeerSeenAnnouncement(ethPeer1, hashes.get(1))).isTrue();
+    assertThat(tracker.hasPeerSeenAnnouncement(ethPeer2, hashes.get(1))).isFalse();
+
+    tracker.markTransactionsAsSeen(ethPeer2, List.of(hashes.getFirst()));
+    assertThat(tracker.alreadySeenTransaction(hashes.getFirst())).isTrue();
+    assertThat(tracker.alreadySeenTransaction(hashes.get(1))).isFalse();
+
+    final List<TransactionAnnouncement> claimed =
+        tracker.claimAnnouncementsToRequestFromPeer(ethPeer1, hashes.size(), Long.MAX_VALUE);
+    assertThat(claimed).hasSize(hashes.size() - 1).doesNotContain(announcements.getFirst());
+    // the claimed hashes are in progress, so a second peer announcing them gets nothing to request
+    tracker.receivedAnnouncements(ethPeer2, announcements);
+    assertThat(tracker.claimAnnouncementsToRequestFromPeer(ethPeer2, hashes.size(), Long.MAX_VALUE))
+        .isEmpty();
+
+    tracker.consumedAnnouncements(hashes);
+    assertThat(tracker.claimAnnouncementsToRequestFromPeer(ethPeer2, hashes.size(), Long.MAX_VALUE))
+        .hasSize(hashes.size() - 1);
   }
 
   @Test
@@ -217,6 +247,81 @@ public class PeerTransactionTrackerTest {
     // since no peers are connected, all the transaction trackers have been removed
     assertThat(tracker.hasPeerSeenTransaction(ethPeer1, transaction1)).isFalse();
     assertThat(tracker.hasPeerSeenTransaction(ethPeer2, transaction2)).isFalse();
+  }
+
+  @Test
+  public void shouldNotLetANewPeerInheritTheSeenStateOfTheSlotItReuses() {
+    tracker.markTransactionsAsSeen(ethPeer1, List.of(transaction1.getHash()));
+    tracker.receivedAnnouncements(ethPeer1, TransactionAnnouncements.create(List.of(transaction2)));
+    assertThat(tracker.hasPeerSeenTransaction(ethPeer1, transaction1)).isTrue();
+    assertThat(tracker.hasPeerSeenAnnouncement(ethPeer1, transaction2.getHash())).isTrue();
+
+    // peer1 leaves, which frees its slot index for the next peer to connect
+    when(ethPeers.streamAllConnectedPeers()).thenReturn(Stream.of(ethPeer2));
+    tracker.onDisconnect(ethPeer1);
+
+    final EthPeer ethPeer3 = mockPeer();
+    tracker.onPeerConnected(ethPeer3);
+
+    // peer3 took over peer1's slot index, but has seen nothing of its own
+    assertThat(tracker.hasPeerSeenTransaction(ethPeer3, transaction1)).isFalse();
+    assertThat(tracker.hasPeerSeenAnnouncement(ethPeer3, transaction2.getHash())).isFalse();
+    assertThat(tracker.hasPeerSeenTransactionOrAnnouncement(ethPeer3, transaction1.getHash()))
+        .isFalse();
+    assertThat(tracker.hasPeerSeenTransactionOrAnnouncement(ethPeer3, transaction2.getHash()))
+        .isFalse();
+
+    // and the slot can record peer3's own seen state from scratch
+    tracker.markTransactionsAsSeen(ethPeer3, List.of(transaction3.getHash()));
+    assertThat(tracker.hasPeerSeenTransaction(ethPeer3, transaction3)).isTrue();
+    assertThat(tracker.hasPeerSeenTransaction(ethPeer3, transaction1)).isFalse();
+  }
+
+  @Test
+  public void shouldNotTreatAPeerThatArrivedAfterABlockAsHavingSeenItsTransactions() {
+    final Block block =
+        generator.block(BlockDataGenerator.BlockOptions.create().addTransaction(transaction1));
+    tracker.onBlockAdded(BlockAddedEvent.createForHeadAdvancement(block, List.of(), List.of()));
+
+    // peers connected when the block was imported are not sent its transactions again
+    assertThat(tracker.hasPeerSeenTransaction(ethPeer1, transaction1)).isTrue();
+    assertThat(tracker.hasPeerSeenTransaction(ethPeer2, transaction1)).isTrue();
+
+    // a peer that connects afterwards has not seen them, whether or not it reuses a slot index
+    when(ethPeers.streamAllConnectedPeers()).thenReturn(Stream.of(ethPeer2));
+    tracker.onDisconnect(ethPeer1);
+    final EthPeer reusingPeer = mockPeer();
+    final EthPeer freshPeer = mockPeer();
+    tracker.onPeerConnected(reusingPeer);
+    tracker.onPeerConnected(freshPeer);
+
+    assertThat(tracker.hasPeerSeenTransaction(reusingPeer, transaction1)).isFalse();
+    assertThat(tracker.hasPeerSeenTransaction(freshPeer, transaction1)).isFalse();
+    // but the transaction is still recorded as recently confirmed
+    assertThat(tracker.alreadySeenTransaction(transaction1.getHash())).isTrue();
+  }
+
+  @Test
+  public void shouldKeepSeenStateIndependentAcrossRepeatedSlotReuse() {
+    // churning one slot index must not let any tenant's seen state leak into another's
+    EthPeer previous = ethPeer1;
+    tracker.markTransactionsAsSeen(previous, List.of(transaction1.getHash()));
+
+    for (int i = 0; i < 10; i++) {
+      when(ethPeers.streamAllConnectedPeers()).thenReturn(Stream.of(ethPeer2));
+      tracker.onDisconnect(previous);
+      final EthPeer next = mockPeer();
+      tracker.onPeerConnected(next);
+
+      assertThat(tracker.hasPeerSeenTransaction(next, transaction1)).isFalse();
+      tracker.markTransactionsAsSeen(next, List.of(transaction1.getHash()));
+      assertThat(tracker.hasPeerSeenTransaction(next, transaction1)).isTrue();
+      previous = next;
+    }
+
+    // the peer that never left still has its own state
+    tracker.markTransactionsAsSeen(ethPeer2, List.of(transaction2.getHash()));
+    assertThat(tracker.hasPeerSeenTransaction(ethPeer2, transaction2)).isTrue();
   }
 
   private RemovalReason createRemovalReason(

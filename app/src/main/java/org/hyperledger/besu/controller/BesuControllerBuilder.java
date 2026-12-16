@@ -61,6 +61,7 @@ import org.hyperledger.besu.ethereum.eth.manager.MergePeerFilter;
 import org.hyperledger.besu.ethereum.eth.manager.MonitoredExecutors;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.PeerTaskExecutor;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.PeerTaskRequestSender;
+import org.hyperledger.besu.ethereum.eth.manager.snap.Snap2Advertiser;
 import org.hyperledger.besu.ethereum.eth.manager.snap.SnapProtocolManager;
 import org.hyperledger.besu.ethereum.eth.peervalidation.PeerValidator;
 import org.hyperledger.besu.ethereum.eth.peervalidation.RequiredBlocksPeerValidator;
@@ -74,6 +75,7 @@ import org.hyperledger.besu.ethereum.eth.sync.common.PivotSelectorFromSafeBlock;
 import org.hyperledger.besu.ethereum.eth.sync.common.SingleBlockHeaderDownloader;
 import org.hyperledger.besu.ethereum.eth.sync.common.checkpoint.Checkpoint;
 import org.hyperledger.besu.ethereum.eth.sync.fullsync.SyncTerminationCondition;
+import org.hyperledger.besu.ethereum.eth.sync.snap2.Snap2SyncFactory;
 import org.hyperledger.besu.ethereum.eth.sync.snap2.chain.ForkchoiceHeadTracker;
 import org.hyperledger.besu.ethereum.eth.sync.snap2.net.RequestScheduler;
 import org.hyperledger.besu.ethereum.eth.sync.state.SyncState;
@@ -677,6 +679,11 @@ public abstract class BesuControllerBuilder implements MiningConfigurationOverri
     checkNotNull(dataStorageConfiguration, "Missing data storage configuration");
     checkNotNull(besuComponent, "Must supply a BesuComponent");
 
+    if (genesisConfigOptions.getEvmStackSize().isPresent()) {
+      LOG.warn(
+          "The evmstacksize genesis option is deprecated and will be removed in a future release. System calls already ignore it and use a stack size of 1024.");
+    }
+
     this.codeCache = besuComponent.map(BesuComponent::getCodeCache).orElse(new BonsaiCodeCache());
     this.codeCache.setupMetricsSystem(metricsSystem);
 
@@ -684,6 +691,10 @@ public abstract class BesuControllerBuilder implements MiningConfigurationOverri
 
     final List<Closeable> closeables = new ArrayList<>();
     final ProtocolSchedule protocolSchedule = createProtocolSchedule();
+    final boolean snap2Requested = syncConfig.getSyncMode() == SyncMode.SNAP2;
+    syncConfig =
+        Snap2SyncFactory.snap2OrSnap(
+            syncConfig, amsterdamOrLaterMilestone(protocolSchedule), clock, dataDirectory);
 
     final VariablesStorage variablesStorage = storageProvider.createVariablesStorage();
 
@@ -702,11 +713,27 @@ public abstract class BesuControllerBuilder implements MiningConfigurationOverri
             protocolSchedule,
             codeCache);
 
+    // peers that passed the status handshake but are not yet admitted can already gossip, so
+    // they count towards the submitters the per-peer task cap divides the queue between
+    final int maxTxTaskSubmitters = maxPeers + EthPeers.maxIncompleteConnections(maxPeers);
+    final int txWorkerQueueCapacity = syncConfig.getTxWorkerQueueCapacity();
+    if (txWorkerQueueCapacity < 2 * maxTxTaskSubmitters) {
+      LOG.warn(
+          "Transaction worker queue capacity {} is less than twice the {} peers that may submit"
+              + " tasks concurrently: a transaction gossip flood may evict other peers' gossip."
+              + " Consider raising --Xsynchronizer-tx-worker-queue-capacity or lowering"
+              + " --max-peers.",
+          txWorkerQueueCapacity,
+          maxTxTaskSubmitters);
+    }
     final EthScheduler scheduler =
         new EthScheduler(
             syncConfig.getDownloaderParallelism(),
             syncConfig.getTransactionsParallelism(),
+            txWorkerQueueCapacity,
+            EthScheduler.maxInFlightTxTasksPerPeer(txWorkerQueueCapacity, maxTxTaskSubmitters),
             syncConfig.getComputationParallelism(),
+            syncConfig.getSnapSyncConfiguration().getSnapServerThreads(),
             metricsSystem);
 
     final MutableBlockchain blockchain =
@@ -923,6 +950,15 @@ public abstract class BesuControllerBuilder implements MiningConfigurationOverri
             snapMessages,
             scheduler,
             synchronizer);
+    // a SNAP2 node that syncs with SNAP serves block access lists over snap/2 once it holds them,
+    // through the snap server, which only runs on Bonsai
+    if (snap2Requested
+        && syncConfig.getSyncMode() == SyncMode.SNAP
+        && syncConfig.getSnapSyncConfiguration().isSnapServerEnabled()
+        && dataStorageConfiguration.getDataStorageFormat().isBonsaiFormat()) {
+      maybeSnapProtocolManager.ifPresent(
+          snapProtocolManager -> Snap2Advertiser.start(snapProtocolManager, syncState, blockchain));
+    }
 
     final MiningCoordinator miningCoordinator =
         createMiningCoordinator(
