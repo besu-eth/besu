@@ -95,6 +95,7 @@
 - An eth/70 `GetReceipts` request with a `firstBlockReceiptIndex` from 2^31 to 2^32 - 1 now disconnects the peer, as any other index past the end of the block's receipts does. The index was read as a negative number, and Besu served the block's receipts from index 0. [#12125](https://github.com/besu-eth/besu/pull/12125)
 
 ### Additions and Improvements
+- Improve block-building and transaction-pool throughput: skip transactions behind a nonce gap or an already-skipped sender during block selection, shorten transaction pool lock holds, add experimental small-network gossip options (`--Xtx-pool-full-broadcast-max-peers`, `--Xtx-pool-relay-remote-as-hashes`), and log QBFT block import timings on non-proposer validators. [#12049](https://github.com/besu-eth/besu/pull/12049)
 - Load trie nodes faster: decode a branch of hashes and empty children directly from its bytes, and key the trie node cache by the hash as four longs. [#12265](https://github.com/besu-eth/besu/pull/12265)
 - Persist the Bonsai world state of the head through RocksDB write batches instead of an optimistic transaction, which cuts the time of `engine_forkchoiceUpdated`. [#12264](https://github.com/besu-eth/besu/pull/12264)
 - Add a `jmhJvmArgs` Gradle property to pass extra JVM args to the forked JMH benchmark JVMs. [#12217](https://github.com/besu-eth/besu/pull/12217)
