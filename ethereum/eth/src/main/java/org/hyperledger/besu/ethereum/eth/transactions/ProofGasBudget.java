@@ -23,7 +23,6 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.IntSupplier;
 
 import org.apache.tuweni.bytes.Bytes;
 
@@ -37,7 +36,7 @@ public final class ProofGasBudget implements BlockAddedObserver {
   /** The verifier gas of one peer node, about 300 leanSPHINCS verifications. */
   static final long PEER_GAS = 64 * FrameTransactionPoolPolicy.MAX_VERIFY_GAS;
 
-  private final IntSupplier maxPeers;
+  private final long totalGas;
   private final Map<Bytes, Long> inFlightByPeer = new HashMap<>();
   private final Map<Bytes, Long> chargedByPeer = new HashMap<>();
   private final Set<Hash> inFlightTransactions = new HashSet<>();
@@ -50,8 +49,8 @@ public final class ProofGasBudget implements BlockAddedObserver {
    *
    * @param maxPeers the maximum number of peers
    */
-  public ProofGasBudget(final IntSupplier maxPeers) {
-    this.maxPeers = maxPeers;
+  public ProofGasBudget(final int maxPeers) {
+    this.totalGas = Math.max(1, maxPeers) * PEER_GAS;
   }
 
   /**
@@ -68,7 +67,7 @@ public final class ProofGasBudget implements BlockAddedObserver {
         inFlightByPeer.getOrDefault(peerId, 0L) + chargedByPeer.getOrDefault(peerId, 0L);
     if (inFlightTransactions.contains(transaction)
         || peerUsed + gas > PEER_GAS
-        || inFlight + charged + gas > Math.max(1, maxPeers.getAsInt()) * PEER_GAS) {
+        || inFlight + charged + gas > totalGas) {
       return false;
     }
     inFlightTransactions.add(transaction);

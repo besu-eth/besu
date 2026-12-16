@@ -35,7 +35,7 @@ class ProofGasBudgetTest {
   private static final Bytes PEER_3 = Bytes.of(3);
 
   private final BlockDataGenerator generator = new BlockDataGenerator();
-  private final ProofGasBudget budget = new ProofGasBudget(() -> 2);
+  private final ProofGasBudget budget = new ProofGasBudget(2);
 
   @Test
   void reservesUpToThePeersBudget() {
@@ -57,7 +57,7 @@ class ProofGasBudgetTest {
 
   @Test
   void keepsOnePeersBudgetWhenMaxPeersIsZero() {
-    final ProofGasBudget noPeers = new ProofGasBudget(() -> 0);
+    final ProofGasBudget noPeers = new ProofGasBudget(0);
 
     assertThat(noPeers.reserve(PEER_1, hash(1), PEER_GAS)).isTrue();
     assertThat(noPeers.reserve(PEER_2, hash(2), 1)).isFalse();

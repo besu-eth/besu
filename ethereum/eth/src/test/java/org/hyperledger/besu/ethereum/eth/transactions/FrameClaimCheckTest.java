@@ -72,7 +72,7 @@ class FrameClaimCheckTest {
           TransactionPoolConfiguration.DEFAULT,
           mock(EthPeers.class),
           new DeterministicEthScheduler());
-  private final ProofGasBudget budget = new ProofGasBudget(() -> 25);
+  private final ProofGasBudget budget = new ProofGasBudget(25);
   private final List<List<Transaction>> handedToPool = new ArrayList<>();
   private EthPeer peer;
   private FrameClaimCheck frameClaimCheck;

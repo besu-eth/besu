@@ -86,7 +86,7 @@ public class TransactionsMessageProcessorTest {
 
   private TransactionsMessageProcessor messageHandler;
   private StubMetricsSystem metricsSystem;
-  private final ProofGasBudget budget = new ProofGasBudget(() -> 25);
+  private final ProofGasBudget budget = new ProofGasBudget(25);
   private FrameClaimCheck frameClaimCheck;
 
   @BeforeEach

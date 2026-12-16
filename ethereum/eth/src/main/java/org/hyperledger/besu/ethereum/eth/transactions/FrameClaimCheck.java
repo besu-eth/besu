@@ -55,7 +55,7 @@ public final class FrameClaimCheck {
    * @param peer the peer that sent the transactions
    * @param transactions the transactions, before they are marked as seen
    * @param addToPool marks the transactions it gets as seen and adds them to the pool
-   * @return false if the pool found a claim that does not hold, for which the peer is disconnected
+   * @return false if the pool found a claim that does not hold
    */
   public boolean admit(
       final EthPeer peer,
