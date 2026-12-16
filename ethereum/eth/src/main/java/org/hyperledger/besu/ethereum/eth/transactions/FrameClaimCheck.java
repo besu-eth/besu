@@ -97,7 +97,7 @@ public final class FrameClaimCheck {
       final boolean added = result != null && result.isValid();
       final boolean proofsHold = !added && transaction.proofsHold();
       // A VERIFY frame can also fail on state, but only once the claims held.
-      final boolean falseClaim = !added && !proofsHold && failedVerification(result);
+      final boolean falseClaim = !proofsHold && failedVerification(result);
       budget.settle(
           peerId,
           transaction.getHash(),
