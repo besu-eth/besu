@@ -48,6 +48,7 @@ import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
@@ -186,8 +187,12 @@ class PrestateTracerTest {
   }
 
   private void endTransaction(final PrestateTracer tracer) {
+    endTransaction(tracer, Set.of());
+  }
+
+  private void endTransaction(final PrestateTracer tracer, final Set<Address> selfDestructs) {
     tracer.traceEndTransaction(
-        world, mock(Transaction.class), true, Bytes.EMPTY, List.of(), 0L, java.util.Set.of(), 0L);
+        world, mock(Transaction.class), true, Bytes.EMPTY, List.of(), 0L, selfDestructs, 0L);
   }
 
   @Test
@@ -266,7 +271,7 @@ class PrestateTracerTest {
     tracer.tracePostExecution(selfDestructB, null);
     final Account createdAccount = mockAccount(createdAddress, Wei.of(3), 1, Bytes.of(0x60, 0x00));
     when(world.get(createdAddress)).thenReturn(createdAccount);
-    endTransaction(tracer);
+    endTransaction(tracer, Set.of(createdAddress));
 
     diff = (PrestateTracerResult.Diff) tracer.buildResult();
     assertThat(diff.post()).doesNotContainKey(createdAddress.toHexString());
@@ -285,12 +290,45 @@ class PrestateTracerTest {
     tracer.tracePostExecution(selfDestructA, null);
     final Account contractAPreCancunFinal = mockAccount(CONTRACT_A, Wei.of(10), 1, Bytes.EMPTY);
     when(world.get(CONTRACT_A)).thenReturn(contractAPreCancunFinal);
-    endTransaction(tracer);
+    endTransaction(tracer, Set.of(CONTRACT_A));
 
     diff = (PrestateTracerResult.Diff) tracer.buildResult();
     assertThat(diff.post()).doesNotContainKey(CONTRACT_A.toHexString());
     assertThat(diff.pre()).containsKey(CONTRACT_A.toHexString());
     when(evm.getEvmVersion()).thenReturn(EvmSpecVersion.CANCUN);
+  }
+
+  @Test
+  void revertedSelfDestructKeepsAccountInPost() {
+    // Cancun: account B is created in the tx and self-destructs in a frame that later reverts.
+    // The EVM rolls the self-destruct back, so B survives and belongs in post.
+    final PrestateTracer tracer = newTracer(Map.of("diffMode", true));
+    final Account contractA = mockAccount(CONTRACT_A, Wei.ZERO, 1, Bytes.EMPTY);
+    when(world.get(CONTRACT_A)).thenReturn(contractA);
+    startTransaction(tracer, CONTRACT_A);
+
+    final MessageFrame create = createFrame(CONTRACT_A);
+    when(create.getState()).thenReturn(MessageFrame.State.CODE_EXECUTING);
+    final Address createdAddress = Address.contractAddress(CONTRACT_A, contractA.getNonce());
+    tracer.tracePreExecution(create);
+    tracer.tracePostExecution(create, null);
+
+    final MessageFrame selfDestruct = selfDestructFrame(createdAddress, SENDER);
+    when(selfDestruct.getState()).thenReturn(MessageFrame.State.CODE_EXECUTING);
+    tracer.tracePreExecution(selfDestruct);
+    tracer.tracePostExecution(selfDestruct, null);
+
+    final Bytes code = Bytes.of(0x60, 0x00);
+    final Account createdAccount = mockAccount(createdAddress, Wei.ZERO, 1, code);
+    when(world.get(createdAddress)).thenReturn(createdAccount);
+    // The frame that ran SELFDESTRUCT reverted, so the EVM reports no self-destructs.
+    endTransaction(tracer, Set.of());
+
+    final PrestateTracerResult.Diff diff = (PrestateTracerResult.Diff) tracer.buildResult();
+    assertThat(diff.post()).containsKey(createdAddress.toHexString());
+    final PrestateTracerResult.Account post = diff.post().get(createdAddress.toHexString());
+    assertThat(post.code()).isEqualTo(code.toHexString());
+    assertThat(post.nonce()).isEqualTo(1L);
   }
 
   @Test
