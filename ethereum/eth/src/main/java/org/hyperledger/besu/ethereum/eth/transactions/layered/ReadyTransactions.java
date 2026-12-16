@@ -18,10 +18,10 @@ import static org.hyperledger.besu.ethereum.eth.transactions.layered.LayeredRemo
 
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
-import org.hyperledger.besu.ethereum.eth.manager.EthScheduler;
 import org.hyperledger.besu.ethereum.eth.transactions.BlobCache;
 import org.hyperledger.besu.ethereum.eth.transactions.PendingTransaction;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionAddedResult;
+import org.hyperledger.besu.ethereum.eth.transactions.TransactionEventNotifier;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPoolConfiguration;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPoolMetrics;
 import org.hyperledger.besu.ethereum.mainnet.feemarket.FeeMarket;
@@ -49,13 +49,13 @@ public class ReadyTransactions extends AbstractSequentialTransactionsLayer {
 
   public ReadyTransactions(
       final TransactionPoolConfiguration poolConfig,
-      final EthScheduler ethScheduler,
       final TransactionsLayer nextLayer,
       final TransactionPoolMetrics metrics,
       final BiFunction<PendingTransaction, PendingTransaction, Boolean>
           transactionReplacementTester,
-      final BlobCache blobCache) {
-    super(poolConfig, ethScheduler, nextLayer, transactionReplacementTester, metrics, blobCache);
+      final BlobCache blobCache,
+      final TransactionEventNotifier.Emitter eventEmitter) {
+    super(poolConfig, nextLayer, transactionReplacementTester, metrics, blobCache, eventEmitter);
   }
 
   @Override
@@ -182,7 +182,7 @@ public class ReadyTransactions extends AbstractSequentialTransactionsLayer {
       final var senderTxs = txsBySender.get(senderFirstTx.getSender());
       for (final var candidateTx : senderTxs.values()) {
         final var txType = candidateTx.getTransaction().getType();
-        if (promotionFilter.test(candidateTx) && remainingPromotionsPerType[txType.ordinal()] > 0) {
+        if (promotionFilter.test(candidateTx)) {
           accumulatedSpace += candidateTx.memorySize();
           if (promotedTxs.size() < freeSlots && accumulatedSpace <= freeSpace) {
             promotedTxs.add(candidateTx);

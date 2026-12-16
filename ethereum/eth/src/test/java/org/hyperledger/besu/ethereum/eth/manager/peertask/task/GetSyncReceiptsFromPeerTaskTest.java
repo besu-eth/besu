@@ -29,6 +29,7 @@ import static org.mockito.Mockito.when;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.ethereum.GasLimitCalculator;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
+import org.hyperledger.besu.ethereum.core.BlockHeaderTestFixture;
 import org.hyperledger.besu.ethereum.core.Difficulty;
 import org.hyperledger.besu.ethereum.core.SyncBlock;
 import org.hyperledger.besu.ethereum.core.SyncBlockBody;
@@ -79,6 +80,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
@@ -206,11 +208,19 @@ public class GetSyncReceiptsFromPeerTaskTest {
   /** Builds a MessageData in eth/70 wire format: {@code <scalar(flag)> <list of receipt-lists>} */
   private MessageData buildEth70ReceiptsMessage(
       final List<List<TransactionReceipt>> receiptsByBlock, final boolean lastBlockIncomplete) {
+    return buildEth70ReceiptsMessage(
+        receiptsByBlock,
+        lastBlockIncomplete,
+        TransactionReceiptEncodingConfiguration.DEFAULT_NETWORK_CONFIGURATION);
+  }
+
+  private MessageData buildEth70ReceiptsMessage(
+      final List<List<TransactionReceipt>> receiptsByBlock,
+      final boolean lastBlockIncomplete,
+      final TransactionReceiptEncodingConfiguration wireConfiguration) {
     final BytesValueRLPOutput rlp = new BytesValueRLPOutput();
     rlp.writeLongScalar(lastBlockIncomplete ? 1 : 0);
-    final Bytes serializedReceiptsList =
-        serializeReceiptsList(
-            receiptsByBlock, TransactionReceiptEncodingConfiguration.DEFAULT_NETWORK_CONFIGURATION);
+    final Bytes serializedReceiptsList = serializeReceiptsList(receiptsByBlock, wireConfiguration);
     return new RawMessage(
         EthProtocolMessages.RECEIPTS, Bytes.concatenate(rlp.encoded(), serializedReceiptsList));
   }
@@ -261,6 +271,28 @@ public class GetSyncReceiptsFromPeerTaskTest {
     assertThat(response.completeReceiptsByBlock()).containsOnlyKeys(block1.block, block2.block);
   }
 
+  // a peer without the blocks, as a syncing one, answers an empty list: no result, not a wrong one
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  public void validatesAnEmptyEth70ResponseAsNoResult(final boolean hasFirstBlockPartialReceipts)
+      throws InvalidPeerTaskResponseException, MalformedRlpFromPeerException {
+    final MockedBlock block = mockBlock(1, 2);
+    final GetSyncReceiptsFromPeerTask task =
+        createTask(
+            new Request(
+                List.of(block.block),
+                hasFirstBlockPartialReceipts
+                    ? toResponseReceipts(block.receipts.subList(0, 1))
+                    : emptyList()),
+            protocolSchedule);
+
+    final Response response =
+        task.processResponse(
+            buildEth70ReceiptsMessage(List.of(), false), AGREED_CAPABILITIES_LATEST);
+
+    assertEquals(PeerTaskValidationResponse.NO_RESULTS_RETURNED, task.validateResult(response));
+  }
+
   @Test
   public void testParseResponseCombinesPartialReceiptsFromPreviousRequest()
       throws InvalidPeerTaskResponseException, MalformedRlpFromPeerException {
@@ -285,6 +317,26 @@ public class GetSyncReceiptsFromPeerTaskTest {
     assertThat(response.completeReceiptsByBlock().get(block.block)).hasSize(3);
   }
 
+  // a receipt larger than the page of the peer: none of the rest of the block comes
+  @ParameterizedTest(name = "receipts already fetched: {0}")
+  @ValueSource(ints = {0, 1})
+  public void validateResultFailsWhenTheRestOfACutBlockBringsNoReceipt(final int alreadyFetched)
+      throws InvalidPeerTaskResponseException, MalformedRlpFromPeerException {
+    final MockedBlock block = mockBlock(1, 3);
+    final GetSyncReceiptsFromPeerTask task =
+        createTask(
+            new Request(
+                List.of(block.block),
+                toResponseReceipts(block.receipts.subList(0, alreadyFetched))),
+            protocolSchedule);
+
+    final Response response =
+        task.processResponse(
+            buildEth70ReceiptsMessage(List.of(List.of()), true), AGREED_CAPABILITIES_LATEST);
+
+    assertEquals(PeerTaskValidationResponse.NO_RESULTS_RETURNED, task.validateResult(response));
+  }
+
   @Test
   public void testParseResponseWithEth70LastBlockIncompleteTrueAndEmptyListThrows() {
     final MockedBlock block = mockBlock(1, 2);
@@ -297,6 +349,32 @@ public class GetSyncReceiptsFromPeerTaskTest {
 
     assertThatThrownBy(() -> task.processResponse(receiptsMessage, AGREED_CAPABILITIES_LATEST))
         .isInstanceOf(InvalidPeerTaskResponseException.class);
+  }
+
+  /**
+   * When the size limit falls on the first receipt of a later block, EthServer still lists that
+   * block, empty, and flags it incomplete. The blocks before it are complete, so the response is
+   * progress and must be accepted.
+   */
+  @Test
+  public void testParseResponseAcceptsCutAtABlockBoundary()
+      throws InvalidPeerTaskResponseException, MalformedRlpFromPeerException {
+    final MockedBlock block1 = mockBlock(1, 1);
+    final MockedBlock block2 = mockBlock(2, 2);
+    final GetSyncReceiptsFromPeerTask task =
+        createTask(
+            new Request(List.of(block1.block, block2.block), List.of()),
+            createProtocolScheduleWithTxGasLimitCap(Long.MAX_VALUE));
+
+    final Response response =
+        task.processResponse(
+            buildEth70ReceiptsMessage(List.of(block1.receipts, List.of()), true),
+            AGREED_CAPABILITIES_LATEST);
+
+    assertThat(response.completeReceiptsByBlock()).containsOnlyKeys(block1.block);
+    assertThat(response.lastBlockPartialReceipts()).isEmpty();
+    assertThat(task.validateResult(response))
+        .isEqualTo(PeerTaskValidationResponse.RESULTS_VALID_AND_GOOD);
   }
 
   @Test
@@ -321,9 +399,33 @@ public class GetSyncReceiptsFromPeerTaskTest {
     final MessageData rawMsg =
         new RawMessage(EthProtocolMessages.RECEIPTS, receiptsMessage.getData());
 
+    // rejected while decoding, before a receipt list beyond the requested ones is materialised
     assertThatThrownBy(() -> task.processResponse(rawMsg, AGREED_CAPABILITIES_ETH69))
-        .isInstanceOf(InvalidPeerTaskResponseException.class)
-        .hasMessageContaining("Too many result returned");
+        .isInstanceOf(MalformedRlpFromPeerException.class)
+        .hasRootCauseMessage("List of 4 elements exceeds the maximum permitted size of 3");
+  }
+
+  @Test
+  public void testParseEth70ResponseFailsWhenReceiptsForTooManyBlocksAreReturned() {
+    final List<MockedBlock> mockedBlocks =
+        List.of(mockBlock(1, 1), mockBlock(2, 1), mockBlock(3, 1));
+
+    final GetSyncReceiptsFromPeerTask task =
+        createTask(
+            new Request(mockedBlocks.stream().map(MockedBlock::block).toList(), List.of()),
+            protocolSchedule);
+
+    final MessageData receiptsMessage =
+        buildEth70ReceiptsMessage(
+            Stream.concat(mockedBlocks.stream(), Stream.of(mockBlock(4, 1)))
+                .map(MockedBlock::receipts)
+                .toList(),
+            false);
+
+    // rejected while decoding, before a receipt list beyond the requested ones is materialised
+    assertThatThrownBy(() -> task.processResponse(receiptsMessage, AGREED_CAPABILITIES_LATEST))
+        .isInstanceOf(MalformedRlpFromPeerException.class)
+        .hasRootCauseMessage("List of 4 elements exceeds the maximum permitted size of 3");
   }
 
   @ParameterizedTest
@@ -347,6 +449,47 @@ public class GetSyncReceiptsFromPeerTaskTest {
         .isEqualTo(isPoS);
     Assertions.assertTrue(
         task.getPeerRequirementFilter().test(EthPeerImmutableAttributes.from(successfulCandidate)));
+  }
+
+  /**
+   * The rest of a cut block goes only to the peer that cut it, once. Its first receipts cannot be
+   * checked until the block is complete, so another peer must never be asked to complete them, or
+   * be blamed when they turn out wrong. Asked again from its first receipt, the block goes to any
+   * peer but those that failed to complete it.
+   */
+  @Test
+  public void testPeerRequirementFilterAdmitsOnlyThePeerThatCutTheFirstBlock() {
+    final MockedBlock block = mockBlock(1, 2);
+    final EthPeer cutter = mockPeer(5);
+    final EthPeer other = mockPeer(5);
+
+    final GetSyncReceiptsFromPeerTask continuation =
+        createTask(
+            new Request(
+                List.of(block.block),
+                toResponseReceipts(block.receipts.subList(0, 1)),
+                Optional.of(cutter)),
+            protocolSchedule);
+    final GetSyncReceiptsFromPeerTask fresh =
+        createTask(new Request(List.of(block.block), List.of()), protocolSchedule);
+    final GetSyncReceiptsFromPeerTask restart =
+        createTask(
+            new Request(List.of(block.block), List.of(), Optional.empty(), Set.of(cutter)),
+            protocolSchedule);
+
+    assertThat(
+            continuation.getPeerRequirementFilter().test(EthPeerImmutableAttributes.from(cutter)))
+        .isTrue();
+    assertThat(continuation.getPeerRequirementFilter().test(EthPeerImmutableAttributes.from(other)))
+        .isFalse();
+    assertThat(continuation.getRetriesWithOtherPeer()).isZero();
+    assertThat(continuation.getRetriesWithSamePeer()).isZero();
+    assertThat(fresh.getPeerRequirementFilter().test(EthPeerImmutableAttributes.from(other)))
+        .isTrue();
+    assertThat(restart.getPeerRequirementFilter().test(EthPeerImmutableAttributes.from(cutter)))
+        .isFalse();
+    assertThat(restart.getPeerRequirementFilter().test(EthPeerImmutableAttributes.from(other)))
+        .isTrue();
   }
 
   @ParameterizedTest
@@ -428,6 +571,67 @@ public class GetSyncReceiptsFromPeerTaskTest {
                 List.of())));
   }
 
+  /**
+   * A failed check must leave the receipts carried over from an earlier response intact: they
+   * belong to the request, not to the response being checked. eth/69 receipts are checked through
+   * their parsed fields, so clearing those before the outcome was known left the request's receipts
+   * unusable.
+   */
+  @Test
+  public void validateResultLeavesEarlierReceiptsUsableAfterARootMismatch()
+      throws InvalidPeerTaskResponseException, MalformedRlpFromPeerException {
+    final MockedBlock block = mockBlock(1, 3);
+    final TransactionReceiptEncodingConfiguration eth69 =
+        TransactionReceiptEncodingConfiguration.ETH69_RECEIPT_CONFIGURATION;
+
+    final ProtocolSchedule schedule = createProtocolScheduleWithTxGasLimitCap(Long.MAX_VALUE);
+    final GetSyncReceiptsFromPeerTask firstPage =
+        createTask(new Request(List.of(block.block), List.of()), schedule);
+    final Response firstResponse =
+        firstPage.processResponse(
+            buildEth70ReceiptsMessage(List.of(block.receipts.subList(0, 1)), true, eth69),
+            AGREED_CAPABILITIES_LATEST);
+    assertThat(firstPage.validateResult(firstResponse))
+        .isEqualTo(PeerTaskValidationResponse.RESULTS_VALID_AND_GOOD);
+
+    final GetSyncReceiptsFromPeerTask rest =
+        createTask(
+            new Request(List.of(block.block), firstResponse.lastBlockPartialReceipts()), schedule);
+    final List<TransactionReceipt> wrongRest =
+        List.of(block.receipts.get(1), mockBlock(9, 1).receipts.getFirst());
+    final Response wrongResponse =
+        rest.processResponse(
+            buildEth70ReceiptsMessage(List.of(wrongRest), false, eth69),
+            AGREED_CAPABILITIES_LATEST);
+    final Response honestResponse =
+        rest.processResponse(
+            buildEth70ReceiptsMessage(List.of(block.receipts.subList(1, 3)), false, eth69),
+            AGREED_CAPABILITIES_LATEST);
+
+    assertThat(rest.validateResult(wrongResponse))
+        .isEqualTo(PeerTaskValidationResponse.RESULTS_DO_NOT_MATCH_QUERY);
+    assertThat(rest.validateResult(honestResponse))
+        .isEqualTo(PeerTaskValidationResponse.RESULTS_VALID_AND_GOOD);
+  }
+
+  /**
+   * A block flagged incomplete holds fewer receipts than transactions. All of them would be a
+   * complete block delivered without its receipts root ever being checked.
+   */
+  @Test
+  public void validateResultRejectsAnIncompleteBlockHoldingAllItsReceipts() {
+    final MockedBlock block = mockBlock(1, 2);
+    final GetSyncReceiptsFromPeerTask task =
+        createTask(
+            new Request(List.of(block.block), List.of()),
+            createProtocolScheduleWithTxGasLimitCap(Long.MAX_VALUE));
+
+    assertThat(
+            task.validateResult(
+                new Response(Map.of(), toResponseReceipts(mockBlock(9, 2).receipts))))
+        .isEqualTo(PeerTaskValidationResponse.TOO_MANY_RESULTS_RETURNED);
+  }
+
   @Test
   public void validateResultPassesForFrontierReceiptsAfterDecoderRoundTrip() {
     // Regression test for eth/69 Frontier receipt root calculation.
@@ -477,7 +681,7 @@ public class GetSyncReceiptsFromPeerTaskTest {
   @Test
   public void validateResultFailsWhenPartialReceiptSizeExceedsTxGasLimitBound() {
     // txGasLimitCap=800 → per-receipt threshold = 100 bytes; a 101-byte receipt must be rejected
-    final MockedBlock block = mockBlockWithGasLimit(1, 1, 30_000_000L);
+    final MockedBlock block = mockBlockWithGasLimit(1, 2, 30_000_000L);
     final GetSyncReceiptsFromPeerTask task =
         createTask(
             new Request(List.of(block.block), List.of()),
@@ -495,7 +699,7 @@ public class GetSyncReceiptsFromPeerTaskTest {
   public void validateResultAcceptsPartialReceiptAbove45MGasBoundWhenBlockGasLimitAllowsIt() {
     // blockGasLimit=60M with no per-tx cap → per-receipt threshold = 7.5M bytes, so the receipt of
     // a tx using more than 45M gas must be accepted
-    final MockedBlock block = mockBlockWithGasLimit(1, 1, 60_000_000L);
+    final MockedBlock block = mockBlockWithGasLimit(1, 2, 60_000_000L);
     final GetSyncReceiptsFromPeerTask task =
         createTask(
             new Request(List.of(block.block), List.of()),
@@ -513,7 +717,7 @@ public class GetSyncReceiptsFromPeerTaskTest {
   public void validateResultFailsWhenCumulativePartialReceiptSizeExceedsBlockGasLimitBound() {
     // blockGasLimit=800 → cumulative threshold = 100 bytes; two 60-byte receipts (total 120) must
     // be rejected even though each individually is within the per-receipt bound
-    final MockedBlock block = mockBlockWithGasLimit(1, 2, 800L);
+    final MockedBlock block = mockBlockWithGasLimit(1, 3, 800L);
     final GetSyncReceiptsFromPeerTask task =
         createTask(
             new Request(List.of(block.block), List.of()),
@@ -533,7 +737,7 @@ public class GetSyncReceiptsFromPeerTaskTest {
   public void validateResultPassesWhenPartialReceiptSizesAreWithinBounds() {
     // txGasLimitCap=800 → per-receipt threshold=100; blockGasLimit=800 → cumulative threshold=100
     // Two 40-byte receipts: each 40 < 100, cumulative 80 < 100 → valid
-    final MockedBlock block = mockBlockWithGasLimit(1, 2, 800L);
+    final MockedBlock block = mockBlockWithGasLimit(1, 3, 800L);
     final GetSyncReceiptsFromPeerTask task =
         createTask(
             new Request(List.of(block.block), List.of()),
@@ -549,13 +753,33 @@ public class GetSyncReceiptsFromPeerTaskTest {
         task.validateResult(new Response(Map.of(), partialReceipts)));
   }
 
+  /**
+   * A block can hold gas limit / 8 bytes of receipts. Paged 1 MiB at a time, that takes more than
+   * 16 pages from a gas limit of about 130M, so the limit grows with it.
+   */
+  @ParameterizedTest(name = "gas limit {0}: {1}")
+  @CsvSource({
+    "0, 16",
+    "60000000, 16",
+    "130000000, 17",
+    "200000000, 25",
+    // the largest gas limit a header holds
+    "9223372036854775807, 2147483647"
+  })
+  public void maxContinuationsGrowsWithTheGasLimit(final long gasLimit, final int expected) {
+    assertThat(
+            GetSyncReceiptsFromPeerTask.maxContinuations(
+                new BlockHeaderTestFixture().gasLimit(gasLimit).buildHeader()))
+        .isEqualTo(expected);
+  }
+
   @Test
   public void validateResultChecksAllPartialReceiptsEvenWhenFirstRequestBlockIsComplete() {
     // Regression test: when the first block in the request becomes complete and the partial
     // block is a later one, the size loop must start from index 0 (not
     // firstBlockPartialReceipts.size()) so none of the later block's receipts are skipped.
     final MockedBlock blockA = mockBlock(1, 1);
-    final MockedBlock blockB = mockBlockWithGasLimit(2, 1, 800L);
+    final MockedBlock blockB = mockBlockWithGasLimit(2, 2, 800L);
     final SyncTransactionReceipt receiptForA = toResponseReceipt(blockA.receipts.getFirst());
 
     final GetSyncReceiptsFromPeerTask task =

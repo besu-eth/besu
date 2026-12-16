@@ -15,11 +15,9 @@
 package org.hyperledger.besu.ethereum.mainnet;
 
 import static org.hyperledger.besu.evm.worldstate.CodeDelegationHelper.getTarget;
-import static org.hyperledger.besu.evm.worldstate.CodeDelegationHelper.hasCodeDelegation;
 
 import org.hyperledger.besu.datatypes.AccessListEntry;
 import org.hyperledger.besu.datatypes.Address;
-import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.core.ProcessableBlockHeader;
@@ -37,15 +35,19 @@ import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.account.MutableAccount;
 import org.hyperledger.besu.evm.account.MutableAccount.BalanceUnderflowException;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
+import org.hyperledger.besu.evm.frame.Eip7928AccessList;
 import org.hyperledger.besu.evm.frame.ExceptionalHaltReason;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 import org.hyperledger.besu.evm.gascalculator.StateGasCostCalculator;
+import org.hyperledger.besu.evm.internal.AddressStorageSlotKey;
+import org.hyperledger.besu.evm.internal.EvmInterruptedException;
 import org.hyperledger.besu.evm.log.TransferLogEmitter;
 import org.hyperledger.besu.evm.processor.AbstractMessageProcessor;
 import org.hyperledger.besu.evm.processor.ContractCreationProcessor;
 import org.hyperledger.besu.evm.processor.MessageCallProcessor;
 import org.hyperledger.besu.evm.tracing.OperationTracer;
+import org.hyperledger.besu.evm.v2.worldstate.JournaledWorldUpdaterV2;
 import org.hyperledger.besu.evm.worldstate.CodeDelegationHelper;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 
@@ -55,8 +57,6 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 
-import com.google.common.collect.HashMultimap;
-import com.google.common.collect.Multimap;
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
 import org.slf4j.Logger;
@@ -89,6 +89,8 @@ public class MainnetTransactionProcessor {
 
   private final TransferLogEmitter transferLogEmitter;
 
+  private final TopLevelTransactionSupport topLevelSupport;
+
   private MainnetTransactionProcessor(
       final GasCalculator gasCalculator,
       final TransactionValidatorFactory transactionValidatorFactory,
@@ -112,6 +114,12 @@ public class MainnetTransactionProcessor {
     this.coinbaseFeePriceCalculator = coinbaseFeePriceCalculator;
     this.maybeCodeDelegationProcessor = Optional.ofNullable(maybeCodeDelegationProcessor);
     this.transferLogEmitter = transferLogEmitter;
+    this.topLevelSupport =
+        new TopLevelTransactionSupport(
+            gasCalculator,
+            messageCallProcessor,
+            coinbaseFeePriceCalculator,
+            messageCallProcessor.followsCodeDelegation());
   }
 
   /**
@@ -227,7 +235,9 @@ public class MainnetTransactionProcessor {
 
       final Address senderAddress = transaction.getSender();
       final MutableAccount sender = worldState.getOrCreateSenderAccount(senderAddress);
-      accessLocationTracker.ifPresent(t -> t.addTouchedAccount(senderAddress));
+      if (accessLocationTracker.isPresent()) {
+        accessLocationTracker.get().addTouchedAccount(senderAddress);
+      }
 
       validationResult =
           transactionValidator.validateForSender(transaction, sender, transactionValidationParams);
@@ -237,8 +247,6 @@ public class MainnetTransactionProcessor {
       }
 
       operationTracer.tracePrepareTransaction(worldState, transaction);
-
-      final Set<Address> eip2930WarmAddressList = new HashSet<>(Address.SIZE);
 
       final long previousNonce = sender.incrementNonce();
       LOG.trace(
@@ -272,14 +280,17 @@ public class MainnetTransactionProcessor {
 
       final List<AccessListEntry> eip2930AccessListEntries =
           transaction.getAccessList().orElse(List.of());
+      final Set<Address> eip2930WarmAddressList =
+          HashSet.newHashSet(eip2930AccessListEntries.size() + 1);
       // we need to keep a separate hash set of addresses in case they specify no storage.
       // No-storage is a common pattern, especially for Externally Owned Accounts
-      final Multimap<Address, Bytes32> eip2930StorageList = HashMultimap.create();
+      final HashSet<AddressStorageSlotKey> filteredEip2930StorageList = new HashSet<>();
       for (final var entry : eip2930AccessListEntries) {
         final Address address = entry.address();
         eip2930WarmAddressList.add(address);
-        final List<Bytes32> storageKeys = entry.storageKeys();
-        eip2930StorageList.putAll(address, storageKeys);
+        for (Bytes32 slot : entry.storageKeys()) {
+          filteredEip2930StorageList.add(new AddressStorageSlotKey(address, slot));
+        }
       }
       if (warmCoinbase) {
         eip2930WarmAddressList.add(miningBeneficiary);
@@ -334,11 +345,12 @@ public class MainnetTransactionProcessor {
           // processing never does this, since both arrive with Amsterdam; it happens only when a
           // block access list is collected artificially for an earlier block. No top-frame charge
           // replays the authorizations here, so record every authority now.
-          accessLocationTracker.ifPresent(
-              tracker ->
-                  codeDelegationResult
-                      .authorityAccesses()
-                      .forEach(access -> tracker.addTouchedAccount(access.authority())));
+          if (accessLocationTracker.isPresent()) {
+            for (final CodeDelegationResult.AuthorityAccess access :
+                codeDelegationResult.authorityAccesses()) {
+              accessLocationTracker.get().addTouchedAccount(access.authority());
+            }
+          }
           // The intrinsic already validated the charge, so there is nothing left to fail.
           codeDelegationRefund =
               gasCalculator.calculateDelegateCodeGasRefund(
@@ -359,15 +371,30 @@ public class MainnetTransactionProcessor {
           intrinsicExecutionGas);
 
       // EIP-8037: execution gas is capped at TX_MAX_GAS_LIMIT, so anything bought above that cap
-      // can
-      // only ever be spent as state gas and starts in the reservoir. Pre-Amsterdam the cap is
-      // Long.MAX_VALUE, leaving the whole budget as execution gas.
-      final long executionBudget =
-          Math.max(0L, stateGasCalc.transactionExecutionGasLimit() - intrinsicExecutionGas);
+      // can only ever be spent as state gas and starts in the reservoir. Pre-Amsterdam, and in
+      // eth_simulateV1 without validation, the cap is Long.MAX_VALUE, leaving the whole budget as
+      // execution gas.
+      final long executionGasLimit =
+          transactionValidationParams.isAllowExceedingExecutionGasLimit()
+              ? Long.MAX_VALUE
+              : stateGasCalc.transactionExecutionGasLimit();
+      final long executionBudget = Math.max(0L, executionGasLimit - intrinsicExecutionGas);
       final long initialGas = Math.min(executionBudget, gasAvailable);
       final long initialStateGasReservoir = gasAvailable - initialGas;
 
-      final WorldUpdater worldUpdater = frameWorldState.updater();
+      // EVM v2 frames share one journal, unless the tracer accesses the world state
+      final WorldUpdater worldUpdater;
+      final Set<AddressStorageSlotKey> frameWarmStorage;
+      if (messageCallProcessor.runsOnEvmV2() && operationTracer.allowsJournal()) {
+        final JournaledWorldUpdaterV2 journal = new JournaledWorldUpdaterV2(frameWorldState);
+        // the journal keeps the warm slots, starting with the access list's
+        filteredEip2930StorageList.forEach(key -> journal.warmUpStorage(key.address(), key.slot()));
+        worldUpdater = journal;
+        frameWarmStorage = Set.of();
+      } else {
+        worldUpdater = frameWorldState.updater();
+        frameWarmStorage = filteredEip2930StorageList;
+      }
 
       operationTracer.traceStartTransaction(worldUpdater, transaction);
 
@@ -387,7 +414,9 @@ public class MainnetTransactionProcessor {
               .completer(__ -> {})
               .miningBeneficiary(miningBeneficiary)
               .blockHashLookup(blockHashLookup)
-              .eip2930AccessListWarmStorage(eip2930StorageList);
+              .eip2930AccessListWarmStorage(frameWarmStorage)
+              .enableEvmV2(messageCallProcessor.runsOnEvmV2())
+              .operationTracer(operationTracer);
 
       accessLocationTracker.ifPresent(commonMessageFrameBuilder::eip7928AccessList);
 
@@ -410,7 +439,9 @@ public class MainnetTransactionProcessor {
           final Account existingTarget = frameWorldState.get(contractAddress);
           createTargetAlreadyAlive = existingTarget != null && !existingTarget.isEmpty();
         }
-        accessLocationTracker.ifPresent(t -> t.addTouchedAccount(contractAddress));
+        if (accessLocationTracker.isPresent()) {
+          accessLocationTracker.get().addTouchedAccount(contractAddress);
+        }
 
         final Bytes initCodeBytes = transaction.getPayload();
         Code code = new Code(initCodeBytes);
@@ -462,9 +493,13 @@ public class MainnetTransactionProcessor {
       // frame spill and refund a second time. prepCharges already holds what it needs.
       initialFrame.resetStateGasSpilled();
 
-      Deque<MessageFrame> messageFrameStack = initialFrame.getMessageFrameStack();
-      while (!messageFrameStack.isEmpty()) {
-        process(messageFrameStack.peekFirst(), operationTracer);
+      if (prepCharges.halted()) {
+        getMessageProcessor(initialFrame.getType()).haltBeforeStart(initialFrame);
+      } else {
+        Deque<MessageFrame> messageFrameStack = initialFrame.getMessageFrameStack();
+        while (!messageFrameStack.isEmpty()) {
+          process(messageFrameStack.peekFirst());
+        }
       }
 
       // Under two-dimensional gas, tx.gasLimit may exceed TX_MAX_GAS_LIMIT to accommodate state
@@ -473,14 +508,13 @@ public class MainnetTransactionProcessor {
           initialFrame.getRemainingGas() + initialFrame.getStateGasReservoir();
       final long totalConsumed = transaction.getGasLimit() - totalRemaining;
       final long executionConsumed = totalConsumed - initialFrame.getStateGasUsed();
-      final boolean executionGasLimitExceeded =
-          executionConsumed > stateGasCalc.transactionExecutionGasLimit();
+      final boolean executionGasLimitExceeded = executionConsumed > executionGasLimit;
       if (executionGasLimitExceeded) {
         LOG.debug(
             "Transaction {} execution gas {} exceeds TX_MAX_GAS_LIMIT {}, reverting",
             transaction.getHash(),
             executionConsumed,
-            stateGasCalc.transactionExecutionGasLimit());
+            executionGasLimit);
       }
 
       final boolean txSucceeded =
@@ -569,28 +603,22 @@ public class MainnetTransactionProcessor {
               .build()
               .calculate();
       final long stateGasUsed = gasResult.effectiveStateGas();
-      final long gasUsedByTransaction = gasResult.gasUsedByTransaction();
+      final long totalGasBudget = gasResult.totalGasBudget();
       final long usedGas = gasResult.usedGas();
       LOG.trace(
-          "EIP-8037 TX_END gasUsed={} stateGasUsed={} reservoir={}",
-          gasUsedByTransaction,
+          "EIP-8037 TX_END totalGasBudget={} stateGasUsed={} reservoir={}",
+          totalGasBudget,
           stateGasUsed,
           initialFrame.getStateGasReservoir());
-      final CoinbaseFeePriceCalculator coinbaseCalculator;
-      if (blockHeader.getBaseFee().isPresent()) {
-        final Wei baseFee = blockHeader.getBaseFee().get();
-        final boolean gasPriceBelowBaseFee = transactionGasPrice.compareTo(baseFee) < 0;
-        if (transactionValidationParams.allowUnderpricedGas()
-            || transactionValidationParams.isPreserveCallerGasPricing()) {
-          coinbaseCalculator =
-              gasPriceBelowBaseFee ? (a, b, c) -> Wei.ZERO : coinbaseFeePriceCalculator;
-        } else {
-          if (gasPriceBelowBaseFee) {
-            final Optional<PartialBlockAccessView> partialBlockAccessView =
-                accessLocationTracker.map(
-                    tracker -> tracker.createPartialBlockAccessView(worldState));
-            return TransactionProcessingResult.failed(
-                gasUsedByTransaction,
+      final Optional<CoinbaseFeePriceCalculator> coinbaseCalculator =
+          topLevelSupport.coinbaseCalculator(
+              blockHeader, transactionGasPrice, transactionValidationParams);
+      if (coinbaseCalculator.isEmpty()) {
+        final Optional<PartialBlockAccessView> partialBlockAccessView =
+            accessLocationTracker.map(tracker -> tracker.createPartialBlockAccessView(worldState));
+        final TransactionProcessingResult underpricedResult =
+            TransactionProcessingResult.failed(
+                totalGasBudget,
                 refundedGas,
                 usedGas,
                 stateGasUsed,
@@ -600,25 +628,17 @@ public class MainnetTransactionProcessor {
                 Optional.empty(),
                 Optional.empty(),
                 partialBlockAccessView);
-          }
-          coinbaseCalculator = coinbaseFeePriceCalculator;
-        }
-      } else {
-        coinbaseCalculator = CoinbaseFeePriceCalculator.frontier();
+        underpricedResult.setExecutionGasUsedForBlock(gasResult.executionGas());
+        return underpricedResult;
       }
 
       final Wei coinbaseWeiDelta =
-          coinbaseCalculator.price(usedGas, transactionGasPrice, blockHeader.getBaseFee());
+          coinbaseCalculator.get().price(usedGas, transactionGasPrice, blockHeader.getBaseFee());
 
       operationTracer.traceBeforeRewardTransaction(worldUpdater, transaction, coinbaseWeiDelta);
 
-      // EIP-158 & EIP-7928: coinbase is considered "touched" even when fees are zero.
-      // Touching ensures an *empty* coinbase can be deleted during state clearing.
-      final MutableAccount coinbase = worldState.getOrCreate(miningBeneficiary);
-      accessLocationTracker.ifPresent(t -> t.addTouchedAccount(miningBeneficiary));
-      if (!coinbaseWeiDelta.isZero()) {
-        coinbase.incrementBalance(coinbaseWeiDelta);
-      }
+      TopLevelTransactionSupport.creditCoinbase(
+          worldState, miningBeneficiary, coinbaseWeiDelta, accessLocationTracker);
 
       // For a failed transaction all selfDestructs must have been rolled back by the frame.
       // Guard here as defense-in-depth: if any leak path (e.g. executionGasLimitExceeded) leaves
@@ -640,11 +660,11 @@ public class MainnetTransactionProcessor {
           txSucceeded,
           initialFrame.getOutputData(),
           initialFrame.getLogs(),
-          gasUsedByTransaction,
+          totalGasBudget,
           effectiveSelfDestructs,
           0L);
 
-      settleSelfDestructs(worldState, effectiveSelfDestructs);
+      topLevelSupport.settleSelfDestructs(worldState, effectiveSelfDestructs);
 
       if (clearEmptyAccounts) {
         worldState.clearAccountsThatAreEmpty();
@@ -657,7 +677,7 @@ public class MainnetTransactionProcessor {
         final TransactionProcessingResult successResult =
             TransactionProcessingResult.successful(
                 initialFrame.getLogs(),
-                gasUsedByTransaction,
+                totalGasBudget,
                 refundedGas,
                 usedGas,
                 stateGasUsed,
@@ -681,7 +701,7 @@ public class MainnetTransactionProcessor {
         }
         final TransactionProcessingResult failedResult =
             TransactionProcessingResult.failed(
-                gasUsedByTransaction,
+                totalGasBudget,
                 refundedGas,
                 usedGas,
                 stateGasUsed,
@@ -707,9 +727,8 @@ public class MainnetTransactionProcessor {
       // need to throw to trigger the heal
       throw re;
     } catch (final RuntimeException re) {
-      final var cause = re.getCause();
       // in case of an interruption then just return without calling any other tracing method
-      if (cause != null && cause instanceof InterruptedException) {
+      if (re instanceof EvmInterruptedException || re.getCause() instanceof InterruptedException) {
         LOG.atDebug()
             .setMessage("Interrupted while processing the transaction with hash {}")
             .addArgument(transaction::getHash)
@@ -745,10 +764,10 @@ public class MainnetTransactionProcessor {
     }
   }
 
-  public void process(final MessageFrame frame, final OperationTracer operationTracer) {
+  public void process(final MessageFrame frame) {
     final AbstractMessageProcessor executor = getMessageProcessor(frame.getType());
 
-    executor.process(frame, operationTracer);
+    executor.process(frame);
   }
 
   public AbstractMessageProcessor getMessageProcessor(final MessageFrame.Type type) {
@@ -805,7 +824,7 @@ public class MainnetTransactionProcessor {
    * @param create the contract-creation NEW_ACCOUNT charge
    * @param authorizations the EIP-7702 per-authority charges, taken as a whole
    * @param recipient the dispatch-entry charge on the recipient
-   * @param halted whether any of them ran out of gas, leaving the frame exceptionally halted
+   * @param halted whether any of them ran out of gas, so the frame must not execute
    */
   private record PrepCharges(
       StateCharge create, StateCharge authorizations, StateCharge recipient, boolean halted) {}
@@ -835,8 +854,9 @@ public class MainnetTransactionProcessor {
   /**
    * Runs the top frame's preparation phase before any opcode executes, in spec order: the
    * contract-creation charge, the per-authority delegation charges, then the dispatch-entry
-   * recipient load and charge. The first unaffordable charge halts the frame and skips the rest,
-   * which is what keeps a recipient the transaction never got to load out of the block access list.
+   * recipient load and charge. The first unaffordable charge stops the preparation and skips the
+   * rest, which is what keeps a recipient the transaction never got to load out of the block access
+   * list.
    */
   private PrepCharges chargeTopFrame(
       final MessageFrame initialFrame,
@@ -876,12 +896,16 @@ public class MainnetTransactionProcessor {
         // EIP-7928: the load precedes the charge, so the recipient stays listed even when its own
         // entry charge runs out of gas — but an authorization out-of-gas, which comes first,
         // leaves it out.
-        initialFrame.getEip7928AccessList().ifPresent(bal -> bal.addTouchedAccount(to));
+        final Optional<Eip7928AccessList> accessList = initialFrame.getEip7928AccessList();
+        if (accessList.isPresent()) {
+          accessList.get().addTouchedAccount(to);
+        }
+
         if (stateGasActive) {
           // Measured because the leaf it pays for rolls back with a failed transaction, unlike a
           // delegation, which survives one.
           final StateGasMark mark = StateGasMark.of(initialFrame);
-          outOfGas = !chargeTransactionEntry(initialFrame, frameWorldState, to, stateGasCalc);
+          outOfGas = !topLevelSupport.chargeTransactionEntry(initialFrame, frameWorldState, to);
           recipient = mark.chargeSince(initialFrame);
         }
       }
@@ -889,7 +913,6 @@ public class MainnetTransactionProcessor {
 
     if (outOfGas) {
       initialFrame.setExceptionalHaltReason(Optional.of(ExceptionalHaltReason.INSUFFICIENT_GAS));
-      initialFrame.setState(MessageFrame.State.EXCEPTIONAL_HALT);
     }
     return new PrepCharges(create, authorizations, recipient, outOfGas);
   }
@@ -908,10 +931,12 @@ public class MainnetTransactionProcessor {
       final StateGasCostCalculator stateGasCalc,
       final List<CodeDelegationResult.AuthorityAccess> delegationAccesses) {
     final long accountWriteCost = gasCalculator.getAccountWriteGasCost();
+    final Optional<Eip7928AccessList> accessList = initialFrame.getEip7928AccessList();
     for (final CodeDelegationResult.AuthorityAccess access : delegationAccesses) {
-      initialFrame
-          .getEip7928AccessList()
-          .ifPresent(bal -> bal.addTouchedAccount(access.authority()));
+      if (accessList.isPresent()) {
+        accessList.get().addTouchedAccount(access.authority());
+      }
+
       if (access.newAccount()
           && !initialFrame.consumeStateGas(stateGasCalc.emptyAccountDelegationStateGas())) {
         return false;
@@ -929,75 +954,6 @@ public class MainnetTransactionProcessor {
     return true;
   }
 
-  /**
-   * Charges the EIP-2780 dispatch-entry costs on the depth-0 frame of a non-create transaction:
-   * NEW_ACCOUNT when value materialises an empty recipient leaf, then the access to a delegated
-   * recipient's target. {@code worldState} is the transaction-level updater, which already has the
-   * recipient cached from code resolution, so reading it pre-value-transfer costs no extra lookup.
-   *
-   * @return true if both charges were afforded, false on out-of-gas
-   */
-  private boolean chargeTransactionEntry(
-      final MessageFrame initialFrame,
-      final WorldUpdater worldState,
-      final Address to,
-      final StateGasCostCalculator stateGasCalc) {
-    final Account recipient = worldState.get(to);
-    // Positive value to a non-alive recipient. Precompiles are deliberately not excluded, since
-    // a zero-balance precompile is not "alive" under EIP-161 either.
-    if (!initialFrame.getValue().isZero()
-        && (recipient == null || recipient.isEmpty())
-        && !initialFrame.consumeStateGas(stateGasCalc.newAccountStateGas())) {
-      return false;
-    }
-    // EIP-2780: the top-level access to a delegated recipient's target is warm/cold aware.
-    if (recipient != null && hasCodeDelegation(recipient.getCode())) {
-      final Address target = CodeDelegationHelper.getTargetAddress(recipient.getCode());
-      // Precompiles are warm by construction, but warmUpAddress still has to run: its side effect
-      // must stand for any later access.
-      final boolean targetWasWarm =
-          initialFrame.warmUpAddress(target) || gasCalculator.isPrecompile(target);
-      final long delegationAccessCost =
-          targetWasWarm
-              ? gasCalculator.getWarmStorageReadCost()
-              : gasCalculator.getColdAccountAccessCost();
-      if (initialFrame.getRemainingGas() < delegationAccessCost) {
-        return false;
-      }
-      initialFrame.decrementRemainingGas(delegationAccessCost);
-      // EIP-7928: the target is loaded only once its access is paid for, so an access charge that
-      // runs out of gas has to leave it out of the list entirely.
-      initialFrame.getEip7928AccessList().ifPresent(bal -> bal.addTouchedAccount(target));
-    }
-    return true;
-  }
-
-  /**
-   * Settles accounts marked for self-destruction at transaction finalization. Under EIP-8246 each
-   * account is cleared (nonce reset, code and storage removed) but keeps its balance — EIP-161
-   * state clearing (via {@code clearAccountsThatAreEmpty}) then removes any account left with a
-   * zero balance. Pre-EIP-8246 the accounts are deleted outright.
-   *
-   * @param worldState the world state updater
-   * @param selfDestructs the addresses marked for self-destruction
-   */
-  private void settleSelfDestructs(
-      final WorldUpdater worldState, final Set<Address> selfDestructs) {
-    if (gasCalculator.isSelfDestructBalancePreserved()) {
-      selfDestructs.forEach(
-          address -> {
-            final MutableAccount account = worldState.getAccount(address);
-            if (account != null) {
-              account.setNonce(0L);
-              account.setCode(Bytes.EMPTY);
-              account.clearStorage();
-            }
-          });
-    } else {
-      selfDestructs.forEach(worldState::deleteAccount);
-    }
-  }
-
   private String printableStackTraceFromThrowable(final RuntimeException re) {
     final StringBuilder builder = new StringBuilder();
 
@@ -1013,27 +969,10 @@ public class MainnetTransactionProcessor {
       final Set<Address> warmAddressList,
       final Account contract,
       final Optional<AccessLocationTracker> accessLocationTracker) {
-    if (contract == null) {
-      return Code.EMPTY_CODE;
-    }
-
-    final Hash codeHash = contract.getCodeHash();
-    if (codeHash == null || codeHash.equals(Hash.EMPTY)) {
-      return Code.EMPTY_CODE;
-    }
-
-    if (hasCodeDelegation(contract.getCode())) {
-      return delegationTargetCode(worldUpdater, warmAddressList, contract, accessLocationTracker);
-    }
-
-    // Bonsai accounts may have a fully cached code, so we use that one
-    if (contract.getCodeCache() != null) {
-      return contract.getOrCreateCachedCode();
-    }
-
-    // Any other account can only use the cached jump dest analysis if available
-    return messageCallProcessor.getOrCreateCachedJumpDest(
-        contract.getCodeHash(), contract.getCode());
+    return topLevelSupport.accountCode(
+        contract,
+        delegated ->
+            delegationTargetCode(worldUpdater, warmAddressList, delegated, accessLocationTracker));
   }
 
   private Code delegationTargetCode(

@@ -23,9 +23,11 @@ import static org.hyperledger.besu.plugin.data.TransactionSelectionResult.PLUGIN
 import static org.hyperledger.besu.plugin.data.TransactionSelectionResult.SELECTED;
 import static org.hyperledger.besu.plugin.data.TransactionSelectionResult.SELECTED_ROLLBACK;
 import static org.hyperledger.besu.plugin.data.TransactionSelectionResult.SELECTION_CANCELLED;
+import static org.hyperledger.besu.plugin.data.TransactionSelectionResult.SENDER_WITH_PREVIOUS_TX_NOT_SELECTED;
 import static org.hyperledger.besu.plugin.data.TransactionSelectionResult.TX_EVALUATION_TOO_LONG;
 
 import org.hyperledger.besu.datatypes.Address;
+import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.blockcreation.txselection.selectors.AbstractTransactionSelector;
 import org.hyperledger.besu.ethereum.blockcreation.txselection.selectors.BlobPriceTransactionSelector;
@@ -54,11 +56,15 @@ import org.hyperledger.besu.ethereum.mainnet.block.access.list.AccessLocationTra
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList.BlockAccessListBuilder;
 import org.hyperledger.besu.ethereum.processing.TransactionProcessingResult;
+import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
+import org.hyperledger.besu.evm.internal.EvmInterruptedException;
+import org.hyperledger.besu.evm.internal.InterruptibleExecution;
 import org.hyperledger.besu.evm.tracing.OperationTracer;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 import org.hyperledger.besu.plugin.data.TransactionSelectionResult;
 import org.hyperledger.besu.plugin.services.TransactionSelectionService;
+import org.hyperledger.besu.plugin.services.tracer.BlockAwareOperationTracer;
 import org.hyperledger.besu.plugin.services.txselection.BlockTransactionSelectionService;
 import org.hyperledger.besu.plugin.services.txselection.PluginTransactionSelector;
 import org.hyperledger.besu.plugin.services.txselection.SelectorsStateManager;
@@ -66,10 +72,16 @@ import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.NavigableSet;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -80,6 +92,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
 
 import com.google.common.base.Stopwatch;
 import org.jspecify.annotations.Nullable;
@@ -111,6 +124,9 @@ import org.slf4j.LoggerFactory;
 public class BlockTransactionSelector implements BlockTransactionSelectionService {
   private static final Logger LOG = LoggerFactory.getLogger(BlockTransactionSelector.class);
   private static final long CANCELLATION_GRACE_TIME_NANOS = TimeUnit.MILLISECONDS.toNanos(100);
+  private static final TransactionSelectionResult EXECUTION_INTERRUPTED_RESULT =
+      TransactionSelectionResult.invalidPenalized(
+          TransactionInvalidReason.EXECUTION_INTERRUPTED.name());
   private final AtomicBoolean isCancelled = new AtomicBoolean(false);
   private final MainnetTransactionProcessor transactionProcessor;
   private final Blockchain blockchain;
@@ -120,12 +136,17 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
   private final TransactionSelectionResults transactionSelectionResults =
       new TransactionSelectionResults();
   private final List<AbstractTransactionSelector> transactionSelectors;
+  // only without plugin selector, since the fast path skips the not selected notifications
+  private final Optional<SkipSenderTransactionSelector> fastSkipSenderSelector;
   private final SelectorsStateManager selectorsStateManager;
   private final TransactionSelectionService transactionSelectionService;
   private final PluginTransactionSelector pluginTransactionSelector;
   private final OperationTracer operationTracer;
   private final EthScheduler ethScheduler;
   private final AtomicBoolean isTimeout = new AtomicBoolean(false);
+  // Set once the selection results are handed to the block creator, see stopAcceptingCommits.
+  // Guarded by isTimeout, as commit is.
+  private boolean commitsStopped = false;
   private final long blockTxsSelectionMaxTimeNanos;
   private final long pluginTxsSelectionMaxTimeNanos;
   private final Optional<BlockAccessList.BlockAccessListBuilder> maybeBlockAccessListBuilder;
@@ -138,7 +159,13 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
   private volatile @Nullable TransactionSelectionResult validTxSelectionTimeoutResult;
   private volatile @Nullable TransactionSelectionResult invalidTxSelectionTimeoutResult;
   private volatile @Nullable FutureTask<Void> currTxSelectionTask;
+  // The current task with the execution wrapping its body, published as one so that cancel()
+  // always interrupts the execution of the very task it cancels, even when it races a phase
+  // change. Interrupting through the execution keeps the kill switch armed only until the
+  // interrupted task exits, instead of for a fixed armed period.
+  private volatile @Nullable CurrentSelection currTxSelection;
   private final List<CompletableFuture<Void>> scheduledSelectionTasks = new ArrayList<>(2);
+  private final List<Transaction> inclusionListTransactions;
 
   public BlockTransactionSelector(
       final MiningConfiguration miningConfiguration,
@@ -154,7 +181,8 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
       final PluginTransactionSelector pluginTransactionSelector,
       final EthScheduler ethScheduler,
       final SelectorsStateManager selectorsStateManager,
-      final Optional<BlockAccessList.BlockAccessListBuilder> maybeBlockAccessListBuilder) {
+      final Optional<BlockAccessList.BlockAccessListBuilder> maybeBlockAccessListBuilder,
+      final Set<Transaction> inclusionListTransactions) {
     this.transactionProcessor = transactionProcessor;
     this.blockchain = blockchain;
     this.worldState = worldState;
@@ -173,9 +201,24 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
     this.transactionSelectors =
         createTransactionSelectors(
             blockSelectionContext, selectorsStateManager, maybeBlockAccessListBuilder);
+    this.fastSkipSenderSelector =
+        pluginTransactionSelector == PluginTransactionSelector.ACCEPT_ALL
+            ? transactionSelectors.stream()
+                .filter(SkipSenderTransactionSelector.class::isInstance)
+                .map(SkipSenderTransactionSelector.class::cast)
+                .findFirst()
+            : Optional.empty();
     this.pluginTransactionSelector = pluginTransactionSelector;
+    // Interruption is handled by the EvmKillSwitch polls inside the EVM loops, so no tracer is
+    // needed for it: with no plugin tracer the selection runs the fast untraced loop. The
+    // canonical NO_TRACING is what the interpreter loops test for to take their untraced paths.
+    // Only the default no-op tracer is replaced, by identity: a plugin tracer may report itself
+    // disabled and still rely on the transaction-level callbacks, which are not gated on it.
+    final var pluginOperationTracer = pluginTransactionSelector.getOperationTracer();
     this.operationTracer =
-        new InterruptibleOperationTracer(pluginTransactionSelector.getOperationTracer());
+        pluginOperationTracer == BlockAwareOperationTracer.NO_TRACING
+            ? OperationTracer.NO_TRACING
+            : pluginOperationTracer;
     this.blockWorldStateUpdater = worldState.updater();
     this.txWorldStateUpdater = blockWorldStateUpdater.updater();
     final var blockTxsSelectionMaxTime =
@@ -184,6 +227,7 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
     this.pluginTxsSelectionMaxTimeNanos =
         miningConfiguration.getPluginTxsSelectionMaxTime(blockTxsSelectionMaxTime).toNanos();
     this.maybeBlockAccessListBuilder = maybeBlockAccessListBuilder;
+    this.inclusionListTransactions = List.copyOf(inclusionListTransactions);
   }
 
   private List<AbstractTransactionSelector> createTransactionSelectors(
@@ -212,12 +256,34 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
    *     evaluation.
    */
   public TransactionSelectionResults buildTransactionListForBlock() {
-    blockSelectionContext.transactionPool().selectTransactions(this::timeLimitedSelection);
+    try {
+      blockSelectionContext.transactionPool().selectTransactions(this::timeLimitedSelection);
+
+      selectInclusionListTransactions();
+    } finally {
+      // the block creator assembles the block from the results once this method returns
+      stopAcceptingCommits();
+    }
+
     LOG.atTrace()
         .setMessage("Transaction selection result {}")
         .addArgument(transactionSelectionResults::toTraceLog)
         .log();
     return transactionSelectionResults;
+  }
+
+  /**
+   * Stops any further transaction from being committed, when the selection results are handed to
+   * the block creator. A selection task that was cancelled or timed out can still be executing a
+   * transaction at that point, as the selection only waits for it for the rest of its time budget.
+   * Once this returns, no commit is in progress and none can start, so the selection results and
+   * the world state the block is assembled from no longer change. A commit that happens before,
+   * while the selection still waits for the task, includes the transaction as usual.
+   */
+  private void stopAcceptingCommits() {
+    synchronized (isTimeout) {
+      commitsStopped = true;
+    }
   }
 
   /**
@@ -231,16 +297,136 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
     return CompletableFuture.allOf(scheduledSelectionTasks.toArray(CompletableFuture[]::new));
   }
 
+  /**
+   * Evaluates the inclusion list transactions (EIP-7805) that are not already part of the block,
+   * after the other transactions have been evaluated. This is not time-limited: a block that leaves
+   * out an inclusion list transaction that could have been included does not satisfy the inclusion
+   * list.
+   */
+  private void selectInclusionListTransactions() {
+    if (inclusionListTransactions.isEmpty() || isCancelled.get()) {
+      return;
+    }
+
+    if (isTimeout.get() && !resetTimeoutAfterSelectionTasksStopped()) {
+      LOG.warn(
+          "Skipping the selection of {} inclusion list transactions, since the timed out"
+              + " transaction selection is still running",
+          inclusionListTransactions.size());
+      return;
+    }
+
+    final Set<Hash> alreadySelected =
+        transactionSelectionResults.getSelectedTransactions().stream()
+            .map(Transaction::getHash)
+            .collect(Collectors.toSet());
+
+    final List<Transaction> candidates =
+        sortTransactionList(
+            inclusionListTransactions.stream()
+                .filter(tx -> !alreadySelected.contains(tx.getHash()))
+                .toList());
+
+    LOG.debug(
+        "Inclusion list transactions selection will evaluate {} of {} transactions",
+        candidates.size(),
+        inclusionListTransactions.size());
+
+    for (final Transaction ilTx : candidates) {
+      final TransactionSelectionResult ilResult =
+          evaluateTransaction(new PendingTransaction.Local.Priority(ilTx));
+      LOG.atDebug()
+          .setMessage("Inclusion list tx {} selection result: {}")
+          .addArgument(ilTx::toTraceLog)
+          .addArgument(ilResult)
+          .log();
+    }
+  }
+
+  /**
+   * When the time-limited selection timed out, its task could still be running, and while the
+   * timeout flag is set nothing more can be committed to the block. Wait for the selection tasks to
+   * stop, and only then reset the flag, so the inclusion list transactions can be committed without
+   * any concurrent access to the world state.
+   *
+   * @return true if the selection tasks stopped and the timeout flag was reset
+   */
+  private boolean resetTimeoutAfterSelectionTasksStopped() {
+    try {
+      selectionTasksDone().get(blockTxsSelectionMaxTimeNanos, TimeUnit.NANOSECONDS);
+    } catch (final InterruptedException e) {
+      Thread.currentThread().interrupt();
+      return false;
+    } catch (final ExecutionException | CancellationException e) {
+      // the task has stopped anyway
+    } catch (final TimeoutException e) {
+      return false;
+    }
+    synchronized (isTimeout) {
+      isTimeout.set(false);
+    }
+    return true;
+  }
+
+  private List<Transaction> sortTransactionList(
+      final Collection<Transaction> inclusionListTransactions) {
+    // for the moment we just make sure txs are sorted by nonce for each sender (note that there
+    // could be multiple txs for the same nonce)
+    // more sophisticated sorting based on effective priority fee can be implemented later
+    final Map<Address, NavigableSet<Transaction>> txsBySender = new HashMap<>();
+
+    for (final Transaction tx : inclusionListTransactions) {
+      final Address sender;
+      try {
+        sender = tx.getSender();
+      } catch (final IllegalArgumentException | IllegalStateException e) {
+        // a tx whose signature does not recover a sender can never be included
+        LOG.atDebug()
+            .setMessage("Skipping inclusion list tx {}, its sender cannot be recovered")
+            .addArgument(tx::getHash)
+            .log();
+        continue;
+      }
+      txsBySender
+          .computeIfAbsent(
+              // compare first by nonce then by hash, in case there is more than one tx with the
+              // same nonce
+              sender,
+              k ->
+                  new TreeSet<>(
+                      Comparator.comparingLong(Transaction::getNonce)
+                          .thenComparing(t -> t.getHash().getBytes())))
+          .add(tx);
+    }
+
+    return txsBySender.values().stream().flatMap(NavigableSet::stream).toList();
+  }
+
   public void cancel() {
     isCancelled.set(true);
-    if (currTxSelectionTask != null) {
-      currTxSelectionTask.cancel(true);
+    final var selection = currTxSelection;
+    if (selection != null) {
+      // cancel first: an interrupt landing before the task registers vetoes it, and a vetoed task
+      // that completed before the cancel would surface as a selection error, not a cancellation
+      selection.task().cancel(true);
+      selection.execution().interrupt();
       LOG.debug("Cancelled transaction selection task");
     }
   }
 
-  private Map<PendingTransaction, TransactionSelectionResult> timeLimitedSelection(
-      final List<PendingTransaction> candidatePendingTransactions) {
+  /**
+   * Cancels the selection because the thread building the block was interrupted, as on shutdown by
+   * the block creation executor's {@code shutdownNow()}. That also interrupts the thread running
+   * the selection task, but the EVM ignores an interrupt the kill switch was not armed for, so
+   * without this the task would keep executing until it ran out of gas or candidates, with no
+   * scheduler left to deliver a timeout cancellation.
+   */
+  private void cancelOnInterrupt() {
+    cancel();
+  }
+
+  private Map<PendingTransaction, CompletableFuture<TransactionSelectionResult>>
+      timeLimitedSelection(final List<PendingTransaction> candidatePendingTransactions) {
     final long startTime = System.nanoTime();
 
     selectorsStateManager.blockSelectionStarted();
@@ -265,8 +451,9 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
     return internalTimeLimitedSelection(candidatePendingTransactions, remainingSelectionTime);
   }
 
-  private Map<PendingTransaction, TransactionSelectionResult> internalTimeLimitedSelection(
-      final List<PendingTransaction> candidateTransactions, final long remainingSelectionTime) {
+  private Map<PendingTransaction, CompletableFuture<TransactionSelectionResult>>
+      internalTimeLimitedSelection(
+          final List<PendingTransaction> candidateTransactions, final long remainingSelectionTime) {
     final long startTimeNanos = System.nanoTime();
 
     validTxSelectionTimeoutResult = BLOCK_SELECTION_TIMEOUT;
@@ -275,32 +462,76 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
     final CountDownLatch internalSelectionDone = new CountDownLatch(1);
 
     final var selectionResults =
-        new ConcurrentHashMap<PendingTransaction, TransactionSelectionResult>(
+        new ConcurrentHashMap<PendingTransaction, CompletableFuture<TransactionSelectionResult>>(
             candidateTransactions.size());
+    // guarded by selectionResults
+    final var selectionReturned = new AtomicBoolean(false);
 
+    final var selectionExecution = new InterruptibleExecution();
     currTxSelectionTask =
         new FutureTask<>(
             () -> {
+              // counted down out here, so that it fires even when run() vetoes an already
+              // interrupted task and the selection body never executes
               try {
-                LOG.atDebug()
-                    .setMessage(
-                        "Starting internal pool transaction selection, run time capped at {}ms, stats {}")
-                    .addArgument(() -> nanosToMillis(remainingSelectionTime))
-                    .addArgument(blockSelectionContext.transactionPool()::logStats)
-                    .log();
+                selectionExecution.run(
+                    () -> {
+                      LOG.atDebug()
+                          .setMessage(
+                              "Starting internal pool transaction selection, run time capped at {}ms, stats {}")
+                          .addArgument(() -> nanosToMillis(remainingSelectionTime))
+                          .addArgument(blockSelectionContext.transactionPool()::logStats)
+                          .log();
 
-                for (PendingTransaction candidateTx : candidateTransactions) {
-                  final var selectionResult = evaluateTransaction(candidateTx);
-                  selectionResults.put(candidateTx, selectionResult);
-                  if (selectionResult.stop()) {
-                    break;
-                  }
-                }
+                      for (PendingTransaction candidateTx : candidateTransactions) {
+                        if (fastSkipSenderSelector.isPresent()
+                            && fastSkipSenderSelector
+                                .get()
+                                .isSkipped(candidateTx.getTransaction())) {
+                          // sender already skipped: record it without a full evaluation
+                          if (selectionReturned.get() || isCancelled.get() || isTimeout.get()) {
+                            break;
+                          }
+                          transactionSelectionResults.updateNotSelected(
+                              candidateTx.getTransaction(), SENDER_WITH_PREVIOUS_TX_NOT_SELECTED);
+                          continue;
+                        }
+                        // the result is returned before the evaluation starts, since in case of a
+                        // timeout or a cancellation the evaluation could still be running when
+                        // the
+                        // selection returns, and the txpool needs to process the result when it
+                        // is ready
+                        final var futureResult =
+                            new CompletableFuture<TransactionSelectionResult>();
+                        synchronized (selectionResults) {
+                          // the txpool reads the results once the selection returns, so it would
+                          // never
+                          // see the result of an evaluation started after that
+                          if (selectionReturned.get()) {
+                            break;
+                          }
+                          selectionResults.put(candidateTx, futureResult);
+                        }
+                        final TransactionSelectionResult selectionResult;
+                        try {
+                          selectionResult = evaluateTransaction(candidateTx);
+                        } catch (final Throwable t) {
+                          futureResult.completeExceptionally(t);
+                          throw t;
+                        }
+                        futureResult.complete(selectionResult);
+                        if (selectionResult.stop()) {
+                          break;
+                        }
+                      }
+                    });
               } finally {
                 internalSelectionDone.countDown();
               }
             },
             null);
+
+    currTxSelection = new CurrentSelection(currTxSelectionTask, selectionExecution);
 
     scheduledSelectionTasks.add(
         ethScheduler.scheduleBlockCreationTask(
@@ -319,13 +550,14 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
       LOG.debug(
           "Transaction selection interrupted during execution, finalizing with current progress",
           e);
+      cancelOnInterrupt();
     } catch (TimeoutException e) {
       // synchronize since we want to be sure that there is no concurrent state update
       synchronized (isTimeout) {
         isTimeout.set(true);
       }
 
-      cancelEvaluatingTxWithGraceTime(currTxSelectionTask);
+      cancelEvaluatingTxWithGraceTime(currTxSelectionTask, selectionExecution);
 
       LOG.warn(
           "Interrupting the internal selection of transactions for block inclusion as it exceeds"
@@ -344,6 +576,9 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
       waitForCancellationToBeProcessed("Internal", internalSelectionDone, maxWaitTime);
     }
 
+    synchronized (selectionResults) {
+      selectionReturned.set(true);
+    }
     return selectionResults;
   }
 
@@ -354,21 +589,32 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
 
     final CountDownLatch pluginSelectionDone = new CountDownLatch(1);
 
+    final var selectionExecution = new InterruptibleExecution();
     currTxSelectionTask =
         new FutureTask<>(
             () -> {
+              // counted down out here, so that it fires even when run() vetoes an already
+              // interrupted task and the selection body never executes
               try {
-                LOG.atDebug()
-                    .setMessage("Starting plugin transaction selection, run time capped at {}ms")
-                    .addArgument(() -> nanosToMillis(pluginTxsSelectionMaxTimeNanos))
-                    .log();
-                transactionSelectionService.selectPendingTransactions(
-                    this, blockSelectionContext.pendingBlockHeader(), candidatePendingTransactions);
+                selectionExecution.run(
+                    () -> {
+                      LOG.atDebug()
+                          .setMessage(
+                              "Starting plugin transaction selection, run time capped at {}ms")
+                          .addArgument(() -> nanosToMillis(pluginTxsSelectionMaxTimeNanos))
+                          .log();
+                      transactionSelectionService.selectPendingTransactions(
+                          this,
+                          blockSelectionContext.pendingBlockHeader(),
+                          candidatePendingTransactions);
+                    });
               } finally {
                 pluginSelectionDone.countDown();
               }
             },
             null);
+
+    currTxSelection = new CurrentSelection(currTxSelectionTask, selectionExecution);
 
     scheduledSelectionTasks.add(
         ethScheduler.scheduleBlockCreationTask(
@@ -384,6 +630,7 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
       LOG.debug("Cancelled during plugin transaction selection", e);
     } catch (InterruptedException e) {
       LOG.debug("Interrupted during plugin transaction selection", e);
+      cancelOnInterrupt();
     } catch (TimeoutException e) {
       // synchronize since we want to be sure that there is no concurrent state update
       synchronized (isTimeout) {
@@ -392,6 +639,7 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
 
       // cancelling the task and interrupting the thread running it
       currTxSelectionTask.cancel(true);
+      selectionExecution.interrupt();
       LOG.warn(
           "Interrupting the plugin selection of transactions for block inclusion after {}ms,"
               + " as it exceeds the maximum configured duration of {}ms",
@@ -454,11 +702,13 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
           context,
           nanosToMillis(maxWaitTimeNanos),
           ex);
+      cancelOnInterrupt();
       throw new RuntimeException(ex);
     }
   }
 
-  private void cancelEvaluatingTxWithGraceTime(final FutureTask<Void> txSelectionTask) {
+  private void cancelEvaluatingTxWithGraceTime(
+      final FutureTask<Void> txSelectionTask, final InterruptibleExecution selectionExecution) {
     final long txRemainingTime;
     final var evaluationContext = currTxEvaluationContext;
     if (evaluationContext != null) {
@@ -519,6 +769,7 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
                   .log();
             }
             txSelectionTask.cancel(true);
+            selectionExecution.interrupt();
           }
         },
         Duration.ofNanos(txRemainingTime));
@@ -536,8 +787,17 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
   public TransactionSelectionResults evaluateTransactions(final List<Transaction> transactions) {
     selectorsStateManager.blockSelectionStarted();
 
-    transactions.forEach(
-        transaction -> evaluateTransaction(new PendingTransaction.Local.Priority(transaction)));
+    LOG.debug("Considering only passed {} transactions for block creation", transactions.size());
+
+    try {
+      transactions.forEach(
+          transaction -> evaluateTransaction(new PendingTransaction.Local.Priority(transaction)));
+
+      selectInclusionListTransactions();
+    } finally {
+      // the block creator assembles the block from the results once this method returns
+      stopAcceptingCommits();
+    }
 
     return transactionSelectionResults;
   }
@@ -548,13 +808,22 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
     TransactionSelectionResult evaluationResult;
     try {
       evaluationResult = evaluatePendingTransaction(pendingTransaction);
+    } catch (final EvmInterruptedException e) {
+      LOG.atDebug()
+          .setMessage("Transaction {} evaluation interrupted by a cancellation")
+          .addArgument(pendingTransaction::toTraceLog)
+          .log();
+      evaluationResult = SELECTION_CANCELLED;
     } catch (Throwable t) {
       LOG.error("Unhandled exception evaluating transaction {}", pendingTransaction, t);
       evaluationResult = INTERNAL_ERROR;
     }
 
     if (evaluationResult.selected()) {
-      return commit() ? evaluationResult : BLOCK_SELECTION_TIMEOUT;
+      if (commit()) {
+        return evaluationResult;
+      }
+      return isCancelled.get() ? SELECTION_CANCELLED : BLOCK_SELECTION_TIMEOUT;
     } else {
       rollback();
       return evaluationResult;
@@ -604,11 +873,11 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
   @Override
   public boolean commit() {
     // only add this tx to the selected set if it is not too late,
-    // this needs to be done synchronously to avoid that a concurrent timeout
-    // could start packing a block while we are updating the state here
+    // this needs to be done synchronously to avoid that a concurrent timeout, or the end of the
+    // selection, could start packing a block while we are updating the state here
     final boolean isTooLate;
     synchronized (isTimeout) {
-      isTooLate = isTimeout.get();
+      isTooLate = isTimeout.get() || commitsStopped;
       if (!isTooLate) {
         // commit the state manager before executing the pending actions
         // so the onTransactionSelected method on selectors has access to
@@ -624,10 +893,19 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
     }
 
     selectionPendingActions.clear();
+
+    if (isTooLate) {
+      // The block could be being assembled from the world state by now, so do not touch it. Still
+      // discard the refused changes: a timeout is reset before the next selection phase, which
+      // would otherwise commit them along with its own transaction.
+      txWorldStateUpdater = blockWorldStateUpdater.updater();
+      return false;
+    }
+
     blockWorldStateUpdater = worldState.updater();
     txWorldStateUpdater = blockWorldStateUpdater.updater();
 
-    return !isTooLate;
+    return true;
   }
 
   @Override
@@ -818,7 +1096,7 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
     final TransactionSelectionResult actualResult =
         isTimeout.get()
             ? rewriteSelectionResultForTimeout(evaluationContext, selectionResult)
-            : selectionResult;
+            : rewriteSelectionResultForCancellation(selectionResult);
 
     selectionPendingActions.add(new NotSelectedPendingAction(evaluationContext, actualResult));
 
@@ -857,6 +1135,20 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
         selectionResult.discard()
             ? invalidTxSelectionTimeoutResult
             : validTxSelectionTimeoutResult);
+  }
+
+  /**
+   * When the block creation is cancelled the tx that is executing is interrupted. It shouldn't be
+   * penalised so we rewrite the result to avoid it being penalised.
+   *
+   * @param selectionResult The result of the transaction selection process.
+   * @return the rewritten selection result
+   */
+  private TransactionSelectionResult rewriteSelectionResultForCancellation(
+      final TransactionSelectionResult selectionResult) {
+    return isCancelled.get() && EXECUTION_INTERRUPTED_RESULT.equals(selectionResult)
+        ? SELECTION_CANCELLED
+        : selectionResult;
   }
 
   /**
@@ -1020,4 +1312,6 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
       notifyNotSelected(evaluationContext, selectionResult);
     }
   }
+
+  private record CurrentSelection(FutureTask<Void> task, InterruptibleExecution execution) {}
 }

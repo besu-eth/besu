@@ -35,6 +35,7 @@ import org.hyperledger.besu.ethereum.p2p.discovery.discv4.internal.DiscoveryPeer
 import org.hyperledger.besu.ethereum.p2p.discovery.discv4.internal.MockPeerDiscoveryAgent;
 import org.hyperledger.besu.ethereum.p2p.discovery.discv4.internal.MockPeerDiscoveryAgent.IncomingPacket;
 import org.hyperledger.besu.ethereum.p2p.discovery.discv4.internal.PacketType;
+import org.hyperledger.besu.ethereum.p2p.discovery.discv4.internal.PeerDiscoveryController;
 import org.hyperledger.besu.ethereum.p2p.discovery.discv4.internal.packet.DaggerPacketPackage;
 import org.hyperledger.besu.ethereum.p2p.discovery.discv4.internal.packet.Packet;
 import org.hyperledger.besu.ethereum.p2p.discovery.discv4.internal.packet.PacketPackage;
@@ -58,9 +59,14 @@ import java.util.stream.Collectors;
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
 import org.apache.tuweni.units.bigints.UInt64;
+import org.ethereum.beacon.discovery.schema.EnrField;
+import org.ethereum.beacon.discovery.schema.IdentitySchema;
 import org.ethereum.beacon.discovery.schema.NodeRecord;
+import org.ethereum.beacon.discovery.schema.NodeRecordFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 public class PeerDiscoveryAgentV4Test {
 
@@ -134,6 +140,24 @@ public class PeerDiscoveryAgentV4Test {
     assertThat(nodeRecord.getTcp6Address()).isPresent();
     assertThat(nodeRecord.getTcp6Address().get().getPort()).isGreaterThan(0);
     assertThat(nodeRecord.getUdp6Address()).isPresent();
+  }
+
+  @Test
+  public void checkForkIdRejectsPeerWhoseEthEntryCannotBeDecoded() {
+    final MockPeerDiscoveryAgent agent = helper.startDiscoveryAgent();
+    final DiscoveryPeerV4 peer = helper.createDiscoveryPeer();
+    peer.setNodeRecord(
+        NodeRecordFactory.DEFAULT.createFromValues(
+            UInt64.ONE,
+            new EnrField(EnrField.ID, IdentitySchema.V4),
+            new EnrField(
+                "eth",
+                List.of(
+                    List.of(
+                        Bytes.fromHexString("0xfc64ec04"),
+                        Bytes.fromHexString("0x010203040506070809"))))));
+
+    assertThat(agent.checkForkId(peer)).isFalse();
   }
 
   @Test
@@ -258,21 +282,21 @@ public class PeerDiscoveryAgentV4Test {
     final IncomingPacket neighborsPacket = incomingPackets.get(0);
     assertThat(neighborsPacket.fromAgent).isEqualTo(agent);
 
-    // Assert that we only received 13 items.
+    // Assert that we only received MAX_NEIGHBORS_PER_PACKET (12) items.
     assertThat(neighborsPacket.packet.getPacketData(NeighborsPacketData.class).isPresent())
         .isTrue();
     final NeighborsPacketData neighbors =
         neighborsPacket.packet.getPacketData(NeighborsPacketData.class).get();
     assertThat(neighbors).isNotNull();
-    assertThat(neighbors.getNodes()).hasSize(13);
+    assertThat(neighbors.getNodes()).hasSize(PeerDiscoveryController.MAX_NEIGHBORS_PER_PACKET);
     assertThat(packetPackage.packetSerializer().encode(neighborsPacket.packet).size())
         .isLessThanOrEqualTo(1280); // under max MTU
 
-    // Assert that after removing those 13 items we're left with either 7 or 8.
-    // If we are left with 8, the test peer was returned as an item, assert that this is the case.
+    // Assert that after removing those 12 items we're left with either 8 or 9.
+    // If we are left with 9, the test peer was returned as an item, assert that this is the case.
     otherPeers.removeAll(neighbors.getNodes());
-    assertThat(otherPeers.size()).isBetween(7, 8);
-    if (otherPeers.size() == 8) {
+    assertThat(otherPeers.size()).isBetween(8, 9);
+    if (otherPeers.size() == 9) {
       assertThat(testAgent.getAdvertisedPeer().isPresent()).isTrue();
       assertThat(neighbors.getNodes()).contains(testAgent.getAdvertisedPeer().get());
     }
@@ -935,6 +959,41 @@ public class PeerDiscoveryAgentV4Test {
     assertThat(PeerDiscoveryAgentV4.deriveHost(source, mockBroadcast)).isEqualTo(sourceHost);
     // assert that a well-formed routable address in the ping packet data is used
     assertThat(PeerDiscoveryAgentV4.deriveHost(source, mockWellFormed)).isEqualTo(routableHost);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"169.254.169.254", "fe80::1", "127.1.2.3", "::1", "::ffff:127.0.0.1"})
+  void deriveHostIgnoresDisallowedPingFromAddress(final String fromHost) {
+    final String sourceHost = "50.50.50.51";
+    final Endpoint source = new Endpoint(sourceHost, 30303, Optional.empty());
+    final Endpoint from = new Endpoint(fromHost, 30303, Optional.empty());
+    final Packet ping =
+        when(mock(Packet.class).getPacketData(any()))
+            .thenReturn(
+                Optional.of(
+                    packetPackage
+                        .pingPacketDataFactory()
+                        .create(Optional.of(from), source, UInt64.ONE)))
+            .getMock();
+
+    assertThat(PeerDiscoveryAgentV4.deriveHost(source, ping)).isEqualTo(sourceHost);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"10.0.0.1", "192.168.1.1"})
+  void deriveHostUsesPrivatePingFromAddress(final String fromHost) {
+    final Endpoint source = new Endpoint("50.50.50.51", 30303, Optional.empty());
+    final Endpoint from = new Endpoint(fromHost, 30303, Optional.empty());
+    final Packet ping =
+        when(mock(Packet.class).getPacketData(any()))
+            .thenReturn(
+                Optional.of(
+                    packetPackage
+                        .pingPacketDataFactory()
+                        .create(Optional.of(from), source, UInt64.ONE)))
+            .getMock();
+
+    assertThat(PeerDiscoveryAgentV4.deriveHost(source, ping)).isEqualTo(fromHost);
   }
 
   @Test

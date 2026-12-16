@@ -140,7 +140,7 @@ class AmsterdamTargetingGasLimitCalculatorTest {
             OptionalInt.empty());
     // 21 * 131072 = 2752512 = 0x2A0000
     assertThat(calculator.currentBlobGasLimit()).isEqualTo(0x2A0000);
-    // per-tx cap: DEFAULT_MAX_BLOBS_PER_TRANSACTION (6) * 131072 = 0xC0000
+    // per-tx cap: the protocol limit (6) * 131072 = 0xC0000
     assertThat(calculator.transactionBlobGasLimitCap()).isEqualTo(0xC0000);
   }
 

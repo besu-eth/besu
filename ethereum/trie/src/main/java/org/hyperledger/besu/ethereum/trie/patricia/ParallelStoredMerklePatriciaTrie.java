@@ -25,6 +25,7 @@ import org.hyperledger.besu.ethereum.trie.NodeUpdater;
 import org.hyperledger.besu.ethereum.trie.NullNode;
 import org.hyperledger.besu.ethereum.trie.PathNodeVisitor;
 import org.hyperledger.besu.ethereum.trie.StoredNode;
+import org.hyperledger.besu.ethereum.trie.TrieBytes;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -356,7 +357,7 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
       for (final Map.Entry<Byte, List<UpdateEntry<V>>> entry : largeGroups.entrySet()) {
         final byte nibble = entry.getKey();
         final List<UpdateEntry<V>> childUpdates = entry.getValue();
-        final Bytes childLocation = Bytes.concatenate(location, Bytes.of(nibble));
+        final Bytes childLocation = TrieBytes.append(location, nibble);
 
         ForkJoinTask<Void> task =
             ForkJoinTask.adapt(
@@ -374,19 +375,26 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
       }
     }
 
-    // Process small groups sequentially in current thread
-    for (final Map.Entry<Byte, List<UpdateEntry<V>>> entry : smallGroups.entrySet()) {
-      final byte nibble = entry.getKey();
-      final List<UpdateEntry<V>> childUpdates = entry.getValue();
-      final Bytes childLocation = Bytes.concatenate(location, Bytes.of(nibble));
+    try {
+      // Process small groups sequentially in current thread
+      for (final Map.Entry<Byte, List<UpdateEntry<V>>> entry : smallGroups.entrySet()) {
+        final byte nibble = entry.getKey();
+        final List<UpdateEntry<V>> childUpdates = entry.getValue();
+        final Bytes childLocation = TrieBytes.append(location, nibble);
 
-      final Node<V> currentChild = branchWrapper.getPendingChildren().get(nibble);
-      final Node<V> updatedChild =
-          processNode(currentChild, childLocation, depth, childUpdates, maybeCommitCache);
-      branchWrapper.setChild(nibble, updatedChild);
+        final Node<V> currentChild = branchWrapper.getPendingChildren().get(nibble);
+        final Node<V> updatedChild =
+            processNode(currentChild, childLocation, depth, childUpdates, maybeCommitCache);
+        branchWrapper.setChild(nibble, updatedChild);
+      }
+    } finally {
+      // Wait for every forked child even when this thread or a sibling failed, so that no subtask
+      // outlives the traversal and keeps reading through a node loader whose storage the caller
+      // may close as soon as the exception reaches it.
+      forkJoinTasks.forEach(ForkJoinTask::quietlyJoin);
     }
 
-    // Join all tasks
+    // Rethrow the first failure among the forked children
     forkJoinTasks.forEach(ForkJoinTask::join);
 
     // Apply all child updates
@@ -422,7 +430,7 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
 
     // No divergence: all updates continue past extension
     if (divergenceIndex == extensionPath.size()) {
-      final Bytes newLocation = Bytes.concatenate(location, extensionPath);
+      final Bytes newLocation = TrieBytes.concat(location, extensionPath);
       final Node<V> newChild =
           processNode(
               extensionNode.getChild(),

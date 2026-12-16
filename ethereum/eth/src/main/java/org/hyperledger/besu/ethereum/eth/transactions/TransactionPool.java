@@ -26,6 +26,7 @@ import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason
 import static org.hyperledger.besu.ethereum.worldstate.WorldStateQueryParams.withBlockHeaderAndNoUpdateNodeHead;
 
 import org.hyperledger.besu.datatypes.Address;
+import org.hyperledger.besu.datatypes.CodeDelegation;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.datatypes.VersionedHash;
@@ -36,6 +37,7 @@ import org.hyperledger.besu.ethereum.chain.BlockAddedObserver;
 import org.hyperledger.besu.ethereum.chain.MutableBlockchain;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.Transaction;
+import org.hyperledger.besu.ethereum.core.encoding.CodeDelegationListLimit;
 import org.hyperledger.besu.ethereum.core.encoding.EncodingContext;
 import org.hyperledger.besu.ethereum.core.kzg.BlobProofBundle;
 import org.hyperledger.besu.ethereum.core.kzg.CKZG4844Helper;
@@ -45,6 +47,7 @@ import org.hyperledger.besu.ethereum.eth.manager.EthContext;
 import org.hyperledger.besu.ethereum.eth.manager.EthPeer;
 import org.hyperledger.besu.ethereum.eth.manager.EthScheduler;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
+import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
 import org.hyperledger.besu.ethereum.mainnet.TransactionValidationParams;
 import org.hyperledger.besu.ethereum.mainnet.TransactionValidator;
 import org.hyperledger.besu.ethereum.mainnet.ValidationResult;
@@ -56,9 +59,7 @@ import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 import org.hyperledger.besu.ethereum.trie.MerkleTrieException;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.BonsaiWorldState;
 import org.hyperledger.besu.evm.account.Account;
-import org.hyperledger.besu.evm.fluent.SimpleAccount;
 import org.hyperledger.besu.plugin.data.AddedBlockContext.EventType;
-import org.hyperledger.besu.util.Subscribers;
 
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
@@ -112,6 +113,9 @@ public class TransactionPool implements BlockAddedObserver {
   private final Supplier<PendingTransactions> pendingTransactionsSupplier;
   private final BlobCache cacheForBlobsOfTransactionsAddedToABlock;
   private volatile PendingTransactions pendingTransactions = new DisabledPendingTransactions();
+  // only for the pools that require it, it is an attack mitigation for the pools that are exposed
+  // to untrusted senders, and it is not applied to the ones that are not, as the gas-free ones
+  private volatile Optional<DelegationLimits> delegationLimits = Optional.empty();
   private final ProtocolSchedule protocolSchedule;
   private final ProtocolContext protocolContext;
   private final EthContext ethContext;
@@ -119,8 +123,8 @@ public class TransactionPool implements BlockAddedObserver {
   private final TransactionPoolMetrics metrics;
   private final TransactionPoolConfiguration configuration;
   private final AtomicBoolean isPoolEnabled = new AtomicBoolean(false);
-  private final PendingTransactionsListenersProxy pendingTransactionsListenersProxy =
-      new PendingTransactionsListenersProxy();
+  private final Object enableDisableLock = new Object();
+  private final TransactionEventNotifier eventNotifier;
   private volatile OptionalLong subscribeConnectId = OptionalLong.empty();
   private final SaveRestoreManager saveRestoreManager = new SaveRestoreManager();
   private final Set<Address> localSenders = ConcurrentHashMap.newKeySet();
@@ -138,7 +142,8 @@ public class TransactionPool implements BlockAddedObserver {
       final EthContext ethContext,
       final TransactionPoolMetrics metrics,
       final TransactionPoolConfiguration configuration,
-      final BlobCache blobCache) {
+      final BlobCache blobCache,
+      final TransactionEventNotifier eventNotifier) {
     this.pendingTransactionsSupplier = pendingTransactionsSupplier;
     this.protocolSchedule = protocolSchedule;
     this.protocolContext = protocolContext;
@@ -149,11 +154,12 @@ public class TransactionPool implements BlockAddedObserver {
     this.blockAddedEventOrderedProcessor =
         ethContext.getScheduler().createOrderedProcessor(Runnable::run);
     this.cacheForBlobsOfTransactionsAddedToABlock = blobCache;
+    this.eventNotifier = eventNotifier;
     initializeBlobMetrics();
-    subscribePendingTransactions(this::mapBlobsOnTransactionAdded);
-    subscribeDroppedTransactions(
-        (transaction, reason) -> unmapBlobsOnTransactionDropped(transaction));
-    subscribeDroppedTransactions(transactionBroadcaster);
+    eventNotifier.subscribePendingTransactionAdded(this::mapBlobsOnTransactionAdded);
+    eventNotifier.subscribePendingTransactionDropped(
+        (transaction, _) -> unmapBlobsOnTransactionDropped(transaction));
+    eventNotifier.subscribePendingTransactionDropped(transactionBroadcaster);
   }
 
   @VisibleForTesting
@@ -235,7 +241,7 @@ public class TransactionPool implements BlockAddedObserver {
         .log();
 
     if (!addedTransactions.isEmpty()) {
-      transactionBroadcaster.onTransactionsAdded(addedTransactions);
+      transactionBroadcaster.onRemoteTransactionsAdded(addedTransactions);
     }
     return validationResults;
   }
@@ -285,10 +291,26 @@ public class TransactionPool implements BlockAddedObserver {
         validateTransaction(transaction, isLocal, hasPriority);
 
     if (validationResult.result.isValid()) {
+      // recovering the authorities of the code delegations is expensive, and the result is cached
+      // in
+      // the transaction, so do it now, before the pool lock is taken to add the transaction
+      transaction
+          .getCodeDelegationList()
+          .ifPresent(codeDelegations -> codeDelegations.forEach(CodeDelegation::authorizer));
+
+      final PendingTransaction pendingTransaction =
+          PendingTransaction.newPendingTransaction(transaction, isLocal, hasPriority, score);
+      final Optional<DelegationLimits> limits = delegationLimits;
       final TransactionAddedResult status =
-          pendingTransactions.addTransaction(
-              PendingTransaction.newPendingTransaction(transaction, isLocal, hasPriority, score),
-              validationResult.maybeAccount);
+          limits.isPresent()
+              ? limits
+                  .get()
+                  .addTransaction(
+                      pendingTransaction,
+                      validationResult.maybeAccount,
+                      validationResult.chainHeadHash)
+              : pendingTransactions.addTransaction(
+                  pendingTransaction, validationResult.maybeAccount);
       if (status.isSuccess()) {
         LOG.atTrace()
             .setMessage("Added {} transaction {}")
@@ -363,19 +385,37 @@ public class TransactionPool implements BlockAddedObserver {
   }
 
   public long subscribePendingTransactions(final PendingTransactionAddedListener listener) {
-    return pendingTransactionsListenersProxy.onAddedListeners.subscribe(listener);
+    return eventNotifier.subscribePendingTransactionAdded(listener);
+  }
+
+  public long subscribePendingTransactionsAsync(final PendingTransactionAddedListener listener) {
+    return eventNotifier.subscribePendingTransactionAddedAsync(listener);
+  }
+
+  public long subscribePendingTransactionsAsync(
+      final PendingTransactionAddedListener listener, final String listenerName) {
+    return eventNotifier.subscribePendingTransactionAddedAsync(listener, listenerName);
   }
 
   public void unsubscribePendingTransactions(final long id) {
-    pendingTransactionsListenersProxy.onAddedListeners.unsubscribe(id);
+    eventNotifier.unsubscribePendingTransactionAdded(id);
   }
 
   public long subscribeDroppedTransactions(final PendingTransactionDroppedListener listener) {
-    return pendingTransactionsListenersProxy.onDroppedListeners.subscribe(listener);
+    return eventNotifier.subscribePendingTransactionDropped(listener);
+  }
+
+  public long subscribeDroppedTransactionsAsync(final PendingTransactionDroppedListener listener) {
+    return eventNotifier.subscribePendingTransactionDroppedAsync(listener);
+  }
+
+  public long subscribeDroppedTransactionsAsync(
+      final PendingTransactionDroppedListener listener, final String listenerName) {
+    return eventNotifier.subscribePendingTransactionDroppedAsync(listener, listenerName);
   }
 
   public void unsubscribeDroppedTransactions(final long id) {
-    pendingTransactionsListenersProxy.onDroppedListeners.unsubscribe(id);
+    eventNotifier.unsubscribePendingTransactionDropped(id);
   }
 
   @Override
@@ -409,17 +449,77 @@ public class TransactionPool implements BlockAddedObserver {
 
   private void processBlockAddedEvent(final BlockAddedEvent e) {
     final long started = System.currentTimeMillis();
-    pendingTransactions.manageBlockAdded(
-        e.getHeader(),
-        e.getAddedTransactions(),
-        e.getRemovedTransactions(),
-        protocolSchedule.getByBlockHeader(e.getHeader()).getFeeMarket());
+    final FeeMarket feeMarket = protocolSchedule.getByBlockHeader(e.getHeader()).getFeeMarket();
+    if (e.isDeepChainReorg()) {
+      manageDeepChainReorg(e, feeMarket);
+    } else {
+      pendingTransactions.manageBlockAdded(
+          e.getHeader(), e.getAddedTransactions(), e.getRemovedTransactions(), feeMarket);
+      delegationLimits.ifPresent(
+          limits -> limits.blockAdded(e.getHeader(), e.getAddedTransactions()));
+    }
+
     reAddTransactions(e.getRemovedTransactions());
     LOG.atTrace()
         .setMessage("Block added event {} processed in {}ms")
         .addArgument(e)
         .addArgument(() -> System.currentTimeMillis() - started)
         .log();
+  }
+
+  private void manageDeepChainReorg(final BlockAddedEvent e, final FeeMarket feeMarket) {
+    final Set<Address> senders = pendingTransactions.getSenders();
+    final Optional<Map<Address, Long>> maybeSenderNonces = senderNoncesAt(e.getHeader(), senders);
+    if (maybeSenderNonces.isPresent()) {
+      pendingTransactions.manageDeepChainReorg(e.getHeader(), maybeSenderNonces.get(), feeMarket);
+    } else {
+      pendingTransactions.manageBlockAdded(
+          e.getHeader(), e.getAddedTransactions(), e.getRemovedTransactions(), feeMarket);
+    }
+
+    delegationLimits.ifPresent(limits -> limits.deepChainReorg(e.getHeader(), senders));
+  }
+
+  /**
+   * Reads the nonces at a block of the senders with pending transactions.
+   *
+   * @param blockHeader the block to read the nonces at
+   * @param senders the senders with pending transactions
+   * @return the nonces, or empty if the world state at the block can not be read
+   */
+  private Optional<Map<Address, Long>> senderNoncesAt(
+      final BlockHeader blockHeader, final Set<Address> senders) {
+    try {
+      final var maybeWorldState =
+          protocolContext
+              .getWorldStateArchive()
+              .getWorldState(withBlockHeaderAndNoUpdateNodeHead(blockHeader));
+      if (maybeWorldState.isEmpty()) {
+        LOG.atDebug()
+            .setMessage(
+                "World state at {} unavailable, only the transactions of the new head are confirmed")
+            .addArgument(blockHeader::toLogString)
+            .log();
+        return Optional.empty();
+      }
+
+      try (final var worldState = maybeWorldState.get()) {
+        final Map<Address, Long> senderNonces = HashMap.newHashMap(senders.size());
+        for (final Address sender : senders) {
+          final Account account = worldState.get(sender);
+          if (account != null) {
+            senderNonces.put(sender, account.getNonce());
+          }
+        }
+        return Optional.of(senderNonces);
+      }
+    } catch (final Exception ex) {
+      LOG.error(
+          "Error reading the sender nonces at {}, only the transactions of the new head are confirmed",
+          blockHeader.toLogString(),
+          ex);
+      return Optional.empty();
+    }
   }
 
   private void reAddTransactions(final List<Transaction> reAddTransactions) {
@@ -453,6 +553,34 @@ public class TransactionPool implements BlockAddedObserver {
             () ->
                 reAddedTxs.stream().map(Transaction::toTraceLog).collect(Collectors.joining("; ")))
         .log();
+  }
+
+  /**
+   * The longest EIP-7702 authorization list a transaction received from a peer can carry and still
+   * be valid. Peer messages are decoded against this limit, so a list that can never be valid is
+   * refused, and the peer disconnected, before any of its entries is decoded.
+   *
+   * <p>The limit follows the gas rules of the fork at the chain head, the fork this pool validates
+   * against, so a repricing of authorizations moves it. The next scheduled fork is allowed too, so
+   * that around a fork transition a transaction valid under the new rules is never refused.
+   *
+   * @return the limit for transactions received now
+   */
+  public CodeDelegationListLimit codeDelegationListLimit() {
+    final BlockHeader chainHead = protocolContext.getBlockchain().getChainHeadHeader();
+    final long blockGasLimit = chainHead.getGasLimit();
+    final CodeDelegationListLimit current =
+        codeDelegationListLimit(protocolSchedule.getByBlockHeader(chainHead), blockGasLimit);
+    return protocolSchedule
+        .getNextProtocolSpec(chainHead.getTimestamp())
+        .map(next -> current.or(codeDelegationListLimit(next.spec(), blockGasLimit)))
+        .orElse(current);
+  }
+
+  private static CodeDelegationListLimit codeDelegationListLimit(
+      final ProtocolSpec protocolSpec, final long blockGasLimit) {
+    return CodeDelegationListLimit.forFork(
+        protocolSpec.getGasCalculator(), protocolSpec.getGasLimitCalculator(), blockGasLimit);
   }
 
   private TransactionValidator getTransactionValidator() {
@@ -512,9 +640,18 @@ public class TransactionPool implements BlockAddedObserver {
       return new ValidationResultAndAccount(basicValidationResult);
     }
 
-    if (hasPriority
+    final TransactionInvalidReason blobCountInvalidReason =
+        validateBlobCountForBlockBuilding(transaction);
+    if (blobCountInvalidReason != null) {
+      return ValidationResultAndAccount.invalid(
+          blobCountInvalidReason,
+          String.format("Blob transaction has too many blobs: %d", transaction.getBlobCount()));
+    }
+
+    if (isLocal
+        && hasPriority
         && strictReplayProtectionShouldBeEnforcedLocally(chainHeadBlockHeader)
-        && transaction.getChainId().isEmpty()) {
+        && transaction.getChainIdentifier().isAbsent()) {
       // Strict replay protection is enabled but the tx is not replay-protected
       return ValidationResultAndAccount.invalid(
           TransactionInvalidReason.REPLAY_PROTECTED_SIGNATURE_REQUIRED);
@@ -558,6 +695,7 @@ public class TransactionPool implements BlockAddedObserver {
       final Account senderAccount = worldState.get(transaction.getSender());
       return new ValidationResultAndAccount(
           senderAccount,
+          chainHeadBlockHeader.getHash(),
           getTransactionValidator()
               .validateForSender(
                   transaction, senderAccount, TransactionValidationParams.transactionPool()));
@@ -571,6 +709,22 @@ public class TransactionPool implements BlockAddedObserver {
     }
   }
 
+  // --max-blobs-per-transaction limits the pool and block building only, the transaction validator
+  // applies the protocol limit
+  private TransactionInvalidReason validateBlobCountForBlockBuilding(
+      final Transaction transaction) {
+    if (!transaction.getType().supportsBlob()) {
+      return null;
+    }
+    final ProtocolSpec protocolSpec =
+        protocolSchedule.getByBlockHeader(protocolContext.getBlockchain().getChainHeadHeader());
+    final long blobGasCost =
+        protocolSpec.getGasCalculator().blobGasCost(transaction.getBlobCount());
+    return blobGasCost > protocolSpec.getGasLimitCalculator().blockBuilderTransactionBlobGasLimit()
+        ? TransactionInvalidReason.TOTAL_BLOB_GAS_TOO_HIGH
+        : null;
+  }
+
   private TransactionInvalidReason validatePrice(
       final Transaction transaction,
       final boolean isLocal,
@@ -579,8 +733,7 @@ public class TransactionPool implements BlockAddedObserver {
 
     if (isLocal) {
       // Local (RPC) fee cap
-      if (!configuration.getTxFeeCap().isZero()
-          && getMaxGasPrice(transaction).get().greaterThan(configuration.getTxFeeCap())) {
+      if (getMaxGasPrice(transaction).get().greaterThan(configuration.getTxFeeCap())) {
         return TransactionInvalidReason.TX_FEECAP_EXCEEDED;
       }
     } else {
@@ -643,6 +796,10 @@ public class TransactionPool implements BlockAddedObserver {
     return pendingTransactions.size();
   }
 
+  public TransactionPoolConfiguration getConfiguration() {
+    return configuration;
+  }
+
   public Collection<PendingTransaction> getPendingTransactions() {
     return pendingTransactions.getPendingTransactions();
   }
@@ -687,6 +844,11 @@ public class TransactionPool implements BlockAddedObserver {
   }
 
   @VisibleForTesting
+  public int trackedDelegationTransactionCount() {
+    return delegationLimits.map(DelegationLimits::trackedTransactionCount).orElse(0);
+  }
+
+  @VisibleForTesting
   Class<? extends PendingTransactions> pendingTransactionsImplementation() {
     return pendingTransactions.getClass();
   }
@@ -699,19 +861,22 @@ public class TransactionPool implements BlockAddedObserver {
   private static class ValidationResultAndAccount {
     final ValidationResult<TransactionInvalidReason> result;
     final Optional<Account> maybeAccount;
+    // the hash of the chain head that the account was read from
+    final Hash chainHeadHash;
 
     ValidationResultAndAccount(
-        final Account account, final ValidationResult<TransactionInvalidReason> result) {
+        final Account account,
+        final Hash chainHeadHash,
+        final ValidationResult<TransactionInvalidReason> result) {
       this.result = result;
-      this.maybeAccount =
-          Optional.ofNullable(account)
-              .map(
-                  acct -> new SimpleAccount(acct.getAddress(), acct.getNonce(), acct.getBalance()));
+      this.maybeAccount = Optional.ofNullable(account).map(DelegationLimits::detach);
+      this.chainHeadHash = chainHeadHash;
     }
 
     ValidationResultAndAccount(final ValidationResult<TransactionInvalidReason> result) {
       this.result = result;
       this.maybeAccount = Optional.empty();
+      this.chainHeadHash = null;
     }
 
     static ValidationResultAndAccount invalid(
@@ -725,23 +890,28 @@ public class TransactionPool implements BlockAddedObserver {
   }
 
   public CompletableFuture<Void> setEnabled() {
-    if (!isEnabled()) {
-      logStart(configuration, getChainHeadBlockHeader());
-      pendingTransactions = pendingTransactionsSupplier.get();
-      pendingTransactionsListenersProxy.subscribe();
-      isPoolEnabled.set(true);
-      subscribeConnectId =
-          OptionalLong.of(ethContext.getEthPeers().subscribeConnect(this::handleConnect));
-      return saveRestoreManager
-          .loadFromDisk()
-          .whenComplete(
-              (_, t) -> {
-                if (t != null) {
-                  LOG.error("Error while restoring transaction pool from disk", t);
-                }
-              });
+    synchronized (enableDisableLock) {
+      if (!isEnabled()) {
+        logStart(configuration, getChainHeadBlockHeader());
+        pendingTransactions = pendingTransactionsSupplier.get();
+        delegationLimits =
+            pendingTransactions.requiresDelegationLimits()
+                ? Optional.of(new DelegationLimits(pendingTransactions, protocolContext))
+                : Optional.empty();
+        isPoolEnabled.set(true);
+        subscribeConnectId =
+            OptionalLong.of(ethContext.getEthPeers().subscribeConnect(this::handleConnect));
+        return saveRestoreManager
+            .loadFromDisk()
+            .whenComplete(
+                (_, t) -> {
+                  if (t != null) {
+                    LOG.error("Error while restoring transaction pool from disk", t);
+                  }
+                });
+      }
+      return CompletableFuture.completedFuture(null);
     }
-    return CompletableFuture.completedFuture(null);
   }
 
   /**
@@ -760,25 +930,30 @@ public class TransactionPool implements BlockAddedObserver {
    * @return a {@link CompletableFuture} that completes once the save-to-disk operation finishes
    */
   public CompletableFuture<Void> setDisabled() {
-    if (isEnabled()) {
-      isPoolEnabled.set(false);
-      subscribeConnectId.ifPresent(ethContext.getEthPeers()::unsubscribeConnect);
-      pendingTransactionsListenersProxy.unsubscribe();
-      mapOfBlobsInTransactionPool.clear();
-      final CompletableFuture<Void> saveOperation =
-          saveRestoreManager
-              .saveToDisk(pendingTransactions)
-              .whenComplete(
-                  (_, t) -> {
-                    if (t != null) {
-                      LOG.error("Error while saving transaction pool to disk", t);
-                    }
-                  });
-      pendingTransactions = new DisabledPendingTransactions();
-      logStop();
-      return saveOperation;
+    synchronized (enableDisableLock) {
+      if (isEnabled()) {
+        isPoolEnabled.set(false);
+        subscribeConnectId.ifPresent(ethContext.getEthPeers()::unsubscribeConnect);
+        // ignore any further event from the current pending transactions instance, including the
+        // async notifications not yet delivered, so the blob map is not modified after clearing it
+        eventNotifier.invalidateEmitters();
+        mapOfBlobsInTransactionPool.clear();
+        final CompletableFuture<Void> saveOperation =
+            saveRestoreManager
+                .saveToDisk(pendingTransactions)
+                .whenComplete(
+                    (_, t) -> {
+                      if (t != null) {
+                        LOG.error("Error while saving transaction pool to disk", t);
+                      }
+                    });
+        pendingTransactions = new DisabledPendingTransactions();
+        delegationLimits = Optional.empty();
+        logStop();
+        return saveOperation;
+      }
+      return CompletableFuture.completedFuture(null);
     }
-    return CompletableFuture.completedFuture(null);
   }
 
   private void mapBlobsOnTransactionAdded(final Transaction transaction) {
@@ -969,36 +1144,6 @@ public class TransactionPool implements BlockAddedObserver {
   private void initializeBlobMetrics() {
     metrics.createBlobCacheSizeMetric(this::getBlobCacheSize);
     metrics.createBlobMapSizeMetric(this::getBlobMapSize);
-  }
-
-  class PendingTransactionsListenersProxy {
-    private final Subscribers<PendingTransactionAddedListener> onAddedListeners =
-        Subscribers.create();
-    private final Subscribers<PendingTransactionDroppedListener> onDroppedListeners =
-        Subscribers.create();
-
-    private volatile long onAddedListenerId;
-    private volatile long onDroppedListenerId;
-
-    void subscribe() {
-      onAddedListenerId = pendingTransactions.subscribePendingTransactions(this::onAdded);
-      onDroppedListenerId =
-          pendingTransactions.subscribeDroppedTransactions(
-              (transaction, reason) -> onDropped(transaction, reason));
-    }
-
-    void unsubscribe() {
-      pendingTransactions.unsubscribePendingTransactions(onAddedListenerId);
-      pendingTransactions.unsubscribeDroppedTransactions(onDroppedListenerId);
-    }
-
-    private void onDropped(final Transaction transaction, final RemovalReason reason) {
-      onDroppedListeners.forEach(listener -> listener.onTransactionDropped(transaction, reason));
-    }
-
-    private void onAdded(final Transaction transaction) {
-      onAddedListeners.forEach(listener -> listener.onTransactionAdded(transaction));
-    }
   }
 
   class SaveRestoreManager {

@@ -20,6 +20,7 @@ import org.hyperledger.besu.consensus.merge.blockcreation.MergeMiningCoordinator
 import org.hyperledger.besu.ethereum.ProtocolContext;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.JsonRpcRequest;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.JsonRpcRequestContext;
+import org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods.OrderedExecutionJsonRpcMethod.EngineOrderPrecedence;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods.engine.EngineCallListener;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcSuccessResponse;
@@ -30,17 +31,22 @@ import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 import org.hyperledger.besu.plugin.services.rpc.RpcResponseType;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 
 import io.vertx.core.Vertx;
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
@@ -61,6 +67,13 @@ public class ExecutionEngineJsonRpcMethodExecutionTest {
   @Mock private EthPeers ethPeers;
 
   @Mock private TransactionPool transactionPool;
+
+  private final ExecutorService callers = Executors.newCachedThreadPool();
+
+  @AfterEach
+  public void stopCallers() {
+    callers.shutdownNow();
+  }
 
   @AfterAll
   public static void tearDown() {
@@ -98,28 +111,273 @@ public class ExecutionEngineJsonRpcMethodExecutionTest {
     final AtomicInteger active = new AtomicInteger();
     final AtomicInteger maxActive = new AtomicInteger();
     final OrderedStubEngineMethod method =
-        new OrderedStubEngineMethod(
-            protocolSchedule,
-            protocolContext,
-            engineCallListener,
-            mergeCoordinator,
-            ethPeers,
-            transactionPool,
+        ordered(
+            EngineOrderPrecedence.NEW_PAYLOAD,
             req -> {
               maxActive.accumulateAndGet(active.incrementAndGet(), Math::max);
-              try {
-                Thread.sleep(50);
-              } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-              }
+              sleep(50);
               active.decrementAndGet();
-              return new JsonRpcSuccessResponse(req.getRequest().getId());
+              return success(req);
             });
 
     final List<JsonRpcResponse> responses = callConcurrently(method, 4);
 
     assertThat(responses).allMatch(resp -> resp.getType() == RpcResponseType.SUCCESS);
     assertThat(maxActive.get()).isEqualTo(1);
+  }
+
+  @Test
+  public void workQueuedByANewPayloadRunsBeforeTheNextNewPayload() throws Exception {
+    final List<String> events = Collections.synchronizedList(new ArrayList<>());
+    final AtomicReference<OrderedStubEngineMethod> method = new AtomicReference<>();
+    method.set(
+        ordered(
+            EngineOrderPrecedence.NEW_PAYLOAD,
+            req -> {
+              if (events.isEmpty()) {
+                method
+                    .get()
+                    .queue(
+                        () -> {
+                          sleep(200);
+                          events.add("queued work");
+                        });
+              }
+              events.add("call");
+              return success(req);
+            }));
+
+    assertThat(call(method.get()).getType()).isEqualTo(RpcResponseType.SUCCESS);
+    // the reply does not wait for the work it queued
+    assertThat(events).containsExactly("call");
+
+    assertThat(call(method.get()).getType()).isEqualTo(RpcResponseType.SUCCESS);
+    assertThat(events).containsExactly("call", "queued work", "call");
+  }
+
+  @Test
+  public void workQueuedByANewPayloadRunsBeforeAForkchoiceUpdatedReceivedWhileItRan()
+      throws Exception {
+    final List<String> events = Collections.synchronizedList(new ArrayList<>());
+    final CountDownLatch newPayloadStarted = new CountDownLatch(1);
+    final CountDownLatch forkchoiceUpdatedReceived = new CountDownLatch(1);
+    final AtomicReference<OrderedStubEngineMethod> newPayload = new AtomicReference<>();
+    newPayload.set(
+        ordered(
+            EngineOrderPrecedence.NEW_PAYLOAD,
+            req -> {
+              newPayloadStarted.countDown();
+              await(forkchoiceUpdatedReceived);
+              newPayload.get().queue(() -> events.add("queued work"));
+              events.add("newPayload");
+              return success(req);
+            }));
+    final OrderedStubEngineMethod forkchoiceUpdated =
+        ordered(
+            EngineOrderPrecedence.FORKCHOICE_UPDATED,
+            req -> {
+              events.add("forkchoiceUpdated");
+              return success(req);
+            });
+
+    final Future<JsonRpcResponse> newPayloadResponse = callers.submit(() -> call(newPayload.get()));
+    final Future<JsonRpcResponse> forkchoiceUpdatedResponse;
+    try {
+      assertThat(newPayloadStarted.await(10, TimeUnit.SECONDS)).isTrue();
+      forkchoiceUpdatedResponse = callers.submit(() -> call(forkchoiceUpdated));
+      // the forkchoiceUpdated call is queued by then
+      sleep(200);
+    } finally {
+      forkchoiceUpdatedReceived.countDown();
+    }
+
+    assertThat(newPayloadResponse.get(10, TimeUnit.SECONDS).getType())
+        .isEqualTo(RpcResponseType.SUCCESS);
+    assertThat(forkchoiceUpdatedResponse.get(10, TimeUnit.SECONDS).getType())
+        .isEqualTo(RpcResponseType.SUCCESS);
+    assertThat(events).containsExactly("newPayload", "queued work", "forkchoiceUpdated");
+  }
+
+  @Test
+  public void workQueuedOutsideANewPayloadRuns() throws Exception {
+    final CountDownLatch workRan = new CountDownLatch(1);
+
+    ordered(EngineOrderPrecedence.NEW_PAYLOAD, this::success).queue(workRan::countDown);
+
+    assertThat(workRan.await(10, TimeUnit.SECONDS)).isTrue();
+  }
+
+  @Test
+  public void forkchoiceUpdatedThatDoesNotDependOnEarlierCallsRunsWhileOneRuns() throws Exception {
+    final CountDownLatch newPayloadStarted = new CountDownLatch(1);
+    final CountDownLatch releaseNewPayload = new CountDownLatch(1);
+    final OrderedStubEngineMethod newPayload =
+        ordered(
+            EngineOrderPrecedence.NEW_PAYLOAD,
+            req -> {
+              newPayloadStarted.countDown();
+              await(releaseNewPayload);
+              return success(req);
+            });
+    final OrderedStubEngineMethod forkchoiceUpdated =
+        ordered(EngineOrderPrecedence.FORKCHOICE_UPDATED, () -> false, this::success);
+
+    final Future<JsonRpcResponse> newPayloadResponse = callers.submit(() -> call(newPayload));
+    try {
+      assertThat(newPayloadStarted.await(10, TimeUnit.SECONDS)).isTrue();
+
+      assertThat(callers.submit(() -> call(forkchoiceUpdated)).get(10, TimeUnit.SECONDS).getType())
+          .isEqualTo(RpcResponseType.SUCCESS);
+      assertThat(newPayloadResponse).isNotDone();
+    } finally {
+      releaseNewPayload.countDown();
+    }
+    assertThat(newPayloadResponse.get(10, TimeUnit.SECONDS).getType())
+        .isEqualTo(RpcResponseType.SUCCESS);
+  }
+
+  @Test
+  public void forkchoiceUpdatedThatDoesNotDependOnEarlierCallsKeepsItsOrder() throws Exception {
+    final List<String> events = Collections.synchronizedList(new ArrayList<>());
+    final CountDownLatch newPayloadStarted = new CountDownLatch(1);
+    final CountDownLatch firstForkchoiceUpdatedStarted = new CountDownLatch(1);
+    final CountDownLatch releaseNewPayload = new CountDownLatch(1);
+    final OrderedStubEngineMethod newPayload =
+        ordered(
+            EngineOrderPrecedence.NEW_PAYLOAD,
+            req -> {
+              newPayloadStarted.countDown();
+              await(releaseNewPayload);
+              events.add("newPayload");
+              return success(req);
+            });
+    final OrderedStubEngineMethod first =
+        ordered(
+            EngineOrderPrecedence.FORKCHOICE_UPDATED,
+            () -> {
+              firstForkchoiceUpdatedStarted.countDown();
+              return true;
+            },
+            req -> {
+              events.add("first forkchoiceUpdated");
+              return success(req);
+            });
+    final OrderedStubEngineMethod second =
+        ordered(
+            EngineOrderPrecedence.FORKCHOICE_UPDATED,
+            () -> false,
+            req -> {
+              events.add("second forkchoiceUpdated");
+              return success(req);
+            });
+
+    final List<Future<JsonRpcResponse>> responses = new ArrayList<>();
+    try {
+      responses.add(callers.submit(() -> call(newPayload)));
+      assertThat(newPayloadStarted.await(10, TimeUnit.SECONDS)).isTrue();
+      responses.add(callers.submit(() -> call(first)));
+      assertThat(firstForkchoiceUpdatedStarted.await(10, TimeUnit.SECONDS)).isTrue();
+      responses.add(callers.submit(() -> call(second)));
+      sleep(200);
+
+      assertThat(events).isEmpty();
+    } finally {
+      releaseNewPayload.countDown();
+    }
+    for (final Future<JsonRpcResponse> response : responses) {
+      assertThat(response.get(10, TimeUnit.SECONDS).getType()).isEqualTo(RpcResponseType.SUCCESS);
+    }
+    assertThat(events)
+        .containsExactly("newPayload", "first forkchoiceUpdated", "second forkchoiceUpdated");
+  }
+
+  @Test
+  public void newPayloadWaitsForTheForkchoiceUpdatedsReceivedBeforeIt() throws Exception {
+    final List<String> events = Collections.synchronizedList(new ArrayList<>());
+    final CountDownLatch forkchoiceUpdatedStarted = new CountDownLatch(1);
+    final CountDownLatch releaseForkchoiceUpdated = new CountDownLatch(1);
+    final OrderedStubEngineMethod forkchoiceUpdated =
+        ordered(
+            EngineOrderPrecedence.FORKCHOICE_UPDATED,
+            () -> false,
+            req -> {
+              forkchoiceUpdatedStarted.countDown();
+              await(releaseForkchoiceUpdated);
+              events.add("forkchoiceUpdated");
+              return success(req);
+            });
+    final OrderedStubEngineMethod newPayload =
+        ordered(
+            EngineOrderPrecedence.NEW_PAYLOAD,
+            req -> {
+              events.add("newPayload");
+              return success(req);
+            });
+
+    final Future<JsonRpcResponse> forkchoiceUpdatedResponse =
+        callers.submit(() -> call(forkchoiceUpdated));
+    final Future<JsonRpcResponse> newPayloadResponse;
+    try {
+      assertThat(forkchoiceUpdatedStarted.await(10, TimeUnit.SECONDS)).isTrue();
+      newPayloadResponse = callers.submit(() -> call(newPayload));
+      sleep(200);
+
+      assertThat(newPayloadResponse).isNotDone();
+    } finally {
+      releaseForkchoiceUpdated.countDown();
+    }
+    assertThat(forkchoiceUpdatedResponse.get(10, TimeUnit.SECONDS).getType())
+        .isEqualTo(RpcResponseType.SUCCESS);
+    assertThat(newPayloadResponse.get(10, TimeUnit.SECONDS).getType())
+        .isEqualTo(RpcResponseType.SUCCESS);
+    assertThat(events).containsExactly("forkchoiceUpdated", "newPayload");
+  }
+
+  private JsonRpcResponse success(final JsonRpcRequestContext request) {
+    return new JsonRpcSuccessResponse(request.getRequest().getId());
+  }
+
+  private OrderedStubEngineMethod ordered(
+      final EngineOrderPrecedence precedence,
+      final Function<JsonRpcRequestContext, JsonRpcResponse> body) {
+    return ordered(precedence, () -> true, body);
+  }
+
+  private OrderedStubEngineMethod ordered(
+      final EngineOrderPrecedence precedence,
+      final BooleanSupplier dependsOnEarlierCalls,
+      final Function<JsonRpcRequestContext, JsonRpcResponse> body) {
+    return new OrderedStubEngineMethod(
+        protocolSchedule,
+        protocolContext,
+        engineCallListener,
+        mergeCoordinator,
+        ethPeers,
+        transactionPool,
+        precedence,
+        dependsOnEarlierCalls,
+        body);
+  }
+
+  private static void await(final CountDownLatch latch) {
+    try {
+      latch.await(10, TimeUnit.SECONDS);
+    } catch (final InterruptedException e) {
+      Thread.currentThread().interrupt();
+    }
+  }
+
+  private static void sleep(final long millis) {
+    try {
+      Thread.sleep(millis);
+    } catch (final InterruptedException e) {
+      Thread.currentThread().interrupt();
+    }
+  }
+
+  private static JsonRpcResponse call(final JsonRpcMethod method) {
+    return method.response(
+        new JsonRpcRequestContext(new JsonRpcRequest("2.0", method.getName(), new Object[0])));
   }
 
   private List<JsonRpcResponse> callConcurrently(final JsonRpcMethod method, final int callers)
@@ -183,6 +441,7 @@ public class ExecutionEngineJsonRpcMethodExecutionTest {
   }
 
   private static class OrderedStubEngineMethod extends OrderedExecutionJsonRpcMethod {
+    private final BooleanSupplier dependsOnEarlierCalls;
     private final Function<JsonRpcRequestContext, JsonRpcResponse> body;
 
     OrderedStubEngineMethod(
@@ -192,6 +451,8 @@ public class ExecutionEngineJsonRpcMethodExecutionTest {
         final MergeMiningCoordinator mergeCoordinator,
         final EthPeers ethPeers,
         final TransactionPool transactionPool,
+        final EngineOrderPrecedence precedence,
+        final BooleanSupplier dependsOnEarlierCalls,
         final Function<JsonRpcRequestContext, JsonRpcResponse> body) {
       super(
           new ConstructorArgumentsBuilder()
@@ -206,13 +467,24 @@ public class ExecutionEngineJsonRpcMethodExecutionTest {
               .maxRequestBlocks(0)
               .build(),
           null,
-          null);
+          null,
+          precedence);
+      this.dependsOnEarlierCalls = dependsOnEarlierCalls;
       this.body = body;
     }
 
     @Override
     public String getName() {
       return "engine_stub_ordered";
+    }
+
+    @Override
+    protected boolean dependsOnEarlierCalls(final JsonRpcRequestContext request) {
+      return dependsOnEarlierCalls.getAsBoolean();
+    }
+
+    void queue(final Runnable work) {
+      queueAfterReply(work);
     }
 
     @Override

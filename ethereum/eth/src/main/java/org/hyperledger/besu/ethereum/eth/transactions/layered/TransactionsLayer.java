@@ -19,8 +19,6 @@ import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.eth.transactions.PendingTransaction;
-import org.hyperledger.besu.ethereum.eth.transactions.PendingTransactionAddedListener;
-import org.hyperledger.besu.ethereum.eth.transactions.PendingTransactionDroppedListener;
 import org.hyperledger.besu.ethereum.eth.transactions.PendingTransactions;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionAddedResult;
 import org.hyperledger.besu.ethereum.eth.transactions.layered.LayeredRemovalReason.PoolRemovalReason;
@@ -132,15 +130,23 @@ public interface TransactionsLayer {
       final int freeSlots,
       final int[] remainingPromotionsPerType);
 
-  long subscribeToAdded(PendingTransactionAddedListener listener);
-
-  void unsubscribeFromAdded(long id);
-
-  long subscribeToDropped(PendingTransactionDroppedListener listener);
-
-  void unsubscribeFromDropped(long id);
-
-  PendingTransaction promoteFor(Address sender, long nonce, final int[] remainingPromotionsPerType);
+  /**
+   * Promote the next pending transaction of a sender, if any, to the calling layer, for example to
+   * fill a nonce gap just closed there. Like {@link #promote(Predicate, long, int, int[])}, only a
+   * transaction that passes the calling layer's promotion filter can be promoted.
+   *
+   * @param sender the sender whose next transaction is wanted
+   * @param nonce the nonce of the last transaction the calling layer holds for the sender
+   * @param remainingPromotionsPerType the remaining amount of promotions by transaction type
+   * @param promotionFilter the calling layer's promotion filter, combined with the per-type
+   *     promotion budget check
+   * @return the promoted transaction, or null if there is none or it cannot be promoted
+   */
+  PendingTransaction promoteFor(
+      Address sender,
+      long nonce,
+      final int[] remainingPromotionsPerType,
+      final Predicate<PendingTransaction> promotionFilter);
 
   void notifyAdded(PendingTransaction pendingTransaction);
 

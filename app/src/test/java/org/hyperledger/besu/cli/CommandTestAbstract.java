@@ -62,6 +62,7 @@ import org.hyperledger.besu.ethereum.blockcreation.pluginadapter.TransactionSele
 import org.hyperledger.besu.ethereum.chain.Blockchain;
 import org.hyperledger.besu.ethereum.chain.MutableBlockchain;
 import org.hyperledger.besu.ethereum.chain.pluginadapter.BlockchainServiceImpl;
+import org.hyperledger.besu.ethereum.core.ChainId;
 import org.hyperledger.besu.ethereum.eth.EthProtocolConfiguration;
 import org.hyperledger.besu.ethereum.eth.manager.EthProtocolManager;
 import org.hyperledger.besu.ethereum.eth.sync.BlockBroadcaster;
@@ -283,6 +284,7 @@ public abstract class CommandTestAbstract {
     when(mockControllerBuilder.build()).thenReturn(mockController);
     lenient().when(mockController.getProtocolManager()).thenReturn(mockEthProtocolManager);
     lenient().when(mockController.getProtocolSchedule()).thenReturn(mockProtocolSchedule);
+    lenient().when(mockProtocolSchedule.getChainId()).thenReturn(ChainId.absent());
     lenient().when(mockController.getProtocolContext()).thenReturn(mockProtocolContext);
     lenient()
         .when(mockController.getAdditionalPluginServices())
@@ -338,6 +340,7 @@ public abstract class CommandTestAbstract {
     System.setOut(originalOut);
     System.setErr(originalErr);
     besuCommands.forEach(TestBesuCommand::close);
+    ChainId.resetNetworkChainId();
   }
 
   protected NodeKey getNodeKey() {
@@ -373,6 +376,9 @@ public abstract class CommandTestAbstract {
     // turn off ansi usage globally in picocli
     System.setProperty("picocli.ansi", "false");
 
+    // each command stands for a new process, that registers its own network chain id
+    ChainId.resetNetworkChainId();
+
     final TestBesuCommand besuCommand = getTestBesuCommand(testType);
     besuCommands.add(besuCommand);
 
@@ -392,13 +398,14 @@ public abstract class CommandTestAbstract {
     }
 
     // parse using Ansi.OFF to be able to assert on non-formatted output results
-    besuCommand.parse(
-        new RunLast(),
-        besuCommand.parameterExceptionHandler(),
-        besuCommand.executionExceptionHandler(),
-        in,
-        mockBesuComponent,
-        argsList.toArray(new String[0]));
+    besuCommand.exitCode =
+        besuCommand.parse(
+            new RunLast(),
+            besuCommand.parameterExceptionHandler(),
+            besuCommand.executionExceptionHandler(),
+            in,
+            mockBesuComponent,
+            argsList.toArray(new String[0]));
     return besuCommand;
   }
 
@@ -509,6 +516,7 @@ public abstract class CommandTestAbstract {
   public static class TestBesuCommand extends BesuCommand {
 
     @CommandLine.Spec CommandLine.Model.CommandSpec spec;
+    private int exitCode;
     private Vertx vertx;
 
     TestBesuCommand(
@@ -560,6 +568,10 @@ public abstract class CommandTestAbstract {
 
     public CommandSpec getSpec() {
       return spec;
+    }
+
+    public int getExitCode() {
+      return exitCode;
     }
 
     public Supplier<GenesisConfigOptions> getGenesisConfigOptionsSupplier() {

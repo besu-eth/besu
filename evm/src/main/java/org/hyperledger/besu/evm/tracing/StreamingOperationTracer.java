@@ -19,6 +19,7 @@ import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.operation.AbstractCallOperation;
 import org.hyperledger.besu.evm.operation.Operation;
 import org.hyperledger.besu.evm.tracing.OpCodeTracerConfigBuilder.OpCodeTracerConfig;
+import org.hyperledger.besu.evm.v2.operation.AbstractCallOperationV2;
 
 import java.io.PrintStream;
 import java.io.PrintWriter;
@@ -106,9 +107,9 @@ public class StreamingOperationTracer implements OperationTracer {
     if (!(traceOpcode = traceOpcode(currentOp))) {
       return;
     }
-    stack = new ArrayList<>(messageFrame.stackSize());
-    for (int i = messageFrame.stackSize() - 1; i >= 0; i--) {
-      stack.add("\"" + shortBytes(messageFrame.getStackItem(i)) + "\"");
+    stack = new ArrayList<>(TracedStack.size(messageFrame));
+    for (int i = TracedStack.size(messageFrame) - 1; i >= 0; i--) {
+      stack.add("\"" + shortBytes(TracedStack.item(messageFrame, i)) + "\"");
     }
     pc = messageFrame.getPC();
     gas = messageFrame.getRemainingGas();
@@ -182,7 +183,8 @@ public class StreamingOperationTracer implements OperationTracer {
     final int opcode = currentOp.getOpcode();
     final Bytes returnData = messageFrame.getReturnData();
     long thisGasCost = executeResult.getGasCost();
-    if (currentOp instanceof AbstractCallOperation) {
+    if (currentOp instanceof AbstractCallOperation
+        || currentOp instanceof AbstractCallOperationV2) {
       thisGasCost += messageFrame.getMessageFrameStack().getFirst().getRemainingGas();
     }
 

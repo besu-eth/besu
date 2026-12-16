@@ -49,6 +49,17 @@ public class SnapDownloaderFactory {
   private static final Logger LOG = LoggerFactory.getLogger(SnapDownloaderFactory.class);
   protected static final String SYNC_FOLDER = "syncFolder";
 
+  /**
+   * Returns whether a snap sync in the data directory started downloading the chain and has not
+   * finished: a finished sync deletes its folder.
+   *
+   * @param dataDirectory the data directory of the node
+   * @return true when a snap sync is in progress
+   */
+  public static boolean isSyncInProgress(final Path dataDirectory) {
+    return ChainSyncStateStorage.isStored(dataDirectory.resolve(SYNC_FOLDER));
+  }
+
   public static Optional<SnapSyncController> createSnapDownloader(
       final SnapSyncStatePersistenceManager snapContext,
       final PivotBlockSelector pivotBlockSelector,
@@ -141,7 +152,7 @@ public class SnapDownloaderFactory {
    * @param syncState the sync state holding the configured checkpoint, if any
    * @return true when nothing but the trust anchor is stored
    */
-  static boolean holdsNothingButTheTrustAnchor(
+  public static boolean holdsNothingButTheTrustAnchor(
       final Blockchain blockchain, final SyncState syncState) {
     final BlockHeader chainHead = blockchain.getChainHeadHeader();
     if (chainHead.getNumber() == BlockHeader.GENESIS_BLOCK_NUMBER) {

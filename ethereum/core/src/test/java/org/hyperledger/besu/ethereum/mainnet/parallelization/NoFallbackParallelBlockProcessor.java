@@ -15,10 +15,14 @@
 package org.hyperledger.besu.ethereum.mainnet.parallelization;
 
 import org.hyperledger.besu.ethereum.mainnet.BalConfiguration;
+import org.hyperledger.besu.ethereum.mainnet.BlockExecutionContext;
 import org.hyperledger.besu.ethereum.mainnet.MainnetTransactionProcessor;
 import org.hyperledger.besu.ethereum.mainnet.MiningBeneficiaryCalculator;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
+
+import java.util.Optional;
+import java.util.concurrent.Executor;
 
 /**
  * Parallel execution on the calling thread without the sequential fallback: a parallel processing
@@ -42,8 +46,30 @@ public class NoFallbackParallelBlockProcessor extends MainnetParallelBlockProces
         Runnable::run);
   }
 
+  /**
+   * Like the default, with the refresh workers on the given executor, or without one, with block
+   * processing running the refreshes the worker would before each transaction.
+   */
+  public NoFallbackParallelBlockProcessor(
+      final MainnetTransactionProcessor transactionProcessor,
+      final TransactionReceiptFactory transactionReceiptFactory,
+      final MiningBeneficiaryCalculator miningBeneficiaryCalculator,
+      final ProtocolSchedule protocolSchedule,
+      final BalConfiguration balConfiguration,
+      final Optional<Executor> refreshExecutor) {
+    super(
+        transactionProcessor,
+        transactionReceiptFactory,
+        miningBeneficiaryCalculator,
+        protocolSchedule,
+        balConfiguration,
+        new NoOpMetricsSystem(),
+        Runnable::run,
+        refreshExecutor);
+  }
+
   @Override
-  protected boolean shouldRerunSequentially() {
+  protected boolean shouldRerunSequentially(final BlockExecutionContext context) {
     return false;
   }
 }

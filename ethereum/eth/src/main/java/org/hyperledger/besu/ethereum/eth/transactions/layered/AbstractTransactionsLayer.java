@@ -36,17 +36,14 @@ import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.Transaction;
-import org.hyperledger.besu.ethereum.eth.manager.EthScheduler;
 import org.hyperledger.besu.ethereum.eth.transactions.BlobCache;
 import org.hyperledger.besu.ethereum.eth.transactions.PendingTransaction;
-import org.hyperledger.besu.ethereum.eth.transactions.PendingTransactionAddedListener;
-import org.hyperledger.besu.ethereum.eth.transactions.PendingTransactionDroppedListener;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionAddedResult;
+import org.hyperledger.besu.ethereum.eth.transactions.TransactionEventNotifier;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPoolConfiguration;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPoolMetrics;
 import org.hyperledger.besu.ethereum.mainnet.feemarket.FeeMarket;
 import org.hyperledger.besu.plugin.data.TransactionSelectionResult;
-import org.hyperledger.besu.util.Subscribers;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -56,11 +53,11 @@ import java.util.Map;
 import java.util.NavigableMap;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.OptionalLong;
 import java.util.TreeMap;
 import java.util.function.BiFunction;
 import java.util.function.BinaryOperator;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -85,27 +82,20 @@ public abstract class AbstractTransactionsLayer implements TransactionsLayer {
   protected final Map<Hash, PendingTransaction> pendingTransactions = new HashMap<>();
   protected final Map<Address, NavigableMap<Long, PendingTransaction>> txsBySender =
       new HashMap<>();
-  private final Subscribers<PendingTransactionAddedListener> onAddedListeners =
-      Subscribers.create();
-  private final Subscribers<PendingTransactionDroppedListener> onDroppedListeners =
-      Subscribers.create();
-  private OptionalLong nextLayerOnAddedListenerId = OptionalLong.empty();
-  private OptionalLong nextLayerOnDroppedListenerId = OptionalLong.empty();
   protected long spaceUsed = 0;
   protected final int[] txCountByType = new int[TransactionType.values().length];
   private final BlobCache blobCache;
-  private final EthScheduler ethScheduler;
+  private final TransactionEventNotifier.Emitter eventEmitter;
 
   protected AbstractTransactionsLayer(
       final TransactionPoolConfiguration poolConfig,
-      final EthScheduler ethScheduler,
       final TransactionsLayer nextLayer,
       final BiFunction<PendingTransaction, PendingTransaction, Boolean>
           transactionReplacementTester,
       final TransactionPoolMetrics metrics,
-      final BlobCache blobCache) {
+      final BlobCache blobCache,
+      final TransactionEventNotifier.Emitter eventEmitter) {
     this.poolConfig = poolConfig;
-    this.ethScheduler = ethScheduler;
     this.nextLayer = nextLayer;
     this.transactionReplacementTester = transactionReplacementTester;
     this.metrics = metrics;
@@ -118,6 +108,7 @@ public abstract class AbstractTransactionsLayer implements TransactionsLayer {
                 metrics.initTransactionCountByType(
                     () -> txCountByType[type.ordinal()], name(), type));
     this.blobCache = blobCache;
+    this.eventEmitter = eventEmitter;
   }
 
   protected abstract boolean gapsAllowed();
@@ -218,14 +209,16 @@ public abstract class AbstractTransactionsLayer implements TransactionsLayer {
 
       nextLayer.notifyAdded(addedPendingTransaction);
 
+      // notify before making space, since the eviction could drop the added tx itself, so that the
+      // events are notified in the order they happen
+      if (addReason.sendNotification()) {
+        logAdded(addedPendingTransaction, gap, addReason, name());
+        eventEmitter.notifyPendingTransactionAdded(addedPendingTransaction);
+      }
+
       if (!maybeFull()) {
         // if there is space try to see if the added tx filled some gaps
         tryFillGap(addStatus, addedPendingTransaction, getRemainingPromotionsPerType());
-      }
-
-      if (addReason.sendNotification()) {
-        logAdded(addedPendingTransaction, gap, addReason, name());
-        ethScheduler.scheduleServiceTask(() -> notifyTransactionAdded(addedPendingTransaction));
       }
 
     } else {
@@ -271,7 +264,8 @@ public abstract class AbstractTransactionsLayer implements TransactionsLayer {
           nextLayer.promoteFor(
               pendingTransaction.getSender(),
               pendingTransaction.getNonce(),
-              remainingPromotionsPerType);
+              remainingPromotionsPerType,
+              promotionFilterWithBudget(remainingPromotionsPerType));
       if (promotedTx != null) {
         processAdded(promotedTx, AddReason.PROMOTED);
         if (!maybeFull()) {
@@ -311,7 +305,10 @@ public abstract class AbstractTransactionsLayer implements TransactionsLayer {
 
   @Override
   public PendingTransaction promoteFor(
-      final Address sender, final long nonce, final int[] remainingPromotionsPerType) {
+      final Address sender,
+      final long nonce,
+      final int[] remainingPromotionsPerType,
+      final Predicate<PendingTransaction> promotionFilter) {
     final var senderTxs = txsBySender.get(sender);
     if (senderTxs != null) {
       long expectedNonce = nonce + 1;
@@ -319,13 +316,14 @@ public abstract class AbstractTransactionsLayer implements TransactionsLayer {
         final var candidateTx = senderTxs.firstEntry().getValue();
         final var txType = candidateTx.getTransaction().getType();
 
-        if (remainingPromotionsPerType[txType.ordinal()] > 0) {
+        // a rejected candidate simply stays in this layer: the block-added promotion moves it
+        // up as soon as it qualifies
+        if (promotionFilter.test(candidateTx)) {
           senderTxs.pollFirstEntry();
           processRemove(
               senderTxs,
               candidateTx.getTransaction(),
               LayeredRemovalReason.LayerMoveReason.PROMOTED);
-          metrics.incrementRemoved(candidateTx, "promoted", name());
 
           if (senderTxs.isEmpty()) {
             txsBySender.remove(sender);
@@ -336,7 +334,7 @@ public abstract class AbstractTransactionsLayer implements TransactionsLayer {
         return null;
       }
     }
-    return nextLayer.promoteFor(sender, nonce, remainingPromotionsPerType);
+    return nextLayer.promoteFor(sender, nonce, remainingPromotionsPerType, promotionFilter);
   }
 
   private TransactionAddedResult addToNextLayer(
@@ -421,7 +419,7 @@ public abstract class AbstractTransactionsLayer implements TransactionsLayer {
     decreaseCounters(replacedTx);
     metrics.incrementRemoved(replacedTx, REPLACED.label(), name());
     internalReplaced(replacedTx);
-    notifyTransactionDropped(replacedTx, REPLACED);
+    eventEmitter.notifyPendingTransactionDropped(replacedTx, REPLACED);
   }
 
   protected abstract void internalReplaced(final PendingTransaction replacedTx);
@@ -459,7 +457,7 @@ public abstract class AbstractTransactionsLayer implements TransactionsLayer {
       internalRemove(senderTxs, removedTx, removalReason);
       if (removalReason.removedFrom().equals(POOL)) {
         logRemoved(removedTx, removalReason, name());
-        notifyTransactionDropped(removedTx, removalReason);
+        eventEmitter.notifyPendingTransactionDropped(removedTx, removalReason);
       } else {
         logMoved(removedTx, removalReason, name());
       }
@@ -508,11 +506,31 @@ public abstract class AbstractTransactionsLayer implements TransactionsLayer {
     final long freeSpace = cacheFreeSpace();
 
     if (freeSlots > 0 && freeSpace > 0) {
+      final int[] remainingPromotionsPerType = getRemainingPromotionsPerType();
       nextLayer
           .promote(
-              this::promotionFilter, cacheFreeSpace(), freeSlots, getRemainingPromotionsPerType())
+              promotionFilterWithBudget(remainingPromotionsPerType),
+              freeSpace,
+              freeSlots,
+              remainingPromotionsPerType)
           .forEach(addedTx -> processAdded(addedTx, AddReason.PROMOTED));
     }
+  }
+
+  /**
+   * The promotion filter every promotion must test a candidate against: the per-type promotion
+   * budget first, then this layer's own filter. The budget must be checked before the filter, since
+   * with the balance check enabled a passing filter deducts the candidate's upfront cost from the
+   * sender's cached balance, which must not happen for a candidate that is then not promoted.
+   *
+   * @param remainingPromotionsPerType the remaining amount of promotions by transaction type
+   * @return the promotion filter combined with the per-type budget check
+   */
+  private Predicate<PendingTransaction> promotionFilterWithBudget(
+      final int[] remainingPromotionsPerType) {
+    return candidateTx ->
+        remainingPromotionsPerType[candidateTx.getTransaction().getType().ordinal()] > 0
+            && promotionFilter(candidateTx);
   }
 
   @Override
@@ -640,41 +658,6 @@ public abstract class AbstractTransactionsLayer implements TransactionsLayer {
   @Override
   public int count() {
     return pendingTransactions.size() + nextLayer.count();
-  }
-
-  protected void notifyTransactionAdded(final PendingTransaction pendingTransaction) {
-    onAddedListeners.forEach(
-        listener -> listener.onTransactionAdded(pendingTransaction.getTransaction()));
-  }
-
-  protected void notifyTransactionDropped(
-      final PendingTransaction pendingTransaction, final LayeredRemovalReason reason) {
-    onDroppedListeners.forEach(
-        listener -> listener.onTransactionDropped(pendingTransaction.getTransaction(), reason));
-  }
-
-  @Override
-  public long subscribeToAdded(final PendingTransactionAddedListener listener) {
-    nextLayerOnAddedListenerId = OptionalLong.of(nextLayer.subscribeToAdded(listener));
-    return onAddedListeners.subscribe(listener);
-  }
-
-  @Override
-  public void unsubscribeFromAdded(final long id) {
-    nextLayerOnAddedListenerId.ifPresent(nextLayer::unsubscribeFromAdded);
-    onAddedListeners.unsubscribe(id);
-  }
-
-  @Override
-  public long subscribeToDropped(final PendingTransactionDroppedListener listener) {
-    nextLayerOnDroppedListenerId = OptionalLong.of(nextLayer.subscribeToDropped(listener));
-    return onDroppedListeners.subscribe(listener);
-  }
-
-  @Override
-  public void unsubscribeFromDropped(final long id) {
-    nextLayerOnDroppedListenerId.ifPresent(nextLayer::unsubscribeFromDropped);
-    onDroppedListeners.unsubscribe(id);
   }
 
   @Override

@@ -24,6 +24,7 @@ import java.util.TreeMap;
 import java.util.function.ToLongFunction;
 
 import com.google.common.annotations.VisibleForTesting;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Buffer which holds future BFT messages.
@@ -46,7 +47,7 @@ public class FutureMessageBuffer<T> {
    * message-count limit alone does not bound memory, since an individual BFT message (e.g. a QBFT
    * PROPOSAL carrying a full block) can be several megabytes.
    */
-  @VisibleForTesting static final long DEFAULT_MAX_TOTAL_MESSAGE_BYTES = 64L * ByteUnits.MEGABYTE;
+  @VisibleForTesting static final long DEFAULT_MAX_TOTAL_MESSAGE_BYTES = 64L * ByteUnits.MEBIBYTE;
 
   private final NavigableMap<Long, List<T>> buffer = new TreeMap<>();
   private final long futureMessagesMaxDistance;
@@ -257,7 +258,7 @@ public class FutureMessageBuffer<T> {
     }
   }
 
-  private void discardMessages(final List<T> messages) {
+  private void discardMessages(final @Nullable List<T> messages) {
     if (messages != null) {
       messages.forEach(message -> totalMessageBytes -= messageSizeFn.applyAsLong(message));
     }

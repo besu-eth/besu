@@ -14,18 +14,20 @@
  */
 package org.hyperledger.besu.evm.tracing;
 
+import org.hyperledger.besu.collections.undo.UndoSet;
 import org.hyperledger.besu.datatypes.AccessListEntry;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.evm.frame.MessageFrame;
+import org.hyperledger.besu.evm.internal.AddressStorageSlotKey;
 import org.hyperledger.besu.evm.internal.Words;
 import org.hyperledger.besu.evm.operation.Operation.OperationResult;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
 
-import com.google.common.collect.Table;
 import org.apache.tuweni.bytes.Bytes32;
 
 /** The Access List Operation Tracer. */
@@ -44,7 +46,7 @@ public class AccessListOperationTracer implements OperationTracer {
   private final Set<Address> excludedAddresses;
   private final Set<Address> touchedAddresses = new TreeSet<>();
 
-  private Table<Address, Bytes32, Boolean> warmedUpStorage;
+  private UndoSet<AddressStorageSlotKey> warmedUpStorage;
 
   private AccessListOperationTracer(final Set<Address> excludedAddresses) {
     this.excludedAddresses = excludedAddresses;
@@ -88,22 +90,26 @@ public class AccessListOperationTracer implements OperationTracer {
    * @return the access list
    */
   public List<AccessListEntry> getAccessList() {
-    final List<AccessListEntry> list = new ArrayList<>();
-    if (warmedUpStorage != null && !warmedUpStorage.isEmpty()) {
-      warmedUpStorage
-          .rowMap()
-          .forEach(
-              (address, storageKeys) ->
-                  list.add(
-                      new AccessListEntry(
-                          address,
-                          new ArrayList<>(storageKeys.keySet().stream().sorted().toList()))));
+    final boolean hasWarmedUpStorage = warmedUpStorage != null && !warmedUpStorage.isEmpty();
+    if (!hasWarmedUpStorage && touchedAddresses.isEmpty()) {
+      return List.of();
+    }
+    final TreeMap<Address, List<Bytes32>> storageKeysByAddress = new TreeMap<>();
+    if (hasWarmedUpStorage) {
+      warmedUpStorage.forEach(
+          transientStorageKey -> {
+            final Address address = transientStorageKey.address();
+            final Bytes32 slot = transientStorageKey.slot();
+            storageKeysByAddress.computeIfAbsent(address, _ -> new ArrayList<>()).add(slot);
+          });
     }
     for (final Address address : touchedAddresses) {
-      if (warmedUpStorage == null || !warmedUpStorage.containsRow(address)) {
-        list.add(new AccessListEntry(address, List.of()));
-      }
+      storageKeysByAddress.computeIfAbsent(address, _ -> new ArrayList<>());
     }
+    final List<AccessListEntry> list = new ArrayList<>(storageKeysByAddress.size());
+    storageKeysByAddress.forEach(
+        (address, storageKeys) ->
+            list.add(new AccessListEntry(address, storageKeys.stream().sorted().toList())));
     return list;
   }
 

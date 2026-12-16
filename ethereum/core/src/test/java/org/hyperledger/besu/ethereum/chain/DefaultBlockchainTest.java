@@ -17,8 +17,16 @@ package org.hyperledger.besu.ethereum.chain;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import org.hyperledger.besu.datatypes.Hash;
@@ -26,15 +34,22 @@ import org.hyperledger.besu.ethereum.core.Block;
 import org.hyperledger.besu.ethereum.core.BlockDataGenerator;
 import org.hyperledger.besu.ethereum.core.BlockDataGenerator.BlockOptions;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
+import org.hyperledger.besu.ethereum.core.BlockHeaderTestFixture;
+import org.hyperledger.besu.ethereum.core.ChainId;
 import org.hyperledger.besu.ethereum.core.Difficulty;
 import org.hyperledger.besu.ethereum.core.LogWithMetadata;
 import org.hyperledger.besu.ethereum.core.SyncBlock;
+import org.hyperledger.besu.ethereum.core.SyncBlockAccessList;
 import org.hyperledger.besu.ethereum.core.SyncBlockBody;
 import org.hyperledger.besu.ethereum.core.SyncBlockWithReceipts;
+import org.hyperledger.besu.ethereum.core.SyncTransactionReceipt;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.TransactionReceipt;
+import org.hyperledger.besu.ethereum.core.encoding.receipt.TransactionReceiptEncoder;
+import org.hyperledger.besu.ethereum.core.encoding.receipt.TransactionReceiptEncodingConfiguration;
 import org.hyperledger.besu.ethereum.mainnet.DefaultProtocolSchedule;
 import org.hyperledger.besu.ethereum.mainnet.MainnetBlockHeaderFunctions;
+import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
 import org.hyperledger.besu.ethereum.rlp.BytesValueRLPInput;
 import org.hyperledger.besu.ethereum.rlp.BytesValueRLPOutput;
 import org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueStoragePrefixedKeyBlockchainStorage;
@@ -42,17 +57,19 @@ import org.hyperledger.besu.ethereum.storage.keyvalue.VariablesKeyValueStorage;
 import org.hyperledger.besu.metrics.MetricsSystemFactory;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 import org.hyperledger.besu.metrics.prometheus.MetricsConfiguration;
+import org.hyperledger.besu.plugin.data.AddedBlockContext;
 import org.hyperledger.besu.plugin.services.MetricsSystem;
+import org.hyperledger.besu.plugin.services.exception.StorageException;
 import org.hyperledger.besu.plugin.services.storage.KeyValueStorage;
 import org.hyperledger.besu.plugin.services.storage.KeyValueStorageTransaction;
 import org.hyperledger.besu.services.kvstore.InMemoryKeyValueStorage;
 
-import java.math.BigInteger;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
@@ -64,9 +81,16 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.IntSupplier;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
+import com.google.common.cache.Cache;
 import com.google.common.collect.Lists;
+import org.apache.tuweni.bytes.Bytes;
+import org.apache.tuweni.bytes.Bytes32;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.mockito.InOrder;
 
 public class DefaultBlockchainTest {
 
@@ -84,6 +108,33 @@ public class DefaultBlockchainTest {
     assertBlockIsHead(blockchain, genesisBlock);
     assertTotalDifficultiesAreConsistent(blockchain, genesisBlock);
     assertThat(blockchain.getForks()).isEmpty();
+  }
+
+  @Test
+  public void inclusionListStatusIsStoredAndSurvivesRestart() {
+    final BlockDataGenerator gen = new BlockDataGenerator();
+    final KeyValueStorage kvStore = new InMemoryKeyValueStorage();
+    final KeyValueStorage kvStoreVariables = new InMemoryKeyValueStorage();
+    final Block genesisBlock = gen.genesisBlock();
+    final Hash blockHash = gen.hash();
+
+    // created with the block caches disabled, as with the default configuration
+    final DefaultBlockchain blockchain =
+        createMutableBlockchain(kvStore, kvStoreVariables, genesisBlock);
+    assertThat(blockchain.getInclusionListStatus(blockHash)).isEmpty();
+
+    final InclusionListStatus unsatisfied = new InclusionListStatus(Bytes32.random(), false);
+    blockchain.putInclusionListStatus(blockHash, unsatisfied);
+    assertThat(blockchain.getInclusionListStatus(blockHash)).contains(unsatisfied);
+
+    // a new status, e.g. for another inclusion list, replaces the cached one
+    final InclusionListStatus satisfied = new InclusionListStatus(Bytes32.random(), true);
+    blockchain.putInclusionListStatus(blockHash, satisfied);
+    assertThat(blockchain.getInclusionListStatus(blockHash)).contains(satisfied);
+
+    final DefaultBlockchain restartedBlockchain =
+        createMutableBlockchain(kvStore, kvStoreVariables, genesisBlock);
+    assertThat(restartedBlockchain.getInclusionListStatus(blockHash)).contains(satisfied);
   }
 
   @Test
@@ -267,22 +318,11 @@ public class DefaultBlockchainTest {
     final KeyValueStorage variablesStorage = new InMemoryKeyValueStorage();
     final Block genesisBlock = gen.genesisBlock();
     final MetricsSystem metricsSystem = mock(MetricsSystem.class);
-    final AtomicReference<IntSupplier> chainHeadTransactionCount = new AtomicReference<>();
-    doAnswer(
-            invocation -> {
-              chainHeadTransactionCount.set(invocation.getArgument(3));
-              return null;
-            })
-        .when(metricsSystem)
-        .createIntegerGauge(any(), any(), any(), any());
+    final AtomicReference<IntSupplier> chainHeadTransactionCount =
+        chainHeadTransactionCount(metricsSystem);
     final DefaultBlockchain blockchain =
         createMutableBlockchain(chainStorage, variablesStorage, genesisBlock, metricsSystem);
-    final Block importedBlock =
-        gen.block(
-            new BlockDataGenerator.BlockOptions()
-                .setBlockNumber(1L)
-                .addTransaction(gen.transactions(2))
-                .setParentHash(genesisBlock.getHash()));
+    final Block importedBlock = blockWithTwoTransactions(gen, genesisBlock);
     blockchain.storeBlockHeaders(List.of(importedBlock.getHeader()));
     final SyncBlockWithReceipts syncBlockWithReceipts = toSyncBlockWithReceipts(importedBlock);
     final ExecutorService executor = Executors.newSingleThreadExecutor();
@@ -314,6 +354,62 @@ public class DefaultBlockchainTest {
       assertThat(blockchain.getBlockByNumber(blockchain.getChainHeadBlockNumber())).isPresent();
       assertThat(chainHeadTransactionCount.get().getAsInt())
           .isEqualTo(importedBlock.getBody().getTransactions().size());
+    } finally {
+      chainStorage.releaseCommit();
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
+  public void appendBlockPublishesTheChainHeadAfterCommit() throws Exception {
+    final BlockDataGenerator gen = new BlockDataGenerator();
+    final CommitBlockingKeyValueStorage chainStorage = new CommitBlockingKeyValueStorage();
+    final Block genesisBlock = gen.genesisBlock();
+    final DefaultBlockchain blockchain =
+        createMutableBlockchain(chainStorage, new InMemoryKeyValueStorage(), genesisBlock);
+    final Block block = blockWithTwoTransactions(gen, genesisBlock);
+    final List<TransactionReceipt> receipts = gen.receipts(block);
+    final ExecutorService executor = Executors.newSingleThreadExecutor();
+
+    chainStorage.blockNextCommit();
+    final Future<?> appendFuture = executor.submit(() -> blockchain.appendBlock(block, receipts));
+    try {
+      assertThat(chainStorage.awaitCommit()).isTrue();
+      assertChainHeadIsReadable(blockchain, genesisBlock);
+
+      chainStorage.releaseCommit();
+      appendFuture.get(10, TimeUnit.SECONDS);
+
+      assertChainHeadIsReadable(blockchain, block);
+    } finally {
+      chainStorage.releaseCommit();
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
+  public void forwardToBlockPublishesTheChainHeadAfterCommit() throws Exception {
+    final BlockDataGenerator gen = new BlockDataGenerator();
+    final CommitBlockingKeyValueStorage chainStorage = new CommitBlockingKeyValueStorage();
+    final Block genesisBlock = gen.genesisBlock();
+    final DefaultBlockchain blockchain =
+        createMutableBlockchain(chainStorage, new InMemoryKeyValueStorage(), genesisBlock);
+    final Block block = blockWithTwoTransactions(gen, genesisBlock);
+    blockchain.appendBlock(block, gen.receipts(block));
+    blockchain.rewindToBlock(genesisBlock.getHash());
+    final ExecutorService executor = Executors.newSingleThreadExecutor();
+
+    chainStorage.blockNextCommit();
+    final Future<?> forwardFuture =
+        executor.submit(() -> blockchain.forwardToBlock(block.getHeader()));
+    try {
+      assertThat(chainStorage.awaitCommit()).isTrue();
+      assertChainHeadIsReadable(blockchain, genesisBlock);
+
+      chainStorage.releaseCommit();
+      forwardFuture.get(10, TimeUnit.SECONDS);
+
+      assertChainHeadIsReadable(blockchain, block);
     } finally {
       chainStorage.releaseCommit();
       executor.shutdownNow();
@@ -770,6 +866,139 @@ public class DefaultBlockchainTest {
   }
 
   @Test
+  public void deepReorgReindexesBranchesAndStreamsItsLogsWithoutReturningTransactions() {
+    final BlockDataGenerator gen = new BlockDataGenerator(3);
+    final List<Block> chain = gen.blockSequence(700);
+    final List<List<TransactionReceipt>> chainReceipts = chain.stream().map(gen::receipts).toList();
+    final KeyValueStorage kvStore = new InMemoryKeyValueStorage();
+    final KeyValueStorage kvStoreVariables = new InMemoryKeyValueStorage();
+    final DefaultBlockchain blockchain =
+        createMutableBlockchain(kvStore, kvStoreVariables, chain.getFirst());
+    for (int i = 1; i < chain.size(); i++) {
+      blockchain.appendBlock(chain.get(i), chainReceipts.get(i));
+    }
+    // a stored fork off block 1, shorter than the chain it replaces and longer than one loading
+    // chunk
+    final List<Block> fork = gen.blockSequence(chain.get(1), 600);
+    final List<List<TransactionReceipt>> forkReceipts = fork.stream().map(gen::receipts).toList();
+    for (int i = 0; i < fork.size(); i++) {
+      blockchain.storeBlock(fork.get(i), forkReceipts.get(i), Optional.empty());
+    }
+    final AtomicReference<BlockAddedEvent> reorgEvent = new AtomicReference<>();
+    blockchain.observeBlockAdded(reorgEvent::set);
+
+    blockchain.rewindToBlock(fork.getLast().getHash());
+
+    assertBlockIsHead(blockchain, fork.getLast());
+    for (int i = 0; i < fork.size(); i++) {
+      assertBlockDataIsStored(blockchain, fork.get(i), forkReceipts.get(i));
+    }
+    for (final Block removed : chain.subList(2, chain.size())) {
+      assertThat(blockchain.blockIsOnCanonicalChain(removed.getHash())).isFalse();
+      for (final Transaction tx : removed.getBody().getTransactions()) {
+        assertThat(blockchain.getTransactionByHash(tx.getHash())).isEmpty();
+      }
+    }
+    assertThat(blockchain.getBlockHashByNumber(fork.getLast().getHeader().getNumber() + 1))
+        .isEmpty();
+
+    final BlockAddedEvent event = reorgEvent.get();
+    assertThat(event.getEventType()).isEqualTo(AddedBlockContext.EventType.CHAIN_REORG);
+    assertThat(event.isDeepChainReorg()).isTrue();
+    assertThat(event.getCommonAncestorHash()).isEqualTo(chain.get(1).getHash());
+    assertThat(event.getRemovedTransactions()).isEmpty();
+    assertThat(event.getAddedTransactions()).isEqualTo(fork.getLast().getBody().getTransactions());
+    final List<LogWithMetadata> expectedLogs = new ArrayList<>();
+    for (int i = chain.size() - 1; i >= 2; i--) {
+      expectedLogs.addAll(
+          Lists.reverse(LogWithMetadata.generate(chain.get(i), chainReceipts.get(i), true)));
+    }
+    for (int i = 0; i < fork.size(); i++) {
+      expectedLogs.addAll(LogWithMetadata.generate(fork.get(i), forkReceipts.get(i), false));
+    }
+    assertThat(event.streamLogsWithMetadata()).containsExactlyElementsOf(expectedLogs);
+    // streamed again from storage
+    assertThat(event.streamLogsWithMetadata()).containsExactlyElementsOf(expectedLogs);
+  }
+
+  @Test
+  public void deepReorgKeepsTransactionsBothBranchesIncludeIndexed() {
+    final BlockDataGenerator gen = new BlockDataGenerator(4);
+    final List<Block> chain = gen.blockSequence(100);
+    final KeyValueStorage kvStore = new InMemoryKeyValueStorage();
+    final KeyValueStorage kvStoreVariables = new InMemoryKeyValueStorage();
+    final DefaultBlockchain blockchain =
+        createMutableBlockchain(kvStore, kvStoreVariables, chain.getFirst());
+    for (int i = 1; i < chain.size(); i++) {
+      blockchain.appendBlock(chain.get(i), gen.receipts(chain.get(i)));
+    }
+    final Transaction includedAgain = chain.get(50).getBody().getTransactions().getFirst();
+    // a fork off block 1 that includes a transaction of the replaced chain in its block 80
+    Block parent = chain.get(1);
+    for (long number = 2; number <= 90; number++) {
+      final BlockDataGenerator.BlockOptions options =
+          new BlockDataGenerator.BlockOptions()
+              .setParentHash(parent.getHash())
+              .setBlockNumber(number)
+              .addTransaction(gen.transaction());
+      if (number == 80) {
+        options.addTransaction(includedAgain);
+      }
+      final Block block = gen.block(options);
+      blockchain.storeBlock(block, gen.receipts(block), Optional.empty());
+      parent = block;
+    }
+
+    blockchain.rewindToBlock(parent.getHash());
+
+    assertBlockIsHead(blockchain, parent);
+    assertThat(blockchain.getTransactionLocation(includedAgain.getHash()))
+        .map(TransactionLocation::getBlockHash)
+        .contains(blockchain.getBlockHashByNumber(80).orElseThrow());
+    assertThat(
+            blockchain.getTransactionByHash(
+                chain.get(60).getBody().getTransactions().getFirst().getHash()))
+        .isEmpty();
+  }
+
+  @Test
+  public void deepReorgKeepsSenderNonceEntriesThatNoLongerResolve() {
+    final BlockDataGenerator gen = new BlockDataGenerator(5);
+    final List<Block> chain = gen.blockSequence(100);
+    final DefaultBlockchain blockchain =
+        (DefaultBlockchain)
+            DefaultBlockchain.createMutable(
+                chain.getFirst(),
+                createStorage(new InMemoryKeyValueStorage(), new InMemoryKeyValueStorage()),
+                new NoOpMetricsSystem(),
+                0,
+                "",
+                0,
+                0,
+                0,
+                true);
+    for (int i = 1; i < chain.size(); i++) {
+      blockchain.appendBlock(chain.get(i), gen.receipts(chain.get(i)));
+    }
+    final List<Block> fork = gen.blockSequence(chain.get(1), 90);
+    for (final Block block : fork) {
+      blockchain.storeBlock(block, gen.receipts(block), Optional.empty());
+    }
+
+    blockchain.rewindToBlock(fork.getLast().getHash());
+
+    final Transaction added = fork.get(40).getBody().getTransactions().getFirst();
+    assertThat(blockchain.getTransactionHashBySenderAndNonce(added.getSender(), added.getNonce()))
+        .contains(added.getHash());
+    final Transaction removed = chain.get(60).getBody().getTransactions().getFirst();
+    assertThat(
+            blockchain
+                .getTransactionHashBySenderAndNonce(removed.getSender(), removed.getNonce())
+                .flatMap(blockchain::getTransactionByHash))
+        .isEmpty();
+  }
+
+  @Test
   public void rewindChain() {
     final BlockDataGenerator gen = new BlockDataGenerator(2);
 
@@ -1045,7 +1274,7 @@ public class DefaultBlockchainTest {
     assertThat(blockchain.getBlockHeadersCache()).isEmpty();
     assertThat(blockchain.getBlockBodiesCache()).isEmpty();
     assertThat(blockchain.getTransactionReceiptsCache()).isEmpty();
-    assertThat(blockchain.getTotalDifficultyCache()).isEmpty();
+    assertThat(blockchain.getBlockAccessListCache()).isEmpty();
   }
 
   @Test
@@ -1067,12 +1296,10 @@ public class DefaultBlockchainTest {
     assertThat(blockchain.getBlockHeadersCache()).isNotEmpty();
     assertThat(blockchain.getBlockBodiesCache()).isNotEmpty();
     assertThat(blockchain.getTransactionReceiptsCache()).isNotEmpty();
-    assertThat(blockchain.getTotalDifficultyCache()).isNotEmpty();
 
     assertThat(blockchain.getBlockHeadersCache().get().size()).isEqualTo(0);
     assertThat(blockchain.getBlockBodiesCache().get().size()).isEqualTo(0);
     assertThat(blockchain.getTransactionReceiptsCache().get().size()).isEqualTo(0);
-    assertThat(blockchain.getTotalDifficultyCache().get().size()).isEqualTo(0);
 
     blockchain.appendBlock(newBlock, receipts);
 
@@ -1087,10 +1314,187 @@ public class DefaultBlockchainTest {
     assertThat(blockchain.getTransactionReceiptsCache().get().size()).isEqualTo(1);
     assertThat(blockchain.getTransactionReceiptsCache().get().getIfPresent(newBlock.getHash()))
         .isEqualTo(receipts);
+  }
 
-    assertThat(blockchain.getTotalDifficultyCache().get().size()).isEqualTo(1);
-    assertThat(blockchain.getTotalDifficultyCache().get().getIfPresent(newBlock.getHash()))
-        .isEqualTo(newBlock.getHeader().getDifficulty());
+  @Test
+  public void totalDifficultyOfCachedBlockIsTheTotalDifficulty() {
+    final BlockDataGenerator gen = new BlockDataGenerator();
+    final KeyValueStorage kvStore = new InMemoryKeyValueStorage();
+    final KeyValueStorage kvStoreVariables = new InMemoryKeyValueStorage();
+    final Block genesisBlock = gen.genesisBlock();
+    final DefaultBlockchain blockchain =
+        createMutableBlockchain(kvStore, kvStoreVariables, genesisBlock, "/data/test", 512, 0);
+    final Block newBlock =
+        gen.block(new BlockOptions().setBlockNumber(1L).setParentHash(genesisBlock.getHash()));
+
+    blockchain.appendBlock(newBlock, gen.receipts(newBlock));
+
+    assertThat(blockchain.getTotalDifficultyByHash(newBlock.getHash()))
+        .contains(
+            genesisBlock.getHeader().getDifficulty().add(newBlock.getHeader().getDifficulty()));
+  }
+
+  @Test
+  public void blockAccessListIsServedFromCacheAfterStorageRemoval() {
+    final BlockDataGenerator gen = new BlockDataGenerator();
+    final KeyValueStorage kvStore = new InMemoryKeyValueStorage();
+    final KeyValueStorage kvStoreVariables = new InMemoryKeyValueStorage();
+    final Block genesisBlock = gen.genesisBlock();
+    final DefaultBlockchain blockchain =
+        createMutableBlockchain(
+            kvStore,
+            kvStoreVariables,
+            genesisBlock,
+            DefaultBlockchain.DEFAULT_BLOCKS_TO_CACHE,
+            DefaultBlockchain.DEFAULT_BLOCK_ACCESS_LISTS_CACHE_MAX_CAPACITY);
+    final Block block =
+        gen.block(new BlockOptions().setBlockNumber(1L).setParentHash(genesisBlock.getHash()));
+    final Hash blockHash = block.getHash();
+    final BlockAccessList blockAccessList = gen.blockAccessList();
+
+    blockchain.appendBlock(block, gen.receipts(block), Optional.of(blockAccessList));
+    final BlockchainStorage storage = createStorage(kvStore, kvStoreVariables);
+    final Optional<BlockAccessList> storedBlockAccessList = storage.getBlockAccessList(blockHash);
+    assertThat(storedBlockAccessList).contains(blockAccessList);
+    removeBlockAccessListFromStorage(storage, blockHash);
+
+    assertThat(blockchain.getBlockAccessListRlp(blockHash)).contains(blockAccessList.encode());
+    assertThat(blockchain.getBlockAccessList(blockHash)).isEqualTo(storedBlockAccessList);
+  }
+
+  @Test
+  public void blockAccessListReadFromStorageIsNotCached() {
+    final BlockDataGenerator gen = new BlockDataGenerator();
+    final KeyValueStorage kvStore = new InMemoryKeyValueStorage();
+    final KeyValueStorage kvStoreVariables = new InMemoryKeyValueStorage();
+    final DefaultBlockchain blockchain =
+        createMutableBlockchain(
+            kvStore,
+            kvStoreVariables,
+            gen.genesisBlock(),
+            DefaultBlockchain.DEFAULT_BLOCKS_TO_CACHE,
+            DefaultBlockchain.DEFAULT_BLOCK_ACCESS_LISTS_CACHE_MAX_CAPACITY);
+    final Hash blockHash = gen.hash();
+    final BlockchainStorage storage = createStorage(kvStore, kvStoreVariables);
+    final BlockchainStorage.Updater updater = storage.updater();
+    updater.putBlockAccessList(blockHash, gen.blockAccessList());
+    updater.commit();
+
+    assertThat(blockchain.getBlockAccessList(blockHash)).isPresent();
+    assertThat(blockchain.getBlockAccessListRlp(blockHash)).isPresent();
+    removeBlockAccessListFromStorage(storage, blockHash);
+
+    assertThat(blockchain.getBlockAccessList(blockHash)).isEmpty();
+    assertThat(blockchain.getBlockAccessListRlp(blockHash)).isEmpty();
+  }
+
+  @Test
+  public void blockAccessListCacheHoldsAtMostNumberOfBlocksToCache() {
+    final BlockDataGenerator gen = new BlockDataGenerator();
+    final Block genesisBlock = gen.genesisBlock();
+    final DefaultBlockchain blockchain =
+        createMutableBlockchain(
+            new InMemoryKeyValueStorage(),
+            new InMemoryKeyValueStorage(),
+            genesisBlock,
+            2,
+            DefaultBlockchain.DEFAULT_BLOCK_ACCESS_LISTS_CACHE_MAX_CAPACITY);
+    final List<Block> blocks = gen.blockSequence(genesisBlock, 3);
+
+    blocks.forEach(
+        block ->
+            blockchain.appendBlock(block, gen.receipts(block), Optional.of(gen.blockAccessList())));
+
+    final Cache<Hash, Bytes> cache = blockchain.getBlockAccessListCache().orElseThrow();
+    assertThat(cache.size()).isEqualTo(2);
+    assertThat(cache.getIfPresent(blocks.get(0).getHash())).isNull();
+    assertThat(cache.getIfPresent(blocks.get(1).getHash())).isNotNull();
+    assertThat(cache.getIfPresent(blocks.get(2).getHash())).isNotNull();
+  }
+
+  @Test
+  public void blockAccessListCacheEvictsOldestOnceCapacityIsFull() {
+    final BlockDataGenerator gen = new BlockDataGenerator();
+    final Block genesisBlock = gen.genesisBlock();
+    final List<Block> blocks = gen.blockSequence(genesisBlock, 3);
+    final List<BlockAccessList> blockAccessLists =
+        List.of(gen.blockAccessList(), gen.blockAccessList(), gen.blockAccessList());
+    final DefaultBlockchain blockchain =
+        createMutableBlockchain(
+            new InMemoryKeyValueStorage(),
+            new InMemoryKeyValueStorage(),
+            genesisBlock,
+            DefaultBlockchain.DEFAULT_BLOCKS_TO_CACHE,
+            weight(blockAccessLists.get(1)) + weight(blockAccessLists.get(2)));
+
+    for (int i = 0; i < blocks.size(); i++) {
+      final Block block = blocks.get(i);
+      blockchain.appendBlock(block, gen.receipts(block), Optional.of(blockAccessLists.get(i)));
+    }
+
+    final Cache<Hash, Bytes> cache = blockchain.getBlockAccessListCache().orElseThrow();
+    assertThat(cache.getIfPresent(blocks.get(0).getHash())).isNull();
+    assertThat(cache.getIfPresent(blocks.get(1).getHash())).isNotNull();
+    assertThat(cache.getIfPresent(blocks.get(2).getHash())).isNotNull();
+  }
+
+  @Test
+  public void blockAccessListOverCapacityIsNotCachedAndEvictsNothing() {
+    final BlockDataGenerator gen = new BlockDataGenerator();
+    final Block genesisBlock = gen.genesisBlock();
+    final List<Block> blocks = gen.blockSequence(genesisBlock, 2);
+    final BlockAccessList small = gen.blockAccessList(1);
+    final BlockAccessList large = gen.blockAccessList(50);
+    final DefaultBlockchain blockchain =
+        createMutableBlockchain(
+            new InMemoryKeyValueStorage(),
+            new InMemoryKeyValueStorage(),
+            genesisBlock,
+            DefaultBlockchain.DEFAULT_BLOCKS_TO_CACHE,
+            weight(small));
+
+    blockchain.appendBlock(blocks.get(0), gen.receipts(blocks.get(0)), Optional.of(small));
+    blockchain.appendBlock(blocks.get(1), gen.receipts(blocks.get(1)), Optional.of(large));
+
+    final Cache<Hash, Bytes> cache = blockchain.getBlockAccessListCache().orElseThrow();
+    assertThat(cache.getIfPresent(blocks.get(0).getHash())).isNotNull();
+    assertThat(cache.getIfPresent(blocks.get(1).getHash())).isNull();
+  }
+
+  @ParameterizedTest
+  @CsvSource({"0, 134217728", "128, 0", "128, 1"})
+  public void blockAccessListIsNotCachedWhenCacheIsDisabledOrTooSmall(
+      final int numberOfBlocksToCache, final long blockAccessListsCacheMaxCapacity) {
+    final BlockDataGenerator gen = new BlockDataGenerator();
+    final KeyValueStorage kvStore = new InMemoryKeyValueStorage();
+    final KeyValueStorage kvStoreVariables = new InMemoryKeyValueStorage();
+    final Block genesisBlock = gen.genesisBlock();
+    final DefaultBlockchain blockchain =
+        createMutableBlockchain(
+            kvStore,
+            kvStoreVariables,
+            genesisBlock,
+            numberOfBlocksToCache,
+            blockAccessListsCacheMaxCapacity);
+    final Block block =
+        gen.block(new BlockOptions().setBlockNumber(1L).setParentHash(genesisBlock.getHash()));
+
+    blockchain.appendBlock(block, gen.receipts(block), Optional.of(gen.blockAccessList()));
+    removeBlockAccessListFromStorage(createStorage(kvStore, kvStoreVariables), block.getHash());
+
+    assertThat(blockchain.getBlockAccessListRlp(block.getHash())).isEmpty();
+  }
+
+  private static long weight(final BlockAccessList blockAccessList) {
+    return (long) blockAccessList.encode().size()
+        + DefaultBlockchain.BLOCK_ACCESS_LIST_CACHE_ENTRY_OVERHEAD;
+  }
+
+  private static void removeBlockAccessListFromStorage(
+      final BlockchainStorage storage, final Hash blockHash) {
+    final BlockchainStorage.Updater updater = storage.updater();
+    updater.removeBlockAccessList(blockHash);
+    updater.commit();
   }
 
   @Test
@@ -1112,7 +1516,6 @@ public class DefaultBlockchainTest {
     assertThat(blockchain.getBlockHeadersCache()).isNotEmpty();
     assertThat(blockchain.getBlockBodiesCache()).isEmpty();
     assertThat(blockchain.getTransactionReceiptsCache()).isEmpty();
-    assertThat(blockchain.getTotalDifficultyCache()).isEmpty();
 
     assertThat(blockchain.getBlockHeadersCache().get().size()).isEqualTo(0);
 
@@ -1121,6 +1524,55 @@ public class DefaultBlockchainTest {
     assertThat(blockchain.getBlockHeadersCache().get().size()).isEqualTo(1);
     assertThat(blockchain.getBlockHeadersCache().get().getIfPresent(newBlock.getHash()))
         .isEqualTo(newBlock.getHeader());
+  }
+
+  @Test
+  public void forwardToBlockReusesCachedBlockData() {
+    final BlockDataGenerator gen = new BlockDataGenerator();
+    final KeyValueStorage kvStore = new InMemoryKeyValueStorage();
+    final KeyValueStorage kvStoreVariables = new InMemoryKeyValueStorage();
+    final Block genesisBlock = gen.genesisBlock();
+    final DefaultBlockchain blockchain =
+        createMutableBlockchain(kvStore, kvStoreVariables, genesisBlock, "/data/test", 512, 512);
+
+    final Block newBlock =
+        gen.block(new BlockOptions().setBlockNumber(1L).setParentHash(genesisBlock.getHash()));
+    blockchain.storeBlock(newBlock, gen.receipts(newBlock));
+
+    final List<BlockAddedEvent> events = new ArrayList<>();
+    blockchain.observeBlockAdded(events::add);
+
+    assertThat(blockchain.forwardToBlock(newBlock.getHeader())).isTrue();
+
+    assertThat(events).hasSize(1);
+    assertThat(events.getFirst().getBlock().getBody()).isSameAs(newBlock.getBody());
+    assertBlockIsHead(blockchain, newBlock);
+  }
+
+  @Test
+  public void forwardToBlockReadsFromStorageWhenCachesAreDisabled() {
+    final BlockDataGenerator gen = new BlockDataGenerator();
+    final KeyValueStorage kvStore = new InMemoryKeyValueStorage();
+    final KeyValueStorage kvStoreVariables = new InMemoryKeyValueStorage();
+    final Block genesisBlock = gen.genesisBlock();
+    // 0 cache sizes disable the block and receipts caches
+    final DefaultBlockchain blockchain =
+        createMutableBlockchain(kvStore, kvStoreVariables, genesisBlock, "/data/test", 0, 0);
+
+    final Block newBlock =
+        gen.block(new BlockOptions().setBlockNumber(1L).setParentHash(genesisBlock.getHash()));
+    final List<TransactionReceipt> receipts = gen.receipts(newBlock);
+    blockchain.storeBlock(newBlock, receipts);
+
+    final List<BlockAddedEvent> events = new ArrayList<>();
+    blockchain.observeBlockAdded(events::add);
+
+    assertThat(blockchain.forwardToBlock(newBlock.getHeader())).isTrue();
+
+    assertThat(events).hasSize(1);
+    assertThat(events.getFirst().getBlock()).isEqualTo(newBlock);
+    assertBlockIsHead(blockchain, newBlock);
+    assertBlockDataIsStored(blockchain, newBlock, receipts);
   }
 
   /*
@@ -1146,6 +1598,14 @@ public class DefaultBlockchainTest {
     }
     final List<TransactionReceipt> actualReceipts = blockchain.getTxReceipts(hash).get();
     assertThat(actualReceipts).isEqualTo(receipts);
+  }
+
+  // the chain head, and the block behind it, as a call at latest reads them on another thread
+  private static void assertChainHeadIsReadable(final Blockchain blockchain, final Block head) {
+    final BlockHeader chainHead = blockchain.getChainHeadHeader();
+    assertThat(chainHead).isEqualTo(head.getHeader());
+    assertThat(blockchain.getBlockHeader(chainHead.getHash())).contains(head.getHeader());
+    assertThat(blockchain.getBlockHashByNumber(chainHead.getNumber())).contains(head.getHash());
   }
 
   private void assertBlockIsHead(final Blockchain blockchain, final Block head) {
@@ -1180,16 +1640,367 @@ public class DefaultBlockchainTest {
         false);
   }
 
+  @Test
+  public void storesSyncBlockAccessListsWithoutMovingTheChainHead() {
+    final BlockDataGenerator gen = new BlockDataGenerator();
+    final Block genesisBlock = gen.genesisBlock();
+    final DefaultBlockchain blockchain =
+        createMutableBlockchain(
+            new InMemoryKeyValueStorage(), new InMemoryKeyValueStorage(), genesisBlock);
+    final List<Block> blocks = blocksAbove(gen, genesisBlock, 2, Difficulty.ONE);
+    final List<BlockAccessList> accessLists =
+        List.of(gen.blockAccessList(3), gen.blockAccessList(2));
+
+    blockchain.unsafeStoreSyncBlockAccessLists(
+        Map.of(
+            blocks.get(0).getHash(),
+            new SyncBlockAccessList(accessLists.get(0).encode()),
+            blocks.get(1).getHash(),
+            new SyncBlockAccessList(accessLists.get(1).encode())));
+
+    assertThat(blockchain.getChainHeadBlockNumber()).isZero();
+    for (int i = 0; i < blocks.size(); i++) {
+      assertThat(blockchain.getBlockAccessList(blocks.get(i).getHash()))
+          .contains(accessLists.get(i));
+    }
+  }
+
+  @Test
+  public void storesSyncBodiesInAnyOrderWithoutMovingTheChainHead() {
+    final BlockDataGenerator gen = new BlockDataGenerator();
+    final Block genesisBlock = gen.genesisBlock();
+    final DefaultBlockchain blockchain =
+        createMutableBlockchain(
+            new InMemoryKeyValueStorage(), new InMemoryKeyValueStorage(), genesisBlock);
+    final List<Block> blocks = blocksAbove(gen, genesisBlock, 4, Difficulty.ONE);
+    final List<List<TransactionReceipt>> receipts = blocks.stream().map(gen::receipts).toList();
+    blockchain.storeBlockHeaders(blocks.stream().map(Block::getHeader).toList());
+
+    for (final int index : new int[] {3, 1, 2, 0}) {
+      blockchain.unsafeStoreSyncBodiesAndReceipts(
+          List.of(toSyncBlockWithReceipts(blocks.get(index), receipts.get(index))), true);
+    }
+
+    assertThat(blockchain.getChainHeadBlockNumber()).isZero();
+    for (int i = 0; i < blocks.size(); i++) {
+      final Block block = blocks.get(i);
+      assertThat(blockchain.getBlockBody(block.getHash())).isPresent();
+      assertThat(blockchain.getTxReceipts(block.getHash())).contains(receipts.get(i));
+      block
+          .getBody()
+          .getTransactions()
+          .forEach(
+              transaction ->
+                  assertThat(blockchain.getTransactionLocation(transaction.getHash())).isPresent());
+    }
+  }
+
+  @Test
+  public void storesProofOfStakeHeadersWithTheirTotalDifficulty() {
+    final BlockDataGenerator gen = new BlockDataGenerator();
+    final Block genesisBlock = gen.genesisBlock();
+    final DefaultBlockchain blockchain =
+        createMutableBlockchain(
+            new InMemoryKeyValueStorage(), new InMemoryKeyValueStorage(), genesisBlock);
+    final List<BlockHeader> headers =
+        blocksAbove(gen, genesisBlock, 3, Difficulty.ZERO).stream().map(Block::getHeader).toList();
+    final Difficulty totalDifficulty = Difficulty.of(17);
+
+    blockchain.storeBlockHeaders(headers, totalDifficulty);
+
+    assertThat(blockchain.getChainHeadBlockNumber()).isZero();
+    for (final BlockHeader header : headers) {
+      assertThat(blockchain.getBlockHeader(header.getNumber())).contains(header);
+      assertThat(blockchain.getTotalDifficultyByHash(header.getHash())).contains(totalDifficulty);
+    }
+  }
+
+  @Test
+  public void rejectsProofOfWorkHeadersWithASingleTotalDifficulty() {
+    final BlockDataGenerator gen = new BlockDataGenerator();
+    final Block genesisBlock = gen.genesisBlock();
+    final DefaultBlockchain blockchain =
+        createMutableBlockchain(
+            new InMemoryKeyValueStorage(), new InMemoryKeyValueStorage(), genesisBlock);
+    final List<BlockHeader> headers =
+        blocksAbove(gen, genesisBlock, 2, Difficulty.ONE).stream().map(Block::getHeader).toList();
+
+    assertThatThrownBy(() -> blockchain.storeBlockHeaders(headers, Difficulty.of(17)))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThat(blockchain.getBlockHeader(1)).isEmpty();
+  }
+
+  @Test
+  public void findsTheEarliestBlockFromTheBlockTheBodiesAreStoredFrom() {
+    final BlockDataGenerator gen = new BlockDataGenerator();
+    final Block genesisBlock = gen.genesisBlock();
+    final DefaultBlockchain blockchain =
+        createMutableBlockchain(
+            new InMemoryKeyValueStorage(), new InMemoryKeyValueStorage(), genesisBlock);
+    final List<Block> blocks = blocksAbove(gen, genesisBlock, 8, Difficulty.ONE);
+    blockchain.storeBlockHeaders(blocks.stream().map(Block::getHeader).toList());
+    // block 4 is where a search from block 1 looks first, its body stored apart
+    storeBodies(blockchain, blocks, 4, 7, 8);
+    blockchain.unsafeSetBodiesFrom(7);
+    // recorded by a sync whose chain head is still below
+    assertThat(blockchain.getEarliestBlockNumber()).isEmpty();
+    blockchain.unsafeSetChainHead(blocks.getLast().getHeader(), Difficulty.of(9));
+
+    assertThat(blockchain.getEarliestBlockNumber()).contains(7L);
+    // above the chain head a caller read before the sync moved it up
+    assertThat(blockchain.getEarliestBlockNumber(6)).isEmpty();
+
+    // the back-fill moves the record down
+    storeBodies(blockchain, blocks, 5, 6);
+    blockchain.unsafeSetBodiesFrom(4);
+    assertThat(blockchain.getEarliestBlockNumber()).contains(4L);
+  }
+
+  @Test
+  public void keepsTheBlockTheBodiesAreStoredFromAndTheFloorOfTheSync() {
+    final Block genesisBlock = new BlockDataGenerator().genesisBlock();
+    final KeyValueStorage chainKv = new InMemoryKeyValueStorage();
+    final KeyValueStorage variablesKv = new InMemoryKeyValueStorage();
+    final DefaultBlockchain blockchain =
+        createMutableBlockchain(chainKv, variablesKv, genesisBlock);
+    assertThat(blockchain.getBodiesFrom()).isEmpty();
+    assertThat(blockchain.getSyncFloor()).isEmpty();
+
+    blockchain.unsafeSetBodiesFrom(7);
+    blockchain.unsafeSetSyncFloor(1);
+
+    // stored apart, so a restarted node reads both back
+    final DefaultBlockchain restarted = createMutableBlockchain(chainKv, variablesKv, genesisBlock);
+    assertThat(restarted.getBodiesFrom()).contains(7L);
+    assertThat(restarted.getSyncFloor()).contains(1L);
+  }
+
+  @Test
+  public void storesSyncBodiesPastTheLogAndFlushesThemBeforeRecordingThem() {
+    final BlockDataGenerator gen = new BlockDataGenerator();
+    final Block genesisBlock = gen.genesisBlock();
+    final KeyValueStorage chainKv = spy(new InMemoryKeyValueStorage());
+    final BlockchainStorage storage = spy(createStorage(chainKv, new InMemoryKeyValueStorage()));
+    final DefaultBlockchain blockchain =
+        (DefaultBlockchain)
+            DefaultBlockchain.createMutable(genesisBlock, storage, new NoOpMetricsSystem(), 0);
+    final List<Block> blocks = blocksAbove(gen, genesisBlock, 2, Difficulty.ONE);
+    blockchain.storeBlockHeaders(blocks.stream().map(Block::getHeader).toList());
+    clearInvocations(chainKv, storage);
+
+    storeBodies(blockchain, blocks, 1, 2);
+    blockchain.unsafeSetBodiesFrom(1);
+
+    final InOrder order = inOrder(chainKv, storage);
+    order.verify(chainKv).startUnloggedBatchTransaction();
+    order.verify(chainKv).flush();
+    order.verify(storage).updater();
+    assertThat(blockchain.getBodiesFrom()).contains(1L);
+  }
+
+  @Test
+  public void tellsWhetherTheBlockStorageIsBehindOnWrites() {
+    final KeyValueStorage chainKv = spy(new InMemoryKeyValueStorage());
+    final DefaultBlockchain blockchain =
+        createMutableBlockchain(
+            chainKv, new InMemoryKeyValueStorage(), new BlockDataGenerator().genesisBlock());
+
+    assertThat(blockchain.isBlockStorageBehindOnWrites()).isFalse();
+    doReturn(true).when(chainKv).isBehindOnWrites();
+    assertThat(blockchain.isBlockStorageBehindOnWrites()).isTrue();
+  }
+
+  @Test
+  public void writesTheTotalDifficultiesOfTheHeadersAboveTheParentInOneBatch() {
+    final BlockDataGenerator gen = new BlockDataGenerator();
+    final Block genesisBlock = gen.genesisBlock();
+    final BlockchainStorage storage =
+        spy(createStorage(new InMemoryKeyValueStorage(), new InMemoryKeyValueStorage()));
+    final DefaultBlockchain blockchain =
+        (DefaultBlockchain)
+            DefaultBlockchain.createMutable(genesisBlock, storage, new NoOpMetricsSystem(), 0);
+    final Difficulty genesisTotal = blockchain.getChainHead().getTotalDifficulty();
+    final List<Block> blocks = blocksAbove(gen, genesisBlock, 4, Difficulty.ONE);
+    clearInvocations(storage);
+    blockchain.storeBlockHeaders(blocks.stream().map(Block::getHeader).toList());
+    // a total difficulty already stored is computed again
+    final BlockchainStorage.Updater updater = storage.updater();
+    updater.putTotalDifficulty(blocks.get(1).getHash(), Difficulty.ONE);
+    updater.commit();
+
+    final Difficulty total = blockchain.unsafeStoreSyncTotalDifficulties(0, genesisTotal, 3);
+
+    blockchain.unsafeSetChainHead(blocks.get(2).getHeader(), total);
+    assertTotalDifficultiesAreConsistent(blockchain, blocks.get(2));
+    assertThat(blockchain.getTotalDifficultyByHash(blocks.get(3).getHash())).isEmpty();
+    // the headers, then their total difficulties, each in one batch without conflict checks
+    verify(storage, times(2)).batchUpdater();
+  }
+
+  @Test
+  public void rejectsAHeaderThatDoesNotFollowTheCanonicalChain() {
+    final BlockDataGenerator gen = new BlockDataGenerator();
+    final Block genesisBlock = gen.genesisBlock();
+    final DefaultBlockchain blockchain =
+        createMutableBlockchain(
+            new InMemoryKeyValueStorage(), new InMemoryKeyValueStorage(), genesisBlock);
+    final List<Block> blocks = blocksAbove(gen, genesisBlock, 3, Difficulty.ONE);
+    // the canonical block 2 is not the child of block 1
+    final BlockHeader orphan =
+        new BlockHeaderTestFixture()
+            .number(2)
+            .parentHash(Hash.ZERO)
+            .difficulty(Difficulty.ONE)
+            .buildHeader();
+    blockchain.storeBlockHeaders(
+        List.of(blocks.get(0).getHeader(), orphan, blocks.get(2).getHeader()));
+    final Difficulty genesisTotal = blockchain.getChainHead().getTotalDifficulty();
+
+    assertThatThrownBy(() -> blockchain.unsafeStoreSyncTotalDifficulties(0, genesisTotal, 3))
+        .isInstanceOf(IllegalStateException.class);
+    // not even the total difficulty of block 1 is written
+    assertThat(blockchain.getTotalDifficultyByHash(blocks.get(0).getHash())).isEmpty();
+  }
+
+  @Test
+  public void rejectsTotalDifficultiesUpToABlockThatIsNotAboveTheParent() {
+    final Block genesisBlock = new BlockDataGenerator().genesisBlock();
+    final DefaultBlockchain blockchain =
+        createMutableBlockchain(
+            new InMemoryKeyValueStorage(), new InMemoryKeyValueStorage(), genesisBlock);
+
+    assertThatThrownBy(() -> blockchain.unsafeStoreSyncTotalDifficulties(0, Difficulty.ONE, 0))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  public void countsTheTransactionsOfTheChainHeadASyncSets() {
+    final BlockDataGenerator gen = new BlockDataGenerator();
+    final Block genesisBlock = gen.genesisBlock();
+    final MetricsSystem metricsSystem = mock(MetricsSystem.class);
+    final AtomicReference<IntSupplier> transactionCount = chainHeadTransactionCount(metricsSystem);
+    final DefaultBlockchain blockchain =
+        createMutableBlockchain(
+            new InMemoryKeyValueStorage(),
+            new InMemoryKeyValueStorage(),
+            genesisBlock,
+            metricsSystem);
+    final Block block = blockWithTwoTransactions(gen, genesisBlock);
+    blockchain.storeBlockHeaders(List.of(block.getHeader()));
+    blockchain.unsafeStoreSyncBodiesAndReceipts(List.of(toSyncBlockWithReceipts(block)), false);
+
+    blockchain.unsafeSetChainHead(block.getHeader(), Difficulty.ONE);
+    assertThat(transactionCount.get().getAsInt()).isEqualTo(2);
+
+    // a checkpoint, whose body is not stored
+    final BlockHeader checkpoint =
+        blocksAbove(gen, block, 1, Difficulty.ZERO).getFirst().getHeader();
+    blockchain.unsafeStoreHeader(checkpoint, Difficulty.ONE);
+    assertThat(transactionCount.get().getAsInt()).isZero();
+  }
+
+  @Test
+  public void keepsTheChainHeadWhenItsCommitFails() {
+    final Block genesisBlock = new BlockDataGenerator().genesisBlock();
+    final BlockchainStorage storage =
+        spy(createStorage(new InMemoryKeyValueStorage(), new InMemoryKeyValueStorage()));
+    final DefaultBlockchain blockchain =
+        (DefaultBlockchain)
+            DefaultBlockchain.createMutable(genesisBlock, storage, new NoOpMetricsSystem(), 0);
+    final BlockchainStorage.Updater failing = spy(storage.updater());
+    doThrow(new StorageException("not committed")).when(failing).commit();
+    doReturn(failing).when(storage).updater();
+    final BlockHeader header =
+        new BlockHeaderTestFixture().number(1).parentHash(genesisBlock.getHash()).buildHeader();
+
+    assertThatThrownBy(() -> blockchain.unsafeSetChainHead(header, Difficulty.ONE))
+        .isInstanceOf(StorageException.class);
+    assertThatThrownBy(() -> blockchain.unsafeStoreHeader(header, Difficulty.ONE))
+        .isInstanceOf(StorageException.class);
+    final BlockDataGenerator gen = new BlockDataGenerator();
+    final Block block = blockWithTwoTransactions(gen, genesisBlock);
+    assertThatThrownBy(() -> blockchain.appendBlock(block, gen.receipts(block)))
+        .isInstanceOf(StorageException.class);
+    assertThat(blockchain.getChainHeadHeader()).isEqualTo(genesisBlock.getHeader());
+  }
+
+  // the supplier of the transaction count gauge of the chain head
+  private static AtomicReference<IntSupplier> chainHeadTransactionCount(
+      final MetricsSystem metricsSystem) {
+    final AtomicReference<IntSupplier> transactionCount = new AtomicReference<>();
+    doAnswer(
+            invocation -> {
+              transactionCount.set(invocation.getArgument(3));
+              return null;
+            })
+        .when(metricsSystem)
+        .createIntegerGauge(any(), eq("chain_head_transaction_count"), any(), any());
+    return transactionCount;
+  }
+
+  private static Block blockWithTwoTransactions(final BlockDataGenerator gen, final Block parent) {
+    return gen.block(
+        new BlockOptions()
+            .setBlockNumber(parent.getHeader().getNumber() + 1)
+            .addTransaction(gen.transactions(2))
+            .setParentHash(parent.getHash()));
+  }
+
+  // count blocks above the parent, each the child of the one before
+  private static List<Block> blocksAbove(
+      final BlockDataGenerator gen,
+      final Block parent,
+      final int count,
+      final Difficulty difficulty) {
+    final List<Block> blocks = new ArrayList<>();
+    Block last = parent;
+    for (int i = 0; i < count; i++) {
+      last =
+          gen.block(
+              new BlockOptions()
+                  .setBlockNumber(last.getHeader().getNumber() + 1)
+                  .setParentHash(last.getHash())
+                  .setDifficulty(difficulty));
+      blocks.add(last);
+    }
+    return blocks;
+  }
+
+  // the bodies of the blocks with these numbers, the first block being block 1
+  private void storeBodies(
+      final DefaultBlockchain blockchain, final List<Block> blocks, final int... numbers) {
+    blockchain.unsafeStoreSyncBodiesAndReceipts(
+        IntStream.of(numbers)
+            .mapToObj(number -> toSyncBlockWithReceipts(blocks.get(number - 1)))
+            .toList(),
+        false);
+  }
+
   private SyncBlockWithReceipts toSyncBlockWithReceipts(final Block block) {
+    return toSyncBlockWithReceipts(block, Collections.emptyList());
+  }
+
+  private SyncBlockWithReceipts toSyncBlockWithReceipts(
+      final Block block, final List<TransactionReceipt> receipts) {
     final BytesValueRLPOutput output = new BytesValueRLPOutput();
     block.getBody().writeWrappedBodyTo(output);
     final SyncBlockBody body =
         SyncBlockBody.readWrappedBodyFrom(
             new BytesValueRLPInput(output.encoded(), false),
             false,
-            new DefaultProtocolSchedule(Optional.of(BigInteger.ONE)));
+            new DefaultProtocolSchedule(ChainId.of(1)));
     return new SyncBlockWithReceipts(
-        new SyncBlock(block.getHeader(), body), Collections.emptyList());
+        new SyncBlock(block.getHeader(), body), receipts.stream().map(this::asSent).toList());
+  }
+
+  // a receipt as a peer sends it
+  private SyncTransactionReceipt asSent(final TransactionReceipt receipt) {
+    final BytesValueRLPOutput output = new BytesValueRLPOutput();
+    TransactionReceiptEncoder.writeTo(
+        receipt, output, TransactionReceiptEncodingConfiguration.DEFAULT_NETWORK_CONFIGURATION);
+    final BytesValueRLPInput input = new BytesValueRLPInput(output.encoded(), false);
+    return new SyncTransactionReceipt(
+        input.nextIsList() ? input.currentListAsBytes() : input.readBytes());
   }
 
   private DefaultBlockchain createMutableBlockchain(
@@ -1222,6 +2033,25 @@ public class DefaultBlockchainTest {
             new NoOpMetricsSystem(),
             0,
             dataDirectory);
+  }
+
+  private DefaultBlockchain createMutableBlockchain(
+      final KeyValueStorage kvStore,
+      final KeyValueStorage kvStorageVariables,
+      final Block genesisBlock,
+      final int numberOfBlocksToCache,
+      final long blockAccessListsCacheMaxCapacity) {
+    return (DefaultBlockchain)
+        DefaultBlockchain.createMutable(
+            genesisBlock,
+            createStorage(kvStore, kvStorageVariables),
+            new NoOpMetricsSystem(),
+            0,
+            "/data/test",
+            numberOfBlocksToCache,
+            blockAccessListsCacheMaxCapacity,
+            0,
+            false);
   }
 
   private Blockchain createBlockchain(

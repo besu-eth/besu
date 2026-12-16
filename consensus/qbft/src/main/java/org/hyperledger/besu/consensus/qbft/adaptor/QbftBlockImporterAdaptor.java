@@ -24,7 +24,11 @@ import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
 
 import java.util.Optional;
 
-/** Adaptor class to allow a {@link BlockImporter} to be used as a {@link QbftBlockImporter}. */
+/**
+ * Adaptor class to allow a {@link BlockImporter} to be used as a {@link QbftBlockImporter}. The
+ * importer of QBFT protocol specs is a {@link ValidatedBlockImporter}, which does not execute again
+ * a block this node created or validated.
+ */
 public class QbftBlockImporterAdaptor implements QbftBlockImporter {
 
   private final BlockImporter blockImporter;

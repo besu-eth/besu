@@ -18,6 +18,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.hyperledger.besu.crypto.Hash.keccak256;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.File;
 import java.math.BigInteger;
@@ -29,9 +30,12 @@ import java.util.List;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 public class SECP256R1Test {
 
@@ -231,6 +235,117 @@ public class SECP256R1Test {
     assertThatThrownBy(() -> KeyPairUtil.load(tempFile))
         .isInstanceOf(IllegalArgumentException.class);
   }
+
+  @AfterEach
+  public void reEnableNative() {
+    secp256R1.maybeEnableNative();
+  }
+
+  @ParameterizedTest(name = "native={0}")
+  @ValueSource(booleans = {true, false})
+  void verifyRejectsSignatureWithTamperedR(final boolean nativeImpl) {
+    useImplementation(nativeImpl);
+    final VerifyFixture fixture = verifyFixture(signTestVectors.get(0));
+
+    final SECPSignature signature = secp256R1.sign(fixture.dataHash(), fixture.keyPair());
+    assertThat(secp256R1.verify(fixture.dataHash(), signature, fixture.publicKey())).isTrue();
+
+    final SECPSignature tampered =
+        secp256R1.createSignature(
+            signature.getR().add(BigInteger.ONE), signature.getS(), signature.getRecId());
+    assertThat(secp256R1.verify(fixture.dataHash(), tampered, fixture.publicKey())).isFalse();
+  }
+
+  @ParameterizedTest(name = "native={0}")
+  @ValueSource(booleans = {true, false})
+  void verifyRejectsSignatureWithTamperedS(final boolean nativeImpl) {
+    useImplementation(nativeImpl);
+    final VerifyFixture fixture = verifyFixture(signTestVectors.get(0));
+
+    final SECPSignature signature = secp256R1.sign(fixture.dataHash(), fixture.keyPair());
+
+    final SECPSignature tampered =
+        secp256R1.createSignature(
+            signature.getR(), signature.getS().add(BigInteger.ONE), signature.getRecId());
+    assertThat(secp256R1.verify(fixture.dataHash(), tampered, fixture.publicKey())).isFalse();
+  }
+
+  @ParameterizedTest(name = "native={0}")
+  @ValueSource(booleans = {true, false})
+  void verifyRejectsSignatureFromDifferentKeyPair(final boolean nativeImpl) {
+    useImplementation(nativeImpl);
+    final VerifyFixture signer = verifyFixture(signTestVectors.get(0));
+    final SECPPublicKey otherPublicKey =
+        secp256R1.createPublicKey(new BigInteger(signTestVectors.get(1).publicKey(), 16));
+
+    final SECPSignature signature = secp256R1.sign(signer.dataHash(), signer.keyPair());
+    assertThat(secp256R1.verify(signer.dataHash(), signature, otherPublicKey)).isFalse();
+  }
+
+  @ParameterizedTest(name = "native={0}")
+  @ValueSource(booleans = {true, false})
+  void verifyRejectsTamperedMessageHash(final boolean nativeImpl) {
+    useImplementation(nativeImpl);
+    final SignTestVector vector = signTestVectors.get(0);
+    final VerifyFixture fixture = verifyFixture(vector);
+
+    final SECPSignature signature = secp256R1.sign(fixture.dataHash(), fixture.keyPair());
+
+    final Bytes32 otherHash = keccak256(Bytes.wrap((vector.data() + "x").getBytes(UTF_8)));
+    assertThat(secp256R1.verify(otherHash, signature, fixture.publicKey())).isFalse();
+  }
+
+  @Test
+  void createSignatureRejectsZeroS() {
+    assertThatThrownBy(() -> secp256R1.createSignature(BigInteger.ONE, BigInteger.ZERO, (byte) 0))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  void createSignatureRejectsRAtCurveOrder() {
+    final BigInteger curveOrder = secp256R1.getHalfCurveOrder().shiftLeft(1).add(BigInteger.ONE);
+    assertThatThrownBy(() -> secp256R1.createSignature(curveOrder, BigInteger.ONE, (byte) 0))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  // Forged signature for an arbitrary hash e: R = e*G, r = R.x, s = 1, recId = R.y & 1.
+  // Recovery computes Q = r^-1 * (s*R - e*G), which is the point at infinity. It must be rejected
+  // by both implementations, rather than being returned as an all-zero public key (whose address
+  // is 0x3f17f1962b36e491b30a40b2405849e597ba5fb5).
+  private static final Bytes32 FORGED_HASH =
+      Bytes32.fromHexString("0xce03edb2f1c1dcb7a9d33ddf35193ab313f3596b474008d1315edffdad41a9d3");
+  private static final BigInteger FORGED_R =
+      new BigInteger("27cb174695e34f29c3b994cea1d1429e1028adec628b9a425388c577b526040d", 16);
+
+  @ParameterizedTest(name = "native={0}")
+  @ValueSource(booleans = {true, false})
+  void recoverPublicKeyRejectsForgedSignatureRecoveringPointAtInfinity(final boolean nativeImpl) {
+    useImplementation(nativeImpl);
+    final SECPSignature forged = secp256R1.createSignature(FORGED_R, BigInteger.ONE, (byte) 1);
+
+    assertThat(secp256R1.recoverPublicKeyFromSignature(FORGED_HASH, forged)).isEmpty();
+    assertThat(secp256R1.recoverFromSignature(1, FORGED_R, BigInteger.ONE, FORGED_HASH)).isNull();
+  }
+
+  private void useImplementation(final boolean nativeImpl) {
+    if (nativeImpl) {
+      assumeTrue(secp256R1.maybeEnableNative(), "Native secp256r1 not available on this platform");
+    } else {
+      secp256R1.disableNative();
+    }
+  }
+
+  private VerifyFixture verifyFixture(final SignTestVector vector) {
+    final KeyPair keyPair =
+        secp256R1.createKeyPair(
+            secp256R1.createPrivateKey(new BigInteger(vector.privateKey(), 16)));
+    final SECPPublicKey publicKey =
+        secp256R1.createPublicKey(new BigInteger(vector.publicKey(), 16));
+    final Bytes32 dataHash = keccak256(Bytes.wrap(vector.data().getBytes(UTF_8)));
+    return new VerifyFixture(keyPair, publicKey, dataHash);
+  }
+
+  private record VerifyFixture(KeyPair keyPair, SECPPublicKey publicKey, Bytes32 dataHash) {}
 
   private record SignTestVector(String privateKey, String publicKey, String data) {}
 }

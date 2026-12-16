@@ -165,7 +165,7 @@ public class BytesValueRLPInput implements RLPInput {
     // payload.
     try {
       final RLPDecodingHelpers.RLPElementMetadata elementMetadata =
-          RLPDecodingHelpers.rlpElementMetadata(this::inputByte, size, currentItem);
+          RLPDecodingHelpers.rlpElementMetadata(value, size, currentItem);
       currentKind = elementMetadata.kind;
       currentPayloadOffset = elementMetadata.payloadStart;
       currentPayloadSize = elementMetadata.payloadSize;
@@ -271,14 +271,19 @@ public class BytesValueRLPInput implements RLPInput {
     if (currentItem >= size) {
       throw error("Cannot read a %s, input is fully consumed", what);
     }
-    if (depth > 0 && currentPayloadOffset + currentPayloadSize > endOfListOffset[depth - 1]) {
-      throw error("Cannot read a %s, too large for enclosing list", what);
-    }
+    checkInEnclosingList(what);
     if (isEndOfCurrentList()) {
       throw error("Cannot read a %s, reached end of current list", what);
     }
     if (requireNonNull(currentKind).isList()) {
       throw error("Cannot read a %s, current item is a list", what);
+    }
+  }
+
+  // An item read inside a list must end inside that list.
+  private void checkInEnclosingList(final String what) {
+    if (depth > 0 && nextItem() > endOfListOffset[depth - 1]) {
+      throw error("Cannot read a %s, too large for enclosing list", what);
     }
   }
 
@@ -315,6 +320,7 @@ public class BytesValueRLPInput implements RLPInput {
 
   @Override
   public void skipNext() {
+    checkInEnclosingList("value");
     setTo(nextItem());
   }
 
@@ -366,6 +372,14 @@ public class BytesValueRLPInput implements RLPInput {
   @Override
   public BigInteger readBigIntegerScalar() {
     checkScalar("arbitrary precision scalar");
+    final BigInteger res = getUnsignedBigInteger(currentPayloadOffset, currentPayloadSize);
+    setTo(nextItem());
+    return res;
+  }
+
+  @Override
+  public BigInteger readBigIntegerScalar(final int maxSizeBytes) {
+    checkScalar("arbitrary precision scalar", maxSizeBytes);
     final BigInteger res = getUnsignedBigInteger(currentPayloadOffset, currentPayloadSize);
     setTo(nextItem());
     return res;
@@ -489,6 +503,7 @@ public class BytesValueRLPInput implements RLPInput {
     if (currentItem >= size) {
       throw error("Cannot read current element as RLP, input is fully consumed");
     }
+    checkInEnclosingList("value");
     final long next = nextItem();
     final RLPInput res = RLP.input(inputSlice(currentItem, Math.toIntExact(next - currentItem)));
     setTo(next);
@@ -643,6 +658,7 @@ public class BytesValueRLPInput implements RLPInput {
     if (!requireNonNull(currentKind).isList()) {
       throw error("Cannot read list, current item is not a list list");
     }
+    checkInEnclosingList("list");
 
     final MutableBytes scratch = MutableBytes.create(currentPayloadSize + 10);
     final int headerSize = RLPEncodingHelpers.writeListHeader(currentPayloadSize, scratch, 0);
@@ -662,6 +678,7 @@ public class BytesValueRLPInput implements RLPInput {
         && currentKind != RLPDecodingHelpers.Kind.LONG_LIST) {
       throw error("Cannot read list, current item is not a list, it is: " + currentKind);
     }
+    checkInEnclosingList("list");
 
     int takeNumPrevBytes;
     if (currentPayloadSize <= 55) {

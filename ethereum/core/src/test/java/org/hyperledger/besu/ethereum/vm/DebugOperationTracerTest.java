@@ -15,6 +15,11 @@
 package org.hyperledger.besu.ethereum.vm;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
@@ -33,10 +38,14 @@ import org.hyperledger.besu.evm.operation.Operation.OperationResult;
 import org.hyperledger.besu.evm.tracing.OpCodeTracerConfigBuilder;
 import org.hyperledger.besu.evm.tracing.OpCodeTracerConfigBuilder.OpCodeTracerConfig;
 import org.hyperledger.besu.evm.tracing.TraceFrame;
+import org.hyperledger.besu.evm.v2.operation.CallOperationV2;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.Set;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
@@ -44,6 +53,9 @@ import org.apache.tuweni.units.bigints.UInt256;
 import org.assertj.core.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.FieldSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -76,7 +88,21 @@ class DebugOperationTracerTest {
         }
       };
 
+  private final Operation MLOAD_OPERATION =
+      new AbstractOperation(0x51, "MLOAD", 1, 1, null) {
+        @Override
+        public OperationResult execute(final MessageFrame frame, final EVM evm) {
+          frame.readMutableMemory(0L, 32, true);
+          return new OperationResult(3L, null);
+        }
+      };
+
   private final CallOperation callOperation = new CallOperation(new CancunGasCalculator());
+
+  static final List<Operation> CALL_OPERATIONS =
+      List.of(
+          new CallOperation(new CancunGasCalculator()),
+          new CallOperationV2(new CancunGasCalculator()));
 
   private static final UInt256 SLOAD_RETURNED_VALUE =
       UInt256.fromHexString("0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc");
@@ -109,6 +135,70 @@ class DebugOperationTracerTest {
     final TraceFrame traceFrame = traceFrame(frame);
 
     assertThat(traceFrame.getPc()).isEqualTo(10);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void shouldPreserveRootPrecompileHaltReason(final boolean failed) {
+    final MessageFrame frame = validMessageFrame();
+    final Optional<ExceptionalHaltReason> haltReason =
+        failed ? Optional.of(ExceptionalHaltReason.PRECOMPILE_ERROR) : Optional.empty();
+    frame.setExceptionalHaltReason(haltReason);
+    final DebugOperationTracer tracer = new DebugOperationTracer(OpCodeTracerConfig.DEFAULT, false);
+
+    tracer.tracePrecompileCall(frame, 150L, Bytes.EMPTY);
+
+    final TraceFrame traceFrame = getOnlyTraceFrame(tracer);
+    assertThat(traceFrame.isPrecompile()).isTrue();
+    assertThat(traceFrame.getExceptionalHaltReason()).isEqualTo(haltReason);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void shouldReportAFailedPrecompileOnTheCallingStepOnlyForParityStyle(final boolean gethStyle) {
+    final DebugOperationTracer tracer =
+        new DebugOperationTracer(OpCodeTracerConfig.DEFAULT, gethStyle);
+    traceFrame(validMessageFrame(), tracer, anOperation);
+
+    final MessageFrame precompile = validMessageFrame();
+    precompile.setExceptionalHaltReason(Optional.of(ExceptionalHaltReason.PRECOMPILE_ERROR));
+    precompile.setRevertReason(Bytes.fromHexString("0x6572726f72"));
+    tracer.tracePrecompileCall(precompile, 150L, Bytes.EMPTY);
+
+    final TraceFrame callingStep = getOnlyTraceFrame(tracer);
+    assertThat(callingStep.getExceptionalHaltReason())
+        .isEqualTo(
+            gethStyle ? Optional.empty() : Optional.of(ExceptionalHaltReason.PRECOMPILE_ERROR));
+    assertThat(callingStep.getRevertReason().isPresent()).isEqualTo(!gethStyle);
+    assertThat(callingStep.isPrecompile()).isTrue();
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void shouldReportAFailedCreationOnTheLastStepOnlyForParityStyle(final boolean gethStyle) {
+    final DebugOperationTracer tracer =
+        new DebugOperationTracer(OpCodeTracerConfig.DEFAULT, gethStyle);
+    final MessageFrame creation = validMessageFrame();
+    traceFrame(creation, tracer, anOperation);
+
+    tracer.traceAccountCreationResult(creation, Optional.of(ExceptionalHaltReason.CODE_TOO_LARGE));
+
+    assertThat(getOnlyTraceFrame(tracer).getExceptionalHaltReason())
+        .isEqualTo(
+            gethStyle ? Optional.empty() : Optional.of(ExceptionalHaltReason.CODE_TOO_LARGE));
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void shouldAddAnEntryForACreationThatFailsBeforeItsFirstOpcodeOnlyForParityStyle(
+      final boolean gethStyle) {
+    final DebugOperationTracer tracer =
+        new DebugOperationTracer(OpCodeTracerConfig.DEFAULT, gethStyle);
+
+    tracer.traceAccountCreationResult(
+        validMessageFrame(), Optional.of(ExceptionalHaltReason.ILLEGAL_STATE_CHANGE));
+
+    assertThat(tracer.getTraceFrames()).hasSize(gethStyle ? 0 : 1);
   }
 
   @Test
@@ -253,6 +343,64 @@ class DebugOperationTracerTest {
   }
 
   @Test
+  void shouldRecordCumulativeStorageOnlyForSloadAndSstore() {
+    final MessageFrame frame = validMessageFrame();
+    final UInt256 sstoreKey = UInt256.fromHexString("0x01");
+    final UInt256 sstoreValue = UInt256.fromHexString("0xdeadbeef");
+    final UInt256 sloadKey = UInt256.fromHexString("0x02");
+    final DebugOperationTracer tracer =
+        new DebugOperationTracer(
+            OpCodeTracerConfigBuilder.createFrom(OpCodeTracerConfig.DEFAULT)
+                .traceStorage(true)
+                .traceMemory(false)
+                .traceStack(false)
+                .build(),
+            false);
+
+    frame.pushStackItem(sstoreValue);
+    frame.pushStackItem(sstoreKey);
+    traceFrame(frame, tracer, SSTORE_OPERATION);
+    traceFrame(frame, tracer, anOperation);
+    frame.pushStackItem(sloadKey);
+    traceFrame(frame, tracer, SLOAD_OPERATION);
+
+    final List<TraceFrame> frames = tracer.getTraceFrames();
+    assertThat(frames).hasSize(3);
+    assertThat(frames.get(0).getStorage()).contains(Map.of(sstoreKey, sstoreValue));
+    assertThat(frames.get(1).getStorage()).isEmpty();
+    assertThat(frames.get(2).getStorage())
+        .contains(Map.of(sstoreKey, sstoreValue, sloadKey, SLOAD_RETURNED_VALUE));
+  }
+
+  @Test
+  void shouldIncludeSlotsOfFilteredOutOpcodesInStorageSnapshot() {
+    final MessageFrame frame = validMessageFrame();
+    final UInt256 sstoreKey = UInt256.fromHexString("0x01");
+    final UInt256 sstoreValue = UInt256.fromHexString("0xdeadbeef");
+    final UInt256 sloadKey = UInt256.fromHexString("0x02");
+    final DebugOperationTracer tracer =
+        new DebugOperationTracer(
+            OpCodeTracerConfigBuilder.createFrom(OpCodeTracerConfig.DEFAULT)
+                .traceStorage(true)
+                .traceMemory(false)
+                .traceStack(false)
+                .traceOpcodes(Set.of("SLOAD"))
+                .build(),
+            false);
+
+    frame.pushStackItem(sstoreValue);
+    frame.pushStackItem(sstoreKey);
+    traceFrame(frame, tracer, SSTORE_OPERATION);
+    frame.pushStackItem(sloadKey);
+    traceFrame(frame, tracer, SLOAD_OPERATION);
+
+    final TraceFrame traceFrame = getOnlyTraceFrame(tracer);
+    assertThat(traceFrame.getOpcode()).isEqualTo("SLOAD");
+    assertThat(traceFrame.getStorage())
+        .contains(Map.of(sstoreKey, sstoreValue, sloadKey, SLOAD_RETURNED_VALUE));
+  }
+
+  @Test
   void shouldNotRecordStorageForNonStorageOpcodeWhenEnabled() {
     // storage is only emitted for SLOAD/SSTORE; non-storage opcodes produce empty storage
     final TraceFrame traceFrame =
@@ -327,11 +475,12 @@ class DebugOperationTracerTest {
     assertThat(traceFrame.getReturnData()).isEmpty();
   }
 
-  @Test
-  void shouldNotAddGasWhenDisabled() {
+  @ParameterizedTest
+  @FieldSource("CALL_OPERATIONS")
+  void shouldNotAddGasWhenDisabled(final Operation call) {
     final TraceFrame traceFrame =
         traceFrame(
-            validCallFrame(),
+            validCallFrame(call),
             OpCodeTracerConfigBuilder.createFrom(OpCodeTracerConfig.DEFAULT)
                 .traceStorage(false)
                 .traceMemory(false)
@@ -341,11 +490,12 @@ class DebugOperationTracerTest {
     assertThat(traceFrame.getGasCost()).isEqualTo(OptionalLong.of(20));
   }
 
-  @Test
-  void shouldAddGasWhenEnabled() {
+  @ParameterizedTest
+  @FieldSource("CALL_OPERATIONS")
+  void shouldAddGasWhenEnabled(final Operation call) {
     final TraceFrame traceFrame =
         traceFrame(
-            validCallFrame(),
+            validCallFrame(call),
             OpCodeTracerConfigBuilder.createFrom(OpCodeTracerConfig.DEFAULT)
                 .traceStorage(false)
                 .traceMemory(false)
@@ -353,6 +503,27 @@ class DebugOperationTracerTest {
                 .build(),
             true);
     assertThat(traceFrame.getGasCost()).isEqualTo(OptionalLong.of(1020L));
+  }
+
+  @ParameterizedTest
+  @FieldSource("CALL_OPERATIONS")
+  void shouldRecordTheGasAvailableForTheChildCall(final Operation call) {
+    final MessageFrame frame = validCallFrame(call);
+    final DebugOperationTracer tracer =
+        new DebugOperationTracer(
+            OpCodeTracerConfigBuilder.createFrom(OpCodeTracerConfig.DEFAULT)
+                .traceStorage(false)
+                .traceMemory(false)
+                .traceStack(false)
+                .build(),
+            false);
+
+    tracer.tracePreExecution(frame);
+    // the call has started the child frame
+    frame.setState(MessageFrame.State.CODE_SUSPENDED);
+    tracer.tracePostExecution(frame, new OperationResult(20L, null));
+
+    assertThat(getOnlyTraceFrame(tracer).getGasAvailableForChildCall()).hasValue(INITIAL_GAS);
   }
 
   @Test
@@ -424,6 +595,19 @@ class DebugOperationTracerTest {
   }
 
   @Test
+  void shouldUseLastSnapshotAfterMload() {
+    final MessageFrame frame = validMessageFrameWithInitiatedMemory(WORD_1);
+    final DebugOperationTracer tracer = createDebugOperationTracerWithMemory();
+
+    traceFrame(frame, tracer, MLOAD_OPERATION);
+    traceFrame(frame, tracer, anOperation);
+
+    final List<TraceFrame> frames = tracer.getTraceFrames();
+    assertThat(frames).hasSize(2);
+    assertThat(frames.get(1).getMemory().get()).isSameAs(frames.get(0).getMemory().get());
+  }
+
+  @Test
   void shouldTakeNewMemorySnapshotWhenMemorySizeGrowsWithoutExplicitWrite() {
     final MessageFrame frame = validMessageFrameWithInitiatedMemory(WORD_1);
     final DebugOperationTracer tracer = createDebugOperationTracerWithMemory();
@@ -454,8 +638,8 @@ class DebugOperationTracerTest {
     final MessageFrame frame = validMessageFrameWithInitiatedMemory(WORD_1);
     final DebugOperationTracer tracer = createDebugOperationTracerWithMemory();
 
-    traceFrame(frame, tracer, anOperation);
     traceFrame(frame, tracer, MSTORE_OPERATION);
+    traceFrame(frame, tracer, anOperation);
 
     final List<TraceFrame> frames = tracer.getTraceFrames();
     assertThat(frames).hasSize(2);
@@ -470,6 +654,102 @@ class DebugOperationTracerTest {
         .isNotSameAs(before);
     assertThat(before[0]).isEqualTo(WORD_1);
     assertThat(after[0]).isEqualTo(WORD_2);
+  }
+
+  @Test
+  void shouldRecordMemoryBeforeOperationExecutes() {
+    final MessageFrame frame = validMessageFrame();
+    final DebugOperationTracer tracer = createDebugOperationTracerWithMemory();
+
+    traceFrame(frame, tracer, MSTORE_OPERATION);
+    traceFrame(frame, tracer, MSTORE_OPERATION);
+
+    final List<TraceFrame> frames = tracer.getTraceFrames();
+    assertThat(frames).hasSize(2);
+    assertThat(frames.get(0).getMemory()).isEmpty();
+    assertThat(frames.get(1).getMemory()).isPresent();
+    assertThat(frames.get(1).getMemory().get()).containsExactly(WORD_2);
+  }
+
+  @Test
+  void shouldTakeNewMemorySnapshotAfterExplicitWriteBetweenOperations() {
+    final MessageFrame frame = validMessageFrameWithInitiatedMemory(WORD_1);
+    final DebugOperationTracer tracer = createDebugOperationTracerWithMemory();
+
+    traceFrame(frame, tracer, anOperation);
+    // a returning child call writes its output to the parent memory outside any parent opcode
+    frame.writeMemory(0L, 32, WORD_2, true);
+    traceFrame(frame, tracer, anOperation);
+
+    final List<TraceFrame> frames = tracer.getTraceFrames();
+    assertThat(frames).hasSize(2);
+    assertThat(frames.get(0).getMemory().get()).containsExactly(WORD_1);
+    assertThat(frames.get(1).getMemory().get()).containsExactly(WORD_2);
+  }
+
+  @Test
+  void shouldTakeNewMemorySnapshotForSiblingFrameAtSameDepth() {
+    final DebugOperationTracer tracer = createDebugOperationTracerWithMemory();
+    final MessageFrame firstCall = validMessageFrameWithInitiatedMemory(WORD_1);
+    final MessageFrame secondCall = validMessageFrameWithInitiatedMemory(WORD_2);
+
+    traceFrame(firstCall, tracer, anOperation);
+    traceFrame(secondCall, tracer, anOperation);
+
+    final List<TraceFrame> frames = tracer.getTraceFrames();
+    assertThat(frames).hasSize(2);
+    assertThat(frames.get(0).getMemory().get()).containsExactly(WORD_1);
+    assertThat(frames.get(1).getMemory().get()).containsExactly(WORD_2);
+  }
+
+  @Test
+  void shouldRecordGasRefundBeforeOperationExecutes() {
+    final Operation refundingSstore =
+        new AbstractOperation(0x55, "SSTORE", 0, 0, null) {
+          @Override
+          public OperationResult execute(final MessageFrame frame, final EVM evm) {
+            frame.incrementGasRefund(4800L);
+            return new OperationResult(5000L, null);
+          }
+        };
+    final DebugOperationTracer tracer = new DebugOperationTracer(OpCodeTracerConfig.DEFAULT, false);
+    final MessageFrame frame = validMessageFrame();
+
+    traceFrame(frame, tracer, refundingSstore);
+    traceFrame(frame, tracer, anOperation);
+
+    final List<TraceFrame> frames = tracer.getTraceFrames();
+    assertThat(frames.get(0).getGasRefund()).isZero();
+    assertThat(frames.get(1).getGasRefund()).isEqualTo(4800L);
+  }
+
+  @Test
+  void shouldRecordReturnDataBeforeOperationExecutes() {
+    final Bytes previousReturnData = Bytes.fromHexString("0xdeadbeef");
+    final Bytes callOutput = Bytes.fromHexString("0xcafe");
+    final Operation call =
+        new AbstractOperation(0xf1, "CALL", 0, 0, null) {
+          @Override
+          public OperationResult execute(final MessageFrame frame, final EVM evm) {
+            frame.setReturnData(callOutput);
+            return new OperationResult(100L, null);
+          }
+        };
+    final DebugOperationTracer tracer =
+        new DebugOperationTracer(
+            OpCodeTracerConfigBuilder.createFrom(OpCodeTracerConfig.DEFAULT)
+                .traceReturnData(true)
+                .build(),
+            false);
+    final MessageFrame frame = validMessageFrame();
+    frame.setReturnData(previousReturnData);
+
+    traceFrame(frame, tracer, call);
+    traceFrame(frame, tracer, anOperation);
+
+    final List<TraceFrame> frames = tracer.getTraceFrames();
+    assertThat(frames.get(0).getReturnData()).contains(previousReturnData);
+    assertThat(frames.get(1).getReturnData()).contains(callOutput);
   }
 
   @Test
@@ -561,6 +841,58 @@ class DebugOperationTracerTest {
   }
 
   @Test
+  void shouldKeepTheGasAfterTheLastCapturedFrameWhenOperationsRunPastTheLimit() {
+    final OpCodeTracerConfig config =
+        OpCodeTracerConfigBuilder.createFrom(OpCodeTracerConfig.DEFAULT)
+            .traceStorage(false)
+            .traceMemory(false)
+            .traceStack(false)
+            .limit(1)
+            .build();
+    final DebugOperationTracer tracer = new DebugOperationTracer(config, false);
+    final MessageFrame frame = validMessageFrame();
+
+    traceFrame(frame, tracer, anOperation);
+    frame.decrementRemainingGas(3);
+    final long gasAfterCapturedFrame = frame.getRemainingGas();
+    traceFrame(frame, tracer, anOperation);
+    frame.decrementRemainingGas(3);
+    traceFrame(frame, tracer, anOperation);
+
+    assertThat(tracer.getTraceFrames()).hasSize(1);
+    assertThat(tracer.getTraceFrames().get(0).getGasRemainingPostExecution())
+        .isEqualTo(gasAfterCapturedFrame);
+  }
+
+  @Test
+  void shouldNotReadTheStackOfOperationsPastTheLimit() {
+    final OpCodeTracerConfig config =
+        OpCodeTracerConfigBuilder.createFrom(OpCodeTracerConfig.DEFAULT)
+            .traceStorage(false)
+            .traceMemory(true)
+            .traceStack(true)
+            .limit(1)
+            .build();
+    final DebugOperationTracer tracer = new DebugOperationTracer(config, false);
+    final MessageFrame frame = spy(validMessageFrame());
+    frame.pushStackItem(UInt256.ONE);
+    frame.pushStackItem(UInt256.valueOf(2));
+    clearInvocations(frame);
+
+    for (int i = 0; i < 5; i++) {
+      traceFrame(frame, tracer, anOperation);
+    }
+
+    assertThat(tracer.getTraceFrames()).hasSize(1);
+    final TraceFrame recorded = tracer.getTraceFrames().get(0);
+    assertThat(recorded.getStack()).hasValueSatisfying(stack -> assertThat(stack).hasSize(2));
+    assertThat(recorded.getStackPostExecution())
+        .hasValueSatisfying(stack -> assertThat(stack).hasSize(2));
+    // only the recorded operation's stack is read: two items before and two after it
+    verify(frame, times(4)).getStackItem(anyInt());
+  }
+
+  @Test
   void shouldCaptureAllFramesWhenLimitIsZero() {
     final OpCodeTracerConfig config =
         OpCodeTracerConfigBuilder.createFrom(OpCodeTracerConfig.DEFAULT)
@@ -616,9 +948,9 @@ class DebugOperationTracerTest {
     return frame;
   }
 
-  private MessageFrame validCallFrame() {
+  private MessageFrame validCallFrame(final Operation call) {
     final MessageFrame frame = validMessageFrameBuilder().build();
-    frame.setCurrentOperation(callOperation);
+    frame.setCurrentOperation(call);
     frame.setPC(10);
     return frame;
   }

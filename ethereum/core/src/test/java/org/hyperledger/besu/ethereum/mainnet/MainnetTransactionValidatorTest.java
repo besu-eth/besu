@@ -22,7 +22,9 @@ import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason
 import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason.GAS_PRICE_BELOW_CURRENT_BASE_FEE;
 import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason.INVALID_TRANSACTION_FORMAT;
 import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason.MAX_PRIORITY_FEE_PER_GAS_EXCEEDS_MAX_FEE_PER_GAS;
+import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason.TX_SENDER_NOT_AUTHORIZED;
 import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason.UPFRONT_GAS_COST_EXCEEDS_BALANCE;
+import static org.hyperledger.besu.evm.worldstate.CodeDelegationHelper.CODE_DELEGATION_PREFIX;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
@@ -41,6 +43,7 @@ import org.hyperledger.besu.datatypes.VersionedHash;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.GasLimitCalculator;
 import org.hyperledger.besu.ethereum.core.BlobTestFixture;
+import org.hyperledger.besu.ethereum.core.ChainId;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.TransactionTestFixture;
 import org.hyperledger.besu.ethereum.core.kzg.Blob;
@@ -110,7 +113,7 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
         gasLimitCalculator,
         feeMarket,
         checkSignatureMalleability,
-        chainId,
+        ChainId.fromOptional(chainId),
         acceptedTransactionTypes,
         Set.of(BlobType.KZG_PROOF),
         maxInitcodeSize);
@@ -401,6 +404,70 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
         .isEqualTo(ValidationResult.invalid(TransactionInvalidReason.TX_SENDER_NOT_AUTHORIZED));
   }
 
+  @ParameterizedTest
+  @MethodSource("senderCodeValidationCases")
+  public void shouldValidateSenderCodeAccordingToFork(
+      final boolean supportsCodeDelegation,
+      final Bytes code,
+      final ValidationResult<TransactionInvalidReason> expectedResult) {
+    final TransactionValidator validator =
+        createTransactionValidator(
+            gasCalculator,
+            GasLimitCalculator.constant(),
+            FeeMarket.legacy(),
+            false,
+            Optional.of(BigInteger.ONE),
+            supportsCodeDelegation
+                ? Set.of(TransactionType.FRONTIER, TransactionType.DELEGATE_CODE)
+                : Set.of(TransactionType.FRONTIER),
+            Integer.MAX_VALUE);
+    final Account sender = accountWithCode(code);
+
+    assertThat(validator.validateForSender(basicTransaction, sender, processingBlockParams))
+        .isEqualTo(expectedResult);
+    assertThat(validator.validateForSender(basicTransaction, sender, transactionPoolParams))
+        .isEqualTo(expectedResult);
+  }
+
+  static Stream<Arguments> senderCodeValidationCases() {
+    final Bytes delegation =
+        Bytes.concatenate(CODE_DELEGATION_PREFIX, Address.fromHexString("0x1234").getBytes());
+    final Bytes contractCode = Bytes.fromHexString("0x60006000f3");
+    final ValidationResult<TransactionInvalidReason> valid = ValidationResult.valid();
+    final ValidationResult<TransactionInvalidReason> invalid =
+        ValidationResult.invalid(TX_SENDER_NOT_AUTHORIZED);
+
+    return Stream.of(
+        Arguments.of(false, Bytes.EMPTY, valid),
+        Arguments.of(true, Bytes.EMPTY, valid),
+        Arguments.of(false, delegation, invalid),
+        Arguments.of(true, delegation, valid),
+        Arguments.of(false, contractCode, invalid),
+        Arguments.of(true, contractCode, invalid));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"0x60006000f3", "0xef01000000000000000000000000000000000000001234"})
+  public void shouldAllowSenderWithCodeWhenSimulatingBeforePrague(final String code) {
+    final TransactionValidator validator =
+        createTransactionValidator(
+            gasCalculator, GasLimitCalculator.constant(), false, Optional.of(BigInteger.ONE));
+
+    assertThat(
+            validator.validateForSender(
+                basicTransaction,
+                accountWithCode(Bytes.fromHexString(code)),
+                transactionSimulatorParams))
+        .isEqualTo(ValidationResult.valid());
+  }
+
+  private Account accountWithCode(final Bytes code) {
+    final Account account = accountWithNonce(basicTransaction.getNonce());
+    when(account.getCode()).thenReturn(code);
+    when(account.getCodeHash()).thenReturn(Hash.hash(code));
+    return account;
+  }
+
   static List<Arguments> transactionWithMaxFeeTimesGasLimitGreaterThanBalanceArguments =
       List.of(
           Arguments.of(
@@ -621,7 +688,7 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
             GasLimitCalculator.constant(),
             FeeMarket.london(0L),
             false,
-            Optional.of(BigInteger.ONE),
+            ChainId.of(1),
             Set.of(TransactionType.FRONTIER, TransactionType.EIP1559),
             Set.of(BlobType.KZG_PROOF),
             Integer.MAX_VALUE);
@@ -918,6 +985,46 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
     assertThat(validationResult.isValid()).isTrue();
   }
 
+  @Test
+  public void shouldRejectBlobTransactionWhenUpfrontCostWithBlobGasExceedsUint256() {
+    // one blob costs 2^17 blob gas
+    when(gasCalculator.blobGasCost(1)).thenReturn(131072L);
+    final TransactionValidator validator =
+        createTransactionValidator(
+            gasCalculator,
+            GasLimitCalculator.constant(),
+            FeeMarket.cancunDefault(0L, Optional.empty()),
+            false,
+            Optional.of(BigInteger.ONE),
+            Set.of(TransactionType.FRONTIER, TransactionType.EIP1559, TransactionType.BLOB),
+            Integer.MAX_VALUE);
+
+    // gas * maxFeePerGas fits in 256 bits, adding the blob gas cost takes it to 2^256 or more,
+    // which getUpfrontGasCost would cap at Wei.MAX_WEI, a balance a sender can hold
+    final long gasLimit = 21000;
+    final Wei maxFeePerGas =
+        Wei.of(Wei.MAX_WEI.getAsBigInteger().divide(BigInteger.valueOf(gasLimit)));
+    final BlobsWithCommitments bwc = new BlobTestFixture().createBlobsWithCommitments(1);
+    final Transaction blobTx =
+        new TransactionTestFixture()
+            .to(Optional.of(Address.fromHexString("0xDEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEF")))
+            .type(TransactionType.BLOB)
+            .chainId(Optional.of(BigInteger.ONE))
+            .gasLimit(gasLimit)
+            .value(Wei.ZERO)
+            .maxFeePerGas(Optional.of(maxFeePerGas))
+            .maxPriorityFeePerGas(Optional.of(Wei.ZERO))
+            .maxFeePerBlobGas(Optional.of(Wei.ONE))
+            .blobsWithCommitments(Optional.of(bwc))
+            .versionedHashes(Optional.of(bwc.getVersionedHashes()))
+            .createTransaction(senderKeys);
+
+    assertThat(
+            validator.validate(
+                blobTx, Optional.of(Wei.ONE), Optional.of(Wei.ONE), transactionProcessingParams))
+        .isEqualTo(ValidationResult.invalid(TransactionInvalidReason.UPFRONT_COST_EXCEEDS_UINT256));
+  }
+
   @ParameterizedTest
   @MethodSource("shouldSupportTransactionGasLimitCap_EIP_7825")
   public void shouldSupportTransactionGasLimitCap_EIP_7825(
@@ -1012,6 +1119,48 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
       assertThat(validationResult.getErrorMessage())
           .isEqualTo("Transaction gas limit must be at most 4294967295");
     }
+  }
+
+  @Test
+  public void shouldCapIntrinsicGasInStrictButNotInNonStrictBlockSimulation_EIP_8037() {
+    final var feeMarket = FeeMarket.london(0L);
+    final TransactionValidator validator =
+        createTransactionValidator(
+            gasCalculator,
+            new AmsterdamTargetingGasLimitCalculator(
+                0L, feeMarket, gasCalculator, 6, 3, OptionalInt.of(6), OptionalInt.empty()),
+            feeMarket,
+            false,
+            Optional.of(BigInteger.ONE),
+            Set.of(TransactionType.FRONTIER, TransactionType.EIP1559),
+            Integer.MAX_VALUE);
+    final Transaction transaction =
+        new TransactionTestFixture()
+            .maxPriorityFeePerGas(Optional.of(Wei.of(1)))
+            .maxFeePerGas(Optional.of(Wei.of(150000L)))
+            .type(TransactionType.EIP1559)
+            .chainId(Optional.of(BigInteger.ONE))
+            .gasLimit(30_000_000L)
+            .createTransaction(senderKeys);
+    final Optional<Wei> basefee = Optional.of(Wei.of(150000L));
+    when(gasCalculator.transactionIntrinsicGasCost(any(), anyLong())).thenReturn(16_777_217L);
+
+    assertThat(
+            validator
+                .validate(
+                    transaction,
+                    basefee,
+                    Optional.empty(),
+                    TransactionValidationParams.blockSimulatorStrict())
+                .getInvalidReason())
+        .isEqualTo(TransactionInvalidReason.INTRINSIC_GAS_EXCEEDS_GAS_LIMIT);
+    assertThat(
+            validator.validate(
+                transaction,
+                basefee,
+                Optional.empty(),
+                TransactionValidationParams.blockSimulatorNonStrict()))
+        .isEqualTo(ValidationResult.valid());
   }
 
   private enum ValidationParamsVariant {

@@ -36,14 +36,14 @@ tasks.named('compileTestJava', JavaCompile).configure {
 }
 
 jar {
-  archiveBaseName = calculateArtifactId(project)
+  archiveBaseName = rootProject.calculateArtifactId(project)
   manifest {
     attributes(
       'Specification-Title': archiveBaseName,
       'Specification-Version': project.version,
       'Implementation-Title': archiveBaseName,
-      'Implementation-Version': calculateVersion(),
-      'Commit-Hash': getGitCommitDetails(40).hash
+      'Implementation-Version': rootProject.calculateVersion(),
+      'Commit-Hash': rootProject.getGitCommitDetails(40).hash
       )
   }
 }
@@ -123,6 +123,9 @@ application {
 //
 // Because the properties are shared, one command covers both simulators:
 //   ./gradlew consumeEngineTestsStable consumeRlpTestsStable -PsimLimit='.*(7928|8282).*'
+//
+// -Dtest.evm.v2=true runs the fixtures on EVM v2 and -Dtest.evm.v2=false on EVM v1 (evmtool
+// --Xevm-v2), as it does for the reference test tasks. Without it, evmtool's default EVM runs them.
 
 // stateTestsDevnet used to take -PstateTestFilter / -PstateTestPath / -PstateTestWorkers. Gradle
 // ignores unknown -P properties, so without this an old invocation would run the whole state_tests
@@ -173,6 +176,9 @@ def registerHiveEquivalentTask(project, String taskName, String subcommand, Stri
     def subPath = project.findProperty('simPath')?.toString()
     // Not ?:, which would treat an empty -PsimLimit= as unset and apply the default filter
     def simLimit = project.hasProperty('simLimit') ? project.property('simLimit').toString() : defaultSimLimit
+    // null without -Dtest.evm.v2, so that evmtool's default EVM runs the fixtures
+    def evmV2Property = System.getProperty('test.evm.v2')
+    def evmV2 = evmV2Property == null ? null : Boolean.parseBoolean(evmV2Property)
 
     doFirst {
       failOnRenamedProperties(project)
@@ -180,14 +186,15 @@ def registerHiveEquivalentTask(project, String taskName, String subcommand, Stri
       if (!fixturesDir.exists()) {
         throw new GradleException(
         "Fixtures not found at ${fixturesDir}.\n" +
-        "Run ./gradlew :ethereum:referencetests:${extractTask}, or check the " +
+        "Run ${rootProject.gradleWrapperCommand} :ethereum:referencetests:${extractTask}, or check the " +
         "${versionDecl} version in ethereum/referencetests/build.gradle.")
       }
       def runDir = subPath ? new File(fixturesDir, subPath) : fixturesDir
       if (!runDir.exists()) {
         throw new GradleException("Fixtures path not found: ${runDir} (from -PsimPath=${subPath})")
       }
-      def cmd = [subcommand] + extraArgs
+      // --Xevm-v2 belongs to evmtool itself, so it goes ahead of the subcommand
+      def cmd = (evmV2 != null ? ['--Xevm-v2=' + evmV2] : []) + [subcommand] + extraArgs
       if (parallelism != null) {
         cmd += ['--workers', parallelism]
       }
@@ -197,7 +204,8 @@ def registerHiveEquivalentTask(project, String taskName, String subcommand, Stri
       cmd += runDir.absolutePath
       args = cmd
       logger.lifecycle("${taskName}: ${subcommand} over ${runDir}" +
-        (simLimit != null ? " matching --sim.limit '${simLimit}'" : " (all tests)"))
+        (simLimit != null ? " matching --sim.limit '${simLimit}'" : " (all tests)") +
+        (evmV2 != null ? (evmV2 ? " on EVM v2" : " on EVM v1") : ""))
     }
   }
 }
@@ -205,6 +213,10 @@ def registerHiveEquivalentTask(project, String taskName, String subcommand, Stri
 // Without -PsimLimit, both are scoped by the fork filter of the `glamsterdam` hive run at
 // hive.ethpandaops.io, which is what CI runs.
 def GLAMSTERDAM_SIM_LIMIT = '.*fork_(Amsterdam|BPO2ToAmsterdamAtTime15k|Osaka).*'
+
+// The fixture directories of consumeEngineTestsStable and consumeRlpTestsStable are also listed in
+// the matrix of .github/workflows/devnet-tests.yml, where each CI job unpacks only its directory:
+// change them in both places.
 
 // hive ethereum/eels/consume-engine
 registerHiveEquivalentTask(project, 'consumeEngineTestsStable', 'engine-test', 'blockchain_tests_engine',
@@ -226,7 +238,7 @@ registerHiveEquivalentTask(project, 'stateTestsDevnet', 'state-test', 'state_tes
   ['--summary-only'])
 
 
-// rename the top level dir from besu-<version> to besu and this makes it really
+// rename the top level dir from evmtool-<version> to besu-evmtool and this makes it really
 // simple for use in docker
 tasks.register("dockerDistUntar") {
   dependsOn distTar
@@ -236,12 +248,16 @@ tasks.register("dockerDistUntar") {
   def distTarFileName = distTar.outputs.files.singleFile.name.replace(".tar", "")
 
   doFirst {
-    new File(dockerBuildDir).mkdir()
+    // Start from an empty directory, so the rename below doesn't collide with an existing besu-evmtool
+    project.delete(dockerBuildDir)
+    new File(dockerBuildDir).mkdirs()
     copy {
       from tarTree(distTarFile)
       into(dockerBuildDir)
     }
-    file("${dockerBuildDir}/${distTarFileName}").renameTo("${dockerBuildDir}/besu-evmtool")
+    if (!file("${dockerBuildDir}/${distTarFileName}").renameTo("${dockerBuildDir}/besu-evmtool")) {
+      throw new GradleException("Could not rename ${distTarFileName} to besu-evmtool in ${dockerBuildDir}")
+    }
   }
 }
 
@@ -263,9 +279,9 @@ tasks.register('distDocker', Exec) {
     }
   }
 
-  def gitDetails = getGitCommitDetails(10)
+  def gitDetails = rootProject.getGitCommitDetails(10)
   executable "sh"
-  args "-c", "docker build --build-arg BUILD_DATE=${buildTime()} --build-arg VERSION=${dockerBuildVersion} --build-arg VCS_REF=${gitDetails.hash} -t ${image} ."
+  args "-c", "docker build --build-arg BUILD_DATE=${rootProject.buildTime()} --build-arg VERSION=${dockerBuildVersion} --build-arg VCS_REF=${gitDetails.hash} -t ${image} ."
 }
 
 tasks.register('dockerUpload', Exec) {

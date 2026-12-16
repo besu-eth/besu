@@ -27,19 +27,21 @@ import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.Withdrawal;
 import org.hyperledger.besu.ethereum.eth.manager.EthScheduler;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
+import org.hyperledger.besu.ethereum.mainnet.inclusionlist.InclusionListTransactions;
 
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 
 import org.apache.tuweni.bytes.Bytes32;
 import org.immutables.value.Value;
 
 /** The interface Merge mining coordinator. */
 public interface MergeMiningCoordinator extends MiningCoordinator {
-  /** The maximum number of blocks that we can reorg back to */
-  long MAX_REORG_DEPTH = 90_000L;
+  /** The maximum number of blocks that we can reorg back to, the EIP-8252 reorg retention window */
+  long MAX_REORG_DEPTH = 262_144L;
 
   /**
    * Arguments passed to {@link MergeMiningCoordinator#preparePayload(PreparePayloadArgs)}.
@@ -52,6 +54,7 @@ public interface MergeMiningCoordinator extends MiningCoordinator {
    * @param parentBeaconBlockRoot the parent beacon block root, if present
    * @param slotNumber the consensus-layer slot number, if present
    * @param targetGasLimit the CL-supplied target gas limit, if present
+   * @param inclusionListTransactions the inclusion list transactions (EIP-7805), if present
    */
   @Value.Builder
   record PreparePayloadArgs(
@@ -62,7 +65,8 @@ public interface MergeMiningCoordinator extends MiningCoordinator {
       Optional<List<Withdrawal>> withdrawals,
       Optional<Bytes32> parentBeaconBlockRoot,
       Optional<Long> slotNumber,
-      Optional<Long> targetGasLimit) {}
+      Optional<Long> targetGasLimit,
+      Optional<InclusionListTransactions> inclusionListTransactions) {}
 
   /**
    * Prepare payload identifier.
@@ -92,8 +96,61 @@ public interface MergeMiningCoordinator extends MiningCoordinator {
    * @param blockAccessList optional block access list
    * @return the block processing result
    */
+  default BlockProcessingResult rememberBlock(
+      final Block block, final Optional<BlockAccessList> blockAccessList) {
+    return rememberBlock(block, blockAccessList, InclusionListTransactions.EMPTY, Runnable::run);
+  }
+
+  /**
+   * Remember block with optional block access list, checking whether it satisfies the inclusion
+   * list (EIP-7805).
+   *
+   * @param block the block
+   * @param blockAccessList optional block access list
+   * @param inclusionListTransactions inclusion list transactions
+   * @return the block processing result
+   */
+  default BlockProcessingResult rememberBlock(
+      final Block block,
+      final Optional<BlockAccessList> blockAccessList,
+      final InclusionListTransactions inclusionListTransactions) {
+    return rememberBlock(block, blockAccessList, inclusionListTransactions, Runnable::run);
+  }
+
+  /**
+   * Remember a block, handing the writes that store a valid one to the given writer, which may run
+   * them later. They write the block's trie log ahead of the block, since moving the head to a
+   * stored block needs its trie log.
+   *
+   * @param block the block
+   * @param blockAccessList optional block access list
+   * @param blockWriter runs the writes that store the block
+   * @return the block processing result
+   */
+  default BlockProcessingResult rememberBlock(
+      final Block block,
+      final Optional<BlockAccessList> blockAccessList,
+      final Executor blockWriter) {
+    return rememberBlock(block, blockAccessList, InclusionListTransactions.EMPTY, blockWriter);
+  }
+
+  /**
+   * Remember a block, checking whether it satisfies the inclusion list (EIP-7805), and handing the
+   * writes that store a valid one to the given writer, which may run them later. They write the
+   * block's trie log ahead of the block, since moving the head to a stored block needs its trie
+   * log.
+   *
+   * @param block the block
+   * @param blockAccessList optional block access list
+   * @param inclusionListTransactions inclusion list transactions
+   * @param blockWriter runs the writes that store the block
+   * @return the block processing result
+   */
   BlockProcessingResult rememberBlock(
-      final Block block, final Optional<BlockAccessList> blockAccessList);
+      final Block block,
+      final Optional<BlockAccessList> blockAccessList,
+      final InclusionListTransactions inclusionListTransactions,
+      final Executor blockWriter);
 
   /**
    * Validate block.
@@ -273,7 +330,9 @@ public interface MergeMiningCoordinator extends MiningCoordinator {
       /** Ignore update to old head status. */
       IGNORE_UPDATE_TO_OLD_HEAD,
       /** The head could not be set because of a local failure, the head itself may be valid. */
-      INTERNAL_ERROR
+      INTERNAL_ERROR,
+      /** The head is still being moved to, the fork choice is not applied yet. */
+      SYNCING
     }
 
     private final Status status;
@@ -326,6 +385,16 @@ public interface MergeMiningCoordinator extends MiningCoordinator {
           Optional.empty(),
           Optional.empty(),
           Optional.of(oldHead.getHash()));
+    }
+
+    /**
+     * Create forkchoice result for a head that is still being moved to.
+     *
+     * @return the forkchoice result
+     */
+    public static ForkchoiceResult withSyncing() {
+      return new ForkchoiceResult(
+          Status.SYNCING, Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty());
     }
 
     /**

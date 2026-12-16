@@ -95,6 +95,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
 import com.google.common.collect.Lists;
@@ -343,6 +344,54 @@ public final class EthProtocolManagerTest {
       ethManager.processMessage(
           EthProtocolVersion.V69.getCapability(), new DefaultMessage(peer, statusMessage));
       assertThat(peer.getDisconnectReason()).isPresent();
+      assertThat(peer.getDisconnectReason())
+          .hasValue(DisconnectReason.SUBPROTOCOL_TRIGGERED_INVALID_STATUS_MESSAGE);
+      assertThat(peer.isDisconnected()).isTrue();
+    }
+  }
+
+  @Test
+  public void disconnectOnInvertedBlockRangeWhenEth69() {
+    assertEth69StatusRejected(new StatusMessage.BlockRange(2L, 1L), blockchain.getChainHeadHash());
+  }
+
+  @Test
+  public void disconnectOnZeroBestHashWhenEth69() {
+    assertEth69StatusRejected(
+        new StatusMessage.BlockRange(0L, blockchain.getChainHeadBlockNumber()), Hash.ZERO);
+  }
+
+  private void assertEth69StatusRejected(
+      final StatusMessage.BlockRange blockRange, final Hash bestHash) {
+    try (final EthProtocolManager ethManager =
+        EthProtocolManagerTestBuilder.builder()
+            .setProtocolSchedule(protocolSchedule)
+            .setBlockchain(blockchain)
+            .setEthScheduler(new DeterministicEthScheduler(() -> false))
+            .setWorldStateArchive(protocolContext.getWorldStateArchive())
+            .setTransactionPool(transactionPool)
+            .setEthereumWireProtocolConfiguration(
+                ImmutableEthProtocolConfiguration.builder()
+                    .maxEthCapability(EthProtocolVersion.V69.getVersion())
+                    .build())
+            .build()) {
+
+      final MockPeerConnection peer =
+          setupPeerWithoutStatusExchange(
+              ethManager, (cap, msg, conn) -> {}, EthProtocolVersion.V69.getCapability());
+      final StatusMessage statusMessage =
+          StatusMessage.builder()
+              .protocolVersion(EthProtocolVersion.V69.getVersion())
+              .networkId(BigInteger.ONE)
+              .bestHash(bestHash)
+              .genesisHash(
+                  blockchain.getBlockHeader(BlockHeader.GENESIS_BLOCK_NUMBER).get().getHash())
+              .forkId(forkId)
+              .blockRange(blockRange)
+              .build();
+
+      ethManager.processMessage(
+          EthProtocolVersion.V69.getCapability(), new DefaultMessage(peer, statusMessage));
       assertThat(peer.getDisconnectReason())
           .hasValue(DisconnectReason.SUBPROTOCOL_TRIGGERED_INVALID_STATUS_MESSAGE);
       assertThat(peer.isDisconnected()).isTrue();
@@ -1310,8 +1359,19 @@ public final class EthProtocolManagerTest {
     final ExecutorService services = mock(ExecutorService.class);
     final ExecutorService computations = mock(ExecutorService.class);
     final ExecutorService blockCreation = mock(ExecutorService.class);
+    final ExecutorService snapServer = mock(ExecutorService.class);
     final EthScheduler ethScheduler =
-        new EthScheduler(worker, scheduled, transactions, services, computations, blockCreation);
+        new EthScheduler(
+            worker,
+            scheduled,
+            transactions,
+            services,
+            computations,
+            blockCreation,
+            snapServer,
+            DeterministicEthScheduler.MAX_IN_FLIGHT_TX_TASKS_PER_PEER,
+            0,
+            Integer.MAX_VALUE);
 
     // Create the fake TransactionMessage to feed to the EthManager.
     final BlockDataGenerator gen = new BlockDataGenerator(1);
@@ -1464,36 +1524,33 @@ public final class EthProtocolManagerTest {
 
   @Test
   public void shouldSendEarliestBlockToPeerWhenCapabilityEth69() {
-    long expectedEarliestBlock = 10L;
-    Blockchain blockChainMock = spy(blockchain);
-    when(blockChainMock.getEarliestBlockNumber()).thenReturn(Optional.of(expectedEarliestBlock));
-    try (final EthProtocolManager ethManager =
-        EthProtocolManagerTestBuilder.builder()
-            .setProtocolSchedule(protocolSchedule)
-            .setBlockchain(blockChainMock)
-            .setEthScheduler(new DeterministicEthScheduler(() -> false))
-            .setWorldStateArchive(protocolContext.getWorldStateArchive())
-            .setTransactionPool(transactionPool)
-            .setEthereumWireProtocolConfiguration(EthProtocolConfiguration.DEFAULT)
-            .build()) {
+    final Blockchain blockChainMock = spy(blockchain);
+    when(blockChainMock.getEarliestBlockNumber()).thenReturn(Optional.of(10L));
 
-      setupPeerWithoutStatusExchange(
-          ethManager,
-          (cap, msg, conn) -> {
-            assertThat(msg.getCode() == EthProtocolMessages.STATUS).isTrue();
-            long earliestBlock =
-                StatusMessage.create(msg.getData()).blockRange().orElseThrow().earliestBlock();
-            assertThat(earliestBlock).isEqualTo(expectedEarliestBlock);
-          },
-          EthProtocolVersion.V69.getCapability());
-    }
+    assertThat(sentBlockRange(blockChainMock).earliestBlock()).isEqualTo(10L);
+  }
+
+  @Test
+  public void shouldSendTheGenesisRangeWhenTheEarliestBlockIsAboveTheChainHead() {
+    final Blockchain blockChainMock = spy(blockchain);
+    // a sync moved the chain head up to the bodies it recorded after the head was read
+    when(blockChainMock.getEarliestBlockNumber())
+        .thenReturn(Optional.of(blockchain.getChainHeadBlockNumber() + 1));
+
+    assertThat(sentBlockRange(blockChainMock)).isEqualTo(new StatusMessage.BlockRange(0, 0));
   }
 
   @Test
   public void shouldSendCorrectEarliestBlockToPeerWhenEarliestIsNotSet() {
-    Blockchain blockChainMock = spy(blockchain);
+    final Blockchain blockChainMock = spy(blockchain);
     when(blockChainMock.getEarliestBlockNumber()).thenReturn(Optional.empty());
 
+    assertThat(sentBlockRange(blockChainMock).earliestBlock()).isZero();
+  }
+
+  // the block range of the status message sent to a new eth/69 peer
+  private StatusMessage.BlockRange sentBlockRange(final Blockchain blockChainMock) {
+    final AtomicReference<StatusMessage.BlockRange> sent = new AtomicReference<>();
     try (final EthProtocolManager ethManager =
         EthProtocolManagerTestBuilder.builder()
             .setProtocolSchedule(protocolSchedule)
@@ -1508,11 +1565,10 @@ public final class EthProtocolManagerTest {
           ethManager,
           (cap, msg, conn) -> {
             assertThat(msg.getCode() == EthProtocolMessages.STATUS).isTrue();
-            long earliestBlock =
-                StatusMessage.create(msg.getData()).blockRange().orElseThrow().earliestBlock();
-            assertThat(earliestBlock).isEqualTo(0L);
+            sent.set(StatusMessage.create(msg.getData()).blockRange().orElseThrow());
           },
           EthProtocolVersion.V69.getCapability());
     }
+    return sent.get();
   }
 }

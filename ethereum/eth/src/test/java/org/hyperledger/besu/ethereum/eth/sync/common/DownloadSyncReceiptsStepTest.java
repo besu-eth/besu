@@ -20,48 +20,84 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.hyperledger.besu.ethereum.core.encoding.receipt.TransactionReceiptEncodingConfiguration.ETH69_RECEIPT_CONFIGURATION;
 import static org.hyperledger.besu.ethereum.eth.core.Utils.blocksToSyncBlocks;
 import static org.hyperledger.besu.ethereum.eth.core.Utils.receiptsToSyncReceipts;
+import static org.hyperledger.besu.ethereum.eth.core.Utils.serializeReceiptsList;
 import static org.hyperledger.besu.ethereum.eth.manager.peertask.PeerTaskExecutorResponseCode.NO_PEER_AVAILABLE;
 import static org.hyperledger.besu.ethereum.eth.manager.peertask.PeerTaskExecutorResponseCode.PEER_DISCONNECTED;
 import static org.hyperledger.besu.ethereum.eth.manager.peertask.PeerTaskExecutorResponseCode.SUCCESS;
 import static org.hyperledger.besu.ethereum.eth.manager.peertask.PeerTaskExecutorResponseCode.TIMEOUT;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.after;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import org.hyperledger.besu.datatypes.Hash;
+import org.hyperledger.besu.ethereum.GasLimitCalculator;
 import org.hyperledger.besu.ethereum.core.Block;
 import org.hyperledger.besu.ethereum.core.BlockDataGenerator;
 import org.hyperledger.besu.ethereum.core.BlockDataGenerator.BlockOptions;
+import org.hyperledger.besu.ethereum.core.BlockHeader;
+import org.hyperledger.besu.ethereum.core.BlockHeaderTestFixture;
+import org.hyperledger.besu.ethereum.core.ChainId;
 import org.hyperledger.besu.ethereum.core.SyncBlock;
+import org.hyperledger.besu.ethereum.core.SyncBlockBody;
 import org.hyperledger.besu.ethereum.core.SyncBlockWithReceipts;
 import org.hyperledger.besu.ethereum.core.SyncTransactionReceipt;
+import org.hyperledger.besu.ethereum.core.TransactionReceipt;
 import org.hyperledger.besu.ethereum.core.encoding.receipt.SyncTransactionReceiptEncoder;
+import org.hyperledger.besu.ethereum.core.encoding.receipt.TransactionReceiptEncodingConfiguration;
+import org.hyperledger.besu.ethereum.eth.EthProtocol;
 import org.hyperledger.besu.ethereum.eth.manager.EthContext;
+import org.hyperledger.besu.ethereum.eth.manager.EthPeer;
+import org.hyperledger.besu.ethereum.eth.manager.EthPeerImmutableAttributes;
+import org.hyperledger.besu.ethereum.eth.manager.EthPeers;
 import org.hyperledger.besu.ethereum.eth.manager.EthScheduler;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.PeerTaskExecutor;
+import org.hyperledger.besu.ethereum.eth.manager.peertask.PeerTaskExecutorResponseCode;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.PeerTaskExecutorResult;
+import org.hyperledger.besu.ethereum.eth.manager.peertask.PeerTaskValidationResponse;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.task.GetSyncReceiptsFromPeerTask;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.task.GetSyncReceiptsFromPeerTask.Response;
+import org.hyperledger.besu.ethereum.eth.messages.EthProtocolMessages;
+import org.hyperledger.besu.ethereum.eth.messages.GetPaginatedReceiptsMessage;
+import org.hyperledger.besu.ethereum.mainnet.BodyValidation;
 import org.hyperledger.besu.ethereum.mainnet.DefaultProtocolSchedule;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
+import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
+import org.hyperledger.besu.ethereum.p2p.rlpx.wire.MessageData;
+import org.hyperledger.besu.ethereum.p2p.rlpx.wire.RawMessage;
+import org.hyperledger.besu.ethereum.rlp.BytesValueRLPOutput;
+import org.hyperledger.besu.ethereum.rlp.SimpleNoCopyRlpEncoder;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 import org.hyperledger.besu.testutil.DeterministicEthScheduler;
 
-import java.math.BigInteger;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
+import org.apache.tuweni.bytes.Bytes;
+import org.apache.tuweni.units.bigints.UInt256;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -70,6 +106,7 @@ public class DownloadSyncReceiptsStepTest {
 
   @Mock private EthContext ethContext;
   @Mock private PeerTaskExecutor peerTaskExecutor;
+  @Mock private EthPeers ethPeers;
   @Mock private SyncTransactionReceiptEncoder syncTransactionReceiptEncoder;
   private ProtocolSchedule protocolSchedule;
   private final BlockDataGenerator gen = new BlockDataGenerator();
@@ -78,9 +115,12 @@ public class DownloadSyncReceiptsStepTest {
 
   @BeforeEach
   public void setUp() {
-    protocolSchedule = new DefaultProtocolSchedule(Optional.of(BigInteger.ONE));
+    protocolSchedule = new DefaultProtocolSchedule(ChainId.of(1));
     when(ethContext.getScheduler()).thenReturn(new DeterministicEthScheduler());
     when(ethContext.getPeerTaskExecutor()).thenReturn(peerTaskExecutor);
+    // no peer is connected unless a test says so
+    lenient().when(ethContext.getEthPeers()).thenReturn(ethPeers);
+    lenient().when(ethPeers.streamAvailablePeers()).thenAnswer(invocation -> Stream.empty());
 
     downloadSyncReceiptsStep =
         new DownloadSyncReceiptsStep(
@@ -709,6 +749,7 @@ public class DownloadSyncReceiptsStepTest {
     final EthContext realEthContext = mock(EthContext.class);
     when(realEthContext.getScheduler()).thenReturn(realScheduler);
     when(realEthContext.getPeerTaskExecutor()).thenReturn(peerTaskExecutor);
+    when(realEthContext.getEthPeers()).thenReturn(ethPeers);
 
     try {
       final DownloadSyncReceiptsStep step =
@@ -735,5 +776,529 @@ public class DownloadSyncReceiptsStepTest {
       realScheduler.stop();
       realScheduler.awaitStop();
     }
+  }
+
+  static Stream<Arguments> receiptWireConfigurations() {
+    return Stream.of(
+        Arguments.of("eth/69 receipts", ETH69_RECEIPT_CONFIGURATION),
+        Arguments.of(
+            "receipts with bloom",
+            TransactionReceiptEncodingConfiguration.DEFAULT_NETWORK_CONFIGURATION));
+  }
+
+  /**
+   * The receipts a peer sends for a block it cut short are carried into the next request without a
+   * receipts root check, which only a complete block allows. The rest of the block is therefore
+   * asked only of that peer, so a mismatch is its own fault; when it fails, the block is asked for
+   * again from its first receipt, of any peer. Here an attacker cuts the block with a wrong
+   * receipt, and an honest peer must still finish it without ever being asked to complete the
+   * attacker's receipts.
+   */
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("receiptWireConfigurations")
+  public void shouldAskTheRestOfACutBlockOnlyOfThePeerThatCutIt(
+      final String description, final TransactionReceiptEncodingConfiguration wireConfiguration)
+      throws ExecutionException, InterruptedException {
+    final List<TransactionReceipt> honestReceipts =
+        List.of(
+            new TransactionReceipt(1, 21_000L, emptyList(), Optional.empty()),
+            new TransactionReceipt(1, 42_000L, emptyList(), Optional.empty()));
+    final TransactionReceipt attackerReceipt =
+        new TransactionReceipt(0, 21_000L, emptyList(), Optional.empty());
+    final SyncBlock block = syncBlockWithReceipts(513L, honestReceipts);
+    final EthPeer attacker = mock(EthPeer.class);
+    final EthPeer honest = mock(EthPeer.class);
+
+    final List<Integer> requestedFromIndex = new ArrayList<>();
+    final List<Boolean> honestPeerAdmitted = new ArrayList<>();
+    final List<PeerTaskValidationResponse> validations = new ArrayList<>();
+    when(peerTaskExecutor.execute(any(GetSyncReceiptsFromPeerTask.class)))
+        .thenAnswer(
+            invocation -> {
+              final GetSyncReceiptsFromPeerTask task = invocation.getArgument(0);
+              if (requestedFromIndex.size() >= 6) {
+                throw new AssertionError("no recovery after " + validations);
+              }
+              final int from =
+                  GetPaginatedReceiptsMessage.readFrom(
+                          task.getRequestMessage(Set.of(EthProtocol.LATEST)))
+                      .firstBlockReceiptIndex();
+              requestedFromIndex.add(from);
+              final boolean admitsHonest =
+                  task.getPeerRequirementFilter().test(peerAttributes(honest));
+              honestPeerAdmitted.add(admitsHonest);
+              // the first request is answered by the attacker, and so is any request only it may
+              // serve; the rest by the honest peer
+              final boolean attackerAnswers = requestedFromIndex.size() == 1 || !admitsHonest;
+              final MessageData page =
+                  attackerAnswers
+                      ? eth70Page(List.of(attackerReceipt), from == 0, wireConfiguration)
+                      : eth70Page(
+                          honestReceipts.subList(from, honestReceipts.size()),
+                          false,
+                          wireConfiguration);
+              final Response response = task.processResponse(page, Set.of(EthProtocol.LATEST));
+              final PeerTaskValidationResponse validation = task.validateResult(response);
+              validations.add(validation);
+              return new PeerTaskExecutorResult<>(
+                  Optional.of(response),
+                  validation == PeerTaskValidationResponse.RESULTS_VALID_AND_GOOD
+                      ? SUCCESS
+                      : PeerTaskExecutorResponseCode.INVALID_RESPONSE,
+                  List.of(attackerAnswers ? attacker : honest));
+            });
+
+    final DownloadSyncReceiptsStep step =
+        new DownloadSyncReceiptsStep(
+            protocolScheduleWithoutTxGasLimitCap(),
+            ethContext,
+            new SyncTransactionReceiptEncoder(new SimpleNoCopyRlpEncoder()),
+            Duration.ofMinutes(1));
+
+    final List<SyncBlockWithReceipts> result = step.apply(List.of(block)).get();
+
+    assertThat(result).hasSize(1);
+    assertThat(result.getFirst().getReceipts()).hasSize(honestReceipts.size());
+    assertThat(requestedFromIndex).containsExactly(0, 1, 0);
+    assertThat(honestPeerAdmitted).containsExactly(true, false, true);
+    assertThat(validations)
+        .containsExactly(
+            PeerTaskValidationResponse.RESULTS_VALID_AND_GOOD,
+            PeerTaskValidationResponse.RESULTS_DO_NOT_MATCH_QUERY,
+            PeerTaskValidationResponse.RESULTS_VALID_AND_GOOD);
+  }
+
+  /**
+   * Peers are chosen by chain height, so the best peer would be asked again for a block whose rest
+   * it failed to send, and could keep the block cut without being blamed. The block is therefore
+   * asked for again of another peer, and of those that failed it only once no other is left. Here
+   * the best peer cuts the block, then sends none of its rest.
+   */
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("peersOfABlockItsBestPeerFailsToComplete")
+  public void shouldAskABlockAgainOfAnotherPeerThanTheOneThatFailedToCompleteIt(
+      final String description,
+      final boolean otherPeerConnected,
+      final List<String> expectedRequests)
+      throws ExecutionException, InterruptedException {
+    final List<TransactionReceipt> receipts = receipts(0, 2);
+    final SyncBlock block = syncBlockWithReceipts(513L, receipts);
+    final EthPeer best = mock(EthPeer.class);
+    final EthPeer other = mock(EthPeer.class);
+    final Map<EthPeer, String> names = Map.of(best, "best", other, "other");
+    final List<EthPeer> peersBestFirst = otherPeerConnected ? List.of(best, other) : List.of(best);
+
+    final List<String> requests = new ArrayList<>();
+    when(peerTaskExecutor.execute(any(GetSyncReceiptsFromPeerTask.class)))
+        .thenAnswer(
+            invocation -> {
+              final GetSyncReceiptsFromPeerTask task = invocation.getArgument(0);
+              if (requests.size() >= 6) {
+                throw new AssertionError("still asked after " + requests);
+              }
+              // mirrors PeerTaskExecutor, which picks the best peer the task admits
+              final Optional<EthPeer> chosen =
+                  peersBestFirst.stream()
+                      .filter(peer -> task.getPeerRequirementFilter().test(peerAttributes(peer)))
+                      .findFirst();
+              if (chosen.isEmpty()) {
+                requests.add("none");
+                return new PeerTaskExecutorResult<>(Optional.empty(), NO_PEER_AVAILABLE, List.of());
+              }
+              final int from = requestedFrom(task);
+              requests.add(names.get(chosen.get()) + "@" + from);
+              // the first page cuts the block, the rest of it never comes, a whole block always
+              // does
+              final MessageData page;
+              if (requests.size() == 1) {
+                page = eth70Page(receipts.subList(0, 1), true, ETH69_RECEIPT_CONFIGURATION);
+              } else if (from > 0) {
+                page = eth70Page(List.of(), true, ETH69_RECEIPT_CONFIGURATION);
+              } else {
+                page = eth70Page(receipts, false, ETH69_RECEIPT_CONFIGURATION);
+              }
+              return answer(task, page, chosen.get());
+            });
+
+    final List<SyncBlockWithReceipts> result = realStep().apply(List.of(block)).get();
+
+    assertThat(result.getFirst().getReceipts()).hasSize(receipts.size());
+    assertThat(requests).containsExactlyElementsOf(expectedRequests);
+  }
+
+  static Stream<Arguments> peersOfABlockItsBestPeerFailsToComplete() {
+    return Stream.of(
+        Arguments.of("another peer connected", true, List.of("best@0", "best@1", "other@0")),
+        Arguments.of("best peer alone", false, List.of("best@0", "best@1", "none", "best@0")));
+  }
+
+  /**
+   * A peer that keeps a block cut, sending a receipt at a time, is blamed once it has been asked
+   * for the rest too many times, and the block is asked for again from its first receipt, of
+   * another peer.
+   */
+  @ParameterizedTest(name = "gas limit {0}")
+  @ValueSource(longs = {30_000_000L, 200_000_000L})
+  public void shouldBlameAPeerThatKeepsABlockCut(final long gasLimit)
+      throws ExecutionException, InterruptedException {
+    final int maxContinuations =
+        GetSyncReceiptsFromPeerTask.maxContinuations(
+            new BlockHeaderTestFixture().gasLimit(gasLimit).buildHeader());
+    final List<TransactionReceipt> receipts = receipts(0, maxContinuations + 2);
+    final SyncBlock block = syncBlockWithReceipts(513L, receipts, gasLimit);
+    final EthPeer dripping = mock(EthPeer.class);
+    final EthPeer honest = mock(EthPeer.class);
+
+    final List<Integer> requestedFromIndex = new ArrayList<>();
+    when(peerTaskExecutor.execute(any(GetSyncReceiptsFromPeerTask.class)))
+        .thenAnswer(
+            invocation -> {
+              final GetSyncReceiptsFromPeerTask task = invocation.getArgument(0);
+              if (requestedFromIndex.size() > maxContinuations + 2) {
+                throw new AssertionError("still asked from " + requestedFromIndex);
+              }
+              final int from = requestedFrom(task);
+              requestedFromIndex.add(from);
+              // the dripping peer is the best one, so it answers every request it may serve
+              final boolean dripped =
+                  task.getPeerRequirementFilter().test(peerAttributes(dripping));
+              final MessageData page =
+                  dripped
+                      ? eth70Page(
+                          receipts.subList(from, from + 1), true, ETH69_RECEIPT_CONFIGURATION)
+                      : eth70Page(
+                          receipts.subList(from, receipts.size()),
+                          false,
+                          ETH69_RECEIPT_CONFIGURATION);
+              return answer(task, page, dripped ? dripping : honest);
+            });
+
+    final List<SyncBlockWithReceipts> result = realStep().apply(List.of(block)).get();
+
+    assertThat(result.getFirst().getReceipts()).hasSize(receipts.size());
+    final List<Integer> expected = new ArrayList<>();
+    IntStream.rangeClosed(0, maxContinuations).forEach(expected::add);
+    expected.add(0);
+    assertThat(requestedFromIndex).containsExactlyElementsOf(expected);
+    verify(dripping).recordUselessResponse(any());
+    verify(honest, never()).recordUselessResponse(any());
+  }
+
+  /**
+   * PeerTaskExecutor leaves out a peer with no request capacity left, so the rest of a cut block
+   * finds no peer while the peer that cut it is only busy. The block is kept and its rest asked
+   * again of that peer, each wait counting toward the continuation limit. At the limit the block
+   * goes to another peer, and the peer that cut it is blamed only if it sent a page that left the
+   * block cut.
+   */
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("busyPeersThatCutABlock")
+  public void shouldWaitForTheBusyPeerThatCutABlock(
+      final String description,
+      final int drippedPages,
+      final int busyAnswers,
+      final List<String> expectedRequests,
+      final boolean blamed)
+      throws ExecutionException, InterruptedException {
+    final List<TransactionReceipt> receipts = receipts(0, 3);
+    final SyncBlock block = syncBlockWithReceipts(513L, receipts);
+    final EthPeer cutter = mock(EthPeer.class);
+    final EthPeer other = mock(EthPeer.class);
+    final Map<EthPeer, String> names = Map.of(cutter, "cutter", other, "other");
+    final List<EthPeer> peersBestFirst = List.of(cutter, other);
+    when(ethPeers.streamAvailablePeers())
+        .thenAnswer(
+            invocation ->
+                peersBestFirst.stream().map(DownloadSyncReceiptsStepTest::peerAttributes));
+
+    final AtomicInteger dripsLeft = new AtomicInteger(drippedPages);
+    final AtomicInteger busyLeft = new AtomicInteger(busyAnswers);
+    final List<String> requests = new ArrayList<>();
+    when(peerTaskExecutor.execute(any(GetSyncReceiptsFromPeerTask.class)))
+        .thenAnswer(
+            invocation -> {
+              final GetSyncReceiptsFromPeerTask task = invocation.getArgument(0);
+              if (requests.size() >= expectedRequests.size()) {
+                throw new AssertionError("still asked after " + requests);
+              }
+              final int from = requestedFrom(task);
+              // the peer that cut the block sends one more receipt of it, then has no room
+              // whenever its rest is asked
+              if (from > 0 && dripsLeft.getAndDecrement() > 0) {
+                requests.add("cutter@" + from);
+                return answer(
+                    task,
+                    eth70Page(receipts.subList(from, from + 1), true, ETH69_RECEIPT_CONFIGURATION),
+                    cutter);
+              }
+              if (from > 0 && busyLeft.getAndDecrement() > 0) {
+                requests.add("busy");
+                return new PeerTaskExecutorResult<>(Optional.empty(), NO_PEER_AVAILABLE, List.of());
+              }
+              final EthPeer chosen =
+                  peersBestFirst.stream()
+                      .filter(peer -> task.getPeerRequirementFilter().test(peerAttributes(peer)))
+                      .findFirst()
+                      .orElseThrow();
+              requests.add(names.get(chosen) + "@" + from);
+              final MessageData page =
+                  requests.size() == 1
+                      ? eth70Page(receipts.subList(0, 1), true, ETH69_RECEIPT_CONFIGURATION)
+                      : eth70Page(
+                          receipts.subList(from, receipts.size()),
+                          false,
+                          ETH69_RECEIPT_CONFIGURATION);
+              return answer(task, page, chosen);
+            });
+
+    final List<SyncBlockWithReceipts> result = realStep().apply(List.of(block)).get();
+
+    assertThat(result.getFirst().getReceipts()).hasSize(receipts.size());
+    assertThat(requests).containsExactlyElementsOf(expectedRequests);
+    verify(cutter, times(blamed ? 1 : 0)).recordUselessResponse(any());
+    verify(other, never()).recordUselessResponse(any());
+  }
+
+  static Stream<Arguments> busyPeersThatCutABlock() {
+    final int maxContinuations =
+        GetSyncReceiptsFromPeerTask.maxContinuations(
+            new BlockHeaderTestFixture().gasLimit(30_000_000L).buildHeader());
+    final List<String> busyPastTheLimit = new ArrayList<>();
+    busyPastTheLimit.add("cutter@0");
+    busyPastTheLimit.addAll(Collections.nCopies(maxContinuations, "busy"));
+    busyPastTheLimit.add("other@0");
+    final List<String> drippingThenBusyPastTheLimit = new ArrayList<>();
+    drippingThenBusyPastTheLimit.add("cutter@0");
+    drippingThenBusyPastTheLimit.add("cutter@1");
+    drippingThenBusyPastTheLimit.addAll(Collections.nCopies(maxContinuations - 1, "busy"));
+    drippingThenBusyPastTheLimit.add("other@0");
+    return Stream.of(
+        Arguments.of(
+            "busy for a while", 0, 2, List.of("cutter@0", "busy", "busy", "cutter@1"), false),
+        Arguments.of("busy past the limit", 0, Integer.MAX_VALUE, busyPastTheLimit, false),
+        Arguments.of(
+            "dripping, then busy past the limit",
+            1,
+            Integer.MAX_VALUE,
+            drippingThenBusyPastTheLimit,
+            true));
+  }
+
+  /**
+   * A block whose best peer failed to complete it is asked of the other peers. While one of those
+   * is only busy, NO_PEER_AVAILABLE means waiting for it, not that only the failed peer is left, so
+   * the block stays out of the failed peer's reach. That holds too when another peer was tried
+   * first and failed.
+   */
+  @ParameterizedTest(name = "a peer failed first: {0}")
+  @ValueSource(booleans = {false, true})
+  public void shouldKeepLeavingOutThePeerThatFailedABlockWhileTheOthersAreBusy(
+      final boolean aPeerFailedFirst) throws ExecutionException, InterruptedException {
+    final List<TransactionReceipt> receipts = receipts(0, 2);
+    final SyncBlock block = syncBlockWithReceipts(513L, receipts);
+    final EthPeer best = mock(EthPeer.class);
+    final EthPeer other = mock(EthPeer.class);
+    final EthPeer slow = mock(EthPeer.class);
+    final Map<EthPeer, String> names = Map.of(best, "best", other, "other");
+    final List<EthPeer> peersBestFirst = List.of(best, other, slow);
+    when(ethPeers.streamAvailablePeers())
+        .thenAnswer(
+            invocation ->
+                peersBestFirst.stream().map(DownloadSyncReceiptsStepTest::peerAttributes));
+
+    final AtomicInteger otherBusyLeft = new AtomicInteger(1);
+    final List<String> requests = new ArrayList<>();
+    when(peerTaskExecutor.execute(any(GetSyncReceiptsFromPeerTask.class)))
+        .thenAnswer(
+            invocation -> {
+              final GetSyncReceiptsFromPeerTask task = invocation.getArgument(0);
+              if (requests.size() >= 6) {
+                throw new AssertionError("still asked after " + requests);
+              }
+              final EthPeer chosen =
+                  peersBestFirst.stream()
+                      .filter(peer -> task.getPeerRequirementFilter().test(peerAttributes(peer)))
+                      .findFirst()
+                      .orElseThrow();
+              // PeerTaskExecutor passes over the busy peer, and may first try one that times out
+              if (chosen == other && otherBusyLeft.getAndDecrement() > 0) {
+                requests.add("busy");
+                return new PeerTaskExecutorResult<>(
+                    Optional.empty(),
+                    NO_PEER_AVAILABLE,
+                    aPeerFailedFirst ? List.of(slow) : List.of());
+              }
+              final int from = requestedFrom(task);
+              requests.add(names.get(chosen) + "@" + from);
+              // the first page cuts the block, the rest of it never comes, a whole block always
+              // does
+              final MessageData page;
+              if (requests.size() == 1) {
+                page = eth70Page(receipts.subList(0, 1), true, ETH69_RECEIPT_CONFIGURATION);
+              } else if (from > 0) {
+                page = eth70Page(List.of(), true, ETH69_RECEIPT_CONFIGURATION);
+              } else {
+                page = eth70Page(receipts, false, ETH69_RECEIPT_CONFIGURATION);
+              }
+              return answer(task, page, chosen);
+            });
+
+    final List<SyncBlockWithReceipts> result = realStep().apply(List.of(block)).get();
+
+    assertThat(result.getFirst().getReceipts()).hasSize(receipts.size());
+    assertThat(requests).containsExactly("best@0", "best@1", "busy", "other@0");
+  }
+
+  /**
+   * An honest peer whose every page completes a block and cuts the next one is asked for the rest
+   * each time without limit: the limit counts only pages that leave the same block cut.
+   */
+  @Test
+  public void shouldNotBlameAPeerWhosePagesEachCompleteABlock()
+      throws ExecutionException, InterruptedException {
+    // 19 receipts per block and pages of 20: every page completes a block and cuts the next, until
+    // the 19th page ends on a block boundary
+    final int receiptsPerBlock = 19;
+    final int pageSize = 20;
+    final Map<SyncBlock, List<TransactionReceipt>> receiptsByBlock = new LinkedHashMap<>();
+    for (int i = 0; i < receiptsPerBlock; i++) {
+      final List<TransactionReceipt> receipts = receipts(i, receiptsPerBlock);
+      receiptsByBlock.put(syncBlockWithReceipts(500L + i, receipts), receipts);
+    }
+    final EthPeer peer = mock(EthPeer.class);
+
+    final List<Integer> requestedFromIndex = new ArrayList<>();
+    when(peerTaskExecutor.execute(any(GetSyncReceiptsFromPeerTask.class)))
+        .thenAnswer(
+            invocation -> {
+              final GetSyncReceiptsFromPeerTask task = invocation.getArgument(0);
+              if (requestedFromIndex.size() > receiptsPerBlock) {
+                throw new AssertionError("still asked from " + requestedFromIndex);
+              }
+              final int from = requestedFrom(task);
+              requestedFromIndex.add(from);
+              return answer(task, honestPage(task, from, receiptsByBlock, pageSize), peer);
+            });
+
+    final List<SyncBlockWithReceipts> result =
+        realStep().apply(new ArrayList<>(receiptsByBlock.keySet())).get();
+
+    assertThat(result).hasSize(receiptsPerBlock);
+    assertThat(requestedFromIndex).hasSize(receiptsPerBlock);
+    assertThat(requestedFromIndex.subList(1, receiptsPerBlock)).doesNotContain(0);
+    verify(peer, never()).recordUselessResponse(any());
+  }
+
+  private DownloadSyncReceiptsStep realStep() {
+    return new DownloadSyncReceiptsStep(
+        protocolScheduleWithoutTxGasLimitCap(),
+        ethContext,
+        new SyncTransactionReceiptEncoder(new SimpleNoCopyRlpEncoder()),
+        Duration.ofMinutes(1));
+  }
+
+  private static List<TransactionReceipt> receipts(final int block, final int count) {
+    return IntStream.rangeClosed(1, count)
+        .mapToObj(
+            i ->
+                new TransactionReceipt(
+                    1, 21_000L * i + 1_000_000L * block, emptyList(), Optional.empty()))
+        .toList();
+  }
+
+  private static int requestedFrom(final GetSyncReceiptsFromPeerTask task) {
+    return GetPaginatedReceiptsMessage.readFrom(task.getRequestMessage(Set.of(EthProtocol.LATEST)))
+        .firstBlockReceiptIndex();
+  }
+
+  // the receipts from the first one asked, cut after a page, as an honest eth/70 peer sends them
+  private static MessageData honestPage(
+      final GetSyncReceiptsFromPeerTask task,
+      final int from,
+      final Map<SyncBlock, List<TransactionReceipt>> receiptsByBlock,
+      final int pageSize) {
+    final List<List<TransactionReceipt>> page = new ArrayList<>();
+    int left = pageSize;
+    final List<SyncBlock> blocks = task.getRequestedBlocks();
+    for (int i = 0; i < blocks.size() && left > 0; i++) {
+      final List<TransactionReceipt> all = receiptsByBlock.get(blocks.get(i));
+      final List<TransactionReceipt> rest = i == 0 ? all.subList(from, all.size()) : all;
+      final int taken = Math.min(left, rest.size());
+      page.add(rest.subList(0, taken));
+      if (taken < rest.size()) {
+        return eth70Pages(page, true);
+      }
+      left -= taken;
+    }
+    return eth70Pages(page, false);
+  }
+
+  // mirrors PeerTaskExecutor: a response that validates succeeds, any other is invalid
+  private static PeerTaskExecutorResult<Response> answer(
+      final GetSyncReceiptsFromPeerTask task, final MessageData page, final EthPeer peer)
+      throws Exception {
+    final Response response = task.processResponse(page, Set.of(EthProtocol.LATEST));
+    return new PeerTaskExecutorResult<>(
+        Optional.of(response),
+        task.validateResult(response) == PeerTaskValidationResponse.RESULTS_VALID_AND_GOOD
+            ? SUCCESS
+            : PeerTaskExecutorResponseCode.INVALID_RESPONSE,
+        List.of(peer));
+  }
+
+  private static EthPeerImmutableAttributes peerAttributes(final EthPeer peer) {
+    return new EthPeerImmutableAttributes(
+        UInt256.ZERO, true, 1_000L, 0, 0, 0L, false, true, false, true, false, peer);
+  }
+
+  private static SyncBlock syncBlockWithReceipts(
+      final long number, final List<TransactionReceipt> receipts) {
+    return syncBlockWithReceipts(number, receipts, 30_000_000L);
+  }
+
+  private static SyncBlock syncBlockWithReceipts(
+      final long number, final List<TransactionReceipt> receipts, final long gasLimit) {
+    final BlockHeader header = mock(BlockHeader.class);
+    lenient().when(header.getNumber()).thenReturn(number);
+    lenient().when(header.getHash()).thenReturn(Hash.hash(Bytes.ofUnsignedLong(number)));
+    lenient().when(header.getReceiptsRoot()).thenReturn(BodyValidation.receiptsRoot(receipts));
+    lenient().when(header.getGasLimit()).thenReturn(gasLimit);
+    final SyncBlockBody body = mock(SyncBlockBody.class);
+    lenient().when(body.getTransactionCount()).thenReturn(receipts.size());
+    return new SyncBlock(header, body);
+  }
+
+  private static ProtocolSchedule protocolScheduleWithoutTxGasLimitCap() {
+    final ProtocolSchedule schedule = mock(ProtocolSchedule.class);
+    final ProtocolSpec spec = mock(ProtocolSpec.class);
+    final GasLimitCalculator gasLimitCalculator = mock(GasLimitCalculator.class);
+    when(gasLimitCalculator.transactionGasLimitCap()).thenReturn(Long.MAX_VALUE);
+    when(spec.getGasLimitCalculator()).thenReturn(gasLimitCalculator);
+    when(schedule.getByBlockHeader(any())).thenReturn(spec);
+    return schedule;
+  }
+
+  private static MessageData eth70Page(
+      final List<TransactionReceipt> receipts,
+      final boolean lastBlockIncomplete,
+      final TransactionReceiptEncodingConfiguration wireConfiguration) {
+    return eth70Pages(List.of(receipts), lastBlockIncomplete, wireConfiguration);
+  }
+
+  private static MessageData eth70Pages(
+      final List<List<TransactionReceipt>> receiptsByBlock, final boolean lastBlockIncomplete) {
+    return eth70Pages(receiptsByBlock, lastBlockIncomplete, ETH69_RECEIPT_CONFIGURATION);
+  }
+
+  private static MessageData eth70Pages(
+      final List<List<TransactionReceipt>> receiptsByBlock,
+      final boolean lastBlockIncomplete,
+      final TransactionReceiptEncodingConfiguration wireConfiguration) {
+    final BytesValueRLPOutput flag = new BytesValueRLPOutput();
+    flag.writeLongScalar(lastBlockIncomplete ? 1 : 0);
+    return new RawMessage(
+        EthProtocolMessages.RECEIPTS,
+        Bytes.concatenate(
+            flag.encoded(), serializeReceiptsList(receiptsByBlock, wireConfiguration)));
   }
 }

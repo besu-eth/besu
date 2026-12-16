@@ -15,6 +15,7 @@
 package org.hyperledger.besu.ethereum.mainnet;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
@@ -39,9 +40,11 @@ import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.BlockHeaderTestFixture;
 import org.hyperledger.besu.ethereum.core.ExecutionContextTestFixture;
 import org.hyperledger.besu.ethereum.core.Transaction;
+import org.hyperledger.besu.ethereum.core.TransactionReceipt;
 import org.hyperledger.besu.ethereum.mainnet.AbstractBlockProcessor.TransactionReceiptFactory;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessListAccountLookup;
+import org.hyperledger.besu.ethereum.mainnet.parallelization.BalConcurrentTransactionProcessor;
 import org.hyperledger.besu.ethereum.mainnet.parallelization.MainnetParallelBlockProcessor;
 import org.hyperledger.besu.ethereum.mainnet.parallelization.NoFallbackParallelBlockProcessor;
 import org.hyperledger.besu.ethereum.mainnet.parallelization.OptimisticConcurrentTransactionProcessor;
@@ -53,8 +56,10 @@ import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.BonsaiWorld
 import org.hyperledger.besu.ethereum.worldstate.WorldStateArchive;
 import org.hyperledger.besu.ethereum.worldstate.WorldStateQueryParams;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
+import org.hyperledger.besu.evm.worldstate.WorldState;
 import org.hyperledger.besu.evm.worldstate.WorldView;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
+import org.hyperledger.besu.plugin.services.exception.StorageException;
 import org.hyperledger.besu.plugin.services.metrics.Counter;
 import org.hyperledger.besu.plugin.services.storage.DataStorageFormat;
 import org.hyperledger.besu.plugin.services.tracer.BlockAwareOperationTracer;
@@ -256,6 +261,38 @@ class AbstractBlockProcessorIntegrationTest {
   }
 
   @ParameterizedTest(name = "{index}: {0}")
+  @MethodSource("blockProcessorProvider")
+  void blockAccessListStateRootMatchesAccumulatorWithReward(
+      final String ignoredName, final BlockProcessor blockProcessor) {
+    final Transaction transfer1 =
+        createTransferTransaction(
+            0, 1_000_000_000_000_000_000L, 300000L, 5L, 7L, ACCOUNT_2, ACCOUNT_GENESIS_1_KEYPAIR);
+    final Transaction transfer2 =
+        createTransferTransaction(
+            0, 2_000_000_000_000_000_000L, 300000L, 5L, 7L, ACCOUNT_3, ACCOUNT_GENESIS_2_KEYPAIR);
+    final MutableWorldState worldState = worldStateArchive.getWorldState();
+    final Block block =
+        createBlockWithTransactions(
+            "0x38119f4725a9ed2fe968d067c7e1a391c9dc4074f2757c5cacb837a021f53cf9",
+            Wei.of(5),
+            transfer1,
+            transfer2);
+
+    final BlockProcessingResult result =
+        blockProcessor.processBlock(
+            BlockExecutionContext.builder()
+                .protocolContext(protocolContext)
+                .worldState(worldState)
+                .block(block)
+                .blockAccessList(Optional.empty())
+                .build());
+
+    assertTrue(result.isSuccessful());
+    assertBalanceMatchesWorldState(result, coinbase);
+    assertBalComputesHeaderRoot(block, result);
+  }
+
+  @ParameterizedTest(name = "{index}: {0}")
   @MethodSource("blockProcessorProviderWithoutRewards")
   void blockAccessListStateRootMatchesAccumulatorForSimpleTransfers(
       final String ignoredName, final BlockProcessor blockProcessor) {
@@ -445,6 +482,195 @@ class AbstractBlockProcessorIntegrationTest {
   }
 
   @Test
+  void balPerfectParallelizationFailureIsNotRerun() {
+    final Block block = createBlockWithTwoTransfers();
+
+    final CountingParallelBlockProcessor blockProcessor =
+        new CountingParallelBlockProcessor(
+            protocolSchedule(),
+            ImmutableBalConfiguration.builder().isBalPreFetchReadingEnabled(false).build());
+    // An access list that is not the block's fails it.
+    final BlockProcessingResult result =
+        blockProcessor.processBlock(
+            BlockExecutionContext.builder()
+                .protocolContext(protocolContext)
+                .worldState(worldStateArchive.getWorldState())
+                .block(block)
+                .blockAccessList(Optional.of(new BlockAccessList(List.of())))
+                .build());
+
+    assertThat(result.isFailed()).isTrue();
+    assertThat(blockProcessor.startedProcessors)
+        .singleElement()
+        .isInstanceOf(BalConcurrentTransactionProcessor.class);
+    assertThat(blockProcessor.sequentialReruns).isZero();
+  }
+
+  @Test
+  void blockAccessListFailureIsRerunWhenPerfectParallelizationIsDisabled() {
+    final Block block = createBlockWithTwoTransfers();
+
+    final FailingAtSecondTransaction blockProcessor =
+        new FailingAtSecondTransaction(
+            protocolSchedule(),
+            ImmutableBalConfiguration.builder().isPerfectParallelizationEnabled(false).build());
+    final BlockProcessingResult result =
+        blockProcessor.processBlock(
+            BlockExecutionContext.builder()
+                .protocolContext(protocolContext)
+                .worldState(worldStateArchive.getWorldState())
+                .block(block)
+                .blockAccessList(Optional.of(blockAccessListOf(block)))
+                .build());
+
+    // The state root comes from the access list, so the rerun only succeeds with the block's own.
+    assertThat(result.isSuccessful()).isTrue();
+    assertThat(blockProcessor.parallelAttempts).isEqualTo(1);
+    assertThat(blockProcessor.sequentialReruns).isEqualTo(1);
+  }
+
+  @Test
+  void storageFaultResetsTheWorldState() {
+    final BlockExecutionContext context =
+        BlockExecutionContext.builder()
+            .protocolContext(protocolContext)
+            .worldState(worldStateArchive.getWorldState())
+            .block(createBlockWithTwoTransfers())
+            .blockAccessList(Optional.empty())
+            .build();
+
+    final StorageFaultAtSecondTransaction blockProcessor =
+        new StorageFaultAtSecondTransaction(protocolSchedule());
+    assertThatThrownBy(() -> blockProcessor.processBlock(context))
+        .isInstanceOf(StorageException.class);
+
+    // The first transfer was applied before the fault. Processing the block again on the same
+    // world state only succeeds if it was reset; otherwise the first transfer fails on its nonce.
+    final BlockProcessingResult result =
+        blockProcessor.processBlock(context.toBuilder().sequentialExecutionRequested(true).build());
+    assertThat(result.isSuccessful()).isTrue();
+  }
+
+  @ParameterizedTest(name = "{index}: {0}")
+  @MethodSource("blockProcessorProviderWithoutRewards")
+  void transactionOverTheBlockGasBudgetResetsTheWorldState(
+      final String ignoredName, final BlockProcessor blockProcessor) {
+    // the second transfer's gas limit does not fit what the first leaves of the block's gas
+    final Block overBudget =
+        createBlockWithTransactions(
+            Hash.ZERO.toHexString(),
+            Wei.ZERO,
+            100_000L,
+            createTransferTransaction(
+                0, 1L, 50_000L, 0L, 0L, ACCOUNT_GENESIS_2, ACCOUNT_GENESIS_1_KEYPAIR),
+            createTransferTransaction(
+                1, 1L, 90_000L, 0L, 0L, ACCOUNT_GENESIS_2, ACCOUNT_GENESIS_1_KEYPAIR));
+    final MutableWorldState worldState = worldStateArchive.getWorldState();
+
+    final BlockProcessingResult result =
+        blockProcessor.processBlock(
+            BlockExecutionContext.builder()
+                .protocolContext(protocolContext)
+                .worldState(worldState)
+                .block(overBudget)
+                .blockAccessList(Optional.empty())
+                .build());
+    assertThat(result).isSameAs(BlockProcessingResult.INSUFFICIENT_BLOCK_GAS);
+
+    // A valid block on the same parent, processed on the same world state, only succeeds if the
+    // first transfer was reset; otherwise its own first transfer fails on its nonce.
+    final BlockProcessingResult sibling =
+        blockProcessor.processBlock(
+            BlockExecutionContext.builder()
+                .protocolContext(protocolContext)
+                .worldState(worldState)
+                .block(createBlockWithTwoTransfers())
+                .blockAccessList(Optional.empty())
+                .build());
+    assertThat(sibling.isSuccessful()).isTrue();
+  }
+
+  @Test
+  void gasMeteredOverTheBlockGasLimitResetsTheWorldState() {
+    final BlockExecutionContext context =
+        BlockExecutionContext.builder()
+            .protocolContext(protocolContext)
+            .worldState(worldStateArchive.getWorldState())
+            .block(createBlockWithTwoTransfers())
+            .blockAccessList(Optional.empty())
+            .build();
+
+    final FailingAtSecondTransaction blockProcessor =
+        new FailingAtSecondTransaction(protocolSchedule()) {
+          @Override
+          protected boolean shouldRerunSequentially(final BlockExecutionContext context) {
+            return false;
+          }
+        };
+    final BlockProcessingResult failed = blockProcessor.processBlock(context);
+    assertThat(failed.errorMessage).contains("gas metered exceeds block gas limit");
+
+    // Both transfers were applied before the check. Processing the block again on the same world
+    // state only succeeds if it was reset; otherwise the first transfer fails on its nonce.
+    final BlockProcessingResult result =
+        blockProcessor.processBlock(context.toBuilder().sequentialExecutionRequested(true).build());
+    assertThat(result.isSuccessful()).isTrue();
+  }
+
+  @Test
+  void runtimeExceptionAfterTheTransactionsResetsTheWorldState() {
+    final ProtocolSchedule protocolSchedule = protocolSchedule();
+    final ProtocolSpec spec = genesisSpec(protocolSchedule);
+    final BlockProcessor blockProcessor =
+        new MainnetBlockProcessor(
+            spec.getTransactionProcessor(),
+            new FailingSecondReceipt(spec.getTransactionReceiptFactory()),
+            BlockHeader::getCoinbase,
+            protocolSchedule,
+            BalConfiguration.DEFAULT);
+    final BlockExecutionContext context =
+        BlockExecutionContext.builder()
+            .protocolContext(protocolContext)
+            .worldState(worldStateArchive.getWorldState())
+            .block(createBlockWithTwoTransfers())
+            .blockAccessList(Optional.empty())
+            .build();
+
+    assertThatThrownBy(() -> blockProcessor.processBlock(context))
+        .isInstanceOf(IllegalStateException.class);
+
+    // Both transfers were applied before the second receipt failed. Processing the block again on
+    // the same world state only succeeds if it was reset; otherwise the first transfer fails on its
+    // nonce.
+    assertThat(blockProcessor.processBlock(context).isSuccessful()).isTrue();
+  }
+
+  /** The block's access list, built by processing it sequentially on a separate world state. */
+  private static BlockAccessList blockAccessListOf(final Block block) {
+    final ExecutionContextTestFixture fixture =
+        ExecutionContextTestFixture.builder(GenesisConfig.fromResource(GENESIS_RESOURCE))
+            .dataStorageFormat(DataStorageFormat.BONSAI)
+            .build();
+    final ProtocolSchedule protocolSchedule = fixture.getProtocolSchedule();
+    final ProtocolSpec spec = genesisSpec(protocolSchedule);
+    final BlockProcessingResult result =
+        new MainnetBlockProcessor(
+                spec.getTransactionProcessor(),
+                spec.getTransactionReceiptFactory(),
+                BlockHeader::getCoinbase,
+                protocolSchedule,
+                BalConfiguration.DEFAULT)
+            .processBlock(
+                BlockExecutionContext.builder()
+                    .protocolContext(fixture.getProtocolContext())
+                    .worldState(fixture.getStateArchive().getWorldState())
+                    .block(block)
+                    .blockAccessList(Optional.empty())
+                    .build());
+    return result.getYield().orElseThrow().getBlockAccessList().orElseThrow();
+  }
+
+  @Test
   void blockTracerObservesEveryTransactionOnParallelProcessor() {
     final ProtocolSchedule protocolSchedule = protocolSchedule();
     final ProtocolSpec spec = genesisSpec(protocolSchedule);
@@ -515,23 +741,29 @@ class AbstractBlockProcessorIntegrationTest {
   /**
    * Fails the block only when processed in parallel: the first transaction is processed
    * sequentially and changes the world state, then the second gets a result that uses more gas than
-   * the block allows. That failure path does not reset the world state, so only the fallback's
-   * reset makes the sequential rerun succeed.
+   * the block allows. The sequential rerun only succeeds on a world state reset after the failure.
    */
-  private static final class FailingAtSecondTransaction extends MainnetParallelBlockProcessor {
+  private static class FailingAtSecondTransaction extends MainnetParallelBlockProcessor {
 
     FailingAtSecondTransaction(final ProtocolSchedule protocolSchedule) {
-      this(genesisSpec(protocolSchedule), protocolSchedule);
+      this(protocolSchedule, BalConfiguration.DEFAULT);
+    }
+
+    FailingAtSecondTransaction(
+        final ProtocolSchedule protocolSchedule, final BalConfiguration balConfiguration) {
+      this(genesisSpec(protocolSchedule), protocolSchedule, balConfiguration);
     }
 
     private FailingAtSecondTransaction(
-        final ProtocolSpec spec, final ProtocolSchedule protocolSchedule) {
+        final ProtocolSpec spec,
+        final ProtocolSchedule protocolSchedule,
+        final BalConfiguration balConfiguration) {
       super(
           spec.getTransactionProcessor(),
           spec.getTransactionReceiptFactory(),
           BlockHeader::getCoinbase,
           protocolSchedule,
-          BalConfiguration.DEFAULT,
+          balConfiguration,
           new NoOpMetricsSystem(),
           Runnable::run);
     }
@@ -557,8 +789,82 @@ class AbstractBlockProcessorIntegrationTest {
         final Optional<BlockAccessList> blockAccessList,
         final Optional<BlockHeader> maybeParentHeader) {
       parallelAttempts++;
-      return Optional.of(
-          new OverBudgetSecondTransaction(transactionProcessor, blockHeader.getGasLimit() + 1));
+      return Optional.of(failingProcessor(blockHeader));
+    }
+
+    ParallelBlockTransactionProcessor failingProcessor(final BlockHeader blockHeader) {
+      return new OverBudgetSecondTransaction(transactionProcessor, blockHeader.getGasLimit() + 1);
+    }
+  }
+
+  /** Like {@link FailingAtSecondTransaction}, but the second transaction hits a storage fault. */
+  private static final class StorageFaultAtSecondTransaction extends FailingAtSecondTransaction {
+
+    StorageFaultAtSecondTransaction(final ProtocolSchedule protocolSchedule) {
+      super(protocolSchedule);
+    }
+
+    @Override
+    ParallelBlockTransactionProcessor failingProcessor(final BlockHeader blockHeader) {
+      return new StorageFaultSecondTransaction(transactionProcessor);
+    }
+  }
+
+  /** Keeps the parallel processors it starts and counts its sequential reruns. */
+  private static final class CountingParallelBlockProcessor extends MainnetParallelBlockProcessor {
+
+    private final List<ParallelBlockTransactionProcessor> startedProcessors = new ArrayList<>();
+    private int sequentialReruns;
+
+    CountingParallelBlockProcessor(
+        final ProtocolSchedule protocolSchedule, final BalConfiguration balConfiguration) {
+      this(genesisSpec(protocolSchedule), protocolSchedule, balConfiguration);
+    }
+
+    private CountingParallelBlockProcessor(
+        final ProtocolSpec spec,
+        final ProtocolSchedule protocolSchedule,
+        final BalConfiguration balConfiguration) {
+      super(
+          spec.getTransactionProcessor(),
+          spec.getTransactionReceiptFactory(),
+          BlockHeader::getCoinbase,
+          protocolSchedule,
+          balConfiguration,
+          new NoOpMetricsSystem(),
+          Runnable::run);
+    }
+
+    @Override
+    protected BlockProcessingResult processBlockSequentially(final BlockExecutionContext context) {
+      sequentialReruns++;
+      return super.processBlockSequentially(context);
+    }
+
+    @Override
+    protected Optional<ParallelBlockTransactionProcessor> startParallelExecution(
+        final ProtocolContext protocolContext,
+        final BlockHeader blockHeader,
+        final List<Transaction> transactions,
+        final Address miningBeneficiary,
+        final BlockHashLookup blockHashLookup,
+        final Wei blobGasPrice,
+        final Optional<BlockAccessList.BlockAccessListBuilder> blockAccessListBuilder,
+        final Optional<BlockAccessList> blockAccessList,
+        final Optional<BlockHeader> maybeParentHeader) {
+      final Optional<ParallelBlockTransactionProcessor> parallelProcessor =
+          super.startParallelExecution(
+              protocolContext,
+              blockHeader,
+              transactions,
+              miningBeneficiary,
+              blockHashLookup,
+              blobGasPrice,
+              blockAccessListBuilder,
+              blockAccessList,
+              maybeParentHeader);
+      parallelProcessor.ifPresent(startedProcessors::add);
+      return parallelProcessor;
     }
   }
 
@@ -589,14 +895,73 @@ class AbstractBlockProcessorIntegrationTest {
         return Optional.empty();
       }
       // gasLimit - gasRemaining (pre-Amsterdam) and gasUsed (Amsterdam) both come to gasUsed.
-      return Optional.of(
+      final TransactionProcessingResult result =
           TransactionProcessingResult.successful(
               List.of(),
               gasUsed,
               transaction.getGasLimit() - gasUsed,
               Bytes.EMPTY,
               Optional.empty(),
-              ValidationResult.valid()));
+              ValidationResult.valid());
+      result.setExecutionGasUsedForBlock(gasUsed);
+      return Optional.of(result);
+    }
+  }
+
+  /** Fails once, on the second receipt it creates, after its transaction was applied. */
+  private static final class FailingSecondReceipt implements TransactionReceiptFactory {
+
+    private final TransactionReceiptFactory delegate;
+    private int created;
+
+    FailingSecondReceipt(final TransactionReceiptFactory delegate) {
+      this.delegate = delegate;
+    }
+
+    @Override
+    public TransactionReceipt create(
+        final TransactionType transactionType,
+        final TransactionProcessingResult result,
+        final WorldState worldState,
+        final long gasUsed) {
+      if (++created == 2) {
+        throw new IllegalStateException("Simulated receipt failure");
+      }
+      return delegate.create(transactionType, result, worldState, gasUsed);
+    }
+
+    @Override
+    public TransactionReceipt create(
+        final TransactionType transactionType,
+        final TransactionProcessingResult result,
+        final long gasUsed) {
+      return delegate.create(transactionType, result, gasUsed);
+    }
+  }
+
+  /**
+   * Has no result for the first transaction, so it is processed sequentially, and fails to import
+   * the second, as a storage fault would.
+   */
+  private static final class StorageFaultSecondTransaction
+      extends OptimisticConcurrentTransactionProcessor {
+
+    StorageFaultSecondTransaction(final MainnetTransactionProcessor transactionProcessor) {
+      super(transactionProcessor);
+    }
+
+    @Override
+    public Optional<TransactionProcessingResult> getProcessingResult(
+        final MutableWorldState worldState,
+        final Address miningBeneficiary,
+        final Transaction transaction,
+        final int location,
+        final Optional<Counter> confirmedParallelizedTransactionCounter,
+        final Optional<Counter> conflictingButCachedTransactionCounter) {
+      if (location == 0) {
+        return Optional.empty();
+      }
+      throw new StorageException("Simulated storage fault");
     }
   }
 
@@ -1572,13 +1937,21 @@ class AbstractBlockProcessorIntegrationTest {
 
   private Block createBlockWithTransactions(
       final String stateRoot, final Wei baseFeePerGas, final Transaction... transactions) {
+    return createBlockWithTransactions(stateRoot, baseFeePerGas, 30_000_000L, transactions);
+  }
+
+  private Block createBlockWithTransactions(
+      final String stateRoot,
+      final Wei baseFeePerGas,
+      final long gasLimit,
+      final Transaction... transactions) {
     final BlockHeader parentHeader = blockchain.getChainHeadHeader();
     BlockHeader blockHeader =
         new BlockHeaderTestFixture()
             .number(parentHeader.getNumber() + 1L)
             .parentHash(parentHeader.getHash())
             .stateRoot(Hash.fromHexString(stateRoot))
-            .gasLimit(30_000_000L)
+            .gasLimit(gasLimit)
             .baseFeePerGas(baseFeePerGas)
             // Prague is active at genesis here, so the mandatory requestsHash field must be
             // present. The system-contract predeploys deterministically yield this requests hash

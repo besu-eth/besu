@@ -35,6 +35,7 @@ import org.hyperledger.besu.evm.account.MutableAccount;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.evm.worldstate.AbstractWorldUpdater;
 import org.hyperledger.besu.evm.worldstate.UpdateTrackingAccount;
+import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 import org.hyperledger.besu.plugin.services.trielogs.TrieLog;
 import org.hyperledger.besu.plugin.services.trielogs.TrieLogAccumulator;
 
@@ -55,6 +56,7 @@ import com.google.common.base.Suppliers;
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
 import org.apache.tuweni.units.bigints.UInt256;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -83,8 +85,10 @@ public abstract class PathBasedWorldStateUpdateAccumulator<ACCOUNT extends Bonsa
   private final Map<Address, StorageConsumingMap<StorageSlotKey, BonsaiValue<UInt256>>>
       storageToUpdate = new ConcurrentHashMap<>();
 
-  private final Map<UInt256, Hash> storageKeyHashLookup = new ConcurrentHashMap<>();
   protected boolean isAccumulatorStateChanged;
+
+  // the balances a speculatively executed transaction depends on, null when not recorded
+  private @Nullable BalanceObservations balanceObservations;
 
   public PathBasedWorldStateUpdateAccumulator(
       final BonsaiWorldView world,
@@ -97,6 +101,57 @@ public abstract class PathBasedWorldStateUpdateAccumulator<ACCOUNT extends Bonsa
     this.storagePreloader = storagePreloader;
     this.isAccumulatorStateChanged = false;
     this.evmConfiguration = evmConfiguration;
+  }
+
+  /**
+   * Starts recording which balances the transaction executed on this accumulator depends on, so
+   * that a change of any other balance by an earlier transaction does not invalidate it.
+   */
+  public void recordBalanceObservations() {
+    balanceObservations = new BalanceObservations();
+  }
+
+  /**
+   * The balances the transaction executed on this accumulator depends on.
+   *
+   * @return the observations, or empty if they were not recorded
+   */
+  public Optional<BalanceObservations> getBalanceObservations() {
+    return Optional.ofNullable(balanceObservations);
+  }
+
+  /**
+   * Sets the balance and nonce of an account whose change a transaction carried over. Call it after
+   * importing the transaction's changes, which hold the account.
+   *
+   * @param address the account
+   * @param balance the balance it ends with
+   * @param nonce the nonce it ends with
+   */
+  public void carryOver(final Address address, final Wei balance, final long nonce) {
+    final ACCOUNT account = accountsToUpdate.get(address).getUpdated();
+    account.setBalance(balance);
+    account.setNonce(nonce);
+  }
+
+  @Override
+  public WorldUpdater balanceObserver() {
+    // the accumulator records the observations itself
+    return this;
+  }
+
+  @Override
+  public void observeBalance(final Address address) {
+    if (balanceObservations != null) {
+      balanceObservations.observe(address);
+    }
+  }
+
+  @Override
+  public void observeSufficientBalance(final Address address, final Wei margin) {
+    if (balanceObservations != null) {
+      balanceObservations.observeSufficient(address, margin);
+    }
   }
 
   public void cloneFromUpdater(final PathBasedWorldStateUpdateAccumulator<ACCOUNT> source) {
@@ -122,8 +177,9 @@ public abstract class PathBasedWorldStateUpdateAccumulator<ACCOUNT extends Bonsa
    */
   public void importStateChangesFromSource(
       final PathBasedWorldStateUpdateAccumulator<ACCOUNT> source) {
-    importFrom(source, ImportMode.UPSERT);
+    // the slots of cleared storage preload from the empty root only once the clear is known
     storageToClear.addAll(source.storageToClear);
+    importFrom(source, ImportMode.UPSERT);
   }
 
   /**
@@ -189,11 +245,7 @@ public abstract class PathBasedWorldStateUpdateAccumulator<ACCOUNT extends Bonsa
 
       if (hasStorageChange) {
         final StorageConsumingMap<StorageSlotKey, BonsaiValue<UInt256>> pendingStorageUpdates =
-            storageToUpdate.computeIfAbsent(
-                address,
-                k ->
-                    new StorageConsumingMap<>(
-                        address, new ConcurrentHashMap<>(), storagePreloader));
+            storageToUpdate.computeIfAbsent(address, this::newStorageMap);
         for (final PartialBlockAccessView.SlotChange slotChange :
             accountChanges.getStorageChanges()) {
           final StorageSlotKey slotKey = slotChange.slot();
@@ -206,7 +258,7 @@ public abstract class PathBasedWorldStateUpdateAccumulator<ACCOUNT extends Bonsa
           if (pendingValue == null) {
             pendingStorageUpdates.put(slotKey, new BonsaiValue<>(prior, updated));
           } else {
-            pendingValue.setUpdated(updated);
+            pendingStorageUpdates.update(slotKey, pendingValue, updated);
           }
         }
       }
@@ -278,11 +330,7 @@ public abstract class PathBasedWorldStateUpdateAccumulator<ACCOUNT extends Bonsa
         .forEach(
             (address, slots) -> {
               final StorageConsumingMap<StorageSlotKey, BonsaiValue<UInt256>> targetSlots =
-                  storageToUpdate.computeIfAbsent(
-                      address,
-                      k ->
-                          new StorageConsumingMap<>(
-                              address, new ConcurrentHashMap<>(), storagePreloader));
+                  storageToUpdate.computeIfAbsent(address, this::newStorageMap);
               slots.forEach(
                   (slotKey, srcSlot) -> {
                     final UInt256 slotPrior = srcSlot.getPrior();
@@ -300,7 +348,6 @@ public abstract class PathBasedWorldStateUpdateAccumulator<ACCOUNT extends Bonsa
                   });
             });
 
-    storageKeyHashLookup.putAll(source.storageKeyHashLookup);
     this.isAccumulatorStateChanged = true;
   }
 
@@ -480,12 +527,8 @@ public abstract class PathBasedWorldStateUpdateAccumulator<ACCOUNT extends Bonsa
       }
 
       // mark all updated storage as to be cleared
-      final Map<StorageSlotKey, BonsaiValue<UInt256>> deletedStorageUpdates =
-          storageToUpdate.computeIfAbsent(
-              deletedAddress,
-              k ->
-                  new StorageConsumingMap<>(
-                      deletedAddress, new ConcurrentHashMap<>(), storagePreloader));
+      final StorageConsumingMap<StorageSlotKey, BonsaiValue<UInt256>> deletedStorageUpdates =
+          storageToUpdate.computeIfAbsent(deletedAddress, this::newStorageMap);
       final Iterator<Map.Entry<StorageSlotKey, BonsaiValue<UInt256>>> iter =
           deletedStorageUpdates.entrySet().iterator();
       while (iter.hasNext()) {
@@ -494,7 +537,8 @@ public abstract class PathBasedWorldStateUpdateAccumulator<ACCOUNT extends Bonsa
         if (updatedSlot.getPrior() == null || updatedSlot.getPrior().isZero()) {
           iter.remove();
         } else {
-          updatedSlot.setUpdated(null).setCleared();
+          deletedStorageUpdates.update(updateEntry.getKey(), updatedSlot, null);
+          updatedSlot.setCleared();
         }
       }
 
@@ -517,6 +561,7 @@ public abstract class PathBasedWorldStateUpdateAccumulator<ACCOUNT extends Bonsa
         storageToUpdate.remove(deletedAddress);
       }
       accountValue.setUpdated(null);
+      accountsToUpdate.preloadIfChanged(deletedAddress);
     }
 
     // The block updater is committed after every transaction, usually with a handful of accounts:
@@ -545,12 +590,8 @@ public abstract class PathBasedWorldStateUpdateAccumulator<ACCOUNT extends Bonsa
     final Address updatedAddress = tracked.getAddress();
     final ACCOUNT updatedAccount;
     final BonsaiValue<ACCOUNT> updatedAccountValue = accountsToUpdate.get(updatedAddress);
-    final Map<StorageSlotKey, BonsaiValue<UInt256>> pendingStorageUpdates =
-        storageToUpdate.computeIfAbsent(
-            updatedAddress,
-            k ->
-                new StorageConsumingMap<>(
-                    updatedAddress, new ConcurrentHashMap<>(), storagePreloader));
+    final StorageConsumingMap<StorageSlotKey, BonsaiValue<UInt256>> pendingStorageUpdates =
+        storageToUpdate.computeIfAbsent(updatedAddress, this::newStorageMap);
 
     if (tracked.getWrappedAccount() == null) {
       updatedAccount = createAccount(this, tracked);
@@ -596,28 +637,26 @@ public abstract class PathBasedWorldStateUpdateAccumulator<ACCOUNT extends Bonsa
     if (tracked.getStorageWasCleared()) {
       storageToClear.add(updatedAddress);
       pendingStorageUpdates.clear();
+      accountsToUpdate.preload(updatedAddress);
     }
 
     // parallel stream here may cause database corruption
-    updatedAccount
-        .getUpdatedStorage()
-        .entrySet()
-        .forEach(
-            storageUpdate -> {
-              final UInt256 keyUInt = storageUpdate.getKey();
-              final StorageSlotKey slotKey =
-                  new StorageSlotKey(hashAndSaveSlotPreImage(keyUInt), Optional.of(keyUInt));
-              final UInt256 value = storageUpdate.getValue();
-              final BonsaiValue<UInt256> pendingValue = pendingStorageUpdates.get(slotKey);
-              if (pendingValue == null) {
-                pendingStorageUpdates.put(
-                    slotKey,
-                    new BonsaiValue<>(updatedAccount.getOriginalStorageValue(keyUInt), value));
-              } else {
-                pendingValue.setUpdated(value);
-              }
-            });
+    for (final Map.Entry<UInt256, UInt256> storageUpdate :
+        updatedAccount.getUpdatedStorage().entrySet()) {
+      final UInt256 keyUInt = storageUpdate.getKey();
+      final StorageSlotKey slotKey =
+          new StorageSlotKey(hashAndSaveSlotPreImage(keyUInt), Optional.of(keyUInt));
+      final UInt256 value = storageUpdate.getValue();
+      final BonsaiValue<UInt256> pendingValue = pendingStorageUpdates.get(slotKey);
+      if (pendingValue == null) {
+        pendingStorageUpdates.put(
+            slotKey, new BonsaiValue<>(updatedAccount.getOriginalStorageValue(keyUInt), value));
+      } else {
+        pendingStorageUpdates.update(slotKey, pendingValue, value);
+      }
+    }
 
+    accountsToUpdate.preloadIfChanged(updatedAddress);
     updatedAccount.getUpdatedStorage().clear();
 
     if (pendingStorageUpdates.isEmpty()) {
@@ -627,6 +666,21 @@ public abstract class PathBasedWorldStateUpdateAccumulator<ACCOUNT extends Bonsa
     if (tracked.getStorageWasCleared()) {
       tracked.setStorageWasCleared(false); // storage already cleared for this transaction
     }
+  }
+
+  /**
+   * The slots of an account in this block. A slot change preloads the account as well, since it
+   * moves the account's storage root.
+   */
+  protected StorageConsumingMap<StorageSlotKey, BonsaiValue<UInt256>> newStorageMap(
+      final Address address) {
+    return new StorageConsumingMap<>(
+        address,
+        new ConcurrentHashMap<>(),
+        (slotAddress, slotKey) -> {
+          storagePreloader.process(slotAddress, slotKey);
+          accountsToUpdate.preload(slotAddress);
+        });
   }
 
   @Override
@@ -690,11 +744,8 @@ public abstract class PathBasedWorldStateUpdateAccumulator<ACCOUNT extends Bonsa
       onStorageValueLoaded(address, storageSlotKey, storageValue);
 
       storageToUpdate
-          .computeIfAbsent(
-              address,
-              key ->
-                  new StorageConsumingMap<>(address, new ConcurrentHashMap<>(), storagePreloader))
-          .put(storageSlotKey, storageValue);
+          .computeIfAbsent(address, this::newStorageMap)
+          .putLoaded(storageSlotKey, storageValue);
 
       return Optional.ofNullable(storageValue.getUpdated());
     } catch (MerkleTrieException e) {
@@ -858,6 +909,7 @@ public abstract class PathBasedWorldStateUpdateAccumulator<ACCOUNT extends Bonsa
         accountValue.setUpdated(createAccount(wrappedWorldView(), address, replacementValue, true));
       }
     }
+    accountsToUpdate.preloadIfChanged(address);
   }
 
   private BonsaiValue<ACCOUNT> loadAccountFromParent(
@@ -933,7 +985,7 @@ public abstract class PathBasedWorldStateUpdateAccumulator<ACCOUNT extends Bonsa
       final Map<StorageSlotKey, BonsaiValue<UInt256>> storageMap, final Address address) {
     if (storageMap == null) {
       final StorageConsumingMap<StorageSlotKey, BonsaiValue<UInt256>> newMap =
-          new StorageConsumingMap<>(address, new ConcurrentHashMap<>(), storagePreloader);
+          newStorageMap(address);
       storageToUpdate.put(address, newMap);
       return newMap;
     } else {
@@ -962,11 +1014,8 @@ public abstract class PathBasedWorldStateUpdateAccumulator<ACCOUNT extends Bonsa
       if (storageValue.isPresent()) {
         slotValue = new BonsaiValue<>(storageValue.get(), storageValue.get());
         storageToUpdate
-            .computeIfAbsent(
-                address,
-                k ->
-                    new StorageConsumingMap<>(address, new ConcurrentHashMap<>(), storagePreloader))
-            .put(storageSlotKey, slotValue);
+            .computeIfAbsent(address, this::newStorageMap)
+            .putLoaded(storageSlotKey, slotValue);
       }
     }
     if (slotValue == null) {
@@ -1006,7 +1055,7 @@ public abstract class PathBasedWorldStateUpdateAccumulator<ACCOUNT extends Bonsa
           storageToUpdate.remove(address);
         }
       } else {
-        slotValue.setUpdated(replacementValue);
+        storageToUpdate.get(address).update(storageSlotKey, slotValue, replacementValue);
       }
     }
   }
@@ -1055,7 +1104,6 @@ public abstract class PathBasedWorldStateUpdateAccumulator<ACCOUNT extends Bonsa
     resetAccumulatorStateChanged();
     updatedAccounts.clear();
     deletedAccounts.clear();
-    storageKeyHashLookup.clear();
   }
 
   protected Hash hashAndSaveAccountPreImage(final Address address) {
@@ -1064,12 +1112,7 @@ public abstract class PathBasedWorldStateUpdateAccumulator<ACCOUNT extends Bonsa
   }
 
   protected Hash hashAndSaveSlotPreImage(final UInt256 slotKey) {
-    Hash hash = storageKeyHashLookup.get(slotKey);
-    if (hash == null) {
-      hash = Hash.hash(slotKey);
-      storageKeyHashLookup.put(slotKey, hash);
-    }
-    return hash;
+    return StorageSlotKey.hashSlot(slotKey);
   }
 
   public abstract PathBasedWorldStateUpdateAccumulator<ACCOUNT> copy();

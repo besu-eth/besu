@@ -81,9 +81,10 @@ public class BlockRangeBroadcaster {
         message.getPeer().registerBlockRange(blockHash, latestBlockNumber, earliestBlockNumber);
       } else {
         LOG.trace(
-            "Invalid block range update message received: earliest={}, latest={}",
+            "Invalid block range update message received: earliest={}, latest={}, hash={}",
             earliestBlockNumber,
-            latestBlockNumber);
+            latestBlockNumber,
+            blockHash);
         handleInvalidMessage(
             message, DisconnectMessage.DisconnectReason.SUBPROTOCOL_TRIGGERED_INVALID_BLOCK_RANGE);
       }
@@ -105,25 +106,24 @@ public class BlockRangeBroadcaster {
   }
 
   private boolean isValid(final BlockRangeUpdateMessage message) {
-    return message.getLatestBlockNumber() >= message.getEarliestBlockNumber();
+    return message.getBlockRange().isValidWith(message.getBlockHash());
   }
 
   /**
    * Broadcasts a block range update message to all connected peers that support the
    * BLOCK_RANGE_UPDATE protocol. This method is used to inform peers about the range of blocks
-   * available, from the earliest to the latest. If the earliest block number is not available, the
-   * genesis block number is used as a fallback.
+   * available, from the earliest to the latest. If the earliest block number is not available, or
+   * above the chain head, the genesis block number is used as a fallback.
    */
   @VisibleForTesting
   protected void broadcastBlockRange() {
+    final BlockHeader chainHeader = blockchain.getChainHeadHeader();
     blockchain
-        .getEarliestBlockNumber()
+        .getEarliestBlockNumber(chainHeader.getNumber())
         .ifPresentOrElse(
-            earliestBlockNumber -> {
-              BlockHeader chainHeader = blockchain.getChainHeadHeader();
-              broadcastBlockRange(
-                  earliestBlockNumber, chainHeader.getNumber(), chainHeader.getHash());
-            },
+            earliestBlockNumber ->
+                broadcastBlockRange(
+                    earliestBlockNumber, chainHeader.getNumber(), chainHeader.getHash()),
             () -> {
               BlockHeader genesisBlock = blockchain.getGenesisBlockHeader();
               broadcastBlockRange(

@@ -18,6 +18,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -28,6 +29,7 @@ import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.ethereum.ProtocolContext;
 import org.hyperledger.besu.ethereum.core.Synchronizer;
 import org.hyperledger.besu.ethereum.eth.SnapProtocol;
+import org.hyperledger.besu.ethereum.eth.SnapProtocolVersion;
 import org.hyperledger.besu.ethereum.eth.manager.EthMessages;
 import org.hyperledger.besu.ethereum.eth.manager.EthPeer;
 import org.hyperledger.besu.ethereum.eth.manager.EthPeers;
@@ -38,13 +40,18 @@ import org.hyperledger.besu.ethereum.eth.messages.snap.SnapV1;
 import org.hyperledger.besu.ethereum.eth.messages.snap.TrieNodesMessage;
 import org.hyperledger.besu.ethereum.eth.sync.snapsync.SnapSyncConfiguration;
 import org.hyperledger.besu.ethereum.p2p.rlpx.connections.PeerConnection;
+import org.hyperledger.besu.ethereum.p2p.rlpx.wire.Capability;
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.DefaultMessage;
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.Message;
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.MessageData;
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.RawMessage;
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.messages.DisconnectMessage.DisconnectReason;
+import org.hyperledger.besu.ethereum.worldstate.FlatDbMode;
 import org.hyperledger.besu.ethereum.worldstate.WorldStateStorageCoordinator;
 import org.hyperledger.besu.metrics.StubMetricsSystem;
+import org.hyperledger.besu.plugin.services.BesuEvents.InitialSyncCompletionListener;
+import org.hyperledger.besu.plugin.services.storage.DataStorageFormat;
+import org.hyperledger.besu.plugin.services.storage.WorldStateKeyValueStorage;
 
 import java.math.BigInteger;
 import java.util.ArrayList;
@@ -77,6 +84,7 @@ class SnapProtocolManagerTest {
   @Mock private EthScheduler ethScheduler;
   @Mock private EthPeer ethPeer;
   private final StubMetricsSystem metricsSystem = new StubMetricsSystem();
+  private long nanoTime;
 
   private SnapProtocolManager snapProtocolManager;
 
@@ -87,36 +95,95 @@ class SnapProtocolManagerTest {
   }
 
   @Test
-  void advertisesOnlySnap1WhenSnap2IsDisabled() {
-    when(snapConfig.isSnap2Enabled()).thenReturn(false);
+  void advertisesOnlySnap1OutsideTheSnap2Sync() {
+    snapProtocolManager = createSnapProtocolManager(false);
 
-    snapProtocolManager = createSnapProtocolManager();
-
-    assertThat(snapProtocolManager.getSupportedCapabilities()).containsExactly(SnapProtocol.SNAP1);
+    assertThat(snapProtocolManager.getSupportedCapabilities())
+        .containsExactly(SnapProtocolVersion.V1.getCapability());
   }
 
   @Test
-  void advertisesSnap2WhenSnap2IsEnabled() {
-    when(snapConfig.isSnap2Enabled()).thenReturn(true);
-
-    snapProtocolManager = createSnapProtocolManager();
+  void advertisesSnap2ForTheSnap2Sync() {
+    snapProtocolManager = createSnapProtocolManager(true);
 
     assertThat(snapProtocolManager.getSupportedCapabilities())
-        .containsExactly(SnapProtocol.SNAP1, SnapProtocol.SNAP2);
+        .containsExactly(
+            SnapProtocolVersion.V1.getCapability(), SnapProtocolVersion.V2.getCapability());
+  }
+
+  @Test
+  void servesOnceTheSnapServerStartsAfterTheSync() {
+    when(snapConfig.isSnapServerEnabled()).thenReturn(true);
+    final WorldStateKeyValueStorage storage = mock(WorldStateKeyValueStorage.class);
+    when(storage.getDataStorageFormat()).thenReturn(DataStorageFormat.BONSAI);
+    when(worldStateStorageCoordinator.worldStateKeyValueStorage()).thenReturn(storage);
+    when(worldStateStorageCoordinator.isMatchingFlatMode(FlatDbMode.FULL)).thenReturn(true);
+    snapProtocolManager = createSnapProtocolManager(false);
+    assertThat(snapProtocolManager.isServing()).isFalse();
+
+    syncCompleted();
+
+    assertThat(snapProtocolManager.isServing()).isTrue();
+  }
+
+  @Test
+  void servesNothingWithTheSnapServerDisabled() {
+    syncCompleted();
+
+    assertThat(snapProtocolManager.isServing()).isFalse();
+  }
+
+  @Test
+  void addsSnap2OnceAndTellsTheListeners() {
+    snapProtocolManager = createSnapProtocolManager(false);
+    final List<Capability> added = new ArrayList<>();
+    snapProtocolManager.subscribeCapabilityAdded(added::add);
+
+    assertThat(snapProtocolManager.advertiseSnap2()).isTrue();
+    assertThat(snapProtocolManager.advertiseSnap2()).isFalse();
+
+    assertThat(snapProtocolManager.getSupportedCapabilities())
+        .containsExactly(
+            SnapProtocolVersion.V1.getCapability(), SnapProtocolVersion.V2.getCapability());
+    assertThat(added).containsExactly(SnapProtocolVersion.V2.getCapability());
+  }
+
+  @Test
+  void failsWhenAListenerFailsToAddSnap2() {
+    snapProtocolManager = createSnapProtocolManager(false);
+    snapProtocolManager.subscribeCapabilityAdded(
+        capability -> {
+          throw new IllegalStateException("no network");
+        });
+
+    assertThatThrownBy(snapProtocolManager::advertiseSnap2)
+        .isInstanceOf(IllegalStateException.class);
+  }
+
+  @Test
+  void addsNothingWhenSnap2IsAdvertisedFromTheStart() {
+    snapProtocolManager = createSnapProtocolManager(true);
+    final List<Capability> added = new ArrayList<>();
+    snapProtocolManager.subscribeCapabilityAdded(added::add);
+
+    assertThat(snapProtocolManager.advertiseSnap2()).isFalse();
+
+    assertThat(added).isEmpty();
   }
 
   @Test
   void disconnectsPeerOnDecompressionFailure() {
     final MockPeerConnection peerConnection =
         new MockPeerConnection(
-            new HashSet<>(Collections.singletonList(SnapProtocol.SNAP1)), (cap, msg, conn) -> {});
+            new HashSet<>(Collections.singletonList(SnapProtocolVersion.V1.getCapability())),
+            (cap, msg, conn) -> {});
     when(ethPeers.peer(peerConnection)).thenReturn(ethPeer);
     when(ethPeer.validateReceivedMessage(any(), any())).thenReturn(true);
 
     // Create a RawMessage with invalid compressed data that will throw FramingException
     final RawMessage badMessage = new RawMessage(0x00, new byte[] {0x01, 0x02, 0x03});
     snapProtocolManager.processMessage(
-        SnapProtocol.SNAP1, new DefaultMessage(peerConnection, badMessage));
+        SnapProtocolVersion.V1.getCapability(), new DefaultMessage(peerConnection, badMessage));
 
     assertThat(peerConnection.isDisconnected()).isFalse();
     // ethPeer (mock) receives the disconnect call
@@ -130,16 +197,16 @@ class SnapProtocolManagerTest {
 
     final MockPeerConnection peerConnection = snapPeerConnection();
     stubPeer(ethPeer, peerConnection);
-    stubPendingServiceTasks();
+    stubPendingSnapServerTasks();
 
     for (int i = 0; i < 5; i++) {
       snapProtocolManager.processMessage(
-          SnapProtocol.SNAP1, getTrieNodesMessage(peerConnection, i));
+          SnapProtocolVersion.V1.getCapability(), getTrieNodesMessage(peerConnection, i));
     }
 
     // Only the first 2 requests are scheduled; the remaining 3 are dropped once the per-peer cap
     // (reproducing the unbounded fan-out this test guards against, absent the cap) is reached.
-    verify(ethScheduler, times(2)).scheduleServiceTask(any(Runnable.class));
+    verify(ethScheduler, times(2)).scheduleSnapServerTask(any(Runnable.class));
   }
 
   @Test
@@ -152,24 +219,24 @@ class SnapProtocolManagerTest {
     final EthPeer ethPeerB = mock(EthPeer.class);
     final MockPeerConnection peerConnectionB = snapPeerConnection();
     stubPeer(ethPeerB, peerConnectionB);
-    stubPendingServiceTasks();
+    stubPendingSnapServerTasks();
 
     for (int i = 0; i < 2; i++) {
       snapProtocolManager.processMessage(
-          SnapProtocol.SNAP1, getTrieNodesMessage(peerConnectionA, i));
+          SnapProtocolVersion.V1.getCapability(), getTrieNodesMessage(peerConnectionA, i));
       snapProtocolManager.processMessage(
-          SnapProtocol.SNAP1, getTrieNodesMessage(peerConnectionB, i));
+          SnapProtocolVersion.V1.getCapability(), getTrieNodesMessage(peerConnectionB, i));
     }
 
     // Both peers stay within their own per-peer cap, so all 4 requests are scheduled.
-    verify(ethScheduler, times(4)).scheduleServiceTask(any(Runnable.class));
+    verify(ethScheduler, times(4)).scheduleSnapServerTask(any(Runnable.class));
   }
 
   @Test
   void limitsConcurrentSnapRequestsGlobally() {
     when(snapConfig.getMaxConcurrentSnapRequestsGlobal()).thenReturn(3);
     snapProtocolManager = createSnapProtocolManager();
-    stubPendingServiceTasks();
+    stubPendingSnapServerTasks();
 
     // 3 distinct peers, each individually under any per-peer cap, sending 2 requests each.
     for (int peerIndex = 0; peerIndex < 3; peerIndex++) {
@@ -178,12 +245,12 @@ class SnapProtocolManagerTest {
       stubPeer(peer, peerConnection);
       for (int i = 0; i < 2; i++) {
         snapProtocolManager.processMessage(
-            SnapProtocol.SNAP1, getTrieNodesMessage(peerConnection, i));
+            SnapProtocolVersion.V1.getCapability(), getTrieNodesMessage(peerConnection, i));
       }
     }
 
     // Only the first 3 requests (across all peers) are scheduled once the global cap is reached.
-    verify(ethScheduler, times(3)).scheduleServiceTask(any(Runnable.class));
+    verify(ethScheduler, times(3)).scheduleSnapServerTask(any(Runnable.class));
   }
 
   @Test
@@ -194,7 +261,7 @@ class SnapProtocolManagerTest {
     final MockPeerConnection peerConnection = snapPeerConnection();
     stubPeer(ethPeer, peerConnection);
     final List<CompletableFuture<Void>> scheduledTasks = new ArrayList<>();
-    when(ethScheduler.scheduleServiceTask(any(Runnable.class)))
+    when(ethScheduler.scheduleSnapServerTask(any(Runnable.class)))
         .thenAnswer(
             invocation -> {
               final CompletableFuture<Void> future = new CompletableFuture<>();
@@ -202,16 +269,19 @@ class SnapProtocolManagerTest {
               return future;
             });
 
-    snapProtocolManager.processMessage(SnapProtocol.SNAP1, getTrieNodesMessage(peerConnection, 0));
-    snapProtocolManager.processMessage(SnapProtocol.SNAP1, getTrieNodesMessage(peerConnection, 1));
+    snapProtocolManager.processMessage(
+        SnapProtocolVersion.V1.getCapability(), getTrieNodesMessage(peerConnection, 0));
+    snapProtocolManager.processMessage(
+        SnapProtocolVersion.V1.getCapability(), getTrieNodesMessage(peerConnection, 1));
     // Second request dropped: the peer's single slot is still held by the first, in-flight task.
-    verify(ethScheduler, times(1)).scheduleServiceTask(any(Runnable.class));
+    verify(ethScheduler, times(1)).scheduleSnapServerTask(any(Runnable.class));
 
     scheduledTasks.get(0).complete(null);
 
-    snapProtocolManager.processMessage(SnapProtocol.SNAP1, getTrieNodesMessage(peerConnection, 2));
+    snapProtocolManager.processMessage(
+        SnapProtocolVersion.V1.getCapability(), getTrieNodesMessage(peerConnection, 2));
     // Completing the first task freed the slot, so the third request is now accepted.
-    verify(ethScheduler, times(2)).scheduleServiceTask(any(Runnable.class));
+    verify(ethScheduler, times(2)).scheduleSnapServerTask(any(Runnable.class));
   }
 
   @Test
@@ -221,7 +291,7 @@ class SnapProtocolManagerTest {
     final MockPeerConnection peerConnection = snapPeerConnection();
     stubPeer(ethPeer, peerConnection);
     final List<CompletableFuture<Void>> scheduledTasks = new ArrayList<>();
-    when(ethScheduler.scheduleServiceTask(any(Runnable.class)))
+    when(ethScheduler.scheduleSnapServerTask(any(Runnable.class)))
         .thenAnswer(
             invocation -> {
               final CompletableFuture<Void> future = new CompletableFuture<>();
@@ -229,7 +299,8 @@ class SnapProtocolManagerTest {
               return future;
             });
 
-    snapProtocolManager.processMessage(SnapProtocol.SNAP1, getTrieNodesMessage(peerConnection, 0));
+    snapProtocolManager.processMessage(
+        SnapProtocolVersion.V1.getCapability(), getTrieNodesMessage(peerConnection, 0));
 
     assertThat(metricsSystem.getGaugeValue("snap_service_requests_in_flight_current"))
         .isEqualTo(1.0);
@@ -250,20 +321,21 @@ class SnapProtocolManagerTest {
     // Simulates CompletableFuture.runAsync throwing RejectedExecutionException synchronously,
     // e.g. because the services executor is shutting down, before scheduleServiceTask ever
     // returns a future to attach the release-on-complete handler to.
-    when(ethScheduler.scheduleServiceTask(any(Runnable.class)))
+    when(ethScheduler.scheduleSnapServerTask(any(Runnable.class)))
         .thenThrow(new RejectedExecutionException("executor is shutting down"))
         .thenAnswer(invocation -> new CompletableFuture<Void>());
 
     assertThatThrownBy(
             () ->
                 snapProtocolManager.processMessage(
-                    SnapProtocol.SNAP1, getTrieNodesMessage(peerConnection, 0)))
+                    SnapProtocolVersion.V1.getCapability(), getTrieNodesMessage(peerConnection, 0)))
         .isInstanceOf(RejectedExecutionException.class);
 
-    snapProtocolManager.processMessage(SnapProtocol.SNAP1, getTrieNodesMessage(peerConnection, 1));
+    snapProtocolManager.processMessage(
+        SnapProtocolVersion.V1.getCapability(), getTrieNodesMessage(peerConnection, 1));
     // If the failed first attempt had leaked its reserved slot, this second request would be
     // dropped (only 1 call to scheduleServiceTask) instead of being scheduled (2 calls).
-    verify(ethScheduler, times(2)).scheduleServiceTask(any(Runnable.class));
+    verify(ethScheduler, times(2)).scheduleSnapServerTask(any(Runnable.class));
   }
 
   @Test
@@ -273,18 +345,20 @@ class SnapProtocolManagerTest {
 
     final MockPeerConnection peerConnection = snapPeerConnection();
     stubPeer(ethPeer, peerConnection);
-    stubPendingServiceTasks();
+    stubPendingSnapServerTasks();
 
-    snapProtocolManager.processMessage(SnapProtocol.SNAP1, getTrieNodesMessage(peerConnection, 0));
-    verify(ethScheduler, times(1)).scheduleServiceTask(any(Runnable.class));
+    snapProtocolManager.processMessage(
+        SnapProtocolVersion.V1.getCapability(), getTrieNodesMessage(peerConnection, 0));
+    verify(ethScheduler, times(1)).scheduleSnapServerTask(any(Runnable.class));
 
     // The peer disconnects before its in-flight task ever completes.
     snapProtocolManager.handleDisconnect(
         peerConnection, DisconnectReason.TCP_SUBSYSTEM_ERROR, false);
 
-    snapProtocolManager.processMessage(SnapProtocol.SNAP1, getTrieNodesMessage(peerConnection, 1));
+    snapProtocolManager.processMessage(
+        SnapProtocolVersion.V1.getCapability(), getTrieNodesMessage(peerConnection, 1));
     // Disconnect cleanup freed the slot rather than leaking it, so this request is accepted.
-    verify(ethScheduler, times(2)).scheduleServiceTask(any(Runnable.class));
+    verify(ethScheduler, times(2)).scheduleSnapServerTask(any(Runnable.class));
   }
 
   @Test
@@ -294,14 +368,16 @@ class SnapProtocolManagerTest {
 
     final MockPeerConnection peerConnection = snapPeerConnection();
     stubPeer(ethPeer, peerConnection);
-    stubPendingServiceTasks();
+    stubPendingSnapServerTasks();
 
-    snapProtocolManager.processMessage(SnapProtocol.SNAP1, getTrieNodesMessage(peerConnection, 0));
-    snapProtocolManager.processMessage(SnapProtocol.SNAP1, getTrieNodesMessage(peerConnection, 1));
+    snapProtocolManager.processMessage(
+        SnapProtocolVersion.V1.getCapability(), getTrieNodesMessage(peerConnection, 0));
+    snapProtocolManager.processMessage(
+        SnapProtocolVersion.V1.getCapability(), getTrieNodesMessage(peerConnection, 1));
 
     // The first request holds the peer's only slot; the second is rejected but still answered
     // rather than left to time out.
-    verify(ethScheduler, times(1)).scheduleServiceTask(any(Runnable.class));
+    verify(ethScheduler, times(1)).scheduleSnapServerTask(any(Runnable.class));
     final ArgumentCaptor<MessageData> sent = ArgumentCaptor.forClass(MessageData.class);
     verify(ethPeer).send(sent.capture(), eq(SnapProtocol.NAME));
     assertThat(sent.getValue().getCode()).isEqualTo(SnapV1.TRIE_NODES);
@@ -313,7 +389,7 @@ class SnapProtocolManagerTest {
   void respondsEmptyWhenGlobalCapReached() throws PeerConnection.PeerNotConnected {
     when(snapConfig.getMaxConcurrentSnapRequestsGlobal()).thenReturn(1);
     snapProtocolManager = createSnapProtocolManager();
-    stubPendingServiceTasks();
+    stubPendingSnapServerTasks();
 
     final MockPeerConnection peerConnectionA = snapPeerConnection();
     stubPeer(ethPeer, peerConnectionA);
@@ -321,11 +397,13 @@ class SnapProtocolManagerTest {
     final MockPeerConnection peerConnectionB = snapPeerConnection();
     stubPeer(ethPeerB, peerConnectionB);
 
-    snapProtocolManager.processMessage(SnapProtocol.SNAP1, getTrieNodesMessage(peerConnectionA, 0));
-    snapProtocolManager.processMessage(SnapProtocol.SNAP1, getTrieNodesMessage(peerConnectionB, 7));
+    snapProtocolManager.processMessage(
+        SnapProtocolVersion.V1.getCapability(), getTrieNodesMessage(peerConnectionA, 0));
+    snapProtocolManager.processMessage(
+        SnapProtocolVersion.V1.getCapability(), getTrieNodesMessage(peerConnectionB, 7));
 
     // The global cap is already spent on peer A's request, so peer B's is rejected but answered.
-    verify(ethScheduler, times(1)).scheduleServiceTask(any(Runnable.class));
+    verify(ethScheduler, times(1)).scheduleSnapServerTask(any(Runnable.class));
     final ArgumentCaptor<MessageData> sent = ArgumentCaptor.forClass(MessageData.class);
     verify(ethPeerB).send(sent.capture(), eq(SnapProtocol.NAME));
     assertThat(sent.getValue().unwrapMessageData().getKey()).isEqualTo(BigInteger.valueOf(7));
@@ -339,19 +417,61 @@ class SnapProtocolManagerTest {
 
     final MockPeerConnection peerConnection = snapPeerConnection();
     stubPeer(ethPeer, peerConnection);
-    stubPendingServiceTasks();
+    stubPendingSnapServerTasks();
 
     // First request holds the peer's only slot.
-    snapProtocolManager.processMessage(SnapProtocol.SNAP1, getTrieNodesMessage(peerConnection, 0));
+    snapProtocolManager.processMessage(
+        SnapProtocolVersion.V1.getCapability(), getTrieNodesMessage(peerConnection, 0));
 
     // Second request is over cap, and its body isn't a valid RLP list, so decoding a request id
     // for the empty reply fails.
     final MessageData malformed = new RawMessage(SnapV1.GET_TRIE_NODES, Bytes.of(0x01));
     snapProtocolManager.processMessage(
-        SnapProtocol.SNAP1, new DefaultMessage(peerConnection, malformed));
+        SnapProtocolVersion.V1.getCapability(), new DefaultMessage(peerConnection, malformed));
 
     verify(ethPeer).disconnect(DisconnectReason.BREACH_OF_PROTOCOL_MALFORMED_MESSAGE_RECEIVED);
     verify(ethPeer, never()).send(any(), any());
+  }
+
+  @Test
+  void answersEmptyARequestThatWaitedTooLongForAThread() throws PeerConnection.PeerNotConnected {
+    final MockPeerConnection peerConnection = snapPeerConnection();
+    stubPeer(ethPeer, peerConnection);
+    final Runnable request = queuedRequest(peerConnection, 3);
+
+    nanoTime += SnapProtocolManager.MAX_QUEUE_WAIT_NANOS + 1;
+    request.run();
+
+    verify(snapMessages, never()).dispatch(any(), any());
+    final ArgumentCaptor<MessageData> sent = ArgumentCaptor.forClass(MessageData.class);
+    verify(ethPeer).send(sent.capture(), eq(SnapProtocol.NAME));
+    assertThat(TrieNodesMessage.readFrom(sent.getValue()).nodes(true)).isEmpty();
+    assertThat(sent.getValue().unwrapMessageData().getKey()).isEqualTo(BigInteger.valueOf(3));
+    assertThat(metricsSystem.getCounterValue("snap_service_requests_expired_total")).isEqualTo(1);
+  }
+
+  @Test
+  void servesARequestThatWaitedUpToTheLimit() {
+    final MockPeerConnection peerConnection = snapPeerConnection();
+    stubPeer(ethPeer, peerConnection);
+    final Runnable request = queuedRequest(peerConnection, 3);
+
+    nanoTime += SnapProtocolManager.MAX_QUEUE_WAIT_NANOS;
+    request.run();
+
+    verify(snapMessages).dispatch(any(), any());
+    assertThat(metricsSystem.getCounterValue("snap_service_requests_expired_total")).isZero();
+  }
+
+  // sends a request that waits for a snap server thread, returned to run it
+  private Runnable queuedRequest(final PeerConnection peerConnection, final int requestId) {
+    snapProtocolManager = createSnapProtocolManager();
+    stubPendingSnapServerTasks();
+    snapProtocolManager.processMessage(
+        SnapProtocolVersion.V1.getCapability(), getTrieNodesMessage(peerConnection, requestId));
+    final ArgumentCaptor<Runnable> request = ArgumentCaptor.forClass(Runnable.class);
+    verify(ethScheduler).scheduleSnapServerTask(request.capture());
+    return request.getValue();
   }
 
   private void stubPeer(final EthPeer peer, final PeerConnection connection) {
@@ -360,14 +480,15 @@ class SnapProtocolManagerTest {
     when(peer.validateReceivedMessage(any(), any())).thenReturn(true);
   }
 
-  private void stubPendingServiceTasks() {
-    when(ethScheduler.scheduleServiceTask(any(Runnable.class)))
+  private void stubPendingSnapServerTasks() {
+    when(ethScheduler.scheduleSnapServerTask(any(Runnable.class)))
         .thenAnswer(invocation -> new CompletableFuture<Void>());
   }
 
   private MockPeerConnection snapPeerConnection() {
     return new MockPeerConnection(
-        new HashSet<>(Collections.singletonList(SnapProtocol.SNAP1)), (cap, msg, conn) -> {});
+        new HashSet<>(Collections.singletonList(SnapProtocolVersion.V1.getCapability())),
+        (cap, msg, conn) -> {});
   }
 
   private Message getTrieNodesMessage(final PeerConnection peerConnection, final int requestId) {
@@ -378,14 +499,28 @@ class SnapProtocolManagerTest {
   }
 
   private SnapProtocolManager createSnapProtocolManager() {
+    return createSnapProtocolManager(false);
+  }
+
+  // tells the snap server of the last manager created that the initial sync completed
+  private void syncCompleted() {
+    final ArgumentCaptor<InitialSyncCompletionListener> server =
+        ArgumentCaptor.forClass(InitialSyncCompletionListener.class);
+    verify(synchronizer, atLeastOnce()).subscribeInitialSync(server.capture());
+    server.getValue().onInitialSyncCompleted();
+  }
+
+  private SnapProtocolManager createSnapProtocolManager(final boolean advertiseSnap2) {
     return new SnapProtocolManager(
         worldStateStorageCoordinator,
         snapConfig,
+        advertiseSnap2,
         ethPeers,
         snapMessages,
         ethScheduler,
         protocolContext,
         synchronizer,
-        metricsSystem);
+        metricsSystem,
+        () -> nanoTime);
   }
 }

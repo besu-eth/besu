@@ -26,6 +26,7 @@ import org.hyperledger.besu.ethereum.trie.NodeFactory;
 import org.hyperledger.besu.ethereum.trie.NodeLoader;
 import org.hyperledger.besu.ethereum.trie.NullNode;
 import org.hyperledger.besu.ethereum.trie.StoredNode;
+import org.hyperledger.besu.ethereum.trie.TrieBytes;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -42,6 +43,15 @@ public class StoredNodeFactory<V> implements NodeFactory<V> {
   private static final NullNode NULL_NODE = NullNode.instance();
 
   private static final int RADIX = 16;
+
+  // RLP prefixes of an empty item and of a 32-byte item, a reference to a node by its hash
+  private static final int EMPTY_ITEM = 0x80;
+  private static final int HASH_ITEM = 0x80 + Bytes32.SIZE;
+  private static final int HASH_ITEM_SIZE = 1 + Bytes32.SIZE;
+  // RLP list prefixes: 0xc0 plus a size up to 55, or 0xf7 plus the number of bytes of the size
+  private static final int LENGTH_THRESHOLD = 55;
+  private static final int SHORT_LIST_BYTE_PREFIX = 0xc0;
+  private static final int LONG_LIST_BYTE_PREFIX = 0xf7;
 
   private final NodeLoader nodeLoader;
   private final Function<V, Bytes> valueSerializer;
@@ -122,11 +132,99 @@ public class StoredNodeFactory<V> implements NodeFactory<V> {
 
   private Node<V> decode(final Bytes location, final Bytes rlp, final Supplier<String> errMessage)
       throws MerkleTrieException {
+    if (decodesHashedBranchesDirectly()) {
+      final BranchNode<V> branch = decodeHashedBranch(location, rlp);
+      if (branch != null) {
+        return branch;
+      }
+    }
     try {
       return decode(location, RLP.input(rlp), errMessage);
     } catch (final RLPException ex) {
       throw new MerkleTrieException(errMessage.get(), ex);
     }
+  }
+
+  /**
+   * Whether a branch of hashes and empty children is decoded without the RLP decoder, and so
+   * without {@link #decodeBranch}.
+   *
+   * @return true, or false in a subclass that needs every branch to go through decodeBranch
+   */
+  protected boolean decodesHashedBranchesDirectly() {
+    return true;
+  }
+
+  // decodes a branch of hashes and empty children as decodeBranch would, or returns null
+  @SuppressWarnings("unchecked")
+  private BranchNode<V> decodeHashedBranch(final Bytes location, final Bytes rlp) {
+    final int payloadOffset = listPayloadOffset(rlp);
+    if (payloadOffset < 0) {
+      return null;
+    }
+
+    final int size = rlp.size();
+    int hashedChildren = 0;
+    int offset = payloadOffset;
+    for (int i = 0; i < RADIX; ++i) {
+      if (offset >= size) {
+        return null;
+      }
+      final int itemPrefix = rlp.get(offset) & 0xFF;
+      if (itemPrefix == EMPTY_ITEM) {
+        offset += 1;
+      } else if (itemPrefix == HASH_ITEM) {
+        hashedChildren |= 1 << i;
+        offset += HASH_ITEM_SIZE;
+      } else {
+        return null;
+      }
+    }
+    // an empty value, last in the list: every reference above then fits in the list
+    if (offset != size - 1 || (rlp.get(offset) & 0xFF) != EMPTY_ITEM) {
+      return null;
+    }
+
+    final ArrayList<Node<V>> children = new ArrayList<>(RADIX);
+    offset = payloadOffset;
+    for (int i = 0; i < RADIX; ++i) {
+      if ((hashedChildren & (1 << i)) == 0) {
+        children.add(NULL_NODE);
+        offset += 1;
+      } else {
+        final Bytes32 childHash = Bytes32.wrap(rlp.slice(offset + 1, Bytes32.SIZE));
+        children.add(StoredNode.branchChild(this, location, i, childHash));
+        offset += HASH_ITEM_SIZE;
+      }
+    }
+    return new BranchNode<>(location, children, Optional.empty(), this, valueSerializer);
+  }
+
+  // the payload offset if rlp is exactly one list, its size canonical and at most two bytes, or -1
+  private static int listPayloadOffset(final Bytes rlp) {
+    final int size = rlp.size();
+    if (size < 2) {
+      return -1;
+    }
+    final int prefix = rlp.get(0) & 0xFF;
+    final int payloadOffset;
+    final int payloadSize;
+    if (prefix >= SHORT_LIST_BYTE_PREFIX && prefix <= LONG_LIST_BYTE_PREFIX) {
+      payloadOffset = 1;
+      payloadSize = prefix - SHORT_LIST_BYTE_PREFIX;
+    } else if (prefix == LONG_LIST_BYTE_PREFIX + 1) {
+      payloadOffset = 2;
+      payloadSize = rlp.get(1) & 0xFF;
+      if (payloadSize <= LENGTH_THRESHOLD) {
+        return -1;
+      }
+    } else if (prefix == LONG_LIST_BYTE_PREFIX + 2 && size > 2 && rlp.get(1) != 0) {
+      payloadOffset = 3;
+      payloadSize = ((rlp.get(1) & 0xFF) << 8) | (rlp.get(2) & 0xFF);
+    } else {
+      return -1;
+    }
+    return payloadOffset + payloadSize == size ? payloadOffset : -1;
   }
 
   private Node<V> decode(
@@ -177,13 +275,13 @@ public class StoredNodeFactory<V> implements NodeFactory<V> {
     final RLPInput childRlp = valueRlp.readAsRlp();
     if (childRlp.nextIsList()) {
       final Node<V> childNode =
-          decode(location == null ? null : Bytes.concatenate(location, path), childRlp, errMessage);
+          decode(location == null ? null : TrieBytes.concat(location, path), childRlp, errMessage);
       return new ExtensionNode<>(location, path, childNode, this);
     } else {
       final Bytes32 childHash = childRlp.readBytes32();
       final StoredNode<V> childNode =
           new StoredNode<>(
-              this, location == null ? null : Bytes.concatenate(location, path), childHash);
+              this, location == null ? null : TrieBytes.concat(location, path), childHash);
       return new ExtensionNode<>(location, path, childNode, this);
     }
   }
@@ -199,17 +297,13 @@ public class StoredNodeFactory<V> implements NodeFactory<V> {
       } else if (nodeRLPs.nextIsList()) {
         final Node<V> child =
             decode(
-                location == null ? null : Bytes.concatenate(location, Bytes.of((byte) i)),
+                location == null ? null : TrieBytes.append(location, (byte) i),
                 nodeRLPs,
                 errMessage);
         children.add(child);
       } else {
         final Bytes32 childHash = nodeRLPs.readBytes32();
-        children.add(
-            new StoredNode<>(
-                this,
-                location == null ? null : Bytes.concatenate(location, Bytes.of((byte) i)),
-                childHash));
+        children.add(StoredNode.branchChild(this, location, i, childHash));
       }
     }
 

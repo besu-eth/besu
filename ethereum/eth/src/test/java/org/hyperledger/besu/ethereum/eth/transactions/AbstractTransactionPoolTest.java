@@ -18,6 +18,8 @@ import static java.util.Arrays.asList;
 import static java.util.Collections.emptyList;
 import static java.util.Collections.singletonList;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hyperledger.besu.ethereum.mainnet.AmsterdamTargetingGasLimitCalculator.EIP_8037_TRANSACTION_TOTAL_GAS_LIMIT_CAP;
+import static org.hyperledger.besu.ethereum.mainnet.OsakaTargetingGasLimitCalculator.EIP_7825_TRANSACTION_GAS_LIMIT_CAP;
 import static org.hyperledger.besu.ethereum.mainnet.ValidationResult.valid;
 import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason.EXCEEDS_BLOCK_GAS_LIMIT;
 import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason.EXCEEDS_MAX_TX_BYTES;
@@ -27,13 +29,18 @@ import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason
 import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason.NONCE_TOO_FAR_IN_FUTURE_FOR_SENDER;
 import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason.NONCE_TOO_LOW;
 import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason.REPLAY_PROTECTED_SIGNATURE_REQUIRED;
+import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason.TOTAL_BLOB_GAS_TOO_HIGH;
 import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason.TRANSACTION_ALREADY_KNOWN;
 import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason.TRANSACTION_REPLACEMENT_UNDERPRICED;
 import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason.TX_FEECAP_EXCEEDED;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -43,8 +50,10 @@ import static org.mockito.quality.Strictness.LENIENT;
 
 import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
 import org.hyperledger.besu.datatypes.Address;
+import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.datatypes.Wei;
+import org.hyperledger.besu.ethereum.GasLimitCalculator;
 import org.hyperledger.besu.ethereum.core.Block;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.Difficulty;
@@ -53,12 +62,18 @@ import org.hyperledger.besu.ethereum.eth.manager.EthPeer;
 import org.hyperledger.besu.ethereum.eth.manager.EthProtocolManagerTestUtil;
 import org.hyperledger.besu.ethereum.eth.manager.RespondingEthPeer;
 import org.hyperledger.besu.ethereum.eth.messages.EthProtocolMessages;
+import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
+import org.hyperledger.besu.ethereum.mainnet.ScheduledProtocolSpec;
 import org.hyperledger.besu.ethereum.mainnet.TransactionValidationParams;
 import org.hyperledger.besu.ethereum.mainnet.ValidationResult;
 import org.hyperledger.besu.ethereum.mainnet.feemarket.FeeMarket;
 import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
+import org.hyperledger.besu.evm.gascalculator.AmsterdamGasCalculator;
+import org.hyperledger.besu.evm.gascalculator.CancunGasCalculator;
+import org.hyperledger.besu.evm.gascalculator.OsakaGasCalculator;
 import org.hyperledger.besu.plugin.services.TransactionPoolValidatorService;
 import org.hyperledger.besu.testutil.DeterministicEthScheduler;
+import org.hyperledger.besu.testutil.MockExecutorService;
 import org.hyperledger.besu.util.number.Percentage;
 
 import java.math.BigInteger;
@@ -80,6 +95,7 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 
@@ -318,6 +334,93 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
     assertTransactionPending(transaction1);
   }
 
+  @ParameterizedTest
+  @ValueSource(ints = {60, 70})
+  public void shouldRemoveTransactionsConfirmedBelowTheNewHeadOfAReorg(final int forkLength) {
+    givenTransactionIsValid(transaction0);
+    givenTransactionIsValid(transaction1);
+
+    addAndAssertRemoteTransactionsValid(transaction0);
+    addAndAssertRemoteTransactionsValid(transaction1);
+
+    final BlockHeader commonParent = getHeaderForCurrentChainHead();
+    appendBlock(Difficulty.of(1000), commonParent);
+
+    // the fork confirms both transactions in its first block, then grows past the old head
+    Block forkBlock = appendBlock(Difficulty.ONE, commonParent, transaction0, transaction1);
+    for (int i = 1; i < forkLength - 1; i++) {
+      forkBlock = appendBlock(Difficulty.ONE, forkBlock.getHeader());
+    }
+    final Block forkHead =
+        createBlock(
+            Difficulty.of(2000),
+            forkBlock.getHeader(),
+            stateRootWithSenderNonce(transaction0.getSender(), 2));
+    blockchain.appendBlock(forkHead, emptyList());
+    verifyChainHeadIs(forkHead);
+
+    assertTransactionNotPending(transaction0);
+    assertTransactionNotPending(transaction1);
+  }
+
+  @Test
+  public void shouldRemoveTransactionsConfirmedByAForkChoiceFarAheadOfTheChainHead() {
+    givenTransactionIsValid(transaction0);
+    givenTransactionIsValid(transaction1);
+
+    addAndAssertRemoteTransactionsValid(transaction0);
+    addAndAssertRemoteTransactionsValid(transaction1);
+
+    // blocks stored without moving the chain head, the first one confirms both transactions
+    Block block =
+        createBlock(
+            Difficulty.ONE,
+            getHeaderForCurrentChainHead(),
+            Hash.EMPTY_TRIE_HASH,
+            transaction0,
+            transaction1);
+    blockchain.storeBlock(block, receiptsOf(block));
+    for (int i = 1; i < 69; i++) {
+      block = createBlock(Difficulty.ONE, block.getHeader(), Hash.EMPTY_TRIE_HASH);
+      blockchain.storeBlock(block, emptyList());
+    }
+    final Block head =
+        createBlock(
+            Difficulty.ONE,
+            block.getHeader(),
+            stateRootWithSenderNonce(transaction0.getSender(), 2));
+    blockchain.storeBlock(head, emptyList());
+
+    // a fork choice to a block that is not a child of the chain head moves it with a rewind
+    assertThat(blockchain.rewindToBlock(head.getHash())).isTrue();
+    verifyChainHeadIs(head);
+
+    assertTransactionNotPending(transaction0);
+    assertTransactionNotPending(transaction1);
+  }
+
+  @Test
+  @EnabledIf("isBaseFeeMarket")
+  public void shouldRejectBlobTxAboveMaxBlobsPerTransactionOption() {
+    final GasLimitCalculator oneBlobPerTxWhenBuilding =
+        new GasLimitCalculator() {
+          @Override
+          public long nextGasLimit(
+              final long currentGasLimit, final long targetGasLimit, final long newBlockNumber) {
+            return currentGasLimit;
+          }
+
+          @Override
+          public long blockBuilderTransactionBlobGasLimit() {
+            return new CancunGasCalculator().blobGasCost(1);
+          }
+        };
+    when(protocolSpec.getGasLimitCalculator()).thenReturn(oneBlobPerTxWhenBuilding);
+    givenTransactionIsValid(transactionWithBlobs);
+
+    addAndAssertTransactionViaApiInvalid(transactionWithBlobs, TOTAL_BLOB_GAS_TOO_HIGH);
+  }
+
   @Test
   @EnabledIf("isBaseFeeMarket")
   public void shouldReAddBlobTxsWhenReorgHappens() {
@@ -488,6 +591,198 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
 
     addAndAssertRemoteTransactionsValid(transaction0a);
     addAndAssertRemoteTransactionInvalid(transaction0b);
+  }
+
+  @Test
+  public void addedAndDroppedListenersAreNotifiedSynchronouslyInEventOrder() {
+    final Transaction transaction0a = createTransaction(0, Wei.of(50));
+    final Transaction transaction0b = createTransaction(0, Wei.of(100));
+
+    givenTransactionIsValid(transaction0a);
+    givenTransactionIsValid(transaction0b);
+
+    final PendingTransactionDroppedListener droppedListener =
+        mock(PendingTransactionDroppedListener.class);
+    transactionPool.subscribePendingTransactions(listener);
+    transactionPool.subscribeDroppedTransactions(droppedListener);
+
+    // sync listeners do not depend on the services executor
+    ((DeterministicEthScheduler) ethScheduler).mockServiceExecutor().setAutoRun(false);
+
+    addAndAssertRemoteTransactionsValid(transaction0a);
+    // replaces transaction0a
+    addAndAssertRemoteTransactionsValid(transaction0b);
+    assertTransactionNotPending(transaction0a);
+
+    verifyAddedThenReplacedNotifications(listener, droppedListener, transaction0a, transaction0b);
+  }
+
+  @Test
+  public void addedAndDroppedAsyncListenersAreNotifiedAsynchronouslyInEventOrder() {
+    final Transaction transaction0a = createTransaction(0, Wei.of(50));
+    final Transaction transaction0b = createTransaction(0, Wei.of(100));
+
+    givenTransactionIsValid(transaction0a);
+    givenTransactionIsValid(transaction0b);
+
+    final PendingTransactionDroppedListener droppedListener =
+        mock(PendingTransactionDroppedListener.class);
+    transactionPool.subscribePendingTransactionsAsync(listener);
+    transactionPool.subscribeDroppedTransactionsAsync(droppedListener);
+
+    final MockExecutorService servicesExecutor =
+        ((DeterministicEthScheduler) ethScheduler).mockServiceExecutor();
+    servicesExecutor.setAutoRun(false);
+
+    addAndAssertRemoteTransactionsValid(transaction0a);
+    // replaces transaction0a
+    addAndAssertRemoteTransactionsValid(transaction0b);
+    assertTransactionNotPending(transaction0a);
+
+    // async listeners are not called on the thread that modifies the pool
+    verifyNoInteractions(listener, droppedListener);
+
+    servicesExecutor.runPendingFutures();
+
+    verifyAddedThenReplacedNotifications(listener, droppedListener, transaction0a, transaction0b);
+  }
+
+  @Test
+  public void asyncListenersAreNotNotifiedAfterUnsubscribe() {
+    final Transaction transaction0a = createTransaction(0, Wei.of(50));
+    final Transaction transaction0b = createTransaction(0, Wei.of(100));
+    final Transaction transaction0c = createTransaction(0, Wei.of(200));
+
+    givenTransactionIsValid(transaction0a);
+    givenTransactionIsValid(transaction0b);
+    givenTransactionIsValid(transaction0c);
+
+    final PendingTransactionDroppedListener droppedListener =
+        mock(PendingTransactionDroppedListener.class);
+    final long addedId = transactionPool.subscribePendingTransactionsAsync(listener);
+    final long droppedId = transactionPool.subscribeDroppedTransactionsAsync(droppedListener);
+
+    addAndAssertRemoteTransactionsValid(transaction0a);
+    addAndAssertRemoteTransactionsValid(transaction0b);
+    verifyAddedThenReplacedNotifications(listener, droppedListener, transaction0a, transaction0b);
+
+    transactionPool.unsubscribePendingTransactions(addedId);
+    transactionPool.unsubscribeDroppedTransactions(droppedId);
+    addAndAssertRemoteTransactionsValid(transaction0c);
+
+    verifyNoMoreInteractions(listener, droppedListener);
+  }
+
+  @Test
+  public void asyncListenersDoNotReceiveEventsQueuedBeforeThePoolWasDisabled() {
+    final Transaction transactionBeforeDisable = createTransaction(0, Wei.of(50));
+    final Transaction transactionAfterReEnable = createTransaction(0, Wei.of(100));
+
+    givenTransactionIsValid(transactionBeforeDisable);
+    givenTransactionIsValid(transactionAfterReEnable);
+
+    transactionPool.subscribePendingTransactionsAsync(listener);
+
+    final MockExecutorService servicesExecutor =
+        ((DeterministicEthScheduler) ethScheduler).mockServiceExecutor();
+    servicesExecutor.setAutoRun(false);
+
+    addAndAssertRemoteTransactionsValid(transactionBeforeDisable);
+    transactionPool.setDisabled();
+    transactionPool.setEnabled();
+    addAndAssertRemoteTransactionsValid(transactionAfterReEnable);
+
+    servicesExecutor.runPendingFutures();
+
+    verify(listener).onTransactionAdded(transactionAfterReEnable);
+    verifyNoMoreInteractions(listener);
+  }
+
+  @Test
+  public void eventsFromThePendingTransactionsOfADisabledPoolAreNotNotified() {
+    final Transaction transaction = createTransaction(0, Wei.of(50));
+
+    final PendingTransactionDroppedListener droppedListener =
+        mock(PendingTransactionDroppedListener.class);
+    final PendingTransactionAddedListener asyncListener =
+        mock(PendingTransactionAddedListener.class);
+    transactionPool.subscribePendingTransactions(listener);
+    transactionPool.subscribeDroppedTransactions(droppedListener);
+    transactionPool.subscribePendingTransactionsAsync(asyncListener);
+
+    final PendingTransactions disabledPendingTransactions = lastCreatedPendingTransactions;
+    transactionPool.setDisabled();
+
+    // a late add to the pending transactions instance that was discarded when disabling the pool
+    assertThat(
+            disabledPendingTransactions.addTransaction(
+                new PendingTransaction.Remote(transaction), Optional.empty()))
+        .isEqualTo(TransactionAddedResult.ADDED);
+    transactionPool.setEnabled();
+
+    verifyNoInteractions(listener, droppedListener, asyncListener);
+  }
+
+  @Test
+  public void unsubscribingAsyncListenersDoesNotUnsubscribeInternalListeners() {
+    final Transaction transaction0a = createTransaction(0, Wei.of(50));
+    final Transaction transaction0b = createTransaction(0, Wei.of(100));
+
+    givenTransactionIsValid(transaction0a);
+    givenTransactionIsValid(transaction0b);
+
+    // the pool subscribes the broadcaster as dropped listener, it must survive unsubscribing
+    // listeners subscribed later
+    transactionPool.unsubscribeDroppedTransactions(
+        transactionPool.subscribeDroppedTransactionsAsync(
+            mock(PendingTransactionDroppedListener.class)));
+    transactionPool.unsubscribeDroppedTransactions(
+        transactionPool.subscribeDroppedTransactionsAsync(
+            mock(PendingTransactionDroppedListener.class)));
+
+    addAndAssertRemoteTransactionsValid(transaction0a);
+    addAndAssertRemoteTransactionsValid(transaction0b);
+
+    verify(transactionBroadcaster)
+        .onTransactionDropped(eq(transaction0a), argThat(r -> r.label().equals("replaced")));
+  }
+
+  private static void verifyAddedThenReplacedNotifications(
+      final PendingTransactionAddedListener addedListener,
+      final PendingTransactionDroppedListener droppedListener,
+      final Transaction replacedTx,
+      final Transaction replacementTx) {
+    final InOrder inOrder = inOrder(addedListener, droppedListener);
+    inOrder.verify(addedListener).onTransactionAdded(replacedTx);
+    inOrder
+        .verify(droppedListener)
+        .onTransactionDropped(eq(replacedTx), argThat(r -> r.label().equals("replaced")));
+    inOrder.verify(addedListener).onTransactionAdded(replacementTx);
+    inOrder.verifyNoMoreInteractions();
+  }
+
+  @Test
+  public void droppedListenerIsNotNotifiedAfterUnsubscribe() {
+    final Transaction transaction0a = createTransaction(0, Wei.of(50));
+    final Transaction transaction0b = createTransaction(0, Wei.of(100));
+    final Transaction transaction0c = createTransaction(0, Wei.of(200));
+
+    givenTransactionIsValid(transaction0a);
+    givenTransactionIsValid(transaction0b);
+    givenTransactionIsValid(transaction0c);
+
+    final PendingTransactionDroppedListener droppedListener =
+        mock(PendingTransactionDroppedListener.class);
+    final long id = transactionPool.subscribeDroppedTransactions(droppedListener);
+
+    addAndAssertRemoteTransactionsValid(transaction0a);
+    addAndAssertRemoteTransactionsValid(transaction0b);
+    verify(droppedListener).onTransactionDropped(eq(transaction0a), any());
+
+    transactionPool.unsubscribeDroppedTransactions(id);
+    addAndAssertRemoteTransactionsValid(transaction0c);
+
+    verifyNoMoreInteractions(droppedListener);
   }
 
   @ParameterizedTest
@@ -728,11 +1023,26 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
 
   @ParameterizedTest
   @ValueSource(booleans = {true, false})
-  public void shouldIgnoreFeeCapIfSetZero(final boolean noLocalPriority) {
-    final Wei twoEthers = Wei.fromEth(2);
+  public void shouldRejectLocalTransactionIfFeeCapSetZero(final boolean noLocalPriority) {
     transactionPool =
         createTransactionPool(b -> b.txFeeCap(Wei.ZERO).noLocalPriority(noLocalPriority));
-    final Transaction transaction = createTransaction(0, twoEthers.add(Wei.of(1)));
+    final Transaction transaction = createTransaction(0, Wei.of(1));
+
+    givenTransactionIsValid(transaction);
+
+    addAndAssertTransactionViaApiInvalid(transaction, TX_FEECAP_EXCEEDED);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  public void shouldAcceptLocalZeroFeeTransactionIfFeeCapSetZero(final boolean noLocalPriority) {
+    // A zero RPC fee cap still admits zero-gas-price transactions
+    transactionPool =
+        createTransactionPool(
+            b -> b.txFeeCap(Wei.ZERO).minGasPrice(Wei.ZERO).noLocalPriority(noLocalPriority));
+    when(protocolSpec.getFeeMarket()).thenReturn(FeeMarket.london(0, Optional.of(Wei.ZERO)));
+    whenBlockBaseFeeIs(Wei.ZERO);
+    final Transaction transaction = createTransaction(0, Wei.ZERO);
 
     givenTransactionIsValid(transaction);
 
@@ -962,6 +1272,22 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
     givenTransactionIsValid(tx);
 
     addAndAssertRemoteTransactionsValid(tx);
+  }
+
+  @Test
+  @DisabledIf("isBaseFeeMarket")
+  public void
+      addRemotePriorityTransactions_strictReplayProtectionOn_txWithoutChainId_chainIdIsConfigured() {
+    protocolSupportsTxReplayProtection(1337, true);
+    final Transaction tx = createTransactionWithoutChainId(1);
+    transactionPool =
+        createTransactionPool(
+            b ->
+                b.strictTransactionReplayProtectionEnabled(true)
+                    .prioritySenders(List.of(tx.getSender())));
+    givenTransactionIsValid(tx);
+
+    addAndAssertRemotePriorityTransactionsValid(tx);
   }
 
   @ParameterizedTest
@@ -1354,5 +1680,58 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
     assertThat(transactionPool.getPendingTransactions())
         .map(PendingTransaction::getTransaction)
         .containsExactlyInAnyOrder(transaction1, transaction2a, transaction3);
+  }
+
+  @Test
+  public void codeDelegationListLimitFollowsChainHeadFork() {
+    when(protocolSpec.getGasCalculator()).thenReturn(new OsakaGasCalculator());
+    when(protocolSpec.getGasLimitCalculator())
+        .thenReturn(transactionGasCaps(EIP_7825_TRANSACTION_GAS_LIMIT_CAP, Long.MAX_VALUE));
+    doReturn(Optional.empty()).when(protocolSchedule).getNextProtocolSpec(anyLong());
+
+    // Osaka: 25,000 gas per authorization, tx.gas capped at 2^24 and by the block gas limit.
+    assertThat(transactionPool.codeDelegationListLimit().maxCodeDelegations(blockGasLimit))
+        .isEqualTo((int) (Math.min(blockGasLimit, EIP_7825_TRANSACTION_GAS_LIMIT_CAP) / 25_000));
+  }
+
+  @Test
+  public void codeDelegationListLimitAllowsNextScheduledFork() {
+    when(protocolSpec.getGasCalculator()).thenReturn(new OsakaGasCalculator());
+    when(protocolSpec.getGasLimitCalculator())
+        .thenReturn(transactionGasCaps(EIP_7825_TRANSACTION_GAS_LIMIT_CAP, Long.MAX_VALUE));
+    final ProtocolSpec amsterdam = mock(ProtocolSpec.class);
+    when(amsterdam.getGasCalculator()).thenReturn(new AmsterdamGasCalculator());
+    when(amsterdam.getGasLimitCalculator())
+        .thenReturn(
+            transactionGasCaps(
+                EIP_8037_TRANSACTION_TOTAL_GAS_LIMIT_CAP, EIP_7825_TRANSACTION_GAS_LIMIT_CAP));
+    final ScheduledProtocolSpec nextFork = mock(ScheduledProtocolSpec.class);
+    when(nextFork.spec()).thenReturn(amsterdam);
+    doReturn(Optional.of(nextFork)).when(protocolSchedule).getNextProtocolSpec(anyLong());
+
+    // Amsterdam reprices an authorization to 7,816 gas, so its longer lists are not refused early.
+    assertThat(transactionPool.codeDelegationListLimit().maxCodeDelegations(blockGasLimit))
+        .isEqualTo((int) (Math.min(blockGasLimit, EIP_7825_TRANSACTION_GAS_LIMIT_CAP) / 7_816));
+  }
+
+  private static GasLimitCalculator transactionGasCaps(
+      final long transactionCap, final long intrinsicCap) {
+    return new GasLimitCalculator() {
+      @Override
+      public long nextGasLimit(
+          final long currentGasLimit, final long targetGasLimit, final long newBlockNumber) {
+        return currentGasLimit;
+      }
+
+      @Override
+      public long transactionGasLimitCap() {
+        return transactionCap;
+      }
+
+      @Override
+      public long transactionIntrinsicGasLimitCap() {
+        return intrinsicCap;
+      }
+    };
   }
 }

@@ -15,6 +15,9 @@
 package org.hyperledger.besu.ethereum.eth.messages;
 
 import org.hyperledger.besu.ethereum.core.Transaction;
+import org.hyperledger.besu.ethereum.core.encoding.CodeDelegationListLimit;
+import org.hyperledger.besu.ethereum.core.encoding.EncodingContext;
+import org.hyperledger.besu.ethereum.core.encoding.TransactionDecoder;
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.AbstractMessageData;
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.MessageData;
 import org.hyperledger.besu.ethereum.rlp.BytesValueRLPInput;
@@ -61,30 +64,60 @@ public class TransactionsMessage extends AbstractMessageData {
     return EthProtocolMessages.TRANSACTIONS;
   }
 
-  public List<Transaction> transactions() {
-    return new BytesValueRLPInput(data, false).readList(Transaction::readFrom);
+  public List<Transaction> transactions(final int maxTransactions) {
+    return transactions(maxTransactions, CodeDelegationListLimit.UNLIMITED);
   }
 
-  public static class SizeLimitedBuilder {
+  /**
+   * The transactions in this message, refusing any EIP-7702 authorization list longer than the
+   * limit allows.
+   *
+   * @param maxTransactions the most transactions this message may carry
+   * @param codeDelegationListLimit the longest authorization list a transaction may carry
+   * @return the decoded transactions
+   * @throws org.hyperledger.besu.ethereum.rlp.RLPException if the message is malformed or exceeds
+   *     either limit
+   */
+  public List<Transaction> transactions(
+      final int maxTransactions, final CodeDelegationListLimit codeDelegationListLimit) {
+    return new BytesValueRLPInput(data, false)
+        .readList(
+            input ->
+                TransactionDecoder.decodeRLP(
+                    input, EncodingContext.BLOCK_BODY, codeDelegationListLimit),
+            maxTransactions);
+  }
+
+  public static class SizeAndCountLimitedBuilder {
     private final int maxTransactionsMessageSize;
+    private final int maxTransactionsPerMessage;
     private final BytesValueRLPOutput message = new BytesValueRLPOutput();
     private int estimatedMsgSize = RLP.MAX_PREFIX_SIZE;
+    private int txCount = 0;
     private boolean finalized = false;
 
-    public SizeLimitedBuilder(final int maxTransactionsMessageSize) {
+    public SizeAndCountLimitedBuilder(
+        final int maxTransactionsMessageSize, final int maxTransactionsPerMessage) {
       this.maxTransactionsMessageSize = maxTransactionsMessageSize;
+      this.maxTransactionsPerMessage = maxTransactionsPerMessage;
       message.startList();
     }
 
     public boolean add(final Transaction transaction) {
+      if (txCount >= maxTransactionsPerMessage) {
+        return false;
+      }
+
       final BytesValueRLPOutput encodedTransaction = new BytesValueRLPOutput();
       transaction.writeTo(encodedTransaction);
       final Bytes encodedBytes = encodedTransaction.encoded();
       if (estimatedMsgSize + encodedBytes.size() > maxTransactionsMessageSize) {
         return false;
       }
+
       message.writeRaw(encodedBytes);
       estimatedMsgSize += encodedBytes.size();
+      txCount++;
       return true;
     }
 

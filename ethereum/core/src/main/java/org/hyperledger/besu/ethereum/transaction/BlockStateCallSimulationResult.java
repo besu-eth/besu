@@ -57,16 +57,23 @@ public class BlockStateCallSimulationResult {
    * @param protocolSpec the protocol spec of the block
    * @param blockGasLimit the gas limit of the block header
    * @param gasBudget the gas that the calls of the block may use in total, as receipt gas
+   * @param allowExceedingExecutionGasLimit whether the calls may use their whole gas limit as
+   *     execution gas
    */
   public BlockStateCallSimulationResult(
-      final ProtocolSpec protocolSpec, final long blockGasLimit, final long gasBudget) {
+      final ProtocolSpec protocolSpec,
+      final long blockGasLimit,
+      final long gasBudget,
+      final boolean allowExceedingExecutionGasLimit) {
     this.transactionReceiptFactory = protocolSpec.getTransactionReceiptFactory();
     this.blockGasLimit = blockGasLimit;
     this.gasBudget = gasBudget;
     this.gasCalculator = protocolSpec.getGasCalculator();
     this.blockGasAccountingStrategy = protocolSpec.getBlockGasAccountingStrategy();
     this.transactionExecutionGasLimit =
-        gasCalculator.stateGasCostCalculator().transactionExecutionGasLimit();
+        allowExceedingExecutionGasLimit
+            ? Long.MAX_VALUE
+            : gasCalculator.stateGasCostCalculator().transactionExecutionGasLimit();
   }
 
   /**
@@ -114,7 +121,8 @@ public class BlockStateCallSimulationResult {
    * @param result the transaction simulation result
    * @param worldState the world state after the transaction
    * @param operationTracer the tracer used for the transaction; if it is an {@link
-   *     EthTransferLogOperationTracer}, its logs are used in place of the receipt logs
+   *     EthTransferLogOperationTracer}, its execution-ordered logs (transfers and contract LOGs)
+   *     are used instead of the receipt logs
    */
   public void add(
       final TransactionSimulatorResult result,
@@ -138,6 +146,8 @@ public class BlockStateCallSimulationResult {
         transactionReceiptFactory.create(
             result.transaction().getType(), result.result(), worldState, cumulativeGasUsed);
 
+    // EthTransferLogOperationTracer records transfer and contract logs in execution order
+    // (including dropping a failed frame's logs). Prefer that list over the receipt.
     List<Log> logs =
         (operationTracer instanceof EthTransferLogOperationTracer tracer)
             ? tracer.getLogs()

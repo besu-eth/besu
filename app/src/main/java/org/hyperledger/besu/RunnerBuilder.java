@@ -1056,7 +1056,10 @@ public class RunnerBuilder {
     Optional<GraphQLHttpService> graphQLHttpService = Optional.empty();
     if (graphQLConfiguration.isEnabled()) {
       final GraphQLDataFetchers fetchers =
-          new GraphQLDataFetchers(supportedCapabilities, graphQLConfiguration.getMaxBlockRange());
+          new GraphQLDataFetchers(
+              supportedCapabilities,
+              graphQLConfiguration.getMaxBlockRange(),
+              apiConfiguration.getMaxFilterAddresses());
       final Map<GraphQLContextType, Object> graphQlContextMap = new ConcurrentHashMap<>();
       graphQlContextMap.putIfAbsent(GraphQLContextType.BLOCKCHAIN_QUERIES, blockchainQueries);
       graphQlContextMap.putIfAbsent(GraphQLContextType.PROTOCOL_SCHEDULE, protocolSchedule);
@@ -1064,7 +1067,8 @@ public class RunnerBuilder {
       graphQlContextMap.putIfAbsent(GraphQLContextType.MINING_COORDINATOR, miningCoordinator);
       graphQlContextMap.putIfAbsent(GraphQLContextType.SYNCHRONIZER, synchronizer);
       graphQlContextMap.putIfAbsent(
-          GraphQLContextType.CHAIN_ID, protocolSchedule.getChainId().map(UInt256::valueOf));
+          GraphQLContextType.CHAIN_ID,
+          protocolSchedule.getChainId().toOptionalBigInteger().map(UInt256::valueOf));
       graphQlContextMap.putIfAbsent(GraphQLContextType.TRANSACTION_SIMULATOR, transactionSimulator);
       final GraphQL graphQL;
       try {
@@ -1194,7 +1198,8 @@ public class RunnerBuilder {
                   vertx,
                   jsonRpcIpcConfiguration.getPath(),
                   new JsonRpcExecutor(new BaseJsonRpcProcessor(), ipcMethodsFactory.methods()),
-                  Optional.of(subscriptionManager)));
+                  Optional.of(subscriptionManager),
+                  jsonRpcConfiguration.getMaxBatchSize()));
     } else {
       jsonRpcIpcService = Optional.empty();
     }
@@ -1395,9 +1400,9 @@ public class RunnerBuilder {
       final TransactionSimulator transactionSimulator,
       final EthScheduler ethScheduler) {
     // vertx for the engine consensus API: engine methods execute concurrently on its worker
-    // pool, except engine_forkchoiceUpdated and engine_newPayload calls, which the Engine API
-    // spec requires to be processed in the order received — those run on a dedicated
-    // single-threaded executor (see OrderedExecutionJsonRpcMethod)
+    // pool, except engine_forkchoiceUpdated and engine_newPayload calls, which are processed in
+    // the order received — each series runs on a single-threaded executor of its own (see
+    // OrderedExecutionJsonRpcMethod)
     final Vertx consensusEngineServer =
         Vertx.vertx(new io.vertx.core.VertxOptions().setWorkerPoolSize(1).setEventLoopPoolSize(1));
 
@@ -1475,7 +1480,7 @@ public class RunnerBuilder {
         new LogsSubscriptionService(subscriptionManager);
 
     // monitoring public logs
-    blockchain.observeLogs(logsSubscriptionService);
+    blockchain.observeBlockAdded(logsSubscriptionService);
   }
 
   private void createSyncingSubscriptionService(
@@ -1539,7 +1544,8 @@ public class RunnerBuilder {
             vertx,
             jsonRpcExecutor,
             besuController.getProtocolManager().ethContext().getScheduler(),
-            webSocketConfiguration.getTimeoutSec());
+            webSocketConfiguration.getTimeoutSec(),
+            jsonRpcConfiguration.getMaxBatchSize());
 
     return new WebSocketService(
         vertx, configuration, websocketMessageHandler, authenticationService, metricsSystem);

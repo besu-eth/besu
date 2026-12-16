@@ -18,17 +18,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import org.hyperledger.besu.collections.undo.UndoSet;
 import org.hyperledger.besu.datatypes.AccessListEntry;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.evm.frame.MessageFrame;
+import org.hyperledger.besu.evm.internal.AddressStorageSlotKey;
 import org.hyperledger.besu.evm.operation.Operation;
 import org.hyperledger.besu.evm.operation.Operation.OperationResult;
 
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
-import com.google.common.collect.HashBasedTable;
-import com.google.common.collect.Table;
 import org.apache.tuweni.bytes.Bytes32;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -43,12 +44,12 @@ class AccessListOperationTracerTest {
       Address.fromHexString("0x000000000000000000000000000000000000aaaa");
 
   private MessageFrame frame;
-  private Table<Address, Bytes32, Boolean> warmedUpStorage;
+  private UndoSet<AddressStorageSlotKey> warmedUpStorage;
 
   @BeforeEach
   void setUp() {
     frame = mock(MessageFrame.class);
-    warmedUpStorage = HashBasedTable.create();
+    warmedUpStorage = UndoSet.of(new HashSet<>());
     when(frame.getWarmedUpStorage()).thenReturn(warmedUpStorage);
   }
 
@@ -135,7 +136,7 @@ class AccessListOperationTracerTest {
   void touchedAddressWithWarmedStorageIsListedOnceWithItsKeys() {
     final AccessListOperationTracer tracer = AccessListOperationTracer.create();
     final Bytes32 slot = Bytes32.leftPad(Bytes32.fromHexString("0x01"));
-    warmedUpStorage.put(TARGET, slot, Boolean.TRUE);
+    warmedUpStorage.add(new AddressStorageSlotKey(TARGET, slot));
     mockOperation(0x31, 1);
     when(frame.getStackItem(0)).thenReturn(Bytes32.leftPad(TARGET.getBytes()));
 
@@ -149,7 +150,7 @@ class AccessListOperationTracerTest {
   void storageOnlyEntriesAreUnchanged() {
     final AccessListOperationTracer tracer = AccessListOperationTracer.create();
     final Bytes32 slot = Bytes32.leftPad(Bytes32.fromHexString("0x02"));
-    warmedUpStorage.put(STORAGE_ADDRESS, slot, Boolean.TRUE);
+    warmedUpStorage.add(new AddressStorageSlotKey(STORAGE_ADDRESS, slot));
     mockOperation(0x54, 1);
     when(frame.getStackItem(0)).thenReturn(slot);
 

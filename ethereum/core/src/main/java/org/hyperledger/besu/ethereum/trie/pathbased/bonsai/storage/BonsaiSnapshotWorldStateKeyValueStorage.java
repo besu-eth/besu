@@ -84,6 +84,12 @@ public class BonsaiSnapshotWorldStateKeyValueStorage extends BonsaiWorldStateKey
         trieNodeStrategy);
   }
 
+  // a snapshot's writes must not reach the cache it shares with its parent
+  @Override
+  public Updater batchUpdater() {
+    return updater();
+  }
+
   // All read methods just delegate to parent (via super) - NO cache reading
 
   @Override
@@ -109,6 +115,11 @@ public class BonsaiSnapshotWorldStateKeyValueStorage extends BonsaiWorldStateKey
   @Override
   public Optional<Bytes> getTrieNodeUnsafe(final Bytes key) {
     return isClosedGet() ? Optional.empty() : super.getTrieNodeUnsafe(key);
+  }
+
+  @Override
+  public Optional<Bytes> getTrieNodeFromCacheOrStorage(final Bytes key, final Bytes32 nodeHash) {
+    return isClosedGet() ? Optional.empty() : super.getTrieNodeFromCacheOrStorage(key, nodeHash);
   }
 
   @Override

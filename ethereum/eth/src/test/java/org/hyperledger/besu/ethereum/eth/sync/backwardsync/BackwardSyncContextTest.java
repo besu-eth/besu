@@ -66,6 +66,7 @@ import org.hyperledger.besu.ethereum.mainnet.MainnetBlockHeaderFunctions;
 import org.hyperledger.besu.ethereum.mainnet.MainnetProtocolSchedule;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
+import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
 import org.hyperledger.besu.ethereum.referencetests.ForestReferenceTestWorldState;
 import org.hyperledger.besu.ethereum.trie.MerkleTrieException;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
@@ -189,7 +190,8 @@ public class BackwardSyncContextTest {
     EthProtocolManagerTestUtil.createPeer(ethProtocolManager);
     EthContext ethContext = ethProtocolManager.ethContext();
 
-    when(blockValidator.validateAndProcessBlock(any(), any(), any(), any(), any(), anyBoolean()))
+    when(blockValidator.validateAndProcessBlock(
+            any(), any(), any(), any(), any(), any(), anyBoolean()))
         .thenAnswer(
             invocation -> {
               final Object[] arguments = invocation.getArguments();
@@ -244,7 +246,7 @@ public class BackwardSyncContextTest {
     doReturn(blockValidator).when(context).getBlockValidatorForBlock(any());
     doReturn(BlockProcessingResult.worldStateUnavailable("parent world state is not available"))
         .when(blockValidator)
-        .validateAndProcessBlock(any(), any(), any(), any(), any(), anyBoolean());
+        .validateAndProcessBlock(any(), any(), any(), any(), any(), any(), anyBoolean());
 
     final List<LogEvent> events =
         withLogCapture(
@@ -322,7 +324,13 @@ public class BackwardSyncContextTest {
             key -> key.getBytes(StandardCharsets.UTF_8),
             BlocksHeadersConvertor.of(new MainnetBlockHeaderFunctions()),
             new InMemoryKeyValueStorage());
-    return new BackwardChain(headersStorage, blocksStorage, chainStorage, sessionDataStorage);
+    final GenericKeyValueStorageFacade<Hash, BlockAccessList> blockAccessListsStorage =
+        new GenericKeyValueStorageFacade<>(
+            hash -> hash.getBytes().toArrayUnsafe(),
+            new BlockAccessListConvertor(),
+            new InMemoryKeyValueStorage());
+    return new BackwardChain(
+        headersStorage, blocksStorage, chainStorage, sessionDataStorage, blockAccessListsStorage);
   }
 
   @Test
@@ -622,7 +630,7 @@ public class BackwardSyncContextTest {
         new BlockProcessingResult(Optional.empty(), new StorageException("database bedlam"));
     doReturn(result)
         .when(blockValidator)
-        .validateAndProcessBlock(any(), any(), any(), any(), any(), anyBoolean());
+        .validateAndProcessBlock(any(), any(), any(), any(), any(), any(), anyBoolean());
 
     assertThatThrownBy(() -> context.saveBlock(block, Optional.empty()))
         .isInstanceOf(BackwardSyncException.class);
@@ -646,7 +654,7 @@ public class BackwardSyncContextTest {
         new BlockProcessingResult(Optional.empty(), new MerkleTrieException("missing node"));
     doReturn(result)
         .when(blockValidator)
-        .validateAndProcessBlock(any(), any(), any(), any(), any(), anyBoolean());
+        .validateAndProcessBlock(any(), any(), any(), any(), any(), any(), anyBoolean());
 
     assertThatThrownBy(() -> context.saveBlock(block, Optional.empty()))
         .isInstanceOf(BackwardSyncException.class);
@@ -701,7 +709,7 @@ public class BackwardSyncContextTest {
     BlockProcessingResult result = new BlockProcessingResult("Parent block not present");
     doReturn(result)
         .when(blockValidator)
-        .validateAndProcessBlock(any(), any(), any(), any(), any(), anyBoolean());
+        .validateAndProcessBlock(any(), any(), any(), any(), any(), any(), anyBoolean());
 
     assertThatThrownBy(() -> context.saveBlock(block, Optional.empty()))
         .isInstanceOf(BackwardSyncException.class);
@@ -729,7 +737,7 @@ public class BackwardSyncContextTest {
         .hasMessageContaining("known bad block");
 
     verify(blockValidator, never())
-        .validateAndProcessBlock(any(), any(), any(), any(), any(), anyBoolean());
+        .validateAndProcessBlock(any(), any(), any(), any(), any(), any(), anyBoolean());
     verify(badChainListener)
         .onBadChain(block.getHeader(), Collections.emptyList(), List.of(childBlockHeader));
   }
@@ -848,7 +856,7 @@ public class BackwardSyncContextTest {
               return result;
             })
         .when(blockValidator)
-        .validateAndProcessBlock(any(), any(), any(), any(), any(), anyBoolean());
+        .validateAndProcessBlock(any(), any(), any(), any(), any(), any(), anyBoolean());
   }
 
   private Block mockBlockWithParentOnChain() {

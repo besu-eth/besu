@@ -35,26 +35,30 @@ class TransactionsMessageHandler implements EthMessages.MessageCallback {
 
   private final TransactionsMessageProcessor transactionsMessageProcessor;
   private final EthScheduler scheduler;
+  private final TransactionPoolMetrics metrics;
   private final Duration txMsgKeepAlive;
-  private final int maxMessageSize;
+  private final int maxTransactionsMessageSize;
   private final AtomicBoolean isEnabled = new AtomicBoolean(false);
 
   public TransactionsMessageHandler(
       final EthScheduler scheduler,
       final TransactionsMessageProcessor transactionsMessageProcessor,
+      final TransactionPoolMetrics metrics,
       final int txMsgKeepAliveSeconds,
-      final int maxMessageSize) {
+      final int maxTransactionsMessageSize) {
     this.scheduler = scheduler;
     this.transactionsMessageProcessor = transactionsMessageProcessor;
+    this.metrics = metrics;
     this.txMsgKeepAlive = Duration.ofSeconds(txMsgKeepAliveSeconds);
-    this.maxMessageSize = maxMessageSize;
+    this.maxTransactionsMessageSize = maxTransactionsMessageSize;
+    metrics.initDroppedMessagesCounter(TransactionsMessageProcessor.METRIC_LABEL);
   }
 
   @Override
   public void exec(final EthMessage message) {
     if (isEnabled.get()) {
       final MessageData rawMessage = message.getData();
-      if (rawMessage.getSize() > maxMessageSize) {
+      if (rawMessage.getSize() > maxTransactionsMessageSize) {
         LOG.debug(
             "Oversized transactions message received ({} bytes), disconnecting: {}",
             rawMessage.getSize(),
@@ -65,27 +69,35 @@ class TransactionsMessageHandler implements EthMessages.MessageCallback {
         return;
       }
       final Instant startedAt = now();
-      scheduler.scheduleTxWorkerTask(
-          () -> {
-            if (message.getPeer().isDisconnected()) {
-              return;
-            }
-            final TransactionsMessage transactionsMessage;
-            try {
-              transactionsMessage = TransactionsMessage.readFrom(rawMessage);
-            } catch (final Exception e) {
-              LOG.debug(
-                  "Malformed transactions message received (BREACH_OF_PROTOCOL), disconnecting: {}",
-                  message.getPeer(),
-                  e);
-              message
-                  .getPeer()
-                  .disconnect(DisconnectReason.BREACH_OF_PROTOCOL_MALFORMED_MESSAGE_RECEIVED);
-              return;
-            }
-            transactionsMessageProcessor.processTransactionsMessage(
-                message.getPeer(), transactionsMessage, startedAt, txMsgKeepAlive);
-          });
+      final boolean scheduled =
+          scheduler.scheduleTxWorkerTask(
+              message.getPeer(),
+              () -> {
+                if (message.getPeer().isDisconnected()) {
+                  return;
+                }
+                final TransactionsMessage transactionsMessage;
+                try {
+                  transactionsMessage = TransactionsMessage.readFrom(rawMessage);
+                } catch (final Exception e) {
+                  LOG.debug(
+                      "Malformed transactions message received (BREACH_OF_PROTOCOL), disconnecting: {}",
+                      message.getPeer(),
+                      e);
+                  message
+                      .getPeer()
+                      .disconnect(DisconnectReason.BREACH_OF_PROTOCOL_MALFORMED_MESSAGE_RECEIVED);
+                  return;
+                }
+                transactionsMessageProcessor.processTransactionsMessage(
+                    message.getPeer(), transactionsMessage, startedAt, txMsgKeepAlive);
+              });
+      if (!scheduled) {
+        metrics.incrementDroppedMessages(TransactionsMessageProcessor.METRIC_LABEL);
+        LOG.debug(
+            "Dropped transactions message from {}: the peer is at its in-flight task limit or the tx worker queue is saturated",
+            message.getPeer());
+      }
     }
   }
 

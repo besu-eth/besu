@@ -44,6 +44,7 @@ import org.hyperledger.besu.cli.error.BesuExecutionExceptionHandler;
 import org.hyperledger.besu.cli.error.BesuParameterExceptionHandler;
 import org.hyperledger.besu.cli.options.ApiConfigurationOptions;
 import org.hyperledger.besu.cli.options.BalConfigurationOptions;
+import org.hyperledger.besu.cli.options.BlockValidationOptions;
 import org.hyperledger.besu.cli.options.ChainPruningOptions;
 import org.hyperledger.besu.cli.options.DnsOptions;
 import org.hyperledger.besu.cli.options.EngineRPCConfiguration;
@@ -122,9 +123,12 @@ import org.hyperledger.besu.ethereum.api.pluginadapter.RpcEndpointServiceImpl;
 import org.hyperledger.besu.ethereum.blockcreation.pluginadapter.TransactionSelectionServiceImpl;
 import org.hyperledger.besu.ethereum.chain.Blockchain;
 import org.hyperledger.besu.ethereum.chain.ChainDataPruner.ChainPruningStrategy;
+import org.hyperledger.besu.ethereum.chain.DefaultBlockchain;
 import org.hyperledger.besu.ethereum.chain.pluginadapter.BlockchainServiceImpl;
+import org.hyperledger.besu.ethereum.core.ChainId;
 import org.hyperledger.besu.ethereum.core.MiningConfiguration;
 import org.hyperledger.besu.ethereum.core.MiningParametersMetrics;
+import org.hyperledger.besu.ethereum.core.Util;
 import org.hyperledger.besu.ethereum.core.VersionMetadata;
 import org.hyperledger.besu.ethereum.eth.sync.SyncMode;
 import org.hyperledger.besu.ethereum.eth.sync.SynchronizerConfiguration;
@@ -314,6 +318,8 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
   private final ChainPruningOptions unstableChainPruningOptions = ChainPruningOptions.create();
   private final QBFTOptions unstableQbftOptions = QBFTOptions.create();
   private final UnstableBftOptions unstableBftOptions = UnstableBftOptions.create();
+  private final BlockValidationOptions unstableBlockValidationOptions =
+      BlockValidationOptions.create();
 
   // stable CLI options
   final DataStorageOptions dataStorageOptions = DataStorageOptions.create();
@@ -476,7 +482,10 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
             "Invalid value for option '--sync-mode': '"
                 + value
                 + "' is not a valid sync mode. "
-                + "Valid values are: FULL, SNAP");
+                + "Valid values are: "
+                + Arrays.stream(SyncMode.values())
+                    .map(Enum::name)
+                    .collect(Collectors.joining(", ")));
       }
     }
   }
@@ -665,14 +674,27 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
 
   @CommandLine.Option(
       names = {"--cache-last-blocks"},
-      description = "Specifies the number of last blocks to cache  (default: ${DEFAULT-VALUE})")
-  private final Integer numberOfBlocksToCache = 0;
+      paramLabel = MANDATORY_INTEGER_FORMAT_HELP,
+      description =
+          "Specifies the number of last blocks whose headers, bodies, receipts and block access"
+              + " lists to cache, 0 to disable (default: ${DEFAULT-VALUE})")
+  private Integer numberOfBlocksToCache = DefaultBlockchain.DEFAULT_BLOCKS_TO_CACHE;
+
+  @CommandLine.Option(
+      names = {"--cache-last-blocks-max-capacity"},
+      paramLabel = MANDATORY_LONG_FORMAT_HELP,
+      description =
+          "Max amount of memory, in bytes, that the cache of the block access lists of the last"
+              + " blocks could occupy (default: ${DEFAULT-VALUE})")
+  private Long lastBlocksCacheMaxCapacity =
+      DefaultBlockchain.DEFAULT_BLOCK_ACCESS_LISTS_CACHE_MAX_CAPACITY;
 
   @CommandLine.Option(
       names = {"--cache-last-block-headers"},
       description =
-          "Specifies the number of last block headers to cache  (default: ${DEFAULT-VALUE})")
-  private final Integer numberOfBlockHeadersToCache = 0;
+          "Specifies the number of last block headers to cache, raised to --cache-last-blocks if"
+              + " lower (default: ${DEFAULT-VALUE})")
+  private Integer numberOfBlockHeadersToCache = 0;
 
   @CommandLine.Option(
       names = {"--cache-last-block-headers-preload-enabled"},
@@ -1056,6 +1078,9 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
       validateOptions();
 
       initialProcess();
+      // A trusted setup loading in the background may still be loading: wait for it, so that a
+      // failed load stops the node now rather than at its first KZG operation. No-op otherwise.
+      KZGPointEvalPrecompiledContract.awaitTrustedSetup();
 
       if (network.equals(EPHEMERY)) {
         long lastGenesisTimestamp = parseLong(genesisConfigOverrides.get("timestamp"));
@@ -1086,8 +1111,6 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
     }
 
     configure();
-
-    setIgnorableStorageSegments();
 
     // If we're not running against a named network, or if version compat protection has been
     // explicitly enabled, perform compatibility check
@@ -1339,6 +1362,7 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
             .put("Chain Data Pruning Options", unstableChainPruningOptions)
             .put("QBFT Options", unstableQbftOptions)
             .put("BFT Options", unstableBftOptions)
+            .put("Block Validation", unstableBlockValidationOptions)
             .build();
 
     UnstableOptionsSubCommand.createUnstableOptions(commandLine, unstableOptions);
@@ -1532,10 +1556,12 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
     }
 
     if (hasKzgFork(readGenesisConfigOptions())) {
+      final boolean loadInBackground =
+          unstableNativeLibraryOptions.getKzgTrustedSetupBackgroundLoad();
       if (kzgTrustedSetupFile != null) {
-        KZGPointEvalPrecompiledContract.init(kzgTrustedSetupFile);
+        KZGPointEvalPrecompiledContract.init(kzgTrustedSetupFile, loadInBackground);
       } else {
-        KZGPointEvalPrecompiledContract.init();
+        KZGPointEvalPrecompiledContract.init(loadInBackground);
       }
     } else if (kzgTrustedSetupFile != null) {
       throw new ParameterException(
@@ -1591,9 +1617,11 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
     validateAndResolveCheckpointRelatedConfig();
     validateTransactionPoolOptions();
     validateDataStorageOptions();
+    validateCacheOptions();
     validateGraphQlOptions();
     validatePluginOptions();
     validateUnstableNetworkingOptions();
+    validateEvmOptions();
   }
 
   private void validatePluginOptions() {
@@ -1604,25 +1632,59 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
     unstableNetworkingOptions.validate(commandLine);
   }
 
+  private void validateEvmOptions() {
+    unstableEvmOptions.validate(commandLine, genesisConfigOptionsSupplier.get());
+  }
+
   private void validateApiOptions() {
     apiConfigurationOptions.validate(commandLine, logger);
   }
 
   private void validateTransactionPoolOptions() {
-    transactionPoolOptions.validate(commandLine, genesisConfigOptionsSupplier.get());
+    transactionPoolOptions.validate(commandLine, genesisConfigOptionsSupplier.get(), logger);
   }
 
   private void validateDataStorageOptions() {
     dataStorageOptions.validate(commandLine);
+    // the SNAP2 sync storage is on Bonsai and Forest, not on an archive
+    final DataStorageConfiguration storageConfig = dataStorageOptions.toDomainObject();
+    final DataStorageFormat format = storageConfig.getDataStorageFormat();
+    if (getDefaultSyncModeIfNotSet() == SyncMode.SNAP2
+        && format == DataStorageFormat.X_BONSAI_ARCHIVE) {
+      throw new ParameterException(
+          commandLine,
+          "--sync-mode=SNAP2 needs --data-storage-format=BONSAI or FOREST, not " + format);
+    }
+    // proof history starts at genesis, which snap sync skips
+    if (getDefaultSyncModeIfNotSet() == SyncMode.SNAP
+        && format == DataStorageFormat.X_BONSAI_ARCHIVE
+        && storageConfig
+            .getExtraStorageConfiguration()
+            .getUnstable()
+            .getBonsaiArchiveStateProofsEnabled()) {
+      throw new ParameterException(
+          commandLine,
+          ExtraStorageOptions.STATE_PROOFS_ENABLED + " needs --sync-mode=FULL, not SNAP");
+    }
+  }
+
+  private void validateCacheOptions() {
+    if (numberOfBlocksToCache < 0) {
+      throw new ParameterException(
+          this.commandLine, "--cache-last-blocks must be >= 0 (0 disables the caches)");
+    }
+    if (lastBlocksCacheMaxCapacity < 0) {
+      throw new ParameterException(
+          this.commandLine, "--cache-last-blocks-max-capacity must be >= 0");
+    }
+    if (numberOfBlockHeadersToCache < 0) {
+      throw new ParameterException(this.commandLine, "--cache-last-block-headers must be >= 0");
+    }
   }
 
   private void validateMiningParams() {
     miningOptions.validate(
-        commandLine,
-        genesisConfigOptionsSupplier.get(),
-        isMergeEnabled(),
-        genesisFile == null,
-        logger);
+        commandLine, genesisConfigOptionsSupplier.get(), genesisFile == null, logger);
   }
 
   private void validateP2POptions() {
@@ -2029,6 +2091,8 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
           "--node-private-key-file",
           "--security-module=" + DEFAULT_SECURITY_MODULE);
     }
+
+    rocksDBPlugin.getHighSpecMemoryWarning().ifPresent(logger::warn);
   }
 
   private void configure() throws Exception {
@@ -2048,17 +2112,26 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
             unstableRPCOptions.getHttpTimeoutSec(),
             unstableRPCOptions.getHttpStreamingTimeoutSec());
     logger.info("RPC HTTP JSON-RPC config: {}", jsonRpcConfiguration);
+    final long maxRequestContentLength;
     if (isEngineApiEnabled()) {
       engineJsonRpcConfiguration = createEngineJsonRpcConfiguration();
       logger.info("Engine JSON-RPC config: {}", engineJsonRpcConfiguration);
-      // align JSON decoding limit with HTTP body limit
+      // align JSON decoding limit with the largest HTTP body limit across both services
       // character count is close to size in bytes
-      final long maxRequestContentLength =
+      maxRequestContentLength =
           Math.max(
               jsonRpcConfiguration.getMaxRequestContentLength(),
               engineJsonRpcConfiguration.getMaxRequestContentLength());
-      configureVertxJsonDecodingMaxLength((int) maxRequestContentLength);
+    } else {
+      maxRequestContentLength = jsonRpcConfiguration.getMaxRequestContentLength();
     }
+    // Configure the shared Vert.x JSON decoder for every node, not only engine-enabled ones.
+    // DatabindCodec.mapper() is a single global mapper shared by the JSON-RPC and Engine JSON-RPC
+    // parsers; leaving it unconfigured on a non-engine node falls back to Jackson defaults, which
+    // place no limit on the number of tokens and let a single request inflate into a very large
+    // in-memory node tree.
+    configureVertxJsonDecodingConstraints(
+        maxRequestContentLength, unstableRPCOptions.getMaxRequestTokenCount());
 
     graphQLConfiguration =
         graphQlOptions.graphQLConfiguration(
@@ -2099,15 +2172,32 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
     logger.info("Security Module: {}", securityModuleName);
   }
 
-  private static void configureVertxJsonDecodingMaxLength(final int maxStringLength) {
-    // Supports large sized engine_newPayload decoding
-
-    // This is a global setting for the Vert.x ObjectMapper
-    // which is used by both the JsonRpc and EngineJsonRpc services
-    // Attempting to limit the scope of the mapper config leads to extra serialisation steps
+  @VisibleForTesting
+  static void configureVertxJsonDecodingConstraints(
+      final long maxRequestContentLength, final long maxRequestTokenCount) {
+    // Used by both the JsonRpc and EngineJsonRpc.
+    //
+    // maxStringLength is sized to the HTTP body limit so large engine_newPayload fields still
+    // decode (character count is close to size in bytes). A non-positive body limit means no limit.
+    //
+    // maxTokenCount is the limit that bounds the cost of decoding a request. The body limit alone
+    // does not: a body of tiny tokens such as [{},{},...] that fits under it still decodes into
+    // millions of nodes, and the batch size is only checked after the whole parse. The parser
+    // aborts as soon as the count is exceeded, before the tree is built. Engine payloads are large
+    // but have few tokens, since transactions and the block access list are single hex strings, so
+    // one cap protects every service sharing this mapper. A non-positive value disables the limit.
+    //
+    // maxNestingDepth is left at Jackson's default via the builder.
+    final int maxStringLength =
+        maxRequestContentLength <= 0
+            ? Integer.MAX_VALUE
+            : (int) Math.min(maxRequestContentLength, Integer.MAX_VALUE);
     ObjectMapper om = DatabindCodec.mapper();
     StreamReadConstraints src =
-        StreamReadConstraints.builder().maxStringLength(maxStringLength).build();
+        StreamReadConstraints.builder()
+            .maxStringLength(maxStringLength)
+            .maxTokenCount(maxRequestTokenCount)
+            .build();
     om.getFactory().setStreamReadConstraints(src);
   }
 
@@ -2151,7 +2241,11 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
    */
   public BesuController buildController() {
     try {
-      return setupControllerBuilder().build();
+      final BesuController controller = setupControllerBuilder().build();
+      // the chain id is fixed for the life of the node: register it, so that every chain id with
+      // the same value, like the ones of the decoded transactions, shares the same instance
+      ChainId.initNetworkChainId(controller.getProtocolSchedule().getChainId());
+      return controller;
     } catch (final Exception e) {
       throw new ExecutionException(this.commandLine, e.getMessage(), e);
     }
@@ -2163,6 +2257,9 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
    * @return instance of BesuControllerBuilder
    */
   public BesuControllerBuilder setupControllerBuilder() {
+    Util.setParallelRootHashingEnabled(
+        unstableBlockValidationOptions.getParallelBlockRootsEnabled());
+
     pluginCommonConfiguration
         .init(dataDir(), dataDir().resolve(DATABASE_PATH), getDataStorageConfiguration())
         .withMiningParameters(miningParametersSupplier.get())
@@ -2198,6 +2295,7 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
             .randomPeerPriority(p2PDiscoveryOptions.randomPeerPriority)
             .chainPruningConfiguration(unstableChainPruningOptions.toDomainObject())
             .cacheLastBlocks(numberOfBlocksToCache)
+            .cacheLastBlocksMaxCapacity(lastBlocksCacheMaxCapacity)
             .cacheLastBlockHeaders(numberOfBlockHeadersToCache)
             .isCacheLastBlockHeadersPreloadEnabled(isCacheLastBlockHeadersPreloadEnabled)
             .senderNonceIndexingEnabled(txSenderNonceIndexEnabled)
@@ -2226,6 +2324,25 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
     engineConfig.setPort(engineRPCConfig.engineRpcPort());
     engineConfig.setRpcApis(Arrays.asList("ENGINE", "ETH"));
     engineConfig.setEnabled(isEngineApiEnabled());
+    // The engine port shares --rpc-http-max-request-content-length with the main HTTP port, whose
+    // default is too small for large execution payloads (engine_newPayload). Unless the operator
+    // set the option, use the engine default instead; a value they set applies to both ports.
+    if (!isOptionSet(commandLine, "--rpc-http-max-request-content-length")) {
+      engineConfig.setMaxRequestContentLength(
+          JsonRpcConfiguration.createEngineDefault().getMaxRequestContentLength());
+    }
+    // Bound the total body size of the requests the engine port processes at once; the main HTTP
+    // port keeps its unlimited default. A non-positive value disables the limit.
+    engineConfig.setMaxActiveRequestBytes(
+        Math.max(0, unstableRPCOptions.getEngineMaxActiveRequestBytes()));
+    if (engineConfig.getMaxActiveRequestBytes() > 0
+        && engineConfig.getMaxRequestContentLength() > engineConfig.getMaxActiveRequestBytes()) {
+      logger.warn(
+          "Engine API in-flight request body limit ({} bytes) is below the per-request body limit"
+              + " ({} bytes); requests larger than the in-flight limit will always be rejected",
+          engineConfig.getMaxActiveRequestBytes(),
+          engineConfig.getMaxRequestContentLength());
+    }
     if (!engineRPCConfig.isEngineAuthDisabled()) {
       engineConfig.setAuthenticationEnabled(true);
       engineConfig.setAuthenticationAlgorithm(JwtAlgorithm.HS256);
@@ -2294,6 +2411,8 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
 
   private KeyValueStorageProvider keyValueStorageProvider(final String name) {
     if (this.keyValueStorageProvider == null) {
+      // before the database opens, for the node and the subcommands alike
+      setIgnorableStorageSegments();
       this.keyValueStorageProvider =
           new KeyValueStorageProviderBuilder()
               .withStorageFactory(
@@ -2385,6 +2504,7 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
   }
 
   private MiningConfiguration getMiningParameters() {
+    miningOptions.setMempoolPrewarmEnabledByDefault(isMempoolPrewarmEnabledByDefault());
     miningOptions.setTransactionSelectionService(transactionSelectionServiceImpl);
     final var miningParameters = miningOptions.toDomainObject();
     getBlockPeriodSeconds(readGenesisConfigOptions())
@@ -2409,12 +2529,14 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
       dataStorageConfiguration = dataStorageOptions.toDomainObject();
     }
 
-    // BAL prefetch warms VersionedFlatDbCacheManager; enable the cross-block cache when prefetch is
-    // on so those reads are not discarded by the no-op cache. Only Bonsai (non-archive) benefits:
-    // Forest ignores the flag, and archive getMultipleFlat is a no-op, so auto-enabling there would
-    // only change default memory behaviour.
+    // BAL prefetch and mempool prewarming warm VersionedFlatDbCacheManager; enable the cross-block
+    // cache when either is on so those reads are not discarded by the no-op cache. Only Bonsai
+    // (non-archive) benefits: Forest ignores the flag, and archive getMultipleFlat is a no-op, so
+    // auto-enabling there would only change default memory behaviour.
+    final boolean balPrefetch =
+        balConfigurationOptions.toDomainObject().isBalPreFetchReadingEnabled();
     if (DataStorageFormat.BONSAI.equals(dataStorageConfiguration.getDataStorageFormat())
-        && balConfigurationOptions.toDomainObject().isBalPreFetchReadingEnabled()
+        && (balPrefetch || miningParametersSupplier.get().isMempoolPrewarmEnabled())
         && !dataStorageConfiguration
             .getExtraStorageConfiguration()
             .getUnstable()
@@ -2430,7 +2552,9 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
                                       .getExtraStorageConfiguration()
                                       .getUnstable())
                               .withBonsaiCrossBlockCacheEnabled(true)));
-      logger.info("Bonsai cross-block cache enabled for BAL prefetch reading");
+      logger.info(
+          "Bonsai cross-block cache enabled for {}",
+          balPrefetch ? "BAL prefetch reading" : "mempool prewarming");
     }
 
     if (SyncMode.FULL.equals(getDefaultSyncModeIfNotSet())
@@ -3004,10 +3128,16 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
   }
 
   /** Set ignorable segments in RocksDB Storage Provider plugin. */
-  public void setIgnorableStorageSegments() {
+  private void setIgnorableStorageSegments() {
     if (unstableChainPruningOptions.getChainPruningStrategy().equals(ChainPruningStrategy.NONE)
-        && !dataStorageConfiguration.getHistoryExpiryPruneEnabled()) {
+        && !getDataStorageConfiguration().getHistoryExpiryPruneEnabled()) {
       rocksDBPlugin.addIgnorableSegmentIdentifier(KeyValueSegmentIdentifier.CHAIN_PRUNER_STATE);
+    }
+    // the flat state the SNAP2 sync stages on Forest, created only for that sync
+    if (getDefaultSyncModeIfNotSet() != SyncMode.SNAP2
+        || getDataStorageConfiguration().getDataStorageFormat() != DataStorageFormat.FOREST) {
+      rocksDBPlugin.addIgnorableSegmentIdentifier(KeyValueSegmentIdentifier.SNAPSYNC_FLAT_ACCOUNTS);
+      rocksDBPlugin.addIgnorableSegmentIdentifier(KeyValueSegmentIdentifier.SNAPSYNC_FLAT_STORAGE);
     }
   }
 
@@ -3065,6 +3195,14 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
                 : SyncMode.FULL);
   }
 
+  private boolean isMempoolPrewarmEnabledByDefault() {
+    // not getDataStorageConfiguration(): it reads the mining parameters, which call this
+    return genesisFile == null
+        && network.isMempoolPrewarmEnabledByDefault()
+        && DataStorageFormat.BONSAI.equals(
+            dataStorageOptions.toDomainObject().getDataStorageFormat());
+  }
+
   private Boolean getDefaultVersionCompatibilityProtectionIfNotSet() {
     // Version compatibility protection is enabled by default for non-named networks
     return Optional.ofNullable(versionCompatibilityProtection)
@@ -3102,6 +3240,7 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
         getDataStorageConfiguration()
             .getExtraStorageConfiguration()
             .getParallelTxProcessingEnabled());
+    builder.setMempoolPrewarmEnabled(miningParametersSupplier.get().isMempoolPrewarmEnabled());
 
     if (jsonRpcConfiguration != null && jsonRpcConfiguration.isEnabled()) {
       builder
@@ -3178,6 +3317,8 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
         .setBlobDBSettings(rocksDBPlugin.getBlobDBSettings())
         .setRocksDbMaxOpenFiles(
             rocksDBPlugin.getResolvedMaxOpenFiles(), rocksDBPlugin.isMaxOpenFilesExplicitlySet());
+
+    rocksDBPlugin.getMaxOpenFilesDerivation().ifPresent(builder::setRocksDbMaxOpenFilesDerivation);
 
     return framed ? builder.build() : builder.buildCompact();
   }

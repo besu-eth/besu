@@ -15,7 +15,6 @@
 package org.hyperledger.besu.ethereum.api.jsonrpc;
 
 import static com.google.common.base.Preconditions.checkArgument;
-import static org.apache.tuweni.net.tls.VertxTrustOptions.allowlistClients;
 import static org.hyperledger.besu.ethereum.api.jsonrpc.authentication.AuthenticationUtils.truncToken;
 
 import org.hyperledger.besu.ethereum.api.handlers.HandlerFactory;
@@ -23,6 +22,7 @@ import org.hyperledger.besu.ethereum.api.handlers.TimeoutOptions;
 import org.hyperledger.besu.ethereum.api.jsonrpc.authentication.AuthenticationService;
 import org.hyperledger.besu.ethereum.api.jsonrpc.authentication.AuthenticationUtils;
 import org.hyperledger.besu.ethereum.api.jsonrpc.authentication.DefaultAuthenticationService;
+import org.hyperledger.besu.ethereum.api.jsonrpc.context.ContextKey;
 import org.hyperledger.besu.ethereum.api.jsonrpc.execution.AuthenticatedJsonRpcProcessor;
 import org.hyperledger.besu.ethereum.api.jsonrpc.execution.BaseJsonRpcProcessor;
 import org.hyperledger.besu.ethereum.api.jsonrpc.execution.JsonRpcExecutor;
@@ -33,10 +33,11 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.health.HealthService;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.exception.Logging403ErrorHandler;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods.ExecutionEngineJsonRpcMethod;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods.JsonRpcMethod;
+import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcErrorResponse;
+import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType;
 import org.hyperledger.besu.ethereum.api.jsonrpc.websocket.WebSocketConfiguration;
 import org.hyperledger.besu.ethereum.api.jsonrpc.websocket.WebSocketMessageHandler;
 import org.hyperledger.besu.ethereum.api.jsonrpc.websocket.subscription.SubscriptionManager;
-import org.hyperledger.besu.ethereum.api.tls.TlsClientAuthConfiguration;
 import org.hyperledger.besu.ethereum.api.tls.TlsConfiguration;
 import org.hyperledger.besu.ethereum.eth.manager.EthScheduler;
 import org.hyperledger.besu.metrics.BesuMetricCategory;
@@ -47,6 +48,7 @@ import org.hyperledger.besu.nat.core.domain.NatServiceType;
 import org.hyperledger.besu.nat.core.domain.NetworkProtocol;
 import org.hyperledger.besu.nat.upnp.UpnpNatManager;
 import org.hyperledger.besu.plugin.services.MetricsSystem;
+import org.hyperledger.besu.plugin.services.metrics.Counter;
 import org.hyperledger.besu.plugin.services.metrics.LabelledMetric;
 import org.hyperledger.besu.plugin.services.metrics.OperationTimer;
 import org.hyperledger.besu.util.ExceptionUtils;
@@ -58,9 +60,14 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.StringJoiner;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 import com.google.common.annotations.VisibleForTesting;
+import io.netty.handler.codec.http.HttpResponseStatus;
 import io.opentelemetry.api.OpenTelemetry;
 import io.opentelemetry.api.baggage.propagation.W3CBaggagePropagator;
 import io.opentelemetry.api.trace.Span;
@@ -77,15 +84,17 @@ import io.vertx.core.Handler;
 import io.vertx.core.Vertx;
 import io.vertx.core.VertxException;
 import io.vertx.core.buffer.Buffer;
-import io.vertx.core.http.ClientAuth;
 import io.vertx.core.http.HttpConnection;
+import io.vertx.core.http.HttpHeaders;
 import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerOptions;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.HttpServerResponse;
+import io.vertx.core.http.HttpVersion;
 import io.vertx.core.http.ServerWebSocket;
 import io.vertx.core.http.ServerWebSocketHandshake;
+import io.vertx.core.json.Json;
 import io.vertx.core.net.HostAndPort;
 import io.vertx.core.net.PfxOptions;
 import io.vertx.core.net.SocketAddress;
@@ -105,6 +114,10 @@ public class EngineJsonRpcService {
   private static final Logger LOG = LoggerFactory.getLogger(EngineJsonRpcService.class);
 
   private static final String SPAN_CONTEXT = "span_context";
+  // Per-request once-only release of the bytes reserved in limitActiveRequestBytes.
+  private static final String RESERVED_REQUEST_BYTES = "reserved_request_bytes";
+  // Present once the request has been handed to the blocking executor queue.
+  private static final String EXECUTION_QUEUED = "execution_queued";
   private static final InetSocketAddress EMPTY_SOCKET_ADDRESS = new InetSocketAddress("0.0.0.0", 0);
   private static final String APPLICATION_JSON = "application/json";
 
@@ -141,6 +154,13 @@ public class EngineJsonRpcService {
   private Tracer tracer;
   private final int maxActiveConnections;
   private final AtomicInteger activeConnectionsCount = new AtomicInteger();
+  private final long maxActiveRequestBytes;
+  private final AtomicLong activeRequestBytes = new AtomicLong();
+  private final Counter rejectedRequestCount;
+
+  /** Remote address → once-only release for accepted TCP connections (Layer B / abrupt WS). */
+  private final ConcurrentHashMap<SocketAddress, Runnable> connectionReleases =
+      new ConcurrentHashMap<>();
 
   private final WebSocketConfiguration socketConfiguration;
   private final Optional<WebSocketMessageHandler> webSocketMessageHandler;
@@ -187,6 +207,21 @@ public class EngineJsonRpcService {
             "request_time",
             "Time taken to process a JSON-RPC request",
             "methodName");
+    metricsSystem.createIntegerGauge(
+        BesuMetricCategory.RPC,
+        "active_engine_connection_count",
+        "Total no of active rpc engine connections",
+        activeConnectionsCount::intValue);
+    metricsSystem.createLongGauge(
+        BesuMetricCategory.RPC,
+        "active_engine_request_bytes",
+        "Total declared body size in bytes of the rpc engine requests in flight",
+        activeRequestBytes::longValue);
+    this.rejectedRequestCount =
+        metricsSystem.createCounter(
+            BesuMetricCategory.RPC,
+            "rejected_engine_request_count",
+            "Total no of rpc engine requests rejected over the in-flight request body limit");
     JsonRpcProcessor jsonRpcProcessor = new BaseJsonRpcProcessor();
     if (metricsSystem instanceof OpenTelemetrySystem openTelemetrySystem) {
       this.tracerProvider = openTelemetrySystem.getTracerProvider();
@@ -207,7 +242,11 @@ public class EngineJsonRpcService {
     this.webSocketMessageHandler =
         Optional.of(
             new WebSocketMessageHandler(
-                vertx, jsonRpcExecutor, scheduler, this.socketConfiguration.getTimeoutSec()));
+                vertx,
+                jsonRpcExecutor,
+                scheduler,
+                this.socketConfiguration.getTimeoutSec(),
+                config.getMaxBatchSize()));
 
     validateConfig(config);
     this.config = config;
@@ -218,6 +257,7 @@ public class EngineJsonRpcService {
     this.livenessService = livenessService;
     this.readinessService = readinessService;
     this.maxActiveConnections = config.getMaxActiveConnections();
+    this.maxActiveRequestBytes = config.getMaxActiveRequestBytes();
     this.metricsSystem = metricsSystem;
   }
 
@@ -310,30 +350,61 @@ public class EngineJsonRpcService {
   }
 
   private Handler<HttpConnection> connectionHandler() {
-
     return connection -> {
-      if (activeConnectionsCount.get() >= maxActiveConnections) {
+      if (maxActiveConnections > 0 && activeConnectionsCount.get() >= maxActiveConnections) {
         // disallow new connections to prevent DoS
         LOG.warn(
-            "Rejecting new connection from {}. Max {} active connections limit reached.",
+            "Rejecting new connection from {}. {}/{} max active connections limit reached.",
             connection.remoteAddress(),
-            activeConnectionsCount.getAndIncrement());
+            activeConnectionsCount.get(),
+            maxActiveConnections);
         connection.close();
       } else {
+        final SocketAddress remoteAddress = connection.remoteAddress();
+        final int activeConnections = activeConnectionsCount.incrementAndGet();
         LOG.debug(
             "Opened connection from {}. Total of active connections: {}/{}",
-            connection.remoteAddress(),
-            activeConnectionsCount.incrementAndGet(),
+            remoteAddress,
+            activeConnections,
             maxActiveConnections);
+        final AtomicBoolean released = new AtomicBoolean(false);
+        // Holder so the lambda can pass itself to ConcurrentHashMap.remove(key, value) without
+        // referencing the still-initializing local (javac: "might not have been initialized").
+        final AtomicReference<Runnable> releaseRef = new AtomicReference<>();
+        final Runnable releaseOnce =
+            () -> {
+              if (released.compareAndSet(false, true)) {
+                connectionReleases.remove(remoteAddress, releaseRef.get());
+                final int remainingConnections = activeConnectionsCount.decrementAndGet();
+                LOG.debug(
+                    "Connection closed from {}. Total of active connections: {}/{}",
+                    remoteAddress,
+                    remainingConnections,
+                    maxActiveConnections);
+              }
+            };
+        releaseRef.set(releaseOnce);
+        connectionReleases.put(remoteAddress, releaseOnce);
+        connection.closeHandler(c -> releaseOnce.run());
+        connection.exceptionHandler(
+            t -> {
+              LOG.debug("Connection exception from {}: {}", remoteAddress, t.toString());
+              releaseOnce.run();
+            });
       }
-      connection.closeHandler(
-          c ->
-              LOG.debug(
-                  "Connection closed from {}. Total of active connections: {}/{}",
-                  connection.remoteAddress(),
-                  activeConnectionsCount.decrementAndGet(),
-                  maxActiveConnections));
     };
+  }
+
+  /**
+   * Decrements the active-connection counter at most once per accepted TCP connection. Vert.x may
+   * not fire {@link HttpConnection#closeHandler} on abrupt WebSocket resets; WS close / end /
+   * exception handlers call this as a backstop.
+   */
+  private void releaseActiveConnection(final SocketAddress remoteAddress) {
+    final Runnable releaseOnce = connectionReleases.get(remoteAddress);
+    if (releaseOnce != null) {
+      releaseOnce.run();
+    }
   }
 
   private Handler<ServerWebSocketHandshake> webSocketHandshakeHandler() {
@@ -390,6 +461,7 @@ public class EngineJsonRpcService {
 
               websocket.closeHandler(
                   v -> {
+                    releaseActiveConnection(socketAddress);
                     LOG.debug("Websocket Disconnected ({})", socketAddressAsString(socketAddress));
                     vertx
                         .eventBus()
@@ -398,13 +470,18 @@ public class EngineJsonRpcService {
                             connectionId);
                   });
 
+              websocket.endHandler(v -> releaseActiveConnection(socketAddress));
+
               websocket.exceptionHandler(
                   t -> {
                     LOG.debug(
                         "Unrecoverable error on Websocket: {} ({})",
                         t.getMessage(),
                         socketAddressAsString(socketAddress));
-                    websocket.close();
+                    releaseActiveConnection(socketAddress);
+                    if (!websocket.isClosed()) {
+                      websocket.close();
+                    }
                   });
             })
         .onFailure(t -> LOG.debug("Failed to accept websocket handshake", t));
@@ -434,7 +511,9 @@ public class EngineJsonRpcService {
         "Invalid port configuration.");
     checkArgument(config.getHost() != null, "Required host is not configured.");
     checkArgument(
-        config.getMaxActiveConnections() > 0, "Invalid max active connections configuration.");
+        config.getMaxActiveConnections() >= 0, "Invalid max active connections configuration.");
+    checkArgument(
+        config.getMaxActiveRequestBytes() >= 0, "Invalid max active request bytes configuration.");
   }
 
   private Router buildRouter() {
@@ -453,8 +532,29 @@ public class EngineJsonRpcService {
                 .addOriginWithRegex(buildCorsRegexFromConfig())
                 .allowedHeader("*")
                 .allowedHeader("content-type"));
+    final boolean headerAuthBeforeBody =
+        authenticationService.isPresent() && config.getNoAuthRpcApis().isEmpty();
+    if (headerAuthBeforeBody) {
+      // The token travels in the Authorization header, so a request with a missing or invalid
+      // token can be rejected before its body is buffered and before it takes an in-flight
+      // request slot. Only possible when no API group is exempt from authentication, since an
+      // exempt method could otherwise be called without a token.
+      router.route("/").method(HttpMethod.POST).handler(this::authenticateBeforeBody);
+      if (maxActiveRequestBytes > 0) {
+        // Registered before the body handler so a request over the bound is turned away before
+        // its body is buffered; an accepted request holds its reserved bytes until its response
+        // ends and, when execution was already queued, until that execution finishes. Safe to
+        // reserve from the declared Content-Length before the body only because every request
+        // counted has already presented a valid token: an unauthenticated client must not be
+        // able to pin the budget with bodies that never arrive.
+        router.route("/").method(HttpMethod.POST).handler(this::limitActiveRequestBytes);
+      }
+    }
+    // Only the JSON-RPC endpoint reads a request body, so only it gets a body handler: a body
+    // sent on any other route is never buffered.
     router
-        .route()
+        .route("/")
+        .method(HttpMethod.POST)
         .handler(
             BodyHandler.create()
                 .setUploadsDirectory(dataDir.resolve("uploads").toString())
@@ -470,38 +570,49 @@ public class EngineJsonRpcService {
         .method(HttpMethod.GET)
         .handler(readinessService::handleRequest);
     Route mainRoute = router.route("/").method(HttpMethod.POST).produces(APPLICATION_JSON);
-    if (authenticationService.isPresent()) {
+    if (headerAuthBeforeBody && maxActiveRequestBytes > 0) {
+      mainRoute.handler(this::reconcileRequestBytes);
+    }
+    if (!headerAuthBeforeBody && maxActiveRequestBytes > 0) {
+      // Without the header-only authentication step, reserving before the body would let an
+      // unauthenticated client pin the budget with requests whose bodies never arrive; reserved
+      // after the body instead, so only complete requests hold bytes.
+      mainRoute.handler(this::limitActiveRequestBytes);
+    }
+    if (authenticationService.isPresent() && !config.getNoAuthRpcApis().isEmpty()) {
       mainRoute.handler(
           HandlerFactory.authentication(authenticationService.get(), config.getNoAuthRpcApis()));
     }
     mainRoute
         .handler(HandlerFactory.jsonRpcParser())
-        .handler(
-            HandlerFactory.timeout(new TimeoutOptions(config.getHttpTimeoutSec()), rpcMethods));
+        .handler(HandlerFactory.timeout(new TimeoutOptions(config.getHttpTimeoutSec()), rpcMethods))
+        .handler(this::markExecutionQueued);
     if (authenticationService.isPresent()) {
       mainRoute.blockingHandler(
-          HandlerFactory.jsonRpcExecutor(
-              new JsonRpcExecutor(
-                  new AuthenticatedJsonRpcProcessor(
-                      new TimedJsonRpcProcessor(
-                          new TracedJsonRpcProcessor(new BaseJsonRpcProcessor(), metricsSystem),
-                          requestTimer),
-                      authenticationService.get(),
-                      config.getNoAuthRpcApis()),
-                  rpcMethods),
-              tracer,
-              config),
+          releasingRequestBytesAfter(
+              HandlerFactory.jsonRpcExecutor(
+                  new JsonRpcExecutor(
+                      new AuthenticatedJsonRpcProcessor(
+                          new TimedJsonRpcProcessor(
+                              new TracedJsonRpcProcessor(new BaseJsonRpcProcessor(), metricsSystem),
+                              requestTimer),
+                          authenticationService.get(),
+                          config.getNoAuthRpcApis()),
+                      rpcMethods),
+                  tracer,
+                  config)),
           false);
     } else {
       mainRoute.blockingHandler(
-          HandlerFactory.jsonRpcExecutor(
-              new JsonRpcExecutor(
-                  new TimedJsonRpcProcessor(
-                      new TracedJsonRpcProcessor(new BaseJsonRpcProcessor(), metricsSystem),
-                      requestTimer),
-                  rpcMethods),
-              tracer,
-              config),
+          releasingRequestBytesAfter(
+              HandlerFactory.jsonRpcExecutor(
+                  new JsonRpcExecutor(
+                      new TimedJsonRpcProcessor(
+                          new TracedJsonRpcProcessor(new BaseJsonRpcProcessor(), metricsSystem),
+                          requestTimer),
+                      rpcMethods),
+                  tracer,
+                  config)),
           false);
     }
 
@@ -519,6 +630,163 @@ public class EngineJsonRpcService {
           .handler(DefaultAuthenticationService::handleDisabledLogin);
     }
     return router;
+  }
+
+  private void authenticateBeforeBody(final RoutingContext routingContext) {
+    final String token =
+        AuthenticationUtils.getJwtTokenFromAuthorizationHeaderValue(
+            routingContext.request().getHeader("Authorization"));
+    if (token == null) {
+      respondUnauthorized(routingContext);
+      return;
+    }
+    authenticationService
+        .orElseThrow()
+        .authenticate(
+            token,
+            maybeUser -> {
+              if (maybeUser.isPresent()) {
+                routingContext.put(ContextKey.AUTHENTICATED_USER.name(), maybeUser);
+                routingContext.next();
+              } else {
+                respondUnauthorized(routingContext);
+              }
+            });
+  }
+
+  private static void respondUnauthorized(final RoutingContext routingContext) {
+    respondAndDiscardBody(
+        routingContext,
+        HttpResponseStatus.UNAUTHORIZED,
+        Json.encode(new JsonRpcErrorResponse(null, RpcErrorType.UNAUTHORIZED)));
+  }
+
+  private static void respondAndDiscardBody(
+      final RoutingContext routingContext, final HttpResponseStatus status, final String body) {
+    final HttpServerResponse response = routingContext.response();
+    if (response.closed()) {
+      return;
+    }
+    response.setStatusCode(status.code());
+    if (routingContext.request().version() != HttpVersion.HTTP_2) {
+      // have Vert.x close the connection after the response, discarding the unread request
+      // body; connection-specific headers are not allowed on HTTP/2
+      response.putHeader(HttpHeaders.CONNECTION, HttpHeaders.CLOSE);
+    }
+    response.end(body);
+  }
+
+  private void limitActiveRequestBytes(final RoutingContext routingContext) {
+    final long reservation = requestBodyBytes(routingContext);
+    if (!tryReserveRequestBytes(reservation)) {
+      rejectedRequestCount.inc();
+      LOG.debug(
+          "Rejecting request of {} bytes from {}. In-flight request body limit of {} bytes"
+              + " reached.",
+          reservation,
+          routingContext.request().remoteAddress(),
+          maxActiveRequestBytes);
+      respondAndDiscardBody(
+          routingContext,
+          HttpResponseStatus.TOO_MANY_REQUESTS,
+          Json.encode(
+              new JsonRpcErrorResponse(null, RpcErrorType.EXCEEDS_RPC_MAX_ACTIVE_REQUEST_BYTES)));
+    } else {
+      routingContext.put(RESERVED_REQUEST_BYTES, new AtomicLong(reservation));
+      // runs when the response ends, is closed or fails, so a client that disconnects
+      // mid-request still frees its reserved bytes — unless execution was already queued, in
+      // which case the buffered body and parsed request stay reachable until execution finishes
+      // and releasingRequestBytesAfter frees them
+      routingContext.addEndHandler(
+          event -> {
+            if (routingContext.get(EXECUTION_QUEUED) == null) {
+              releaseRequestBytes(routingContext);
+            }
+          });
+      routingContext.next();
+    }
+  }
+
+  /** Commits the reservation only when it fits, so a doomed request cannot crowd out others. */
+  private boolean tryReserveRequestBytes(final long reservation) {
+    long current;
+    do {
+      current = activeRequestBytes.get();
+      if (current + reservation > maxActiveRequestBytes) {
+        return false;
+      }
+    } while (!activeRequestBytes.compareAndSet(current, current + reservation));
+    return true;
+  }
+
+  /**
+   * How many bytes of request body to count against the in-flight budget: the buffered body size
+   * once the body has been read, otherwise the declared Content-Length, and the full per-request
+   * body limit when no length is declared or the body arrives chunked. The HTTP framing never
+   * buffers more than the declared length, and the body handler rejects anything over the
+   * per-request limit, so the reservation is an upper bound of what the request can hold.
+   */
+  private long requestBodyBytes(final RoutingContext routingContext) {
+    final Buffer bufferedBody = routingContext.body().buffer();
+    if (bufferedBody != null) {
+      return bufferedBody.length();
+    }
+    final String contentLength =
+        routingContext.request().getHeader(HttpHeaders.CONTENT_LENGTH.toString());
+    if (contentLength != null
+        && routingContext.request().getHeader(HttpHeaders.TRANSFER_ENCODING.toString()) == null) {
+      try {
+        final long declared = Long.parseLong(contentLength);
+        if (declared >= 0) {
+          return Math.min(declared, config.getMaxRequestContentLength());
+        }
+      } catch (final NumberFormatException e) {
+        // malformed length: fall through to the worst-case reservation
+      }
+    }
+    return config.getMaxRequestContentLength();
+  }
+
+  /**
+   * Shrinks a reservation made from the request headers down to the size of the body that actually
+   * arrived, returning the difference to the budget. A chunked request reserves the full
+   * per-request limit while its body streams in, but holds only its real size for the long tail of
+   * queueing and execution.
+   */
+  private void reconcileRequestBytes(final RoutingContext routingContext) {
+    final AtomicLong reservation = routingContext.get(RESERVED_REQUEST_BYTES);
+    final Buffer bufferedBody = routingContext.body().buffer();
+    if (reservation != null && bufferedBody != null) {
+      final long reserved = reservation.get();
+      final long actual = bufferedBody.length();
+      if (actual < reserved && reservation.compareAndSet(reserved, actual)) {
+        activeRequestBytes.addAndGet(actual - reserved);
+      }
+    }
+    routingContext.next();
+  }
+
+  private void markExecutionQueued(final RoutingContext routingContext) {
+    routingContext.put(EXECUTION_QUEUED, Boolean.TRUE);
+    routingContext.next();
+  }
+
+  private Handler<RoutingContext> releasingRequestBytesAfter(
+      final Handler<RoutingContext> executorHandler) {
+    return routingContext -> {
+      try {
+        executorHandler.handle(routingContext);
+      } finally {
+        releaseRequestBytes(routingContext);
+      }
+    };
+  }
+
+  private void releaseRequestBytes(final RoutingContext routingContext) {
+    final AtomicLong reservation = routingContext.get(RESERVED_REQUEST_BYTES);
+    if (reservation != null) {
+      activeRequestBytes.addAndGet(-reservation.getAndSet(0));
+    }
   }
 
   private void createSpan(final RoutingContext routingContext) {
@@ -592,7 +860,7 @@ public class EngineJsonRpcService {
             .getClientAuthConfiguration()
             .ifPresent(
                 clientAuthConfiguration ->
-                    applyTlsClientAuth(clientAuthConfiguration, httpServerOptions));
+                    TlsClientAuthOptions.apply(clientAuthConfiguration, httpServerOptions));
       } catch (final RuntimeException re) {
         throw new JsonRpcServiceException(
             String.format(
@@ -600,19 +868,6 @@ public class EngineJsonRpcService {
                 re.getMessage()));
       }
     }
-  }
-
-  private void applyTlsClientAuth(
-      final TlsClientAuthConfiguration clientAuthConfiguration,
-      final HttpServerOptions httpServerOptions) {
-    httpServerOptions.setClientAuth(ClientAuth.REQUIRED);
-    clientAuthConfiguration
-        .getKnownClientsFile()
-        .ifPresent(
-            knownClientsFile ->
-                httpServerOptions.setTrustOptions(
-                    allowlistClients(
-                        knownClientsFile, clientAuthConfiguration.isCaClientsEnabled())));
   }
 
   private String tlsLogMessage() {

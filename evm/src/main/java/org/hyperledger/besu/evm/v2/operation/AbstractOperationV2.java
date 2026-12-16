@@ -17,10 +17,13 @@ package org.hyperledger.besu.evm.v2.operation;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.account.MutableAccount;
+import org.hyperledger.besu.evm.frame.Eip7928AccessList;
 import org.hyperledger.besu.evm.frame.ExceptionalHaltReason;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 import org.hyperledger.besu.evm.operation.Operation;
+
+import java.util.Optional;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.units.bigints.UInt256;
@@ -39,6 +42,36 @@ public abstract class AbstractOperationV2 implements Operation {
   /** Shared overflow response (zero gas cost). */
   public static final Operation.OperationResult OVERFLOW_RESPONSE =
       new Operation.OperationResult(0L, ExceptionalHaltReason.TOO_MANY_STACK_ITEMS);
+
+  /**
+   * Empties the stack of an operation that halts on a stack underflow. The v1 operations pop their
+   * arguments one at a time, so they have popped every item when they underflow, and tracers show
+   * the stack after the halt.
+   *
+   * @param frame the frame
+   * @param result the underflow result
+   * @return the result
+   */
+  static Operation.OperationResult haltPoppingAll(
+      final MessageFrame frame, final Operation.OperationResult result) {
+    frame.setTopV2(0);
+    return result;
+  }
+
+  /**
+   * Pops the arguments the v1 version of an operation has popped before it halts, as tracers show
+   * the stack after the halt.
+   *
+   * @param frame the frame
+   * @param popped the number of arguments the v1 operation has popped
+   * @param result the halt result
+   * @return the result
+   */
+  static Operation.OperationResult haltPopping(
+      final MessageFrame frame, final int popped, final Operation.OperationResult result) {
+    frame.setTopV2(frame.stackTopV2() - popped);
+    return result;
+  }
 
   private final int opcode;
   private final String name;
@@ -108,7 +141,10 @@ public abstract class AbstractOperationV2 implements Operation {
    */
   protected Account getAccount(final Address address, final MessageFrame frame) {
     final Account account = frame.getWorldUpdater().get(address);
-    frame.getEip7928AccessList().ifPresent(t -> t.addTouchedAccount(address));
+    final Optional<Eip7928AccessList> accessList = frame.getEip7928AccessList();
+    if (accessList.isPresent()) {
+      accessList.get().addTouchedAccount(address);
+    }
     return account;
   }
 
@@ -123,7 +159,10 @@ public abstract class AbstractOperationV2 implements Operation {
    */
   protected MutableAccount getMutableAccount(final Address address, final MessageFrame frame) {
     final MutableAccount account = frame.getWorldUpdater().getAccount(address);
-    frame.getEip7928AccessList().ifPresent(t -> t.addTouchedAccount(address));
+    final Optional<Eip7928AccessList> accessList = frame.getEip7928AccessList();
+    if (accessList.isPresent()) {
+      accessList.get().addTouchedAccount(address);
+    }
     return account;
   }
 
@@ -139,7 +178,10 @@ public abstract class AbstractOperationV2 implements Operation {
    */
   protected MutableAccount getOrCreateAccount(final Address address, final MessageFrame frame) {
     final MutableAccount account = frame.getWorldUpdater().getOrCreate(address);
-    frame.getEip7928AccessList().ifPresent(t -> t.addTouchedAccount(address));
+    final Optional<Eip7928AccessList> accessList = frame.getEip7928AccessList();
+    if (accessList.isPresent()) {
+      accessList.get().addTouchedAccount(address);
+    }
     return account;
   }
 
@@ -153,7 +195,10 @@ public abstract class AbstractOperationV2 implements Operation {
    */
   protected MutableAccount getSenderAccount(final MessageFrame frame) {
     final MutableAccount account = frame.getWorldUpdater().getSenderAccount(frame);
-    frame.getEip7928AccessList().ifPresent(t -> t.addTouchedAccount(account.getAddress()));
+    final Optional<Eip7928AccessList> accessList = frame.getEip7928AccessList();
+    if (accessList.isPresent()) {
+      accessList.get().addTouchedAccount(account.getAddress());
+    }
     return account;
   }
 
@@ -170,9 +215,10 @@ public abstract class AbstractOperationV2 implements Operation {
   protected UInt256 getStorageValue(
       final Account account, final UInt256 slotKey, final MessageFrame frame) {
     final UInt256 slotValue = account.getStorageValue(slotKey);
-    frame
-        .getEip7928AccessList()
-        .ifPresent(t -> t.addSlotAccessForAccount(account.getAddress(), slotKey));
+    final Optional<Eip7928AccessList> accessList = frame.getEip7928AccessList();
+    if (accessList.isPresent()) {
+      accessList.get().addSlotAccessForAccount(account.getAddress(), slotKey);
+    }
     return slotValue;
   }
 }
