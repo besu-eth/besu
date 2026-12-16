@@ -300,7 +300,8 @@ public class EngineNewPayloadV3Test extends EngineNewPayloadV2Test {
             getMinSupportedTimestamp(),
             new BlockProcessingResult(Optional.of(new BlockProcessingOutputs(List.of()))),
             excessBlobGas,
-            blobGasUsed);
+            blobGasUsed,
+            fixture -> fixture.gasLimit(30_000_000L));
 
     var resp =
         resp(

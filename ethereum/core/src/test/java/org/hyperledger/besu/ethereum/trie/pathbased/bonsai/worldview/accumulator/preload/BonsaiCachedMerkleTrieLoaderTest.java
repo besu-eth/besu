@@ -237,6 +237,25 @@ class BonsaiCachedMerkleTrieLoaderTest {
   }
 
   @Test
+  void shouldServeTheEmptyNodeWithoutReadingTheStorage() {
+    final Hash accountHash = accounts.get(0).addressHash();
+    Mockito.clearInvocations(inMemoryWorldState);
+    for (final BonsaiCachedMerkleTrieLoader loader :
+        List.of(merkleTrieLoader, new NoOpBonsaiCachedMerkleTrieLoader())) {
+      assertThat(
+              loader.getAccountStateTrieNode(
+                  inMemoryWorldState, Bytes.EMPTY, MerkleTrie.EMPTY_TRIE_NODE_HASH))
+          .contains(MerkleTrie.EMPTY_TRIE_NODE);
+      assertThat(
+              loader.getAccountStorageTrieNode(
+                  inMemoryWorldState, accountHash, Bytes.EMPTY, MerkleTrie.EMPTY_TRIE_NODE_HASH))
+          .contains(MerkleTrie.EMPTY_TRIE_NODE);
+    }
+    Mockito.verify(inMemoryWorldState, Mockito.never())
+        .getTrieNodeFromCacheOrStorage(Mockito.any(), Mockito.any());
+  }
+
+  @Test
   void shouldFallbackWhenAccountNodesIsNotInCache() {
     final StoredMerklePatriciaTrie<Bytes, Bytes> cachedTrie =
         new StoredMerklePatriciaTrie<>(

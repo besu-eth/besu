@@ -66,14 +66,7 @@ public class GasLimitRangeAndDeltaValidationRule extends AbstractGasLimitSpecifi
       return false;
     }
 
-    long parentGasLimit =
-        baseFeeMarket
-            .filter(
-                baseFeeMarket ->
-                    BaseFeeMarket.ValidationMode.INITIAL.equals(
-                        baseFeeMarket.gasLimitValidationMode(header.getNumber())))
-            .map(baseFeeMarket -> parent.getGasLimit() * baseFeeMarket.getSlackCoefficient())
-            .orElse(parent.getGasLimit());
+    long parentGasLimit = deltaBaseGasLimit(parent, header.getNumber(), baseFeeMarket);
 
     final long difference = Math.abs(parentGasLimit - gasLimit);
     final long bounds = deltaBound(parentGasLimit);
@@ -85,6 +78,47 @@ public class GasLimitRangeAndDeltaValidationRule extends AbstractGasLimitSpecifi
     }
 
     return true;
+  }
+
+  /**
+   * The largest gas limit that a child of {@code parent} can have under the delta rule.
+   *
+   * <p>The rule's own {@code maxGasLimit} range check is not applied, so the rule may still reject
+   * it.
+   *
+   * @param parent the parent block header
+   * @param blockNumber the number of the child block
+   * @param baseFeeMarket the child's base fee market, if it has one
+   * @return the largest gas limit the child may have, saturated at {@link Long#MAX_VALUE}
+   */
+  public static long maxGasLimitAfter(
+      final BlockHeader parent,
+      final long blockNumber,
+      final Optional<BaseFeeMarket> baseFeeMarket) {
+    final long parentGasLimit = deltaBaseGasLimit(parent, blockNumber, baseFeeMarket);
+    final long bound = deltaBound(parentGasLimit);
+    if (bound == 0) {
+      // no difference is below a zero bound, so the parent gas limit itself is the tightest cap
+      return parentGasLimit;
+    }
+    // the bound is exclusive
+    final long maxIncrease = bound - 1;
+    return parentGasLimit > Long.MAX_VALUE - maxIncrease
+        ? Long.MAX_VALUE
+        : parentGasLimit + maxIncrease;
+  }
+
+  private static long deltaBaseGasLimit(
+      final BlockHeader parent,
+      final long blockNumber,
+      final Optional<BaseFeeMarket> baseFeeMarket) {
+    return baseFeeMarket
+        .filter(
+            market ->
+                BaseFeeMarket.ValidationMode.INITIAL.equals(
+                    market.gasLimitValidationMode(blockNumber)))
+        .map(market -> parent.getGasLimit() * market.getSlackCoefficient())
+        .orElse(parent.getGasLimit());
   }
 
   @Override

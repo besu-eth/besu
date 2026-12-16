@@ -15,12 +15,17 @@
 package org.hyperledger.besu.ethereum.trie.patricia;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import org.hyperledger.besu.ethereum.trie.KeyValueMerkleStorage;
 import org.hyperledger.besu.ethereum.trie.MerkleStorage;
 import org.hyperledger.besu.services.kvstore.InMemoryKeyValueStorage;
 
+import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 
 import org.apache.tuweni.bytes.Bytes;
@@ -432,6 +437,51 @@ class ParallelStoredMerklePatriciaTrieTest {
 
     assertThat(parallelTrie.get(key)).isEmpty();
     assertThat(parallelTrie.getRootHash()).isEqualTo(sequentialTrie.getRootHash());
+  }
+
+  @Test
+  void failedMergeWaitsForForkedSiblingsBeforeThrowing() throws Exception {
+    // Two updates under nibble 0 form a forked group; the single update under nibble 1 runs on the
+    // calling thread and fails. The pool's only worker runs the commit, so no other thread can
+    // steal the forked group: it runs before the commit throws only if the failing traversal
+    // joins it first.
+    try (final ForkJoinPool singleWorkerPool = new ForkJoinPool(1)) {
+      final ParallelStoredMerklePatriciaTrie<Bytes, Bytes> trie =
+          new ParallelStoredMerklePatriciaTrie<>(
+              parallelStorage::get, Function.identity(), Function.identity(), singleWorkerPool);
+      final Bytes forked = createKey(0x01, 0x00, 0x00, 0x00);
+      final Bytes forkedOther = createKey(0x02, 0x00, 0x00, 0x00);
+      final Bytes sequentialFailing = createKey(0x10, 0x00, 0x00, 0x00);
+      for (final Bytes key : List.of(forked, forkedOther, sequentialFailing)) {
+        trie.put(key, createValue(1));
+      }
+      trie.commit(parallelStorage::put);
+
+      final AtomicBoolean forkedMergeFinished = new AtomicBoolean(false);
+      trie.putDeferred(
+          forked,
+          prior -> {
+            forkedMergeFinished.set(true);
+            return Optional.of(createValue(2));
+          });
+      trie.putDeferred(forkedOther, prior -> Optional.of(createValue(3)));
+      trie.putDeferred(
+          sequentialFailing,
+          prior -> {
+            throw new IllegalStateException("merge failed");
+          });
+
+      final boolean forkedMergeFinishedWhenCommitThrew =
+          singleWorkerPool
+              .submit(
+                  () -> {
+                    assertThatThrownBy(() -> trie.commit(parallelStorage::put))
+                        .isInstanceOf(IllegalStateException.class);
+                    return forkedMergeFinished.get();
+                  })
+              .get(10, TimeUnit.SECONDS);
+      assertThat(forkedMergeFinishedWhenCommitThrew).isTrue();
+    }
   }
 
   @Test
