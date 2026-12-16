@@ -19,6 +19,7 @@ import static com.google.common.base.Preconditions.checkState;
 
 import org.hyperledger.besu.cryptoservices.NodeKey;
 import org.hyperledger.besu.ethereum.core.Util;
+import org.hyperledger.besu.ethereum.p2p.config.DiscoveryConfiguration;
 import org.hyperledger.besu.ethereum.p2p.config.NetworkingConfiguration;
 import org.hyperledger.besu.ethereum.p2p.discovery.DiscoveryPeer;
 import org.hyperledger.besu.ethereum.p2p.discovery.DiscoveryPeerFactory;
@@ -33,6 +34,7 @@ import org.hyperledger.besu.ethereum.p2p.peers.EnodeURLImpl;
 import org.hyperledger.besu.ethereum.p2p.peers.MaintainedPeers;
 import org.hyperledger.besu.ethereum.p2p.peers.MutableLocalNode;
 import org.hyperledger.besu.ethereum.p2p.peers.Peer;
+import org.hyperledger.besu.ethereum.p2p.peers.PeerAddressPolicy;
 import org.hyperledger.besu.ethereum.p2p.peers.PeerPrivileges;
 import org.hyperledger.besu.ethereum.p2p.permissions.PeerPermissions;
 import org.hyperledger.besu.ethereum.p2p.permissions.PeerPermissionsDenylist;
@@ -304,11 +306,29 @@ public class DefaultP2PNetwork implements P2PNetwork {
     final long checkMaintainedConnectionsSec =
         config.checkMaintainedConnectionsFrequency().toSeconds();
     peerConnectionScheduler.scheduleWithFixedDelay(
-        this::checkMaintainedConnectionPeers, 2, checkMaintainedConnectionsSec, TimeUnit.SECONDS);
+        () ->
+            runPeriodicTask(
+                "maintained peer connection check", this::checkMaintainedConnectionPeers),
+        2,
+        checkMaintainedConnectionsSec,
+        TimeUnit.SECONDS);
     // Periodically initiate outgoing connections to discovered peers
     final long checkConnectionsSec = config.initiateConnectionsFrequency().toSeconds();
     peerConnectionScheduler.scheduleWithFixedDelay(
-        this::attemptPeerConnections, checkConnectionsSec, checkConnectionsSec, TimeUnit.SECONDS);
+        () -> runPeriodicTask("discovered peer connection sweep", this::attemptPeerConnections),
+        checkConnectionsSec,
+        checkConnectionsSec,
+        TimeUnit.SECONDS);
+  }
+
+  // scheduleWithFixedDelay cancels every later run of a task that throws, so one failure must not
+  // escape and silently stop the node from dialing peers.
+  private static void runPeriodicTask(final String name, final Runnable task) {
+    try {
+      task.run();
+    } catch (final RuntimeException e) {
+      LOG.warn("Periodic {} failed; it will run again on its next tick", name, e);
+    }
   }
 
   @Override
@@ -389,6 +409,12 @@ public class DefaultP2PNetwork implements P2PNetwork {
   DNSDaemonListener createDaemonListener() {
     return (seq, records) -> {
       for (final EthereumNodeRecord record : records) {
+        if (!isDnsRecordAddressAllowed(record)) {
+          LOG.trace(
+              "Ignoring ENR from DNS discovery for {}: its address is not allowed",
+              record.publicKey());
+          continue;
+        }
         try {
           peerDiscoveryAgent.addPeer(
               DiscoveryPeerFactory.fromEthereumNodeRecord(
@@ -401,6 +427,15 @@ public class DefaultP2PNetwork implements P2PNetwork {
         }
       }
     };
+  }
+
+  private boolean isDnsRecordAddressAllowed(final EthereumNodeRecord record) {
+    // A DNS tree is published, not sent by a peer, so there is no address to measure it against:
+    // the local node's own stands in
+    final DiscoveryConfiguration discoveryConfiguration = config.discoveryConfiguration();
+    return Stream.of(record.getIpV4Address(), record.getIpV6Address())
+        .flatMap(Optional::stream)
+        .allMatch(discoveryConfiguration::isDiscoveredPeerAddressAllowedForLocalNode);
   }
 
   @VisibleForTesting
@@ -430,11 +465,40 @@ public class DefaultP2PNetwork implements P2PNetwork {
     final int openSlots = rlpxAgent.getMaxPeers() - rlpxAgent.getConnectionCount();
     streamDiscoveredPeers()
         .filter(DiscoveryPeer::isReadyForConnections)
-        .filter(peerDiscoveryAgent::checkForkId)
+        .filter(this::isDiscoveredPeerAddressAllowed)
+        .filter(this::isForkIdCompatible)
         .filter(p -> !rlpxAgent.isConnectingOrConnected(p.getId()))
         .sorted(Comparator.comparing(DiscoveryPeer::getLastAttemptedConnection))
         .limit((long) openSlots * CANDIDATE_OVERPROVISION_FACTOR)
         .forEach(p -> rlpxAgent.connect(p, ConnectSource.MAINTAIN));
+  }
+
+  private boolean isDiscoveredPeerAddressAllowed(final DiscoveryPeer peer) {
+    // Dialed with MAINTAIN, which RlpxAgent doesn't check, so the address is checked here. The
+    // record was measured against where it came from when it was learned; this is the backstop
+    // for addresses that are never a peer, whatever they were learned from.
+    final boolean allowed = PeerAddressPolicy.isAllowedPeerAddress(peer.getEnodeURL().getIp());
+    if (!allowed) {
+      LOG.atTrace()
+          .setMessage("Skipping discovered peer {}: its address {} is not allowed")
+          .addArgument(peer::getLoggableId)
+          .addArgument(() -> peer.getEnodeURL().getIpAsString())
+          .log();
+    }
+    return allowed;
+  }
+
+  private boolean isForkIdCompatible(final DiscoveryPeer peer) {
+    try {
+      return peerDiscoveryAgent.checkForkId(peer);
+    } catch (final RuntimeException e) {
+      LOG.atDebug()
+          .setMessage("Skipping discovered peer {}: its fork ID could not be checked")
+          .addArgument(peer::getId)
+          .setCause(e)
+          .log();
+      return false;
+    }
   }
 
   @Override
@@ -460,6 +524,11 @@ public class DefaultP2PNetwork implements P2PNetwork {
   @Override
   public void subscribe(final Capability capability, final MessageCallback callback) {
     rlpxAgent.subscribeMessage(capability, callback);
+  }
+
+  @Override
+  public void addCapability(final Capability capability) {
+    localNode.addCapability(capability);
   }
 
   @Override

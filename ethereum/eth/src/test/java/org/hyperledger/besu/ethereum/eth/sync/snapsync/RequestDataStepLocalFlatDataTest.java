@@ -30,6 +30,7 @@ import org.hyperledger.besu.ethereum.core.TrieGenerator;
 import org.hyperledger.besu.ethereum.eth.manager.EthContext;
 import org.hyperledger.besu.ethereum.eth.manager.EthScheduler;
 import org.hyperledger.besu.ethereum.eth.sync.snapsync.request.SnapDataRequest;
+import org.hyperledger.besu.ethereum.eth.sync.snapsync.request.UndoLog;
 import org.hyperledger.besu.ethereum.eth.sync.snapsync.request.heal.AccountFlatDatabaseHealingRangeRequest;
 import org.hyperledger.besu.ethereum.eth.sync.snapsync.request.heal.StorageFlatDatabaseHealingRangeRequest;
 import org.hyperledger.besu.ethereum.rlp.RLP;
@@ -43,9 +44,11 @@ import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 import org.hyperledger.besu.plugin.services.storage.WorldStateKeyValueStorage;
 import org.hyperledger.besu.services.tasks.Task;
 
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Supplier;
@@ -168,12 +171,57 @@ public class RequestDataStepLocalFlatDataTest {
             child -> assertThat(child).isInstanceOf(StorageFlatDatabaseHealingRangeRequest.class));
   }
 
+  @Test
+  public void shouldProveLocalFlatStorageOfAContinuationRange() {
+    final Hash accountHash = Hash.wrap(Bytes32.leftPad(Bytes.of(1)));
+    final Bytes32 storageRoot =
+        Bytes32.wrap(
+            PatriciaTrieAccountValue.readFrom(
+                    RLP.input(worldStateStorage.getAccount(accountHash).orElseThrow()))
+                .getStorageRoot()
+                .getBytes());
+    final Bytes32 firstSlot =
+        worldStateStorage
+            .streamFlatStorages(accountHash, RangeManager.MIN_RANGE, RangeManager.MAX_RANGE, 1)
+            .firstKey();
+    // the range starts just after the first slot, not on a slot
+    final Map.Entry<Bytes32, Bytes32> range =
+        RangeManager.generateRanges(
+                firstSlot.toUnsignedBigInteger().add(BigInteger.ONE),
+                RangeManager.MAX_RANGE.toUnsignedBigInteger(),
+                1)
+            .entrySet()
+            .iterator()
+            .next();
+    final StorageFlatDatabaseHealingRangeRequest request =
+        SnapDataRequest.createStorageFlatHealingRangeRequest(
+            stateRoot,
+            Bytes32.wrap(accountHash.getBytes()),
+            storageRoot,
+            range.getKey(),
+            range.getValue());
+
+    final CompletableFuture<Task<SnapDataRequest>> result =
+        requestDataStep.requestLocalFlatStorages(new StubTask(request));
+    runScheduled();
+
+    assertThat(result).isDone();
+    assertRangeProven(request);
+  }
+
+  private void runScheduled() {
+    final List<Runnable> toRun = new ArrayList<>(scheduled);
+    scheduled.clear();
+    toRun.forEach(Runnable::run);
+  }
+
   // a range that failed its proof would be read again from the trie when it is persisted
   private void assertRangeProven(final SnapDataRequest request) {
     final WorldStateStorageCoordinator coordinator = spy(worldStateStorageCoordinator);
     final WorldStateKeyValueStorage.Updater updater = spy(worldStateStorage.updater());
 
-    request.persist(coordinator, updater, downloadState, snapSyncState, snapSyncConfiguration);
+    request.persist(
+        coordinator, updater, downloadState, snapSyncState, snapSyncConfiguration, new UndoLog());
 
     verifyNoInteractions(coordinator, updater);
   }

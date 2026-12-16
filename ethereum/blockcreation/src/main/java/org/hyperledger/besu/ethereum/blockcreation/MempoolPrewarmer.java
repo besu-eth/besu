@@ -38,7 +38,7 @@ import org.hyperledger.besu.ethereum.processing.TransactionProcessingResult;
 import org.hyperledger.besu.ethereum.transaction.TransactionSimulator;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.BonsaiWorldState;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
-import org.hyperledger.besu.evm.frame.MessageFrame;
+import org.hyperledger.besu.evm.internal.InterruptibleExecution;
 import org.hyperledger.besu.evm.tracing.OperationTracer;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 import org.hyperledger.besu.metrics.BesuMetricCategory;
@@ -72,7 +72,6 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
 import com.google.common.annotations.VisibleForTesting;
-import org.apache.tuweni.bytes.Bytes;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -122,6 +121,14 @@ public class MempoolPrewarmer implements AutoCloseable {
   @Nullable private volatile Warming warming;
   // the last prewarming a payload stopped, which its block counts against once the block is known
   private final AtomicReference<Warming> stoppedForPayload = new AtomicReference<>();
+  // orders the starts and stops, which forkchoiceUpdated and newPayload calls make concurrently
+  private final Object lock = new Object();
+  // the blocks executing, guarded by lock
+  private int blocksExecuting;
+  // the head prewarming was last started for while a block executed, guarded by lock
+  @Nullable private BlockHeader startAfterExecution;
+  // the executions running right now, so a stop can interrupt those whose warming it ended
+  private final Set<RunningExecution> interruptibleExecutions = ConcurrentHashMap.newKeySet();
 
   private final Counter executedTransactions;
   private final Counter invalidTransactions;
@@ -248,89 +255,149 @@ public class MempoolPrewarmer implements AutoCloseable {
   /**
    * Starts prewarming for a new head, stopping any prewarming for an earlier one. Prewarming that
    * stopped while the head stayed resumes with the gas budget it has left, until the next slot is
-   * over.
+   * over. While a block executes, prewarming starts once the execution has ended.
    *
    * @param head the new head
    */
   public void start(final BlockHeader head) {
+    synchronized (lock) {
+      if (blocksExecuting > 0) {
+        // a forkchoice update can arrive while a payload executes, and prewarming would compete
+        // with the payload's execution
+        startAfterExecution = head;
+        return;
+      }
+      final Warming next = nextWarming(head);
+      if (next == null) {
+        return;
+      }
+      warming = next;
+      interruptStaleExecutions();
+      try {
+        coordinator.execute(() -> warm(next));
+      } catch (final RejectedExecutionException e) {
+        LOG.debug("Not prewarming for head {}, the prewarmer is closed", head.toLogString());
+      }
+    }
+  }
+
+  /** The prewarming to start for the head, or null if there is none to start. */
+  @Nullable
+  private Warming nextWarming(final BlockHeader head) {
     if (!transactionPool.isEnabled()) {
       // the pool offers nothing to warm until it is enabled again
       stop(Optional.empty());
-      return;
+      return null;
     }
     final Warming current = warming;
-    final Warming next;
     if (current != null
         && current.head().getHash().equals(head.getHash())
         && clock.millis() < current.deadline()) {
       if (isCurrent(current) || current.building().get()) {
-        return;
+        return null;
       }
       // the budget caps the work for a head, however often a block that does not become the head
       // stops it
-      next = current.resumed(generation.incrementAndGet());
-    } else {
-      final long timestamp;
-      try {
-        timestamp = slotTimestamp(head);
-      } catch (final RuntimeException e) {
-        LOG.debug("Cannot prewarm for head {}", head.toLogString(), e);
-        return;
-      }
-      final long gasLimit = head.getGasLimit();
-      next =
-          new Warming(
-              generation.incrementAndGet(),
-              head,
-              timestamp,
-              gasLimit > Long.MAX_VALUE / gasLimitMultiplier
-                  ? Long.MAX_VALUE
-                  : gasLimit * gasLimitMultiplier);
+      return current.resumed(generation.incrementAndGet());
     }
-    warming = next;
+    final long timestamp;
     try {
-      coordinator.execute(() -> warm(next));
-    } catch (final RejectedExecutionException e) {
-      LOG.debug("Not prewarming for head {}, the prewarmer is closed", head.toLogString());
+      timestamp = slotTimestamp(head);
+    } catch (final RuntimeException e) {
+      LOG.debug("Cannot prewarm for head {}", head.toLogString(), e);
+      return null;
     }
+    final long gasLimit = head.getGasLimit();
+    return new Warming(
+        generation.incrementAndGet(),
+        head,
+        timestamp,
+        gasLimit > Long.MAX_VALUE / gasLimitMultiplier
+            ? Long.MAX_VALUE
+            : gasLimit * gasLimitMultiplier);
   }
 
   /**
    * Stops prewarming, as a payload arrived and is about to be checked. Executions already running
-   * stop when their transaction next enters or leaves a call.
+   * are interrupted and stop at the EVM's next kill-switch poll.
    */
   public void stopForPayload() {
-    final Warming stopped = warming;
-    final long running = generation.getAndIncrement();
-    if (stopped != null && stopped.generation() == running) {
-      stoppedForPayload.set(stopped);
+    synchronized (lock) {
+      final Warming stopped = warming;
+      final long running = generation.getAndIncrement();
+      if (stopped != null && stopped.generation() == running) {
+        stoppedForPayload.set(stopped);
+      }
     }
+    interruptStaleExecutions();
   }
 
   /**
-   * Stops prewarming, as a block arrived or mining stops. Executions already running stop when
-   * their transaction next enters or leaves a call.
+   * Stops prewarming, as a block arrived or mining stops. Executions already running are
+   * interrupted and stop at the EVM's next kill-switch poll.
    *
    * @param arrivingBlock the block that arrived, if one did
    */
   public void stop(final Optional<Block> arrivingBlock) {
-    final Warming current = warming;
-    final long running = generation.getAndIncrement();
-    final Warming stoppedEarlier = stoppedForPayload.getAndSet(null);
-    // the block's execution starts now, so these executions run alongside it
-    if (arrivingBlock.isPresent()) {
-      blockStartedNanos = System.nanoTime();
-      executionsRunningAtBlock.inc(runningExecutions.get());
+    synchronized (lock) {
+      final Warming current = warming;
+      final long running = generation.getAndIncrement();
+      final Warming stoppedEarlier = stoppedForPayload.getAndSet(null);
+      // the block's execution starts now, so these executions run alongside it
+      if (arrivingBlock.isPresent()) {
+        blockStartedNanos = System.nanoTime();
+        executionsRunningAtBlock.inc(runningExecutions.get());
+      }
+      interruptStaleExecutions();
+      // a block counts once, and only against prewarming that ran until it or its payload arrived
+      final Warming stopped =
+          current != null && current.generation() == running ? current : stoppedEarlier;
+      if (stopped == null) {
+        return;
+      }
+      arrivingBlock
+          .filter(block -> block.getHeader().getParentHash().equals(stopped.head().getHash()))
+          .ifPresent(block -> countPrewarmed(stopped, block));
     }
-    // a block counts once, and only against prewarming that ran until it or its payload arrived
-    final Warming stopped =
-        current != null && current.generation() == running ? current : stoppedEarlier;
-    if (stopped == null) {
-      return;
+  }
+
+  /**
+   * Stops prewarming while a block executes, as the block arrived and is about to be executed. Each
+   * call is followed by a call to {@link #executionEnded()} once the execution ends. Never throws,
+   * as prewarming must not fail the block.
+   *
+   * @param block the block about to be executed
+   */
+  public void stopForExecution(final Block block) {
+    synchronized (lock) {
+      blocksExecuting++;
+      try {
+        stop(Optional.of(block));
+      } catch (final RuntimeException e) {
+        LOG.debug("Failed to stop prewarming for block {}", block.toLogString(), e);
+      }
     }
-    arrivingBlock
-        .filter(block -> block.getHeader().getParentHash().equals(stopped.head().getHash()))
-        .ifPresent(block -> countPrewarmed(stopped, block));
+  }
+
+  /**
+   * Ends the stop of a {@link #stopForExecution(Block)} call. Once no block executes any more,
+   * prewarming starts for the head it was last started for in the meantime, if any. Never throws,
+   * as prewarming must not fail the block.
+   */
+  public void executionEnded() {
+    synchronized (lock) {
+      blocksExecuting--;
+      if (blocksExecuting > 0 || startAfterExecution == null) {
+        return;
+      }
+      final BlockHeader head = startAfterExecution;
+      startAfterExecution = null;
+      try {
+        start(head);
+      } catch (final RuntimeException e) {
+        LOG.debug("Failed to start prewarming for head {}", head.toLogString(), e);
+      }
+    }
   }
 
   /**
@@ -338,21 +405,34 @@ public class MempoolPrewarmer implements AutoCloseable {
    * itself. Prewarming does not start again for the same head before the next slot is over.
    */
   public void stopForBlockBuilding() {
-    final Warming current = warming;
-    if (current != null) {
-      current.building().set(true);
+    synchronized (lock) {
+      if (startAfterExecution != null) {
+        // block building starts on that head, so its prewarming must exist to be marked as building
+        final Warming next = nextWarming(startAfterExecution);
+        if (next != null) {
+          warming = next;
+        }
+        startAfterExecution = null;
+      }
+      final Warming current = warming;
+      if (current != null) {
+        current.building().set(true);
+      }
+      generation.incrementAndGet();
     }
-    generation.incrementAndGet();
+    interruptStaleExecutions();
   }
 
   /**
    * Stops prewarming for good and waits for the running pass and executions to end, so that none of
-   * them reads the chain or the state after its storage is closed. An execution that makes no calls
-   * runs until its gas runs out, so its gas limit bounds the wait.
+   * them reads the chain or the state after its storage is closed. Running executions are
+   * interrupted; one blocked in a precompile or a storage read stops at its first kill-switch poll
+   * after returning to the EVM, so in the worst case its gas limit still bounds the wait.
    */
   @Override
   public void close() {
     generation.incrementAndGet();
+    interruptStaleExecutions();
     transactionPool.unsubscribePendingTransactions(poolSubscription);
     coordinator.shutdownNow();
     executors.shutdown();
@@ -362,6 +442,11 @@ public class MempoolPrewarmer implements AutoCloseable {
     } catch (final InterruptedException e) {
       Thread.currentThread().interrupt();
     }
+  }
+
+  @VisibleForTesting
+  int registeredExecutions() {
+    return interruptibleExecutions.size();
   }
 
   @VisibleForTesting
@@ -479,8 +564,9 @@ public class MempoolPrewarmer implements AutoCloseable {
   }
 
   /**
-   * Waits for an execution while its warming is current. An execution that makes no calls runs on
-   * after a stop, and would otherwise hold up the warming for the next head.
+   * Waits for an execution while its warming is current. An execution outlives a stop until its
+   * next kill-switch poll, or longer if it was blocked outside the EVM when the armed window
+   * lapsed, and would otherwise hold up the warming for the next head.
    *
    * @return whether the warming is still current
    */
@@ -599,6 +685,18 @@ public class MempoolPrewarmer implements AutoCloseable {
     if (!isWarming(warming)) {
       return;
     }
+    final RunningExecution runningExecution =
+        new RunningExecution(warming, new InterruptibleExecution());
+    interruptibleExecutions.add(runningExecution);
+    try {
+      runningExecution.interruptible().run(() -> executeSender(warming, execution, transactions));
+    } finally {
+      interruptibleExecutions.remove(runningExecution);
+    }
+  }
+
+  private void executeSender(
+      final Warming warming, final Execution execution, final List<Transaction> transactions) {
     // a sender that fails is not tried again until it has new transactions
     transactions.forEach(transaction -> warming.attempted().add(transaction.getHash()));
     try (final MutableWorldState worldState = headWorldState(warming.head())) {
@@ -612,7 +710,6 @@ public class MempoolPrewarmer implements AutoCloseable {
       // the senders share the hashes found, each walking the chain on its own
       final BlockHashLookup blockHashLookup = execution.blockHashLookup().forkForParallelWorker();
       final WorldUpdater updater = worldState.updater();
-      final OperationTracer tracer = new StoppingTracer(warming);
       for (final Transaction transaction : transactions) {
         // runs for a sender's new transactions are charged again, so the budget caps the work
         if (!isWarming(warming) || !reserve(warming, transaction.getGasLimit())) {
@@ -629,7 +726,7 @@ public class MempoolPrewarmer implements AutoCloseable {
                   execution.header(),
                   transaction,
                   execution.header().getCoinbase(),
-                  tracer,
+                  OperationTracer.NO_TRACING,
                   blockHashLookup,
                   VALIDATION_PARAMS,
                   execution.blobGasPrice());
@@ -641,7 +738,7 @@ public class MempoolPrewarmer implements AutoCloseable {
           }
         }
         if (!isCurrent(warming)) {
-          // the tracer may have stopped the transaction halfway
+          // the kill switch may have stopped the transaction halfway, as an invalid result
           break;
         }
         if (result.isInvalid()) {
@@ -664,6 +761,18 @@ public class MempoolPrewarmer implements AutoCloseable {
           .addArgument(() -> transactions.getFirst().getSender())
           .setCause(e)
           .log();
+    }
+  }
+
+  /**
+   * Interrupts the running executions of warmings that are no longer current, so they stop at the
+   * EVM's next kill-switch poll instead of at their next call or at their gas limit.
+   */
+  private void interruptStaleExecutions() {
+    for (final RunningExecution runningExecution : interruptibleExecutions) {
+      if (!isCurrent(runningExecution.warming())) {
+        runningExecution.interruptible().interrupt();
+      }
     }
   }
 
@@ -696,48 +805,26 @@ public class MempoolPrewarmer implements AutoCloseable {
   }
 
   /**
-   * Stops an execution once its warming is over. It looks when a call starts or ends rather than at
-   * every operation, so that EVM v2 leaves out its per-operation tracer calls. EVM v1 makes them
-   * for every tracer but {@link OperationTracer#NO_TRACING}.
+   * An execution and the warming it runs for, so a stop interrupts only stale warmings. A class
+   * with identity equality, not a record: Warming's derived hashCode changes as its attempted and
+   * warmed sets fill, and a key whose hash drifts after insertion can never be removed from the
+   * registry again.
    */
-  private final class StoppingTracer implements OperationTracer {
+  private static final class RunningExecution {
     private final Warming warming;
+    private final InterruptibleExecution interruptible;
 
-    private StoppingTracer(final Warming warming) {
+    private RunningExecution(final Warming warming, final InterruptibleExecution interruptible) {
       this.warming = warming;
+      this.interruptible = interruptible;
     }
 
-    @Override
-    public boolean tracesOperations() {
-      return false;
+    private Warming warming() {
+      return warming;
     }
 
-    @Override
-    public void traceContextEnter(final MessageFrame frame) {
-      stopIfOver();
-    }
-
-    @Override
-    public void traceContextReEnter(final MessageFrame frame) {
-      stopIfOver();
-    }
-
-    @Override
-    public void traceContextExit(final MessageFrame frame) {
-      stopIfOver();
-    }
-
-    @Override
-    public void tracePrecompileCall(
-        final MessageFrame frame, final long gasRequirement, final Bytes output) {
-      stopIfOver();
-    }
-
-    private void stopIfOver() {
-      if (!isCurrent(warming)) {
-        // the transaction processor ends an interrupted transaction as invalid
-        throw new RuntimeException(new InterruptedException("Prewarming stopped"));
-      }
+    private InterruptibleExecution interruptible() {
+      return interruptible;
     }
   }
 
@@ -779,8 +866,8 @@ public class MempoolPrewarmer implements AutoCloseable {
 
     /**
      * This prewarming under a new generation, sharing its budget and what ran. The senders that did
-     * not run are tried again, as the stop may have cut them short; executions still running stop
-     * at their next call.
+     * not run are tried again, as the stop may have cut them short; executions still running are
+     * interrupted and stop at the EVM's next kill-switch poll.
      */
     private Warming resumed(final long generation) {
       final Set<Hash> ran = ConcurrentHashMap.newKeySet();

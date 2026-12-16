@@ -65,9 +65,9 @@ class TracedExecutionV2Test {
           }
         };
     // PUSH1 1 PUSH1 2 ADD STOP
-    final MessageFrame frame = start(Bytes.fromHexString("0x600160020100"));
+    final MessageFrame frame = start(Bytes.fromHexString("0x600160020100"), tracer);
 
-    evm.runToHalt(frame, tracer);
+    evm.runToHalt(frame);
 
     assertThat(traced)
         .containsExactly(
@@ -126,9 +126,9 @@ class TracedExecutionV2Test {
             }
           }
         };
-    final MessageFrame frame = start(Bytes.fromHexString(code.toString()));
+    final MessageFrame frame = start(Bytes.fromHexString(code.toString()), tracer);
 
-    evm.runToHalt(frame, tracer);
+    evm.runToHalt(frame);
 
     assertThat(frame.getState()).isEqualTo(MessageFrame.State.CODE_SUCCESS);
     assertThat(mismatches).isEmpty();
@@ -149,9 +149,9 @@ class TracedExecutionV2Test {
           }
         };
     // PUSH1 7 DUP1 PUSH1 2 ADD STOP
-    final MessageFrame frame = start(Bytes.fromHexString("0x60078060020100"));
+    final MessageFrame frame = start(Bytes.fromHexString("0x60078060020100"), tracer);
 
-    evm.runToHalt(frame, tracer);
+    evm.runToHalt(frame);
 
     // pre PUSH1, pre DUP1, pre PUSH1, pre ADD, pre STOP
     assertThat(snapshots).hasSize(5);
@@ -175,9 +175,9 @@ class TracedExecutionV2Test {
           public void traceContextEnter(final MessageFrame frame) {}
         };
     // PUSH1 1 PUSH1 2 ADD STOP
-    final MessageFrame frame = start(Bytes.fromHexString("0x600160020100"));
+    final MessageFrame frame = start(Bytes.fromHexString("0x600160020100"), tracer);
 
-    evm.runToHalt(frame, tracer);
+    evm.runToHalt(frame);
 
     assertThat(frame.getCurrentOperation().getName()).isEqualTo("STOP");
   }
@@ -204,9 +204,9 @@ class TracedExecutionV2Test {
           }
         };
     // PUSH1 1 PUSH1 2 ADD STOP
-    final MessageFrame frame = start(Bytes.fromHexString("0x600160020100"));
+    final MessageFrame frame = start(Bytes.fromHexString("0x600160020100"), tracer);
 
-    evm.runToHalt(frame, tracer);
+    evm.runToHalt(frame);
 
     assertThat(calls).isEmpty();
     assertThat(frame.getCurrentOperation()).isNull();
@@ -274,7 +274,7 @@ class TracedExecutionV2Test {
     // PUSH1 1 PUSH1 2 ADD STOP
     final MessageFrame frame = start(Bytes.fromHexString("0x600160020100"));
 
-    evm.runToHalt(frame, OperationTracer.NO_TRACING);
+    evm.runToHalt(frame);
 
     assertThat(TracedStack.size(frame)).isEqualTo(1);
     assertThat(TracedStack.item(frame, 0)).isEqualTo(Bytes32.leftPad(Bytes.of(3)));
@@ -290,7 +290,15 @@ class TracedExecutionV2Test {
   }
 
   private static MessageFrame start(final Bytes code) {
-    final MessageFrame frame = new TestMessageFrameBuilderV2().code(new Code(code)).build();
+    return start(code, OperationTracer.NO_TRACING);
+  }
+
+  private static MessageFrame start(final Bytes code, final OperationTracer operationTracer) {
+    final MessageFrame frame =
+        new TestMessageFrameBuilderV2()
+            .code(new Code(code))
+            .operationTracer(operationTracer)
+            .build();
     frame.setState(MessageFrame.State.CODE_EXECUTING);
     return frame;
   }

@@ -47,6 +47,7 @@ import org.hyperledger.besu.ethereum.mainnet.BalConfiguration;
 import org.hyperledger.besu.ethereum.mainnet.MainnetBlockHeaderFunctions;
 import org.hyperledger.besu.ethereum.mainnet.MainnetProtocolSchedule;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
+import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 import org.hyperledger.besu.services.kvstore.InMemoryKeyValueStorage;
 import org.hyperledger.besu.testutil.DeterministicEthScheduler;
@@ -100,6 +101,7 @@ public class BackwardSyncStepTest {
   GenericKeyValueStorageFacade<Hash, Block> blocksStorage;
   GenericKeyValueStorageFacade<Hash, Hash> chainStorage;
   GenericKeyValueStorageFacade<String, BlockHeader> sessionDataStorage;
+  GenericKeyValueStorageFacade<Hash, BlockAccessList> blockAccessListsStorage;
 
   @BeforeEach
   public void setup() {
@@ -122,6 +124,11 @@ public class BackwardSyncStepTest {
         new GenericKeyValueStorageFacade<>(
             key -> key.getBytes(StandardCharsets.UTF_8),
             new BlocksHeadersConvertor(new MainnetBlockHeaderFunctions()),
+            new InMemoryKeyValueStorage());
+    blockAccessListsStorage =
+        new GenericKeyValueStorageFacade<>(
+            hash -> hash.getBytes().toArrayUnsafe(),
+            new BlockAccessListConvertor(),
             new InMemoryKeyValueStorage());
 
     Block genesisBlock = blockDataGenerator.genesisBlock();
@@ -327,7 +334,12 @@ public class BackwardSyncStepTest {
   @NotNull
   private BackwardChain createBackwardChain(final int number) {
     final BackwardChain backwardChain =
-        new BackwardChain(headersStorage, blocksStorage, chainStorage, sessionDataStorage);
+        new BackwardChain(
+            headersStorage,
+            blocksStorage,
+            chainStorage,
+            sessionDataStorage,
+            blockAccessListsStorage);
     backwardChain.appendTrustedBlock(remoteBlockchain.getBlockByNumber(number).orElseThrow());
     return backwardChain;
   }

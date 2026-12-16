@@ -52,6 +52,11 @@ public class EthGetBlockReceipts extends AbstractBlockParameterOrBlockHashMethod
   }
 
   @Override
+  protected Object unresolvedTagResult(final JsonRpcRequestContext request) {
+    return null;
+  }
+
+  @Override
   protected BlockParameterOrBlockHash blockParameterOrBlockHash(
       final JsonRpcRequestContext request) {
     try {

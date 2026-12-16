@@ -30,6 +30,8 @@ public enum BlockStateCallError {
   INVALID_PRECOMPILE_ADDRESS(-32000, "Invalid precompile address"),
   /** Move precompile target is the source address. */
   PRECOMPILE_MOVE_TO_SELF(-38022, "MovePrecompileToAddress referenced itself in replacement"),
+  /** Difficulty override of a block after the merge. */
+  DIFFICULTY_OVERRIDE_AFTER_MERGE(-32602, "Difficulty override is not allowed after the merge"),
   /** Duplicated move precompile target. */
   DUPLICATED_PRECOMPILE_TARGET(-38023, "Duplicated move precompile target"),
   /** Transaction nonce is too low. */
@@ -46,6 +48,13 @@ public enum BlockStateCallError {
   GAS_PRICE_BELOW_BASE_FEE(-38012, "BaseFeePerGas too low"),
   /** Intrinsic gas exceeds gas limit. */
   INTRINSIC_GAS_EXCEEDS_GAS_LIMIT(-38013, "Intrinsic gas exceeds gas limit"),
+  /** Init code is larger than the maximum init code size. */
+  MAX_INIT_CODE_SIZE_EXCEEDED(-38025, "Max init code size exceeded"),
+  /** Max priority fee per gas is greater than max fee per gas. */
+  MAX_PRIORITY_FEE_PER_GAS_EXCEEDS_MAX_FEE_PER_GAS(
+      -32602, "Max priority fee per gas exceeds max fee per gas"),
+  /** Transaction chain id is not the chain id of this node. */
+  WRONG_CHAIN_ID(-32000, "Wrong chain id"),
   /** Unknown error. */
   UNKNOWN(-32603, "Internal error"),
   /** Empty simulation result. */
