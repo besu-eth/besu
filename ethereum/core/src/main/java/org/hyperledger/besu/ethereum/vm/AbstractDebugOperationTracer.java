@@ -17,11 +17,13 @@ package org.hyperledger.besu.ethereum.vm;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.operation.AbstractCallOperation;
+import org.hyperledger.besu.evm.operation.InvalidOperation;
 import org.hyperledger.besu.evm.operation.Operation;
 import org.hyperledger.besu.evm.operation.Operation.OperationResult;
 import org.hyperledger.besu.evm.tracing.OpCodeTracerConfigBuilder.OpCodeTracerConfig;
 import org.hyperledger.besu.evm.tracing.OperationTracer;
 import org.hyperledger.besu.evm.tracing.TracedStack;
+import org.hyperledger.besu.evm.v2.operation.AbstractCallOperationV2;
 
 import java.util.HashMap;
 import java.util.Locale;
@@ -100,6 +102,22 @@ public abstract class AbstractDebugOperationTracer implements OperationTracer {
     return virtualOperation && "STOP".equals(opcode) && codeSize == 0;
   }
 
+  /**
+   * The struct log name of an opcode. A byte that the fork does not define is named {@code opcode
+   * 0x<byte> not defined}, as ethereum/execution-apis#986 proposes; 0xfe stays {@code INVALID}
+   * (EIP-141).
+   *
+   * @param name the name of the operation
+   * @param opcode the byte of the operation
+   * @return the name to report in a struct log
+   */
+  public static String structLogOpName(final String name, final int opcode) {
+    if ("INVALID".equals(name) && opcode != InvalidOperation.OPCODE) {
+      return "opcode 0x" + Integer.toHexString(opcode) + " not defined";
+    }
+    return name;
+  }
+
   @Override
   public void tracePreExecution(final MessageFrame frame) {
     final Operation currentOperation = frame.getCurrentOperation();
@@ -142,7 +160,9 @@ public abstract class AbstractDebugOperationTracer implements OperationTracer {
       final OperationResult operationResult,
       final MessageFrame frame) {
     long gasCost = operationResult.getGasCost();
-    if (recordChildCallGas && currentOperation instanceof AbstractCallOperation) {
+    if (recordChildCallGas
+        && (currentOperation instanceof AbstractCallOperation
+            || currentOperation instanceof AbstractCallOperationV2)) {
       gasCost += frame.getMessageFrameStack().getFirst().getRemainingGas();
     }
     return gasCost;

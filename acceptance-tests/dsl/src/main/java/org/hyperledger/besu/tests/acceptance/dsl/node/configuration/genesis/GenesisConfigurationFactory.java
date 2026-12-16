@@ -94,6 +94,12 @@ public class GenesisConfigurationFactory {
         validators, template, QbftExtraDataCodec::createGenesisExtraDataString);
   }
 
+  // Block 0 is mined under IBFT2, so the genesis extra data uses the IBFT2 encoding.
+  public static Optional<String> createIbft2ToQbftMigrationGenesisConfig(
+      final Collection<? extends RunnableNode> validators) {
+    return createIbft2GenesisConfig(validators, "/qbft/migration-ibft2/ibft2-to-qbft.json");
+  }
+
   @SuppressWarnings("unchecked")
   public static Optional<String> createQbftValidatorContractGenesisConfig(
       final Collection<? extends RunnableNode> validators) throws UncheckedIOException {

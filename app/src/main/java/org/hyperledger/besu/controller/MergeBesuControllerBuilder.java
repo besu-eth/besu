@@ -40,16 +40,11 @@ import org.hyperledger.besu.ethereum.eth.manager.peertask.PeerTaskExecutor;
 import org.hyperledger.besu.ethereum.eth.peervalidation.PeerValidator;
 import org.hyperledger.besu.ethereum.eth.peervalidation.RequiredBlocksPeerValidator;
 import org.hyperledger.besu.ethereum.eth.sync.SynchronizerConfiguration;
-import org.hyperledger.besu.ethereum.eth.sync.backwardsync.BackwardChain;
 import org.hyperledger.besu.ethereum.eth.sync.backwardsync.BackwardSync;
-import org.hyperledger.besu.ethereum.eth.sync.backwardsync.BackwardSyncAlgorithmFactory;
-import org.hyperledger.besu.ethereum.eth.sync.backwardsync.BackwardSyncContext;
-import org.hyperledger.besu.ethereum.eth.sync.backwardsync2.BackwardSyncV2;
 import org.hyperledger.besu.ethereum.eth.sync.state.SyncState;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPool;
 import org.hyperledger.besu.ethereum.forkid.ForkIdManager;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
-import org.hyperledger.besu.ethereum.mainnet.ScheduleBasedBlockHeaderFunctions;
 import org.hyperledger.besu.ethereum.worldstate.WorldStateArchive;
 
 import java.util.List;
@@ -83,24 +78,13 @@ public class MergeBesuControllerBuilder extends BesuControllerBuilder {
         transactionPool,
         miningConfiguration,
         syncState,
-        syncConfig.isBackwardSyncV2Enabled()
-            ? new BackwardSyncV2(
-                protocolContext,
-                protocolSchedule,
-                syncConfig,
-                metricsSystem,
-                ethProtocolManager.ethContext(),
-                storageProvider)
-            : new BackwardSyncContext(
-                protocolContext,
-                protocolSchedule,
-                syncConfig,
-                metricsSystem,
-                ethProtocolManager.ethContext(),
-                syncState,
-                BackwardChain.from(
-                    storageProvider, ScheduleBasedBlockHeaderFunctions.create(protocolSchedule)),
-                new BackwardSyncAlgorithmFactory()),
+        new BackwardSync(
+            protocolContext,
+            protocolSchedule,
+            syncConfig,
+            metricsSystem,
+            ethProtocolManager.ethContext(),
+            storageProvider),
         ethProtocolManager.ethContext().getScheduler());
   }
 
@@ -164,7 +148,7 @@ public class MergeBesuControllerBuilder extends BesuControllerBuilder {
    * @param transactionPool the transaction pool
    * @param miningConfiguration the mining parameters
    * @param syncState the sync state
-   * @param backwardSyncContext the backward sync context
+   * @param backwardSync the backward sync
    * @param ethScheduler the scheduler
    * @return the mining coordinator
    */
@@ -174,7 +158,7 @@ public class MergeBesuControllerBuilder extends BesuControllerBuilder {
       final TransactionPool transactionPool,
       final MiningConfiguration miningConfiguration,
       final SyncState syncState,
-      final BackwardSync backwardSyncContext,
+      final BackwardSync backwardSync,
       final EthScheduler ethScheduler) {
 
     this.syncState.set(syncState);
@@ -199,7 +183,7 @@ public class MergeBesuControllerBuilder extends BesuControllerBuilder {
         ethScheduler,
         transactionPool,
         miningConfiguration,
-        backwardSyncContext,
+        backwardSync,
         mempoolPrewarmer);
   }
 

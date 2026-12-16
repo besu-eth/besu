@@ -22,6 +22,7 @@ import java.net.URI;
 import java.util.List;
 
 import com.google.common.collect.Range;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -76,6 +77,7 @@ public class SynchronizerOptionsTest
                 .bytecodeCountPerRequest(
                     SnapSyncConfiguration.DEFAULT_BYTECODE_COUNT_PER_REQUEST + 2)
                 .isSnapServerEnabled(Boolean.TRUE)
+                .snapServerThreads(SnapSyncConfiguration.DEFAULT_SNAP_SERVER_THREADS + 2)
                 .isSnapSyncTransactionIndexingEnabled(Boolean.TRUE)
                 .isSnap2BackfillEnabled(Boolean.FALSE)
                 .build())
@@ -83,7 +85,6 @@ public class SynchronizerOptionsTest
             SnapSyncConfiguration.DEFAULT_SNAP_SYNC_SAVE_PRE_MERGE_HEADERS_ONLY_ENABLED)
         .snapSyncHeadersToCheckpointOnly(
             !SynchronizerConfiguration.DEFAULT_SNAP_SYNC_HEADERS_TO_CHECKPOINT_ONLY)
-        .backwardSyncV2Enabled(!SynchronizerConfiguration.DEFAULT_BACKWARD_SYNC_V2_ENABLED)
         .era1ImportPrepipelineEnabled(true)
         .era1DataUri(URI.create("sepolia.era1.nimbus.team/"));
   }
@@ -106,6 +107,14 @@ public class SynchronizerOptionsTest
   @Override
   protected List<String> getFieldsToIgnore() {
     return List.of("syncMinimumPeerCount");
+  }
+
+  @Test
+  public void snapServerThreadsMustBePositive() {
+    internalTestFailure(
+        "Invalid value for option '--Xsnapsync-server-threads': cannot convert '0' to PositiveNumber",
+        "--Xsnapsync-server-threads",
+        "0");
   }
 
   @Override

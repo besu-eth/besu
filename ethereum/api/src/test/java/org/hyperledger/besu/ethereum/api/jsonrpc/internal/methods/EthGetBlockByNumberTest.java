@@ -25,7 +25,6 @@ import static org.mockito.Mockito.when;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.JsonRpcRequest;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.JsonRpcRequestContext;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.exception.InvalidJsonRpcParameters;
-import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcErrorResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcSuccessResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType;
@@ -150,19 +149,17 @@ public class EthGetBlockByNumberTest {
   }
 
   @Test
-  public void errorWhenAskingFinalizedButFinalizedIsNotPresent() {
+  public void nullWhenAskingFinalizedButFinalizedIsNotPresent() {
     JsonRpcResponse resp = method.response(requestWithParams("finalized", "false"));
-    assertThat(resp.getType()).isEqualTo(RpcResponseType.ERROR);
-    JsonRpcErrorResponse errorResp = (JsonRpcErrorResponse) resp;
-    assertThat(errorResp.getErrorType()).isEqualTo(RpcErrorType.UNKNOWN_BLOCK);
+    assertThat(resp.getType()).isEqualTo(RpcResponseType.SUCCESS);
+    assertThat(((JsonRpcSuccessResponse) resp).getResult()).isNull();
   }
 
   @Test
-  public void errorWhenAskingSafeButSafeIsNotPresent() {
+  public void nullWhenAskingSafeButSafeIsNotPresent() {
     JsonRpcResponse resp = method.response(requestWithParams("safe", "false"));
-    assertThat(resp.getType()).isEqualTo(RpcResponseType.ERROR);
-    JsonRpcErrorResponse errorResp = (JsonRpcErrorResponse) resp;
-    assertThat(errorResp.getErrorType()).isEqualTo(RpcErrorType.UNKNOWN_BLOCK);
+    assertThat(resp.getType()).isEqualTo(RpcResponseType.SUCCESS);
+    assertThat(((JsonRpcSuccessResponse) resp).getResult()).isNull();
   }
 
   @Test

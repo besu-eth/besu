@@ -122,6 +122,14 @@ class BonsaiWorldStateCacheManagerTest {
   }
 
   @Test
+  void headerByRootHashIsTheCachedBlockOfThatRoot() {
+    cacheManager.addCachedLayer(headers[1], headers[1].getStateRoot(), worldStates[1]);
+
+    assertThat(cacheManager.getBlockHeaderByRootHash(uniqueStateRoot(1))).containsSame(headers[1]);
+    assertThat(cacheManager.getBlockHeaderByRootHash(uniqueStateRoot(2))).isEmpty();
+  }
+
+  @Test
   void headWorldStateIsCachedUnderTheBlockOfItsSnapshot() {
     final BonsaiWorldStateKeyValueStorage rootStorage =
         Mockito.mock(BonsaiWorldStateKeyValueStorage.class);

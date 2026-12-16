@@ -177,16 +177,18 @@ class OsakaTargetingGasLimitCalculatorTest {
             targetBlobs,
             OptionalInt.of(customMaxBlobsPerTx),
             OptionalInt.empty());
-    // 3 * 131072 = 393216
-    assertThat(calculator.transactionBlobGasLimitCap())
+    // the user value limits the pool and block building only
+    assertThat(calculator.blockBuilderTransactionBlobGasLimit())
         .isEqualTo(osakaGasCalculator.getBlobGasPerBlob() * customMaxBlobsPerTx);
+    // the protocol limit, used to validate blocks, stays at 6 blobs
+    assertThat(calculator.transactionBlobGasLimitCap()).isEqualTo(0xC0000);
   }
 
   @Test
   void maxBlobsPerTransactionClampedToMaxBlobsPerBlock() {
     int maxBlobsPerBlock = 10;
     int targetBlobs = 9;
-    int tooManyBlobsPerTx = 15; // exceeds maxBlobsPerBlock
+    int tooManyBlobsPerTx = 15; // exceeds the protocol limit and maxBlobsPerBlock
     var calculator =
         new OsakaTargetingGasLimitCalculator(
             0L,
@@ -196,8 +198,27 @@ class OsakaTargetingGasLimitCalculatorTest {
             targetBlobs,
             OptionalInt.of(tooManyBlobsPerTx),
             OptionalInt.empty());
-    // Should be clamped to maxBlobsPerBlock (10), not the user value (15)
+    // Should be clamped to the protocol limit (6), not the user value (15)
+    assertThat(calculator.blockBuilderTransactionBlobGasLimit()).isEqualTo(0xC0000);
+    assertThat(calculator.transactionBlobGasLimitCap()).isEqualTo(0xC0000);
+  }
+
+  @Test
+  void protocolBlobGasLimitPerTransactionClampedToMaxBlobsPerBlock() {
+    int maxBlobsPerBlock = 3;
+    int targetBlobs = 2;
+    var calculator =
+        new OsakaTargetingGasLimitCalculator(
+            0L,
+            feeMarket,
+            osakaGasCalculator,
+            maxBlobsPerBlock,
+            targetBlobs,
+            OptionalInt.empty(),
+            OptionalInt.empty());
     assertThat(calculator.transactionBlobGasLimitCap())
+        .isEqualTo(osakaGasCalculator.getBlobGasPerBlob() * maxBlobsPerBlock);
+    assertThat(calculator.blockBuilderTransactionBlobGasLimit())
         .isEqualTo(osakaGasCalculator.getBlobGasPerBlob() * maxBlobsPerBlock);
   }
 

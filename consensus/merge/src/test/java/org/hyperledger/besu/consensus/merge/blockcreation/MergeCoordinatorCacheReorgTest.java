@@ -48,7 +48,7 @@ import org.hyperledger.besu.ethereum.core.MiningConfiguration;
 import org.hyperledger.besu.ethereum.core.TransactionTestFixture;
 import org.hyperledger.besu.ethereum.eth.manager.EthContext;
 import org.hyperledger.besu.ethereum.eth.manager.EthScheduler;
-import org.hyperledger.besu.ethereum.eth.sync.backwardsync.BackwardSyncContext;
+import org.hyperledger.besu.ethereum.eth.sync.backwardsync.BackwardSync;
 import org.hyperledger.besu.ethereum.eth.transactions.BlobCache;
 import org.hyperledger.besu.ethereum.eth.transactions.ImmutableTransactionPoolConfiguration;
 import org.hyperledger.besu.ethereum.eth.transactions.PendingTransaction;
@@ -114,7 +114,7 @@ public class MergeCoordinatorCacheReorgTest implements MergeGenesisConfigHelper 
       new KeyPair(PRIVATE_KEY1, SIGNATURE_ALGORITHM.get().createPublicKey(PRIVATE_KEY1));
 
   @Mock MergeContext mergeContext;
-  @Mock BackwardSyncContext backwardSyncContext;
+  @Mock BackwardSync backwardSync;
 
   @Mock(answer = Answers.RETURNS_DEEP_STUBS)
   EthContext ethContext;
@@ -249,7 +249,7 @@ public class MergeCoordinatorCacheReorgTest implements MergeGenesisConfigHelper 
             ethScheduler,
             transactionPool,
             miningConfiguration,
-            backwardSyncContext);
+            backwardSync);
   }
 
   /**

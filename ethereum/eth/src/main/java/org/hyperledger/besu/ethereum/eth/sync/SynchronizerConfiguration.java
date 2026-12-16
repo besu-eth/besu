@@ -17,6 +17,7 @@ package org.hyperledger.besu.ethereum.eth.sync;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
 
+import org.hyperledger.besu.ethereum.eth.manager.EthScheduler;
 import org.hyperledger.besu.ethereum.eth.sync.snapsync.SnapSyncConfiguration;
 import org.hyperledger.besu.services.tasks.CachingTaskCollection;
 
@@ -47,6 +48,7 @@ public class SynchronizerConfiguration {
   public static final int DEFAULT_DOWNLOADER_PARALLELISM = 8;
   public static final int DEFAULT_HEADER_DOWNLOAD_PARALLELISM_FACTOR = 20;
   public static final int DEFAULT_TRANSACTIONS_PARALLELISM = 4;
+  public static final int DEFAULT_TX_WORKER_QUEUE_CAPACITY = EthScheduler.TX_WORKER_CAPACITY;
   public static final int DEFAULT_COMPUTATION_PARALLELISM = 2;
   public static final int DEFAULT_WORLD_STATE_TASK_CACHE_SIZE =
       CachingTaskCollection.DEFAULT_CACHE_SIZE;
@@ -60,7 +62,6 @@ public class SynchronizerConfiguration {
   public static final URI DEFAULT_ERA1_DATA_URI = URI.create("https://mainnet.era1.nimbus.team/");
   public static final Integer DEFAULT_ERA1_IMPORT_PREPIPELINE_CONCURRENCY = 1;
   public static final boolean DEFAULT_SNAP_SYNC_HEADERS_TO_CHECKPOINT_ONLY = false;
-  public static final boolean DEFAULT_BACKWARD_SYNC_V2_ENABLED = false;
   // Fast sync config
   private final int syncPivotDistance;
   private final float fastSyncFullValidationRate;
@@ -89,6 +90,7 @@ public class SynchronizerConfiguration {
   private final int downloaderParallelism;
   private final int headerDownloadParallelismFactor;
   private final int transactionsParallelism;
+  private final int txWorkerQueueCapacity;
   private final int computationParallelism;
   private final int maxTrailingPeers;
   private final long worldStateMinMillisBeforeStalling;
@@ -97,7 +99,6 @@ public class SynchronizerConfiguration {
   private final long bodiesDownloadStepTimeoutMillis;
   private final boolean snapSyncSavePreCheckpointHeadersOnlyEnabled;
   private final boolean snapSyncHeadersToCheckpointOnly;
-  private final boolean backwardSyncV2Enabled;
 
   // ERA1 import prepipeline config
   private final boolean era1ImportPrepipelineEnabled;
@@ -125,6 +126,7 @@ public class SynchronizerConfiguration {
       final int downloaderParallelism,
       final int headerDownloadParallelismFactor,
       final int transactionsParallelism,
+      final int txWorkerQueueCapacity,
       final int computationParallelism,
       final int maxTrailingPeers,
       final long receiptsDownloadStepTimeoutMillis,
@@ -132,7 +134,6 @@ public class SynchronizerConfiguration {
       final long bodiesDownloadStepTimeoutMillis,
       final boolean snapSyncSavePreCheckpointHeadersOnlyEnabled,
       final boolean snapSyncHeadersToCheckpointOnly,
-      final boolean backwardSyncV2Enabled,
       final boolean era1ImportPrepipelineEnabled,
       final URI era1DataUri,
       final int era1ImportPrepipelineConcurrency) {
@@ -156,6 +157,7 @@ public class SynchronizerConfiguration {
     this.downloaderParallelism = downloaderParallelism;
     this.headerDownloadParallelismFactor = headerDownloadParallelismFactor;
     this.transactionsParallelism = transactionsParallelism;
+    this.txWorkerQueueCapacity = txWorkerQueueCapacity;
     this.computationParallelism = computationParallelism;
     this.maxTrailingPeers = maxTrailingPeers;
     this.forwardDownloadStepTimeoutMillis = receiptsDownloadStepTimeoutMillis;
@@ -163,7 +165,6 @@ public class SynchronizerConfiguration {
     this.bodiesDownloadStepTimeoutMillis = bodiesDownloadStepTimeoutMillis;
     this.snapSyncSavePreCheckpointHeadersOnlyEnabled = snapSyncSavePreCheckpointHeadersOnlyEnabled;
     this.snapSyncHeadersToCheckpointOnly = snapSyncHeadersToCheckpointOnly;
-    this.backwardSyncV2Enabled = backwardSyncV2Enabled;
     this.era1ImportPrepipelineEnabled = era1ImportPrepipelineEnabled;
     this.era1DataUri = era1DataUri;
     this.era1ImportPrepipelineConcurrency = era1ImportPrepipelineConcurrency;
@@ -180,6 +181,47 @@ public class SynchronizerConfiguration {
    */
   public SyncMode getSyncMode() {
     return syncMode;
+  }
+
+  /**
+   * Returns this configuration with another sync mode.
+   *
+   * @param mode the sync mode
+   * @return a copy that syncs with {@code mode}
+   */
+  public SynchronizerConfiguration withSyncMode(final SyncMode mode) {
+    return new SynchronizerConfiguration(
+        syncPivotDistance,
+        fastSyncFullValidationRate,
+        syncMinimumPeerCount,
+        worldStateHashCountPerRequest,
+        worldStateRequestParallelism,
+        worldStateMaxRequestsWithoutProgress,
+        worldStateMinMillisBeforeStalling,
+        worldStateTaskCacheSize,
+        snapSyncConfiguration,
+        blockPropagationRange,
+        mode,
+        downloaderChangeTargetThresholdByHeight,
+        downloaderChangeTargetThresholdByTd,
+        downloaderHeaderRequestSize,
+        downloaderBodiesRequestSize,
+        downloaderCheckpointRetries,
+        downloaderChainSegmentSize,
+        downloaderParallelism,
+        headerDownloadParallelismFactor,
+        transactionsParallelism,
+        txWorkerQueueCapacity,
+        computationParallelism,
+        maxTrailingPeers,
+        forwardDownloadStepTimeoutMillis,
+        backwardHeadersDownloadStepTimeoutMillis,
+        bodiesDownloadStepTimeoutMillis,
+        snapSyncSavePreCheckpointHeadersOnlyEnabled,
+        snapSyncHeadersToCheckpointOnly,
+        era1ImportPrepipelineEnabled,
+        era1DataUri,
+        era1ImportPrepipelineConcurrency);
   }
 
   /**
@@ -249,6 +291,15 @@ public class SynchronizerConfiguration {
     return transactionsParallelism;
   }
 
+  /**
+   * The capacity of the transaction gossip worker queue.
+   *
+   * @return the maximum number of queued transaction gossip tasks
+   */
+  public int getTxWorkerQueueCapacity() {
+    return txWorkerQueueCapacity;
+  }
+
   public int getComputationParallelism() {
     return computationParallelism;
   }
@@ -312,11 +363,6 @@ public class SynchronizerConfiguration {
     return snapSyncHeadersToCheckpointOnly;
   }
 
-  /** Whether backward sync pipelines its downloads and imports finalized blocks from their BAL. */
-  public boolean isBackwardSyncV2Enabled() {
-    return backwardSyncV2Enabled;
-  }
-
   public boolean era1ImportPrepipelineEnabled() {
     return era1ImportPrepipelineEnabled;
   }
@@ -346,6 +392,7 @@ public class SynchronizerConfiguration {
     private int downloaderParallelism = DEFAULT_DOWNLOADER_PARALLELISM;
     private int headerDownloadParallelismFactor = DEFAULT_HEADER_DOWNLOAD_PARALLELISM_FACTOR;
     private int transactionsParallelism = DEFAULT_TRANSACTIONS_PARALLELISM;
+    private int txWorkerQueueCapacity = DEFAULT_TX_WORKER_QUEUE_CAPACITY;
     private int computationParallelism =
         Math.max(2, Runtime.getRuntime().availableProcessors() - 1);
     private int syncPivotDistance = DEFAULT_PIVOT_DISTANCE_FROM_HEAD;
@@ -358,7 +405,6 @@ public class SynchronizerConfiguration {
     private int worldStateTaskCacheSize = DEFAULT_WORLD_STATE_TASK_CACHE_SIZE;
     private boolean snapSyncSavePreCheckpointHeadersOnlyEnabled = true;
     private boolean snapSyncHeadersToCheckpointOnly = DEFAULT_SNAP_SYNC_HEADERS_TO_CHECKPOINT_ONLY;
-    private boolean backwardSyncV2Enabled = DEFAULT_BACKWARD_SYNC_V2_ENABLED;
     private boolean era1ImportPrepipelineEnabled = DEFAULT_ERA1_IMPORT_PREPIPELINE_ENABLED;
     private URI era1DataUri = DEFAULT_ERA1_DATA_URI;
     private int era1ImportPrepipelineConcurrency = DEFAULT_ERA1_IMPORT_PREPIPELINE_CONCURRENCY;
@@ -446,6 +492,15 @@ public class SynchronizerConfiguration {
       return this;
     }
 
+    public Builder txWorkerQueueCapacity(final int txWorkerQueueCapacity) {
+      checkArgument(
+          txWorkerQueueCapacity >= 1,
+          "--Xsynchronizer-tx-worker-queue-capacity must be at least 1, got %s",
+          txWorkerQueueCapacity);
+      this.txWorkerQueueCapacity = txWorkerQueueCapacity;
+      return this;
+    }
+
     public Builder computationParallelism(final int computationParallelism) {
       this.computationParallelism = computationParallelism;
       return this;
@@ -515,11 +570,6 @@ public class SynchronizerConfiguration {
       return this;
     }
 
-    public Builder backwardSyncV2Enabled(final boolean backwardSyncV2Enabled) {
-      this.backwardSyncV2Enabled = backwardSyncV2Enabled;
-      return this;
-    }
-
     public Builder era1ImportPrepipelineEnabled(final boolean era1ImportPrepipelineEnabled) {
       this.era1ImportPrepipelineEnabled = era1ImportPrepipelineEnabled;
       return this;
@@ -557,6 +607,7 @@ public class SynchronizerConfiguration {
           downloaderParallelism,
           headerDownloadParallelismFactor,
           transactionsParallelism,
+          txWorkerQueueCapacity,
           computationParallelism,
           maxTrailingPeers,
           receiptsDownloadStepTimeoutMillis,
@@ -564,7 +615,6 @@ public class SynchronizerConfiguration {
           bodiesDownloadStepTimeoutMillis,
           snapSyncSavePreCheckpointHeadersOnlyEnabled,
           snapSyncHeadersToCheckpointOnly,
-          backwardSyncV2Enabled,
           era1ImportPrepipelineEnabled,
           era1DataUri,
           era1ImportPrepipelineConcurrency);

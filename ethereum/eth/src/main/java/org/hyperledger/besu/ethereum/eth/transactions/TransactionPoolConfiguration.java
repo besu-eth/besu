@@ -44,6 +44,8 @@ public interface TransactionPoolConfiguration {
     int DEFAULT_MAX_SEND_QUEUE_SIZE_PER_PEER = 100_000;
     boolean DEFAULT_PEER_TRACKER_FORGET_EVICTED_TXS = false;
     Duration DEFAULT_SAVE_RESTORE_TIMEOUT = Duration.ofMinutes(1);
+    int DEFAULT_FULL_BROADCAST_MAX_PEERS = 0;
+    boolean DEFAULT_RELAY_REMOTE_AS_HASHES = false;
 
     TransactionPoolConfiguration.Unstable DEFAULT =
         ImmutableTransactionPoolConfiguration.Unstable.builder().build();
@@ -76,6 +78,16 @@ public interface TransactionPoolConfiguration {
     @Value.Default
     default Duration getSaveRestoreTimeout() {
       return DEFAULT_SAVE_RESTORE_TIMEOUT;
+    }
+
+    @Value.Default
+    default int getFullBroadcastMaxPeers() {
+      return DEFAULT_FULL_BROADCAST_MAX_PEERS;
+    }
+
+    @Value.Default
+    default boolean getRelayRemoteAsHashes() {
+      return DEFAULT_RELAY_REMOTE_AS_HASHES;
     }
   }
 

@@ -58,4 +58,20 @@ public class SECPSignatureTest {
     assertThatThrownBy(() -> SECPSignature.create(BigInteger.ZERO, null, (byte) 27, curveOrder))
         .isInstanceOf(NullPointerException.class);
   }
+
+  @Test
+  public void createSignature_ROutOfBounds_messageNamesR() {
+    assertThatThrownBy(() -> SECPSignature.create(curveOrder, BigInteger.ONE, (byte) 0, curveOrder))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("Invalid 'r' value")
+        .hasMessageContaining("should be < " + curveOrder);
+  }
+
+  @Test
+  public void createSignature_SOutOfBounds_messageNamesS() {
+    assertThatThrownBy(() -> SECPSignature.create(BigInteger.ONE, curveOrder, (byte) 0, curveOrder))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("Invalid 's' value")
+        .hasMessageContaining("should be < " + curveOrder);
+  }
 }

@@ -1,0 +1,121 @@
+{
+  "comment": "The base block 0x2d is the chain head. The contract at 0xc0de returns BLOCKHASH(0x2d), which must be the head hash in both simulated blocks.",
+  "request": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "eth_simulateV1",
+    "params": [
+      {
+        "blockStateCalls": [
+          {
+            "stateOverrides": {
+              "0x000000000000000000000000000000000000c0de": {
+                "code": "0x602d405f5260205ff3"
+              }
+            },
+            "calls": [
+              {
+                "from": "0xc000000000000000000000000000000000000000",
+                "to": "0x000000000000000000000000000000000000c0de"
+              }
+            ]
+          },
+          {
+            "calls": [
+              {
+                "from": "0xc000000000000000000000000000000000000000",
+                "to": "0x000000000000000000000000000000000000c0de"
+              }
+            ]
+          }
+        ]
+      },
+      "latest"
+    ]
+  },
+  "response": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "result": [
+      {
+        "baseFeePerGas": "0x0",
+        "blobGasUsed": "0x0",
+        "calls": [
+          {
+            "gasUsed": "0x522c",
+            "logs": [],
+            "maxUsedGas": "0x522c",
+            "returnData": "0xaf51811799f22260e5b4e1f95504dae760505f102dcb2e9ca7d897d8a40124a1",
+            "status": "0x1"
+          }
+        ],
+        "difficulty": "0x0",
+        "excessBlobGas": "0x0",
+        "extraData": "0x",
+        "gasLimit": "0x47e7c40",
+        "gasUsed": "0x522c",
+        "hash": "0x5664e0a8b0163ac006d3dd601010f190371f61040b912e10db0f7bcb883bfb99",
+        "logsBloom": "0x00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        "miner": "0x0000000000000000000000000000000000000000",
+        "mixHash": "0x0000000000000000000000000000000000000000000000000000000000000000",
+        "nonce": "0x0000000000000000",
+        "number": "0x2e",
+        "parentBeaconBlockRoot": "0x0000000000000000000000000000000000000000000000000000000000000000",
+        "parentHash": "0xaf51811799f22260e5b4e1f95504dae760505f102dcb2e9ca7d897d8a40124a1",
+        "receiptsRoot": "0x1e75b87946c48372ce6462ccf5d16abc6deea3422dce1ec72a6377e0440f949e",
+        "requestsHash": "0xe3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "sha3Uncles": "0x1dcc4de8dec75d7aab85b567b6ccd41ad312451b948a7413f0a142fd40d49347",
+        "size": "0x292",
+        "stateRoot": "0x07cee1a2205d5a5ca6b2d91c942572651c6561df199115e83afab5309473fc0b",
+        "timestamp": "0x1ce",
+        "transactions": [
+          "0x4b412373832c119ddb5e9944a933e583ea4dde5620900e596ad42359b6945e79"
+        ],
+        "transactionsRoot": "0xc5de86f1d61dfeb1f5da7fb5f873eb7980f7c78de672fd8cddb6c36baaac4e39",
+        "uncles": [],
+        "withdrawals": [],
+        "withdrawalsRoot": "0x56e81f171bcc55a6ff8345e692c0f86e5b48e01b996cadc001622fb5e363b421"
+      },
+      {
+        "baseFeePerGas": "0x0",
+        "blobGasUsed": "0x0",
+        "calls": [
+          {
+            "gasUsed": "0x522c",
+            "logs": [],
+            "maxUsedGas": "0x522c",
+            "returnData": "0xaf51811799f22260e5b4e1f95504dae760505f102dcb2e9ca7d897d8a40124a1",
+            "status": "0x1"
+          }
+        ],
+        "difficulty": "0x0",
+        "excessBlobGas": "0x0",
+        "extraData": "0x",
+        "gasLimit": "0x47e7c40",
+        "gasUsed": "0x522c",
+        "hash": "0x5c9f56cd519897012a4f9d755b3e0b136670dccd32bf45ec50390c33bdbbc9e8",
+        "logsBloom": "0x00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        "miner": "0x0000000000000000000000000000000000000000",
+        "mixHash": "0x0000000000000000000000000000000000000000000000000000000000000000",
+        "nonce": "0x0000000000000000",
+        "number": "0x2f",
+        "parentBeaconBlockRoot": "0x0000000000000000000000000000000000000000000000000000000000000000",
+        "parentHash": "0x5664e0a8b0163ac006d3dd601010f190371f61040b912e10db0f7bcb883bfb99",
+        "receiptsRoot": "0x1e75b87946c48372ce6462ccf5d16abc6deea3422dce1ec72a6377e0440f949e",
+        "requestsHash": "0xe3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "sha3Uncles": "0x1dcc4de8dec75d7aab85b567b6ccd41ad312451b948a7413f0a142fd40d49347",
+        "size": "0x292",
+        "stateRoot": "0x09abd06e9fb5baf06bfe5f5e84ec6848818707e5d723fd1d8f9958534ce5fdd6",
+        "timestamp": "0x1da",
+        "transactions": [
+          "0x7bfd72ef1d95f1f53cbee7b9429a6cd8dc3a35402d78d650ef841777db4af818"
+        ],
+        "transactionsRoot": "0x9affbe126230afce780dede86809c2f62c665746b5f9f7c96050faa6203dfc6c",
+        "uncles": [],
+        "withdrawals": [],
+        "withdrawalsRoot": "0x56e81f171bcc55a6ff8345e692c0f86e5b48e01b996cadc001622fb5e363b421"
+      }
+    ]
+  },
+  "statusCode": 200
+}
