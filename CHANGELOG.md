@@ -94,6 +94,7 @@
 - An eth/70 `GetReceipts` request with a `firstBlockReceiptIndex` from 2^31 to 2^32 - 1 now disconnects the peer, as any other index past the end of the block's receipts does. The index was read as a negative number, and Besu served the block's receipts from index 0. [#12125](https://github.com/besu-eth/besu/pull/12125)
 
 ### Additions and Improvements
+- Precompile results are cached by default. Set `--cache-precompiles=false` to turn the cache off.
 - Persist the Bonsai world state of the head through RocksDB write batches instead of an optimistic transaction, which cuts the time of `engine_forkchoiceUpdated`. [#12264](https://github.com/besu-eth/besu/pull/12264)
 - Add a `jmhJvmArgs` Gradle property to pass extra JVM args to the forked JMH benchmark JVMs. [#12217](https://github.com/besu-eth/besu/pull/12217)
 - `engine_forkchoiceUpdated` follows a reorg up to 262,144 blocks deep, the reorg retention window of EIP-8252, instead of answering `Too deep reorg` beyond 90,000. The state for such a reorg is already there: on proof of stake, Bonsai keeps the trie logs back to the finalized block. [#12196](https://github.com/besu-eth/besu/pull/12196)
