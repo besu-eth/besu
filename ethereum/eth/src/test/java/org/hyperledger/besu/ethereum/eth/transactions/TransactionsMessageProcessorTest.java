@@ -55,6 +55,7 @@ import org.hyperledger.besu.metrics.StubMetricsSystem;
 
 import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -95,7 +96,7 @@ public class TransactionsMessageProcessorTest {
         .thenReturn(CodeDelegationListLimit.UNLIMITED);
     lenient().when(peer1.getId()).thenReturn(PEER_ID);
     metricsSystem = new StubMetricsSystem();
-    frameClaimCheck = new FrameClaimCheck(transactionPool, transactionTracker, budget);
+    frameClaimCheck = new FrameClaimCheck(transactionTracker, budget);
 
     messageHandler =
         new TransactionsMessageProcessor(
@@ -217,11 +218,15 @@ public class TransactionsMessageProcessorTest {
     when(transactionTracker.receivedTransactions(eq(peer1), any()))
         .thenAnswer(invocation -> invocation.getArgument(1));
     when(transactionPool.addRemoteTransactions(any()))
-        .thenReturn(
-            Map.of(
-                frameTransaction.getHash(),
-                ValidationResult.invalid(TransactionInvalidReason.NONCE_TOO_LOW)));
-    when(transactionPool.proofsHold(any())).thenReturn(true);
+        .thenAnswer(
+            invocation -> {
+              final Collection<Transaction> decoded = invocation.getArgument(0);
+              decoded.forEach(
+                  transaction -> transaction.verifyProofs(ProofFrames.acceptingVerifiers()));
+              return Map.of(
+                  frameTransaction.getHash(),
+                  ValidationResult.invalid(TransactionInvalidReason.NONCE_TOO_LOW));
+            });
 
     messageHandler.processTransactionsMessage(
         peer1, TransactionsMessage.create(List.of(frameTransaction)), now(), ofMinutes(1));

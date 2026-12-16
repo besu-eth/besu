@@ -605,14 +605,6 @@ public class TransactionPool implements BlockAddedObserver {
         .getTransactionPoolPreProcessor();
   }
 
-  // Whether this pool verified every claim of a frame transaction to hold at the chain head.
-  boolean proofsHold(final Transaction transaction) {
-    return getChainHeadBlockHeader()
-        .map(protocolSchedule::getByBlockHeader)
-        .filter(spec -> transaction.proofsHoldUnder(spec.getPrecompileContractRegistry()))
-        .isPresent();
-  }
-
   private ValidationResultAndAccount validateTransaction(
       final Transaction transaction, final boolean isLocal, final boolean hasPriority) {
 

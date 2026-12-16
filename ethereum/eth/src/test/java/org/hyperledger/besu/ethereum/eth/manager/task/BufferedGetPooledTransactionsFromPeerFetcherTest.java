@@ -113,7 +113,7 @@ public class BufferedGetPooledTransactionsFromPeerFetcherTest {
             ethPeer,
             transactionPool,
             transactionTracker,
-            new FrameClaimCheck(transactionPool, transactionTracker, new ProofGasBudget(() -> 25)),
+            new FrameClaimCheck(transactionTracker, new ProofGasBudget(() -> 25)),
             EthProtocolConfiguration.DEFAULT_MAX_TRANSACTIONS_MESSAGE_SIZE);
   }
 

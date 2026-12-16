@@ -139,8 +139,7 @@ public class TransactionPoolFactory {
 
     final ProofGasBudget proofGasBudget = new ProofGasBudget(ethContext.getEthPeers()::getMaxPeers);
     protocolContext.getBlockchain().observeBlockAdded(proofGasBudget);
-    final FrameClaimCheck frameClaimCheck =
-        new FrameClaimCheck(transactionPool, transactionTracker, proofGasBudget);
+    final FrameClaimCheck frameClaimCheck = new FrameClaimCheck(transactionTracker, proofGasBudget);
 
     final TransactionsMessageHandler transactionsMessageHandler =
         new TransactionsMessageHandler(

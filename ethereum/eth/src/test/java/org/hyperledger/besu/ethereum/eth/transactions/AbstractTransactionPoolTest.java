@@ -1275,18 +1275,6 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
     assertTransactionNotPending(frameTransaction);
   }
 
-  @Test
-  @EnabledIf("isLayeredBaseFeeMarket")
-  public void shouldFindTheProofsOfAFrameTransactionHoldOnceVerified() {
-    final Transaction frameTransaction = createFrameTransaction(0);
-    givenTransactionIsValid(frameTransaction);
-    assertThat(transactionPool.proofsHold(frameTransaction)).isFalse();
-
-    addRemoteTransaction(frameTransaction);
-
-    assertThat(transactionPool.proofsHold(frameTransaction)).isTrue();
-  }
-
   @ParameterizedTest
   @CsvSource({
     // each dimension fits, though the summed gas limit is above the block gas limit

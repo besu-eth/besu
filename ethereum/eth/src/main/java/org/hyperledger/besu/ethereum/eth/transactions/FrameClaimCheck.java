@@ -33,22 +33,17 @@ import org.apache.tuweni.bytes.Bytes;
  */
 public final class FrameClaimCheck {
 
-  private final TransactionPool transactionPool;
   private final PeerTransactionTracker transactionTracker;
   private final ProofGasBudget budget;
 
   /**
-   * Creates a check over the pool's chain head.
+   * Creates a check that charges the budget for the proofs the pool verifies.
    *
-   * @param transactionPool the pool that verifies the proofs
    * @param transactionTracker the tracker of the transactions already seen
    * @param budget the verifier gas budget shared by every peer
    */
   public FrameClaimCheck(
-      final TransactionPool transactionPool,
-      final PeerTransactionTracker transactionTracker,
-      final ProofGasBudget budget) {
-    this.transactionPool = transactionPool;
+      final PeerTransactionTracker transactionTracker, final ProofGasBudget budget) {
     this.transactionTracker = transactionTracker;
     this.budget = budget;
   }
@@ -100,7 +95,7 @@ public final class FrameClaimCheck {
     for (final Transaction transaction : reserved) {
       final ValidationResult<TransactionInvalidReason> result = results.get(transaction.getHash());
       final boolean added = result != null && result.isValid();
-      final boolean proofsHold = !added && transactionPool.proofsHold(transaction);
+      final boolean proofsHold = !added && transaction.proofsHold();
       // A VERIFY frame can also fail on state, but only once the claims held.
       final boolean falseClaim = !added && !proofsHold && failedVerification(result);
       budget.settle(
