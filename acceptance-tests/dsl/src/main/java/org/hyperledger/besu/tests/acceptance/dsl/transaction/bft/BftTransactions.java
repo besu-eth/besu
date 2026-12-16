@@ -17,6 +17,8 @@ package org.hyperledger.besu.tests.acceptance.dsl.transaction.bft;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.tests.acceptance.dsl.node.BesuNode;
 
+import java.util.Optional;
+
 public class BftTransactions {
   public static final String LATEST = "latest";
 
@@ -34,6 +36,12 @@ public class BftTransactions {
 
   public BftGetValidators createGetValidators(final String blockNumber) {
     return new BftGetValidators(blockNumber);
+  }
+
+  // For a network migrating between BFT protocols, where both RPC groups are served
+  public BftGetValidators createGetValidators(
+      final String blockNumber, final ConsensusType consensusType) {
+    return new BftGetValidators(blockNumber, Optional.of(consensusType));
   }
 
   public BftGetValidatorsAtHash createGetValidatorsAtHash(final Hash blockHash) {

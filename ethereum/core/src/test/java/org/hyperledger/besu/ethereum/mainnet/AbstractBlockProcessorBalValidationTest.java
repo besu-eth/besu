@@ -63,6 +63,8 @@ import org.apache.tuweni.units.bigints.UInt256;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Answers;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -257,6 +259,61 @@ class AbstractBlockProcessorBalValidationTest {
 
     assertThat(result.isSuccessful()).isFalse();
     assertThat(result.errorMessage.orElse("")).contains("hash mismatch");
+  }
+
+  @ParameterizedTest(name = "supplied reward balance: {0}")
+  @ValueSource(strings = {"missing", "incorrect", "correct"})
+  void validatesSuppliedRewardBalanceAgainstExecution(final String suppliedReward) {
+    final Address beneficiary = testAddress(42);
+    final Wei reward = Wei.of(100);
+    lenient()
+        .when(protocolSpec.getBlockRewardProcessor())
+        .thenReturn(BlockRewardProcessor.of(reward));
+    lenient().when(gasCalculator.getBlockAccessListItemCost()).thenReturn(2000L);
+
+    // A malicious proposer can make the header hash agree with the supplied but incorrect BAL.
+    // Validation must still reject it when execution reconstructs the actual reward balance.
+    final BlockAccessList.BlockAccessListBuilder suppliedBuilder = BlockAccessList.builder();
+    if (!suppliedReward.equals("missing")) {
+      final PartialBlockAccessView.PartialBlockAccessViewBuilder view =
+          new PartialBlockAccessView.PartialBlockAccessViewBuilder().withTxIndex(1);
+      view.getOrCreateAccountBuilder(beneficiary)
+          .withPostBalance(suppliedReward.equals("correct") ? reward : Wei.of(99));
+      suppliedBuilder.apply(view.build());
+    }
+    final BlockAccessList supplied = suppliedBuilder.build();
+    final BlockHeader header =
+        new BlockHeaderTestFixture()
+            .coinbase(beneficiary)
+            .gasLimit(30_000_000L)
+            .balHash(BodyValidation.balHash(supplied))
+            .buildHeader();
+    final AbstractBlockProcessor processor =
+        new BalStubBlockProcessor(
+            transactionProcessor,
+            transactionReceiptFactory,
+            BlockHeader::getCoinbase,
+            protocolSchedule,
+            BalConfiguration.DEFAULT,
+            __ -> {
+              throw new AssertionError("no transactions expected");
+            });
+
+    final BlockProcessingResult result =
+        processor.processBlock(
+            BlockExecutionContext.builder()
+                .protocolContext(protocolContext)
+                .worldState(worldState)
+                .block(blockWithTxs(header, 0, 0))
+                .blockAccessList(Optional.of(supplied))
+                .build());
+
+    if (suppliedReward.equals("correct")) {
+      assertThat(result.isSuccessful()).isTrue();
+    } else {
+      assertThat(result.isSuccessful()).isFalse();
+      assertThat(result.errorMessage.orElse("")).contains("hash mismatch");
+    }
   }
 
   private static Address testAddress(final long suffix) {

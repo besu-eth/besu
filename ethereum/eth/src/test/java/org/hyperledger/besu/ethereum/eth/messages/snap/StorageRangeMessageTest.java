@@ -16,6 +16,7 @@ package org.hyperledger.besu.ethereum.eth.messages.snap;
 
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.MessageData;
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.RawMessage;
+import org.hyperledger.besu.ethereum.rlp.RLPException;
 
 import java.math.BigInteger;
 import java.util.ArrayList;
@@ -73,5 +74,33 @@ public final class StorageRangeMessageTest {
     final StorageRangeMessage.SlotRangeData range = message.slotsData(true);
     Assertions.assertThat(range.slots()).isEqualTo(keys);
     Assertions.assertThat(range.proofs()).isEqualTo(proofs);
+  }
+
+  @Test
+  public void decodesAsManyStorageRangesAsRequested() {
+    final StorageRangeMessage message = emptyStorageRanges(3);
+
+    final StorageRangeMessage.SlotRangeData range = message.slotsData(true, 3);
+
+    Assertions.assertThat(range.slots()).hasSize(3).allMatch(NavigableMap::isEmpty);
+  }
+
+  @Test
+  public void rejectsMoreStorageRangesThanRequested() {
+    final StorageRangeMessage message = emptyStorageRanges(1_000);
+
+    Assertions.assertThatThrownBy(() -> message.slotsData(true, 2))
+        .isInstanceOf(RLPException.class)
+        .hasMessageContaining("exceeds the maximum permitted size of 2");
+  }
+
+  private static StorageRangeMessage emptyStorageRanges(final int count) {
+    final ArrayDeque<NavigableMap<Bytes32, Bytes>> slots = new ArrayDeque<>();
+    for (int i = 0; i < count; i++) {
+      slots.add(new TreeMap<>());
+    }
+    final MessageData wrapped =
+        StorageRangeMessage.create(slots, List.of()).wrapMessageData(BigInteger.ONE);
+    return StorageRangeMessage.readFrom(new RawMessage(SnapV1.STORAGE_RANGE, wrapped.getData()));
   }
 }

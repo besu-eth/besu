@@ -35,6 +35,7 @@ import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.CodeDelegation;
 import org.hyperledger.besu.datatypes.Hash;
+import org.hyperledger.besu.datatypes.StorageSlotKey;
 import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.ProtocolContext;
@@ -53,14 +54,19 @@ import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.code.BonsaiCodeCache;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiWorldStateKeyValueStorage;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.trielog.NoOpTrieLogManager;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.BonsaiWorldState;
+import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.accumulator.BonsaiWorldStateUpdateAccumulator;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.accumulator.preload.NoOpBonsaiCachedMerkleTrieLoader;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.cache.NoOpBonsaiWorldStateCacheManager;
 import org.hyperledger.besu.ethereum.worldstate.DataStorageConfiguration;
 import org.hyperledger.besu.ethereum.worldstate.WorldStateArchive;
 import org.hyperledger.besu.ethereum.worldstate.WorldStateQueryParams;
+import org.hyperledger.besu.evm.account.Account;
+import org.hyperledger.besu.evm.account.MutableAccount;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
+import org.hyperledger.besu.evm.internal.EvmInterruptedException;
+import org.hyperledger.besu.evm.internal.EvmKillSwitch;
 import org.hyperledger.besu.evm.tracing.OperationTracer;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
@@ -73,9 +79,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.apache.tuweni.bytes.Bytes;
+import org.apache.tuweni.units.bigints.UInt256;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -1584,6 +1596,92 @@ class OptimisticTransactionProcessorUnitTest {
   }
 
   @Nested
+  @DisplayName("Read/write sets of the handoff processor's runs")
+  class HandoffRunReadWriteSetTests {
+    private HandoffTransactionProcessor handoff;
+
+    @BeforeEach
+    void setUpHandoff() {
+      handoff =
+          new HandoffTransactionProcessor(
+              transactionProcessor, Optional.empty(), Optional.empty(), Optional.empty());
+    }
+
+    private Optional<TransactionProcessingResult> reach(final Transaction transaction) {
+      return handoff.getProcessingResult(
+          env.worldState(), MINING_BENEFICIARY, transaction, 0, Optional.empty(), Optional.empty());
+    }
+
+    @Test
+    @DisplayName("Block processing drops the read/write set of a run it reaches")
+    void blockProcessingDropsTheReadWriteSetOfARunItReaches() {
+      final Transaction transaction = mockTransaction();
+      stubSuccessfulTransaction(Optional.empty());
+
+      handoff.runAsyncBlock(
+          env.protocolContext(),
+          env.blockHeader(),
+          List.of(transaction),
+          MINING_BENEFICIARY,
+          EMPTY_BLOCK_HASH_LOOKUP,
+          BLOB_GAS_PRICE,
+          sameThreadExecutor,
+          Optional.empty(),
+          env.maybeParentHeader());
+      assertThat(handoff.runReadWriteSets.get(0)).isNotNull();
+
+      assertThat(reach(transaction)).isPresent();
+      assertThat(handoff.runReadWriteSets.get(0)).isNull();
+    }
+
+    @Test
+    @DisplayName("A run that block processing passed while it ran leaves no read/write set")
+    void runPassedWhileItRanLeavesNoReadWriteSet() throws InterruptedException {
+      final Transaction transaction = mockTransaction();
+      final CountDownLatch running = new CountDownLatch(1);
+      final CountDownLatch passed = new CountDownLatch(1);
+      when(transactionProcessor.processTransaction(
+              any(), any(), any(), any(), any(), any(), any(), any(), any()))
+          .thenAnswer(
+              invocation -> {
+                running.countDown();
+                passed.await();
+                return TransactionProcessingResult.successful(
+                    Collections.emptyList(),
+                    0,
+                    0,
+                    Bytes.EMPTY,
+                    Optional.empty(),
+                    ValidationResult.valid());
+              });
+
+      final ExecutorService runner = Executors.newSingleThreadExecutor();
+      try {
+        handoff.runAsyncBlock(
+            env.protocolContext(),
+            env.blockHeader(),
+            List.of(transaction),
+            MINING_BENEFICIARY,
+            EMPTY_BLOCK_HASH_LOOKUP,
+            BLOB_GAS_PRICE,
+            runner,
+            Optional.empty(),
+            env.maybeParentHeader());
+        assertTrue(running.await(10, TimeUnit.SECONDS));
+
+        assertThat(reach(transaction)).isEmpty();
+        passed.countDown();
+        runner.shutdown();
+        assertTrue(runner.awaitTermination(10, TimeUnit.SECONDS));
+      } finally {
+        runner.shutdownNow();
+      }
+
+      assertThat(handoff.runReadWriteSets.get(0)).isNull();
+    }
+  }
+
+  @Nested
   @DisplayName("abort() cleanup of speculative futures")
   @MockitoSettings(strictness = Strictness.LENIENT)
   class AbortTests {
@@ -1594,6 +1692,60 @@ class OptimisticTransactionProcessorUnitTest {
       processor.abort();
       processor.abort();
       assertThat(processor.futures).isNull();
+    }
+
+    @Test
+    @DisplayName("abort() stops a run whose future block processing had already taken")
+    void abortStopsARunWhoseFutureWasTaken() throws Exception {
+      final Transaction tx = mockTransaction();
+      final CountDownLatch executing = new CountDownLatch(1);
+      final CompletableFuture<Boolean> killed = new CompletableFuture<>();
+      // an EVM loop: only a poll of an armed kill switch stops it before its deadline
+      when(transactionProcessor.processTransaction(
+              any(), any(), any(), any(), any(), any(), any(), any(), any()))
+          .thenAnswer(
+              invocation -> {
+                executing.countDown();
+                final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                try {
+                  while (System.nanoTime() - deadline < 0) {
+                    EvmKillSwitch.poll();
+                    Thread.onSpinWait();
+                  }
+                  killed.complete(false);
+                } catch (final EvmInterruptedException e) {
+                  killed.complete(true);
+                }
+                return TransactionProcessingResult.successful(
+                    Collections.emptyList(),
+                    0,
+                    0,
+                    Bytes.EMPTY,
+                    Optional.empty(),
+                    ValidationResult.valid());
+              });
+      final ExecutorService executor = Executors.newSingleThreadExecutor();
+      try {
+        processor.runAsyncBlock(
+            env.protocolContext(),
+            env.blockHeader(),
+            List.of(tx),
+            MINING_BENEFICIARY,
+            EMPTY_BLOCK_HASH_LOOKUP,
+            BLOB_GAS_PRICE,
+            executor,
+            Optional.empty(),
+            env.maybeParentHeader());
+        assertThat(executing.await(5, TimeUnit.SECONDS)).isTrue();
+
+        // block processing takes the future before waiting on it, and that wait was interrupted
+        processor.removeFuture(0);
+        processor.abort();
+
+        assertThat(killed.get(5, TimeUnit.SECONDS)).isTrue();
+      } finally {
+        executor.shutdownNow();
+      }
     }
 
     @Test
@@ -1633,6 +1785,102 @@ class OptimisticTransactionProcessorUnitTest {
       assertThat(future1).isCancelled();
 
       processor.abort();
+    }
+  }
+
+  @Nested
+  @DisplayName("Refreshed runs")
+  class RefreshedRunTests {
+    private final Address contract = Address.fromHexString("0xc0");
+    private final StorageSlotKey seededSlot = new StorageSlotKey(UInt256.ONE);
+    private final StorageSlotKey predictedSlot = new StorageSlotKey(UInt256.valueOf(2));
+
+    @Test
+    @DisplayName("A refresh starts the slots it loads from their seeds, then from more seeds")
+    void aRefreshStartsTheSlotsItLoadsFromTheirSeedsThenFromMoreSeeds() {
+      final BonsaiWorldStateUpdateAccumulator parent =
+          (BonsaiWorldStateUpdateAccumulator) env.worldState().updater();
+      final MutableAccount account = parent.createAccount(contract, 1, Wei.ZERO);
+      account.setStorageValue(UInt256.ONE, UInt256.valueOf(10));
+      account.setStorageValue(UInt256.valueOf(2), UInt256.valueOf(20));
+      parent.commit();
+      env.worldState().persist(null);
+
+      final OptimisticConcurrentTransactionProcessor withMoreSeeds =
+          new OptimisticConcurrentTransactionProcessor(transactionProcessor, collisionDetector) {
+            @Override
+            protected RefreshAccumulator.Seeds moreSeeds(final int transactionLocation) {
+              return (address, slotKey) -> {
+                if (!address.equals(contract)) {
+                  return null;
+                }
+
+                if (slotKey.equals(seededSlot)) {
+                  return UInt256.valueOf(15);
+                }
+
+                return slotKey.equals(predictedSlot) ? UInt256.valueOf(21) : null;
+              };
+            }
+          };
+      final AtomicReference<UInt256> seededRead = new AtomicReference<>();
+      final AtomicReference<UInt256> seededOriginal = new AtomicReference<>();
+      final AtomicReference<UInt256> predictedRead = new AtomicReference<>();
+      when(transactionProcessor.processTransaction(
+              any(), any(), any(), any(), any(), any(), any(), any(), any()))
+          .thenAnswer(
+              invocation -> {
+                final WorldUpdater updater = invocation.getArgument(0);
+                final Account seededAccount = updater.get(contract);
+                seededRead.set(seededAccount.getStorageValue(UInt256.ONE));
+                seededOriginal.set(seededAccount.getOriginalStorageValue(UInt256.ONE));
+                predictedRead.set(seededAccount.getStorageValue(UInt256.valueOf(2)));
+                return TransactionProcessingResult.successful(
+                    Collections.emptyList(),
+                    0,
+                    0,
+                    Bytes.EMPTY,
+                    Optional.empty(),
+                    ValidationResult.valid());
+              });
+
+      final ParallelizedTransactionContext context =
+          withMoreSeeds.runSeeded(
+              env.protocolContext(),
+              env.blockHeader(),
+              0,
+              mockTransaction(),
+              MINING_BENEFICIARY,
+              EMPTY_BLOCK_HASH_LOOKUP,
+              BLOB_GAS_PRICE,
+              Optional.empty(),
+              env.maybeParentHeader(),
+              Map.of(
+                  contract,
+                  Map.of(
+                      seededSlot,
+                      UInt256.valueOf(11),
+                      new StorageSlotKey(UInt256.valueOf(3)),
+                      UInt256.valueOf(30))));
+
+      assertThat(seededRead.get()).isEqualTo(UInt256.valueOf(11));
+      assertThat(seededOriginal.get()).isEqualTo(UInt256.valueOf(11));
+      assertThat(predictedRead.get()).isEqualTo(UInt256.valueOf(21));
+      // the seed of slot 3, which it didn't load, is no value it started from
+      assertThat(context.seeds())
+          .containsExactly(
+              Map.entry(
+                  contract,
+                  Map.of(seededSlot, UInt256.valueOf(11), predictedSlot, UInt256.valueOf(21))));
+      assertThat(
+              context
+                  .transactionAccumulator()
+                  .getStorageToUpdate()
+                  .get(contract)
+                  .get(seededSlot)
+                  .getPrior())
+          .as("the parent's value")
+          .isEqualTo(UInt256.valueOf(10));
     }
   }
 }

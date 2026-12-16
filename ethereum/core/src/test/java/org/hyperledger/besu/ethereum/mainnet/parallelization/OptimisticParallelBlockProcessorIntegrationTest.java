@@ -42,17 +42,24 @@ import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.datatypes.Wei;
+import org.hyperledger.besu.ethereum.ProtocolContext;
 import org.hyperledger.besu.ethereum.chain.BadBlockManager;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
+import org.hyperledger.besu.ethereum.core.BlockHeaderTestFixture;
 import org.hyperledger.besu.ethereum.core.ExecutionContextTestFixture;
 import org.hyperledger.besu.ethereum.core.MiningConfiguration;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.mainnet.BalConfiguration;
+import org.hyperledger.besu.ethereum.mainnet.BlockProcessor;
 import org.hyperledger.besu.ethereum.mainnet.ImmutableBalConfiguration;
 import org.hyperledger.besu.ethereum.mainnet.MainnetTransactionProcessor;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolScheduleBuilder;
+import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSpecAdapters;
+import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
+import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList.BlockAccessListBuilder;
 import org.hyperledger.besu.ethereum.processing.TransactionProcessingResult;
+import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.evm.tracing.OperationTracer;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
@@ -63,6 +70,7 @@ import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Optional;
 import java.util.function.Function;
 
@@ -73,8 +81,11 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
 /**
- * Integration tests for optimistic (collision-detection based) parallel block processing. Uses
- * ParallelizedConcurrentTransactionProcessor under the hood.
+ * Integration tests for optimistic (collision-detection based) parallel block processing. The
+ * blocks run on {@link HandoffTransactionProcessor}, which extends {@link
+ * OptimisticConcurrentTransactionProcessor} with refreshes. The reuse of speculative results runs
+ * on both, the handoff processor with its refreshes before each transaction, as the results each
+ * takes differ.
  *
  * <p>Tests are organized into nested classes by category, each extending the appropriate abstract
  * test class to inherit the test methods while providing the optimistic-specific configuration.
@@ -179,6 +190,62 @@ class OptimisticParallelBlockProcessorIntegrationTest {
     @Override
     protected BalConfiguration getBalConfiguration() {
       return OPTIMISTIC_CONFIG;
+    }
+
+    /** Whether the blocks run on the handoff processor rather than on the optimistic one alone. */
+    boolean onHandoff() {
+      return false;
+    }
+
+    /** The results the optimistic processor takes, or with refreshes, the handoff processor. */
+    private int taken(final int optimistic, final int handoff) {
+      return onHandoff() ? handoff : optimistic;
+    }
+
+    // These tests pin down which results each processor takes, so the handoff processor runs its
+    // refreshes before each transaction rather than whenever its worker gets to them.
+    @Override
+    protected BlockProcessor createParallelProcessor(final ExecutionContextTestFixture ctx) {
+      if (onHandoff()) {
+        return HandoffParallelBlockProcessorIntegrationTest.refreshingInOrder(
+            ctx, getBalConfiguration());
+      }
+
+      final ProtocolSpec spec =
+          ctx.getProtocolSchedule()
+              .getByBlockHeader(new BlockHeaderTestFixture().number(0L).buildHeader());
+      return new NoFallbackParallelBlockProcessor(
+          spec.getTransactionProcessor(),
+          spec.getTransactionReceiptFactory(),
+          BlockHeader::getCoinbase,
+          ctx.getProtocolSchedule(),
+          getBalConfiguration()) {
+        @Override
+        protected Optional<ParallelBlockTransactionProcessor> startParallelExecution(
+            final ProtocolContext protocolContext,
+            final BlockHeader blockHeader,
+            final List<Transaction> transactions,
+            final Address miningBeneficiary,
+            final BlockHashLookup blockHashLookup,
+            final Wei blobGasPrice,
+            final Optional<BlockAccessListBuilder> blockAccessListBuilder,
+            final Optional<BlockAccessList> blockAccessList,
+            final Optional<BlockHeader> maybeParentHeader) {
+          final OptimisticConcurrentTransactionProcessor processor =
+              new OptimisticConcurrentTransactionProcessor(transactionProcessor);
+          processor.runAsyncBlock(
+              protocolContext,
+              blockHeader,
+              transactions,
+              miningBeneficiary,
+              blockHashLookup,
+              blobGasPrice,
+              Runnable::run,
+              blockAccessListBuilder,
+              maybeParentHeader);
+          return Optional.of(processor);
+        }
+      };
     }
 
     private Transaction transfer(final long nonce, final String to) {
@@ -299,7 +366,8 @@ class OptimisticParallelBlockProcessorIntegrationTest {
 
       assertContractStorage(result.seqWorldState(), contract, 0, 1000);
       assertContractStorageMatches(result.seqWorldState(), result.parWorldState(), contract, 0);
-      assertThat(result.parResult().getNbParallelizedTransactions()).contains(1);
+      // the handoff processor also takes tx 1's set, refreshed on tx 0's write
+      assertThat(result.parResult().getNbParallelizedTransactions()).contains(taken(1, 2));
     }
 
     @Test
@@ -610,8 +678,10 @@ class OptimisticParallelBlockProcessorIntegrationTest {
           .as("the second transaction passes the gate once the first one set the slot")
           .isEqualTo(1);
       assertThat(result.parResult().getNbParallelizedTransactions())
-          .as("only the speculative result of the first transaction is kept")
-          .contains(1);
+          .as(
+              "the first result is kept, and on the handoff processor the second one too,"
+                  + " refreshed on the slot the first one set")
+          .contains(taken(1, 2));
     }
 
     @Test
@@ -718,6 +788,33 @@ class OptimisticParallelBlockProcessorIntegrationTest {
                       new NoOpMetricsSystem())
                   .createProtocolSchedule())
           .build();
+    }
+  }
+
+  @Nested
+  @DisplayName("Reuse of Speculative Results, on the handoff processor")
+  class SpeculativeResultReuseOnHandoff extends SpeculativeResultReuse {
+    @Override
+    boolean onHandoff() {
+      return true;
+    }
+  }
+
+  @Nested
+  @DisplayName("Reuse of Speculative Results on Osaka, on the handoff processor")
+  class SpeculativeResultReuseOnOsakaOnHandoff extends SpeculativeResultReuseOnOsaka {
+    @Override
+    boolean onHandoff() {
+      return true;
+    }
+  }
+
+  @Nested
+  @DisplayName("Reuse of Speculative Results on EVM v2, on the handoff processor")
+  class SpeculativeResultReuseOnEvmV2OnHandoff extends SpeculativeResultReuseOnEvmV2 {
+    @Override
+    boolean onHandoff() {
+      return true;
     }
   }
 }

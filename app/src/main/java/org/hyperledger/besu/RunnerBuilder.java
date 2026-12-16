@@ -1198,7 +1198,8 @@ public class RunnerBuilder {
                   vertx,
                   jsonRpcIpcConfiguration.getPath(),
                   new JsonRpcExecutor(new BaseJsonRpcProcessor(), ipcMethodsFactory.methods()),
-                  Optional.of(subscriptionManager)));
+                  Optional.of(subscriptionManager),
+                  jsonRpcConfiguration.getMaxBatchSize()));
     } else {
       jsonRpcIpcService = Optional.empty();
     }
@@ -1479,7 +1480,7 @@ public class RunnerBuilder {
         new LogsSubscriptionService(subscriptionManager);
 
     // monitoring public logs
-    blockchain.observeLogs(logsSubscriptionService);
+    blockchain.observeBlockAdded(logsSubscriptionService);
   }
 
   private void createSyncingSubscriptionService(
@@ -1543,7 +1544,8 @@ public class RunnerBuilder {
             vertx,
             jsonRpcExecutor,
             besuController.getProtocolManager().ethContext().getScheduler(),
-            webSocketConfiguration.getTimeoutSec());
+            webSocketConfiguration.getTimeoutSec(),
+            jsonRpcConfiguration.getMaxBatchSize());
 
     return new WebSocketService(
         vertx, configuration, websocketMessageHandler, authenticationService, metricsSystem);
