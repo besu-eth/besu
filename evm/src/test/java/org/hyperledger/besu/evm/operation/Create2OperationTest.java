@@ -35,7 +35,6 @@ import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.gascalculator.ConstantinopleGasCalculator;
 import org.hyperledger.besu.evm.operation.Operation.OperationResult;
 import org.hyperledger.besu.evm.processor.ContractCreationProcessor;
-import org.hyperledger.besu.evm.tracing.OperationTracer;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 
 import java.util.Deque;
@@ -214,7 +213,7 @@ public class Create2OperationTest {
     var result = operation.execute(messageFrame, evm);
     final MessageFrame createFrame = messageFrame.getMessageFrameStack().peek();
     final ContractCreationProcessor ccp = new ContractCreationProcessor(evm, false, List.of(), 0);
-    ccp.process(createFrame, OperationTracer.NO_TRACING);
+    ccp.process(createFrame);
 
     final Log log = createFrame.getLogs().get(0);
     final String calculatedTopic = log.getTopics().get(0).getBytes().toUnprefixedHexString();

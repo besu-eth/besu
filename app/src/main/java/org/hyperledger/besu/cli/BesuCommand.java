@@ -44,6 +44,7 @@ import org.hyperledger.besu.cli.error.BesuExecutionExceptionHandler;
 import org.hyperledger.besu.cli.error.BesuParameterExceptionHandler;
 import org.hyperledger.besu.cli.options.ApiConfigurationOptions;
 import org.hyperledger.besu.cli.options.BalConfigurationOptions;
+import org.hyperledger.besu.cli.options.BlockValidationOptions;
 import org.hyperledger.besu.cli.options.ChainPruningOptions;
 import org.hyperledger.besu.cli.options.DnsOptions;
 import org.hyperledger.besu.cli.options.EngineRPCConfiguration;
@@ -127,6 +128,7 @@ import org.hyperledger.besu.ethereum.chain.pluginadapter.BlockchainServiceImpl;
 import org.hyperledger.besu.ethereum.core.ChainId;
 import org.hyperledger.besu.ethereum.core.MiningConfiguration;
 import org.hyperledger.besu.ethereum.core.MiningParametersMetrics;
+import org.hyperledger.besu.ethereum.core.Util;
 import org.hyperledger.besu.ethereum.core.VersionMetadata;
 import org.hyperledger.besu.ethereum.eth.sync.SyncMode;
 import org.hyperledger.besu.ethereum.eth.sync.SynchronizerConfiguration;
@@ -316,6 +318,8 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
   private final ChainPruningOptions unstableChainPruningOptions = ChainPruningOptions.create();
   private final QBFTOptions unstableQbftOptions = QBFTOptions.create();
   private final UnstableBftOptions unstableBftOptions = UnstableBftOptions.create();
+  private final BlockValidationOptions unstableBlockValidationOptions =
+      BlockValidationOptions.create();
 
   // stable CLI options
   final DataStorageOptions dataStorageOptions = DataStorageOptions.create();
@@ -1358,6 +1362,7 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
             .put("Chain Data Pruning Options", unstableChainPruningOptions)
             .put("QBFT Options", unstableQbftOptions)
             .put("BFT Options", unstableBftOptions)
+            .put("Block Validation", unstableBlockValidationOptions)
             .build();
 
     UnstableOptionsSubCommand.createUnstableOptions(commandLine, unstableOptions);
@@ -2086,6 +2091,8 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
           "--node-private-key-file",
           "--security-module=" + DEFAULT_SECURITY_MODULE);
     }
+
+    rocksDBPlugin.getHighSpecMemoryWarning().ifPresent(logger::warn);
   }
 
   private void configure() throws Exception {
@@ -2250,6 +2257,9 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
    * @return instance of BesuControllerBuilder
    */
   public BesuControllerBuilder setupControllerBuilder() {
+    Util.setParallelRootHashingEnabled(
+        unstableBlockValidationOptions.getParallelBlockRootsEnabled());
+
     pluginCommonConfiguration
         .init(dataDir(), dataDir().resolve(DATABASE_PATH), getDataStorageConfiguration())
         .withMiningParameters(miningParametersSupplier.get())
@@ -2320,6 +2330,18 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
     if (!isOptionSet(commandLine, "--rpc-http-max-request-content-length")) {
       engineConfig.setMaxRequestContentLength(
           JsonRpcConfiguration.createEngineDefault().getMaxRequestContentLength());
+    }
+    // Bound the total body size of the requests the engine port processes at once; the main HTTP
+    // port keeps its unlimited default. A non-positive value disables the limit.
+    engineConfig.setMaxActiveRequestBytes(
+        Math.max(0, unstableRPCOptions.getEngineMaxActiveRequestBytes()));
+    if (engineConfig.getMaxActiveRequestBytes() > 0
+        && engineConfig.getMaxRequestContentLength() > engineConfig.getMaxActiveRequestBytes()) {
+      logger.warn(
+          "Engine API in-flight request body limit ({} bytes) is below the per-request body limit"
+              + " ({} bytes); requests larger than the in-flight limit will always be rejected",
+          engineConfig.getMaxActiveRequestBytes(),
+          engineConfig.getMaxRequestContentLength());
     }
     if (!engineRPCConfig.isEngineAuthDisabled()) {
       engineConfig.setAuthenticationEnabled(true);
@@ -3295,6 +3317,8 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
         .setBlobDBSettings(rocksDBPlugin.getBlobDBSettings())
         .setRocksDbMaxOpenFiles(
             rocksDBPlugin.getResolvedMaxOpenFiles(), rocksDBPlugin.isMaxOpenFilesExplicitlySet());
+
+    rocksDBPlugin.getMaxOpenFilesDerivation().ifPresent(builder::setRocksDbMaxOpenFilesDerivation);
 
     return framed ? builder.build() : builder.buildCompact();
   }

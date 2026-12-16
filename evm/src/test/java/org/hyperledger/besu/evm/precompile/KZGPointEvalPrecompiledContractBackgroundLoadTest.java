@@ -117,7 +117,9 @@ class KZGPointEvalPrecompiledContractBackgroundLoadTest {
 
     releaseLoad.countDown();
 
-    assertThat(pointEvaluation.get(10, SECONDS).state())
+    // includes loading the mainnet trusted setup, which takes up to about 11 seconds on CI runners;
+    // the timeout only stops a hang, the test checks the order of events, not the load time
+    assertThat(pointEvaluation.get(60, SECONDS).state())
         .isEqualTo(MessageFrame.State.COMPLETED_SUCCESS);
     assertThat(loadingThread.get().getName()).isEqualTo("kzg-trusted-setup-loader");
   }

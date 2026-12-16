@@ -71,6 +71,16 @@ class HeaderFetcherTest {
   }
 
   @Test
+  void asksAKnownBlockToPeersThatReachedIt() {
+    final BlockHeader header = chain.get(50);
+
+    assertThat(fetcher(Optional::empty).byHash(header.getHash(), Priority.HEADERS, 50))
+        .isCompletedWithValue(header);
+    // less the 32 blocks an announced height may lag
+    assertThat(sender.requests).extracting(SyncRequest::minimumPeerHeight).containsExactly(18L);
+  }
+
+  @Test
   void cancelsTheRequestOfAHeaderNoLongerAwaited() {
     final BlockHeader header = chain.get(10);
     sender.leaveUnanswered = true;

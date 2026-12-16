@@ -77,6 +77,8 @@ import org.apache.tuweni.bytes.Bytes;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 public class RlpxAgentTest {
   private static final KeyPair KEY_PAIR = SignatureAlgorithmFactory.getInstance().generateKeyPair();
@@ -95,6 +97,7 @@ public class RlpxAgentTest {
 
   private final Map<String, AtomicLong> attemptCounts = new ConcurrentHashMap<>();
   private final Map<String, AtomicLong> outcomeCounts = new ConcurrentHashMap<>();
+  private final Map<String, AtomicLong> rejectedCounts = new ConcurrentHashMap<>();
 
   @BeforeEach
   public void setup() {
@@ -188,8 +191,8 @@ public class RlpxAgentTest {
     sourceAwareAgent.start();
     localNode.setEnode(enodeBuilder().build());
 
-    sourceAwareAgent.connect(createPeer(), ConnectSource.DISCV5);
-    sourceAwareAgent.connect(createPeer(), ConnectSource.DISCV5);
+    sourceAwareAgent.connect(peerAt("10.0.0.1"), ConnectSource.DISCV5);
+    sourceAwareAgent.connect(peerAt("10.0.0.2"), ConnectSource.DISCV5);
     sourceAwareAgent.connect(createPeer(), ConnectSource.MAINTAIN);
 
     assertThat(attemptCounts.get(ConnectSource.DISCV5.label()).get()).isEqualTo(2);
@@ -205,7 +208,7 @@ public class RlpxAgentTest {
     sourceAwareAgent.start();
     localNode.setEnode(enodeBuilder().build());
 
-    final Peer peer = createPeer();
+    final Peer peer = peerAt("10.0.0.1");
     sourceAwareAgent.connect(peer, ConnectSource.DISCV5);
     sourceAwareAgent.connect(peer, ConnectSource.DISCV5);
 
@@ -224,6 +227,150 @@ public class RlpxAgentTest {
 
     assertThat(attemptCounts.getOrDefault(ConnectSource.DISCV5.label(), new AtomicLong()).get())
         .isZero();
+  }
+
+  @ParameterizedTest
+  @EnumSource(
+      value = ConnectSource.class,
+      names = {"DISCV4", "DISCV5"})
+  public void connectWithDiscoverySource_refusesAddressThatIsNeverAPeer(
+      final ConnectSource source) {
+    final RlpxAgent sourceAwareAgent = agentWithCapturingMetrics();
+    sourceAwareAgent.start();
+    localNode.setEnode(enodeBuilder().build());
+
+    // Whether a loopback or private peer is legitimate was settled when its record was learned;
+    // this agent only refuses the addresses that are never a peer
+    for (final String ip :
+        List.of("169.254.169.254", "fe80::1", "0.0.0.0", "100.100.100.200", "168.63.129.16")) {
+      final CompletableFuture<PeerConnection> connection =
+          sourceAwareAgent.connect(peerAt(ip), source);
+      assertThat(connection).as(ip).isCompletedExceptionally();
+    }
+
+    assertThat(sourceAwareAgent.getMapOfCompletableFutures()).isEmpty();
+    assertThat(attemptCounts.getOrDefault(source.label(), new AtomicLong()).get()).isZero();
+    assertThat(rejectedCounts.get(source.label()).get()).isEqualTo(5);
+  }
+
+  @ParameterizedTest
+  @EnumSource(
+      value = ConnectSource.class,
+      names = {"DISCV4", "DISCV5"})
+  public void connectWithDiscoverySource_allowsLoopbackPrivateAndPublicAddresses(
+      final ConnectSource source) {
+    agent = agent(builder -> builder.maxPeers(10), __ -> {});
+    startAgent();
+
+    for (final String ip :
+        List.of("127.0.0.1", "::1", "10.0.0.1", "192.168.1.1", "203.0.113.7", "fd00::1")) {
+      final CompletableFuture<PeerConnection> connection = agent.connect(peerAt(ip), source);
+      assertThat(connection).as(ip).isDone().isNotCompletedExceptionally();
+    }
+    assertThat(agent.getMapOfCompletableFutures()).hasSize(6);
+  }
+
+  @ParameterizedTest
+  @EnumSource(
+      value = ConnectSource.class,
+      names = {"ADMIN", "MAINTAIN"})
+  public void connectWithConfiguredSource_doesNotCheckAddress(final ConnectSource source) {
+    startAgent();
+
+    final CompletableFuture<PeerConnection> connection = agent.connect(createPeer(), source);
+
+    assertThat(connection).isDone().isNotCompletedExceptionally();
+    assertThat(agent.getMapOfCompletableFutures()).hasSize(1);
+  }
+
+  private static Peer peerAt(final String ip) {
+    return createPeer(enodeBuilder().ipAddress(ip).build());
+  }
+
+  @Test
+  public void connectFromDiscV4_skipsNewPeersWhileMaxPeersConnectionsArePending() {
+    connectionInitializer.setAutocompleteConnections(false);
+    startAgentWithMaxPeers(2);
+
+    final Peer first = createPeer();
+    final CompletableFuture<PeerConnection> firstFuture =
+        agent.connect(first, ConnectSource.DISCV4);
+    agent.connect(createPeer(), ConnectSource.DISCV4);
+    final Peer skipped = createPeer();
+    final CompletableFuture<PeerConnection> skippedFuture =
+        agent.connect(skipped, ConnectSource.DISCV4);
+
+    assertThat(skippedFuture).isCompletedExceptionally();
+    assertThat(agent.getMapOfCompletableFutures()).doesNotContainKey(skipped.getId());
+    assertThat(agent.getPendingDiscV4ConnectionCount()).isEqualTo(2);
+    // A peer already being dialed still gets its in-flight future back at the cap.
+    assertThat(agent.connect(first, ConnectSource.DISCV4)).isSameAs(firstFuture);
+  }
+
+  @Test
+  public void connectFromDiscV4_marksSkippedDiscoveryPeerAsAttempted() {
+    connectionInitializer.setAutocompleteConnections(false);
+    startAgentWithMaxPeers(1);
+    agent.connect(createPeer(), ConnectSource.DISCV4);
+
+    final DiscoveryPeerV4 skipped = DiscoveryPeerV4.fromEnode(enode());
+    assertThat(agent.connect(skipped, ConnectSource.DISCV4)).isCompletedExceptionally();
+
+    assertThat(skipped.getLastAttemptedConnection()).isGreaterThan(0);
+  }
+
+  @Test
+  public void connectFromOtherSources_isNotLimitedByPendingDiscV4Connections() {
+    connectionInitializer.setAutocompleteConnections(false);
+    startAgentWithMaxPeers(1);
+    agent.connect(createPeer(), ConnectSource.DISCV4);
+
+    final Peer maintained = createPeer();
+    final Peer admin = createPeer();
+    agent.connect(maintained, ConnectSource.MAINTAIN);
+    agent.connect(admin, ConnectSource.ADMIN);
+
+    assertThat(agent.getMapOfCompletableFutures()).containsKeys(maintained.getId(), admin.getId());
+    assertThat(agent.getPendingDiscV4ConnectionCount()).isEqualTo(1);
+  }
+
+  @ParameterizedTest
+  @EnumSource(PendingConnectionOutcome.class)
+  public void connectFromDiscV4_releasesPendingSlotWhenAttemptFinishes(
+      final PendingConnectionOutcome outcome) {
+    connectionInitializer.setAutocompleteConnections(false);
+    startAgentWithMaxPeers(1);
+    final Peer peer = createPeer();
+    agent.connect(peer, ConnectSource.DISCV4);
+    assertThat(agent.connect(createPeer(), ConnectSource.DISCV4)).isCompletedExceptionally();
+
+    switch (outcome) {
+      case SUCCESS -> connectionInitializer.completePendingFutures();
+      case FAILURE ->
+          connectionInitializer.completeExceptionally(peer, new TimeoutException("timed out"));
+      case CANCELLATION -> {
+        agent.disconnect(peer.getId(), DisconnectReason.REQUESTED);
+        // Cancellation doesn't stop the underlying attempt, so its slot stays held until it ends.
+        assertThat(agent.getPendingDiscV4ConnectionCount()).isEqualTo(1);
+        assertThat(agent.connect(createPeer(), ConnectSource.DISCV4)).isCompletedExceptionally();
+        connectionInitializer.completeExceptionally(peer, new TimeoutException("timed out"));
+      }
+    }
+
+    assertThat(agent.getPendingDiscV4ConnectionCount()).isZero();
+    assertThat(agent.connect(createPeer(), ConnectSource.DISCV4)).isNotCompletedExceptionally();
+  }
+
+  private enum PendingConnectionOutcome {
+    SUCCESS,
+    FAILURE,
+    CANCELLATION
+  }
+
+  private void startAgentWithMaxPeers(final int maxPeers) {
+    agent = agent(builder -> builder.maxPeers(maxPeers), __ -> {});
+    agent.setPeerConnectionGatekeeper((a, b) -> Optional.empty());
+    startAgent();
   }
 
   @Test
@@ -262,6 +409,20 @@ public class RlpxAgentTest {
   @Test
   public void connect_otherException_recordsOtherOutcome() {
     assertOutcomeForException(new RuntimeException("boom"), "other");
+  }
+
+  @Test
+  public void connectFromDiscV4_recordsRefusedPendingCapOutcome() {
+    connectionInitializer.setAutocompleteConnections(false);
+    final RlpxAgent outcomeAwareAgent = agentWithCapturingMetrics(builder -> builder.maxPeers(1));
+    outcomeAwareAgent.start();
+    localNode.setEnode(enodeBuilder().build());
+
+    outcomeAwareAgent.connect(createPeer(), ConnectSource.DISCV4);
+    outcomeAwareAgent.connect(createPeer(), ConnectSource.DISCV4);
+
+    assertThat(attemptCounts.get(ConnectSource.DISCV4.label()).get()).isEqualTo(1);
+    assertThat(outcomeCounts.get("refused_pending_cap").get()).isEqualTo(1);
   }
 
   private void assertOutcomeForException(final Throwable throwable, final String expectedOutcome) {
@@ -712,6 +873,11 @@ public class RlpxAgentTest {
   }
 
   private RlpxAgent agentWithCapturingMetrics() {
+    return agentWithCapturingMetrics(Function.identity());
+  }
+
+  private RlpxAgent agentWithCapturingMetrics(
+      final Function<RlpxAgent.Builder, RlpxAgent.Builder> buildCustomization) {
     final MetricsSystem capturingMetrics = mock(MetricsSystem.class);
     when(capturingMetrics.createLabelledCounter(
             eq(BesuMetricCategory.NETWORK),
@@ -722,7 +888,14 @@ public class RlpxAgentTest {
     when(capturingMetrics.createLabelledCounter(
             eq(BesuMetricCategory.NETWORK), eq("rlpx_connect_outcome_total"), any(), eq("result")))
         .thenReturn(labelledCounterBackedBy(outcomeCounts));
-    return agent(builder -> builder.metricsSystem(capturingMetrics), __ -> {});
+    when(capturingMetrics.createLabelledCounter(
+            eq(BesuMetricCategory.NETWORK),
+            eq("rlpx_discovered_peer_address_rejected_total"),
+            any(),
+            eq("source")))
+        .thenReturn(labelledCounterBackedBy(rejectedCounts));
+    return agent(
+        builder -> buildCustomization.apply(builder.metricsSystem(capturingMetrics)), __ -> {});
   }
 
   private static LabelledMetric<Counter> labelledCounterBackedBy(

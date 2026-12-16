@@ -24,6 +24,7 @@ import org.hyperledger.besu.ethereum.p2p.network.exceptions.IncompatiblePeerExce
 import org.hyperledger.besu.ethereum.p2p.network.exceptions.PeerDisconnectedException;
 import org.hyperledger.besu.ethereum.p2p.peers.LocalNode;
 import org.hyperledger.besu.ethereum.p2p.peers.Peer;
+import org.hyperledger.besu.ethereum.p2p.peers.PeerAddressPolicy;
 import org.hyperledger.besu.ethereum.p2p.peers.PeerPrivileges;
 import org.hyperledger.besu.ethereum.p2p.permissions.PeerPermissions;
 import org.hyperledger.besu.ethereum.p2p.rlpx.connections.ConnectionInitializer;
@@ -52,6 +53,7 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -86,6 +88,17 @@ public class RlpxAgent {
         }
       };
 
+  // Intentional static Throwable: a stackless, stateless sentinel like the one above, so DiscV4
+  // dials refused at the pending cap allocate nothing.
+  @SuppressWarnings("StaticAssignmentOfThrowable")
+  private static final RuntimeException PENDING_DISCOVERY_CONNECTIONS_EXCEPTION =
+      new RuntimeException("Too many outbound connections from discovery already in progress") {
+        @Override
+        public synchronized Throwable fillInStackTrace() {
+          return this;
+        }
+      };
+
   private final LocalNode localNode;
   private final PeerConnectionEvents connectionEvents;
   private final ConnectionInitializer connectionInitializer;
@@ -105,8 +118,14 @@ public class RlpxAgent {
               Duration.ofSeconds(30L)) // we will at most try to connect every 30 seconds
           .concurrencyLevel(1)
           .build();
+  // A DiscV4 bond triggers an outbound dial to a peer-chosen node id, so fresh ids bypass the
+  // per-id dedup in peersConnectingCache. Bounding these in-flight dials stops a bond flood from
+  // holding an unbounded number of handshaking sockets. Peers skipped at the cap stay bonded and
+  // are dialed later by DefaultP2PNetwork's periodic connection sweep.
+  private final AtomicInteger pendingDiscV4Connections = new AtomicInteger();
   private final LabelledMetric<Counter> connectAttemptCounter;
   private final LabelledMetric<Counter> connectOutcomeCounter;
+  private final LabelledMetric<Counter> discoveredPeerAddressRejectedCounter;
 
   private RlpxAgent(
       final LocalNode localNode,
@@ -118,7 +137,8 @@ public class RlpxAgent {
       final Supplier<Stream<PeerConnection>> allConnectionsSupplier,
       final Supplier<Stream<PeerConnection>> allActiveConnectionsSupplier,
       final LabelledMetric<Counter> connectAttemptCounter,
-      final LabelledMetric<Counter> connectOutcomeCounter) {
+      final LabelledMetric<Counter> connectOutcomeCounter,
+      final LabelledMetric<Counter> discoveredPeerAddressRejectedCounter) {
     this.localNode = localNode;
     this.connectionEvents = connectionEvents;
     this.connectionInitializer = connectionInitializer;
@@ -129,6 +149,7 @@ public class RlpxAgent {
     this.allActiveConnectionsSupplier = allActiveConnectionsSupplier;
     this.connectAttemptCounter = connectAttemptCounter;
     this.connectOutcomeCounter = connectOutcomeCounter;
+    this.discoveredPeerAddressRejectedCounter = discoveredPeerAddressRejectedCounter;
   }
 
   public static Builder builder() {
@@ -259,13 +280,43 @@ public class RlpxAgent {
    * already in-flight connection to the same peer, nor for one rejected before an attempt is ever
    * made (not ready, not listening, not permitted, or gated).
    *
+   * <p>A peer from DiscV4 or DiscV5 is refused if its address is one that is never a peer, such as
+   * a link-local address or a cloud instance metadata endpoint (see {@link
+   * PeerAddressPolicy#isAllowedPeerAddress}). Whether a peer could legitimately be at a loopback or
+   * private address is decided when its record is learned, where the address it came from is known.
+   * {@link ConnectSource#ADMIN} and {@link ConnectSource#MAINTAIN} are not checked here: they cover
+   * configured peers, and DefaultP2PNetwork filters the discovered peers it dials with {@code
+   * MAINTAIN} itself.
+   *
    * @param peer The peer to connect to
    * @param source The originating source of this connection attempt
    * @return A future that will resolve to the existing or newly-established connection with this
    *     peer.
    */
   public CompletableFuture<PeerConnection> connect(final Peer peer, final ConnectSource source) {
-    return connect(peer, () -> connectAttemptCounter.labels(source.label()).inc());
+    if ((source == ConnectSource.DISCV4 || source == ConnectSource.DISCV5)
+        && !isDiscoveredPeerAddressAllowed(peer)) {
+      discoveredPeerAddressRejectedCounter.labels(source.label()).inc();
+      LOG.atDebug()
+          .setMessage("Not connecting to {} peer {}: its address {} is not allowed")
+          .addArgument(source::label)
+          .addArgument(peer::getLoggableId)
+          .addArgument(() -> peer.getEnodeURL().getIpAsString())
+          .log();
+      return CompletableFuture.failedFuture(
+          new IllegalArgumentException(
+              "Address not allowed for discovered peer: " + peer.getEnodeURL().getIpAsString()));
+    }
+    return connect(
+        peer,
+        () -> connectAttemptCounter.labels(source.label()).inc(),
+        source == ConnectSource.DISCV4);
+  }
+
+  private boolean isDiscoveredPeerAddressAllowed(final Peer peer) {
+    // The record was measured against the address it was learned from when discovery accepted it;
+    // this is the backstop for addresses that are never a peer, whatever they were learned from.
+    return PeerAddressPolicy.isAllowedPeerAddress(peer.getEnodeURL().getIp());
   }
 
   /**
@@ -276,10 +327,11 @@ public class RlpxAgent {
    *     peer.
    */
   public CompletableFuture<PeerConnection> connect(final Peer peer) {
-    return connect(peer, () -> {});
+    return connect(peer, () -> {}, false);
   }
 
-  private CompletableFuture<PeerConnection> connect(final Peer peer, final Runnable onNewAttempt) {
+  private CompletableFuture<PeerConnection> connect(
+      final Peer peer, final Runnable onNewAttempt, final boolean isDiscV4) {
     // Check if we're ready to establish connections
     if (!localNode.isReady()) {
       return CompletableFuture.failedFuture(
@@ -308,12 +360,28 @@ public class RlpxAgent {
     if (maybeDisconnectReason.isEmpty()) {
       try {
         synchronized (this) {
+          if (isDiscV4
+              && pendingDiscV4Connections.get() >= maxPeers
+              && !peersConnectingCache.asMap().containsKey(peer.getId())) {
+            LOG.atTrace()
+                .setMessage("Skipping DiscV4 connection to peer {}: {} connections already pending")
+                .addArgument(peer::getId)
+                .addArgument(pendingDiscV4Connections::get)
+                .log();
+            connectOutcomeCounter.labels("refused_pending_cap").inc();
+            // The periodic sweep dials the least recently attempted peers first, so a refused
+            // peer must not keep the never-attempted timestamp that would put it at the front.
+            if (peer instanceof DiscoveryPeer discoveryPeer) {
+              discoveryPeer.setLastAttemptedConnection(System.currentTimeMillis());
+            }
+            return CompletableFuture.failedFuture(PENDING_DISCOVERY_CONNECTIONS_EXCEPTION);
+          }
           peerConnectionCompletableFuture =
               peersConnectingCache.get(
                   peer.getId(),
                   () -> {
                     onNewAttempt.run();
-                    return createPeerConnectionCompletableFuture(peer);
+                    return createPeerConnectionCompletableFuture(peer, isDiscV4);
                   });
         }
       } catch (final ExecutionException e) {
@@ -328,9 +396,10 @@ public class RlpxAgent {
   }
 
   @NotNull
-  private CompletableFuture<PeerConnection> createPeerConnectionCompletableFuture(final Peer peer) {
+  private CompletableFuture<PeerConnection> createPeerConnectionCompletableFuture(
+      final Peer peer, final boolean isDiscV4) {
     final CompletableFuture<PeerConnection> peerConnectionCompletableFuture =
-        initiateOutboundConnection(peer);
+        initiateOutboundConnection(peer, isDiscV4);
     peerConnectionCompletableFuture.whenComplete(
         (peerConnection, throwable) -> {
           if (throwable == null) {
@@ -338,6 +407,11 @@ public class RlpxAgent {
           }
         });
     return peerConnectionCompletableFuture;
+  }
+
+  private void trackPendingDiscV4Connection(final CompletableFuture<PeerConnection> future) {
+    pendingDiscV4Connections.incrementAndGet();
+    future.whenComplete((connection, error) -> pendingDiscV4Connections.decrementAndGet());
   }
 
   private Optional<DisconnectReason> gatePeerConnection(final Peer peer, final boolean incoming) {
@@ -380,23 +454,28 @@ public class RlpxAgent {
         });
   }
 
-  private CompletableFuture<PeerConnection> initiateOutboundConnection(final Peer peer) {
+  private CompletableFuture<PeerConnection> initiateOutboundConnection(
+      final Peer peer, final boolean isDiscV4) {
     LOG.trace("Initiating connection to peer: {}", peer.getEnodeURL());
     if (peer instanceof DiscoveryPeer discoveryPeer) {
       discoveryPeer.setLastAttemptedConnection(System.currentTimeMillis());
     }
 
-    return connectionInitializer
-        .connect(peer)
-        .whenComplete(
-            (conn, err) -> {
-              connectOutcomeCounter.labels(classifyConnectOutcome(err)).inc();
-              if (err != null) {
-                LOG.debug("Failed to connect to peer {}: {}", peer.getId(), err);
-              } else {
-                LOG.debug("Outbound connection established to peer: {}", peer.getId());
-              }
-            });
+    final CompletableFuture<PeerConnection> attempt = connectionInitializer.connect(peer);
+    if (isDiscV4) {
+      // Cancelling the derived future returned to callers leaves the socket handshaking, so the
+      // slot is held until the underlying attempt itself finishes.
+      trackPendingDiscV4Connection(attempt);
+    }
+    return attempt.whenComplete(
+        (conn, err) -> {
+          connectOutcomeCounter.labels(classifyConnectOutcome(err)).inc();
+          if (err != null) {
+            LOG.debug("Failed to connect to peer {}: {}", peer.getId(), err);
+          } else {
+            LOG.debug("Outbound connection established to peer: {}", peer.getId());
+          }
+        });
   }
 
   /**
@@ -405,6 +484,11 @@ public class RlpxAgent {
    * TCP connect and Netty's {@code ConnectTimeoutException} (a {@link ConnectException} subtype)
    * for the TCP connect itself; {@code timeout} is reserved for a stalled handshake/hello exchange
    * after the TCP connection succeeded.
+   *
+   * <p>The metric has one more value that this method never returns: {@code refused_pending_cap},
+   * recorded directly when a DiscV4 dial is refused because the pending-connection cap is full. A
+   * refused dial never starts an attempt, so it isn't counted in {@code
+   * rlpx_outbound_connect_attempts_total}, and the outcome total can exceed the attempt total.
    */
   private static String classifyConnectOutcome(final Throwable err) {
     if (err == null) {
@@ -480,6 +564,11 @@ public class RlpxAgent {
     return maxPeers;
   }
 
+  @VisibleForTesting
+  int getPendingDiscV4ConnectionCount() {
+    return pendingDiscV4Connections.get();
+  }
+
   public static class Builder {
     /**
      * Lower bound for the number of inbound connections allowed in the RLPx handshake at once, so
@@ -535,6 +624,12 @@ public class RlpxAgent {
               "rlpx_connect_outcome_total",
               "Outcome of outbound RLPx connection attempts",
               "result");
+      final LabelledMetric<Counter> discoveredPeerAddressRejectedCounter =
+          metricsSystem.createLabelledCounter(
+              BesuMetricCategory.NETWORK,
+              "rlpx_discovered_peer_address_rejected_total",
+              "Outbound RLPx connections to discovered peers refused because of the peer address",
+              "source");
       return new RlpxAgent(
           localNode,
           connectionEvents,
@@ -545,7 +640,8 @@ public class RlpxAgent {
           allConnectionsSupplier,
           allActiveConnectionsSupplier,
           connectAttemptCounter,
-          connectOutcomeCounter);
+          connectOutcomeCounter,
+          discoveredPeerAddressRejectedCounter);
     }
 
     private void validate() {

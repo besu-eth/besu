@@ -712,11 +712,27 @@ public abstract class BesuControllerBuilder implements MiningConfigurationOverri
             protocolSchedule,
             codeCache);
 
+    // peers that passed the status handshake but are not yet admitted can already gossip, so
+    // they count towards the submitters the per-peer task cap divides the queue between
+    final int maxTxTaskSubmitters = maxPeers + EthPeers.maxIncompleteConnections(maxPeers);
+    final int txWorkerQueueCapacity = syncConfig.getTxWorkerQueueCapacity();
+    if (txWorkerQueueCapacity < 2 * maxTxTaskSubmitters) {
+      LOG.warn(
+          "Transaction worker queue capacity {} is less than twice the {} peers that may submit"
+              + " tasks concurrently: a transaction gossip flood may evict other peers' gossip."
+              + " Consider raising --Xsynchronizer-tx-worker-queue-capacity or lowering"
+              + " --max-peers.",
+          txWorkerQueueCapacity,
+          maxTxTaskSubmitters);
+    }
     final EthScheduler scheduler =
         new EthScheduler(
             syncConfig.getDownloaderParallelism(),
             syncConfig.getTransactionsParallelism(),
+            txWorkerQueueCapacity,
+            EthScheduler.maxInFlightTxTasksPerPeer(txWorkerQueueCapacity, maxTxTaskSubmitters),
             syncConfig.getComputationParallelism(),
+            syncConfig.getSnapSyncConfiguration().getSnapServerThreads(),
             metricsSystem);
 
     final MutableBlockchain blockchain =

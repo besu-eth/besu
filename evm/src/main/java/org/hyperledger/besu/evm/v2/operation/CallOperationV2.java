@@ -17,7 +17,6 @@ package org.hyperledger.besu.evm.v2.operation;
 import static org.hyperledger.besu.evm.v2.operation.StackUtil.isZeroAt;
 import static org.hyperledger.besu.evm.v2.operation.StackUtil.readAddressAt;
 import static org.hyperledger.besu.evm.v2.operation.StackUtil.readClampedLongAt;
-import static org.hyperledger.besu.evm.v2.operation.StackUtil.readWeiAt;
 
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Wei;
@@ -45,7 +44,7 @@ public class CallOperationV2 extends AbstractCallOperationV2 {
 
   @Override
   protected Wei value(final MessageFrame frame) {
-    return readWeiAt(frame.stackDataV2(), frame.stackTopV2(), 2);
+    return readCallValue(frame.stackDataV2(), frame.stackTopV2());
   }
 
   @Override
