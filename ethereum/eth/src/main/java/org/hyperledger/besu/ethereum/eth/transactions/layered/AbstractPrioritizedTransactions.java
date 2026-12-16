@@ -39,6 +39,7 @@ import java.util.NavigableMap;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.function.BiFunction;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
@@ -91,12 +92,13 @@ public abstract class AbstractPrioritizedTransactions extends AbstractSequential
   }
 
   /**
-   * Same-nonce replacement is decided before {@link #canAdd} and so before the promotion filter: a
-   * replacement that fails it is demoted to the next layer right after taking the place of the
-   * replaced transaction, together with the sender's later transactions, so this layer keeps
-   * holding only executable transactions. Before the check, the replaced transaction's upfront cost
-   * is given back to the sender's cached balance, which was charged for it when it entered this
-   * layer, so the balance check judges the replacement in its place.
+   * Same-nonce replacement is decided before {@link #canAdd} and so before the promotion filter, so
+   * after a replacement in this layer the sender's transactions here are checked again from the
+   * replacement on, in nonce order: the cached sender balance was charged for the replaced
+   * transaction and for its successors, so those charges are given back first, and from the first
+   * transaction that fails the filter, which may be the replacement or one of its successors, the
+   * sender's transactions are demoted to the next layer, so this layer keeps holding only
+   * executable transactions.
    */
   @Override
   public TransactionAddedResult add(
@@ -107,11 +109,12 @@ public abstract class AbstractPrioritizedTransactions extends AbstractSequential
       final PendingTransaction replacementTx =
           pendingTransactions.get(pendingTransaction.getHash());
       if (replacementTx != null) {
+        final Address sender = replacementTx.getSender();
+        final var senderTxs = txsBySender.get(sender);
+        final long nonce = replacementTx.getNonce();
         addStatus.maybeReplacedTransaction().ifPresent(senderBalanceChecker::replenish);
-        if (!promotionFilter(replacementTx)) {
-          final Address sender = replacementTx.getSender();
-          final var senderTxs = txsBySender.get(sender);
-          demoteFrom(senderTxs, replacementTx.getNonce());
+        senderTxs.tailMap(nonce, false).values().forEach(senderBalanceChecker::replenish);
+        if (demoteFromFirstFiltered(senderTxs, senderTxs.tailMap(nonce, true), kept -> {})) {
           if (senderTxs.isEmpty()) {
             txsBySender.remove(sender);
           }
@@ -126,9 +129,7 @@ public abstract class AbstractPrioritizedTransactions extends AbstractSequential
 
   /**
    * Re-evaluate every transaction in this layer against the promotion filter, as the conditions it
-   * checks change with each new block: per sender in nonce order, so the per-block cached sender
-   * balance is charged again for each transaction that stays, and from the first one that fails the
-   * sender's transactions are demoted to the next layer, since none of them is executable now.
+   * checks change with each new block.
    */
   protected void reapplyPromotionFilter() {
     orderByFee.clear();
@@ -137,25 +138,38 @@ public abstract class AbstractPrioritizedTransactions extends AbstractSequential
     final var itTxsBySender = txsBySender.entrySet().iterator();
     while (itTxsBySender.hasNext()) {
       final var senderTxs = itTxsBySender.next().getValue();
-
-      Long firstDemotedNonce = null;
-      for (final var e : senderTxs.entrySet()) {
-        if (promotionFilter(e.getValue())) {
-          orderByFee.add(e.getValue());
-        } else {
-          firstDemotedNonce = e.getKey();
-          break;
-        }
-      }
-
-      if (firstDemotedNonce != null) {
-        demoteFrom(senderTxs, firstDemotedNonce);
-      }
-
+      demoteFromFirstFiltered(senderTxs, senderTxs, orderByFee::add);
       if (senderTxs.isEmpty()) {
         itTxsBySender.remove();
       }
     }
+  }
+
+  /**
+   * Check the given sender's transactions against the promotion filter in nonce order, so the
+   * cached sender balance is charged for each one that stays, and from the first one that fails
+   * demote the sender's transactions to the next layer, since none of them is executable while that
+   * one is not.
+   *
+   * @param senderTxs the sender's transactions in this layer
+   * @param toCheck the sender's transactions to check, a tail of senderTxs or senderTxs itself
+   * @param onKept called for each transaction that passes the filter
+   * @return true if any transaction has been demoted
+   */
+  private boolean demoteFromFirstFiltered(
+      final NavigableMap<Long, PendingTransaction> senderTxs,
+      final NavigableMap<Long, PendingTransaction> toCheck,
+      final Consumer<PendingTransaction> onKept) {
+    for (final var e : toCheck.entrySet()) {
+      if (promotionFilter(e.getValue())) {
+        onKept.accept(e.getValue());
+      } else {
+        // safe to modify senderTxs since the iteration stops here
+        demoteFrom(senderTxs, e.getKey());
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
@@ -165,7 +179,7 @@ public abstract class AbstractPrioritizedTransactions extends AbstractSequential
    * @param senderTxs the sender's transactions in this layer
    * @param nonce the nonce of the first transaction to demote
    */
-  protected void demoteFrom(
+  private void demoteFrom(
       final NavigableMap<Long, PendingTransaction> senderTxs, final long nonce) {
     final var demoteTxs = senderTxs.tailMap(nonce, true);
     while (!demoteTxs.isEmpty()) {

@@ -80,7 +80,7 @@ public interface SenderBalanceChecker {
   }
 
   /**
-   * Does the check reading the balance from the chain head world state. It must be reset, calling
+   * Does the check reading the balance from the chain head world state. It must be cleared, calling
    * the clear method, on every new block imported, that because the class keeps a cache of the
    * balances, both for performance reasons, and to be able to check all the pending transactions
    * for a sender.
@@ -93,7 +93,10 @@ public interface SenderBalanceChecker {
    * that: for the first pending transaction of the sender, its account is read from the world
    * state, and put in the cache, the check is done and the upfront cost is subtracted from the
    * cached balance, so following pending transactions will found the updated balance in the cache
-   * and will subtract their upfront cost, and so on.
+   * and will subtract their upfront cost, and so on. A rejected pending transaction is not charged
+   * and leaves the cached balance as it is, so the cached balance stays exact and the upfront cost
+   * of a charged pending transaction that is no longer to be paid for can be given back with {@link
+   * #replenish}.
    */
   class WorldStateChecker implements SenderBalanceChecker {
     private static final Logger LOG = LoggerFactory.getLogger(SenderBalanceChecker.class);
@@ -125,8 +128,6 @@ public interface SenderBalanceChecker {
             .addArgument(upfrontCost::toHumanReadableString)
             .addArgument(pendingTransaction::toTraceLog)
             .log();
-
-        senderBalancesCache.put(sender, Wei.ZERO);
         return false;
       }
 

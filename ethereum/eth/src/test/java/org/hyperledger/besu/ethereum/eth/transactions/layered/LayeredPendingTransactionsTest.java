@@ -32,6 +32,7 @@ import static org.hyperledger.besu.plugin.data.TransactionSelectionResult.INVALI
 import static org.hyperledger.besu.plugin.data.TransactionSelectionResult.SELECTED;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -663,6 +664,44 @@ public class LayeredPendingTransactionsTest extends BaseTransactionPoolTest {
     assertThat(layers.readyTransactions.getBySender().stream().flatMap(List::stream))
         .map(PendingTransaction::getTransaction)
         .containsExactly(feeBump, successor);
+  }
+
+  @Test
+  public void affordableReplacementStaysWhileTheSuccessorsTheSenderCannotAffordAreDemoted() {
+    final Transaction original = createEIP1559Transaction(0, KEYS1, 1);
+    pendingTransactions.addTransaction(createRemotePendingTransaction(original), Optional.empty());
+    final Transaction successor = createEIP1559Transaction(1, KEYS1, 1);
+    pendingTransactions.addTransaction(createRemotePendingTransaction(successor), Optional.empty());
+
+    // after the fee bump the sender can no longer afford the successor too
+    when(senderBalanceChecker.hasEnoughBalanceFor(
+            argThat(pt -> pt.getTransaction().equals(successor))))
+        .thenReturn(false);
+    final Transaction feeBump = createEIP1559Transaction(0, KEYS1, 2);
+    assertThat(
+            pendingTransactions
+                .addTransaction(createRemotePendingTransaction(feeBump), Optional.empty())
+                .isReplacement())
+        .isTrue();
+
+    // the successor's cost is given back before the fee bump is checked, then charged again
+    final InOrder inOrder = inOrder(senderBalanceChecker);
+    inOrder
+        .verify(senderBalanceChecker)
+        .replenish(argThat(pt -> pt.getTransaction().equals(successor)));
+    inOrder
+        .verify(senderBalanceChecker)
+        .hasEnoughBalanceFor(argThat(pt -> pt.getTransaction().equals(feeBump)));
+    // and checked again when the freed slot is refilled
+    inOrder
+        .verify(senderBalanceChecker, atLeastOnce())
+        .hasEnoughBalanceFor(argThat(pt -> pt.getTransaction().equals(successor)));
+    assertThat(layers.prioritizedTransactions.getByScore())
+        .map(PendingTransaction::getTransaction)
+        .containsExactly(feeBump);
+    assertThat(layers.readyTransactions.getBySender().stream().flatMap(List::stream))
+        .map(PendingTransaction::getTransaction)
+        .containsExactly(successor);
   }
 
   @Test

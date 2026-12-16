@@ -18,6 +18,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.hyperledger.besu.ethereum.eth.transactions.TransactionAddedResult.ADDED;
 import static org.hyperledger.besu.ethereum.eth.transactions.TransactionAddedResult.DROPPED;
 import static org.hyperledger.besu.ethereum.eth.transactions.layered.AddReason.NEW;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 
 import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.datatypes.Wei;
@@ -150,6 +153,14 @@ public abstract class AbstractPrioritizedTransactionsTestBase extends BaseTransa
     assertThat(prioritizeTransaction(lowGasPriceTx)).isEqualTo(DROPPED);
     assertEvicted(lowGasPriceTx);
     assertTransactionNotPrioritized(lowGasPriceTx);
+  }
+
+  @Test
+  public void txBelowCurrentMineableMinGasPriceIsNotChargedToTheSenderBalance() {
+    prioritizeTransaction(
+        createRemotePendingTransaction(
+            createTransaction(0, DEFAULT_MIN_GAS_PRICE.subtract(1), KEYS1)));
+    verify(senderBalanceChecker, never()).hasEnoughBalanceFor(any());
   }
 
   @Test
