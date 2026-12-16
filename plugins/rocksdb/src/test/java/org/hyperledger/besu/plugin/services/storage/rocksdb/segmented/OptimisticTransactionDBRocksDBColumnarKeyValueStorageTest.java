@@ -37,7 +37,10 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.rocksdb.ColumnFamilyHandle;
 import org.rocksdb.FlushOptions;
+import org.rocksdb.LiveFileMetaData;
 import org.rocksdb.RocksDBException;
+import org.rocksdb.RocksIterator;
+import org.rocksdb.TickerType;
 
 @ExtendWith(MockitoExtension.class)
 public class OptimisticTransactionDBRocksDBColumnarKeyValueStorageTest
@@ -164,5 +167,110 @@ public class OptimisticTransactionDBRocksDBColumnarKeyValueStorageTest
 
     assertThat(store.get(TestSegment.FOO, key)).contains(bytesFromHexString("0FFF"));
     store.close();
+  }
+
+  @Test
+  public void tableCacheWarmUpWarmsOnlyTheUpperLevelFilesTheTableCacheHolds() throws Exception {
+    final Path databaseDir = getTempSubFolder(folder);
+    writeFilesAtTwoLevels(databaseDir);
+    // RocksDB raises max open files to 20, which leaves 10 for the table cache
+    final OptimisticRocksDBColumnarKeyValueStorage store = storeAt(databaseDir, 1);
+
+    final List<LiveFileMetaData> filesToWarm =
+        RocksDBColumnarKeyValueStorage.filesToWarmUp(
+            store.getDB().getLiveFilesMetaData(), store.getDB().getDBOptions().maxOpenFiles());
+    final long fileOpens = store.warmUpTableCache();
+
+    assertThat(filesToWarm).hasSize(10).allMatch(file -> file.level() == 0);
+    // Some of them were opened with the database; a seek would also open the files below them
+    assertThat(fileOpens).isBetween(1L, 10L);
+    store.close();
+  }
+
+  @Test
+  public void tableCacheWarmUpWarmsAllFilesWhenTheTableCacheHoldsThem() throws Exception {
+    final Path databaseDir = getTempSubFolder(folder);
+    writeFilesAtTwoLevels(databaseDir);
+    final OptimisticRocksDBColumnarKeyValueStorage store = storeAt(databaseDir, 1024);
+
+    final long fileOpens = store.warmUpTableCache();
+
+    assertThat(fileOpens).isPositive();
+    assertThat(fileOpensToReadEverything(store)).isZero();
+    store.close();
+  }
+
+  @Test
+  public void tableCacheWarmUpWarmsNoFileWhenTheTableCacheHoldsNone() throws Exception {
+    final Path databaseDir = getTempSubFolder(folder);
+    writeFilesAtTwoLevels(databaseDir);
+    final OptimisticRocksDBColumnarKeyValueStorage store = storeAt(databaseDir, 1024);
+
+    final List<LiveFileMetaData> filesToWarm =
+        RocksDBColumnarKeyValueStorage.filesToWarmUp(store.getDB().getLiveFilesMetaData(), 5);
+
+    assertThat(filesToWarm).isEmpty();
+    store.close();
+  }
+
+  private OptimisticRocksDBColumnarKeyValueStorage storeAt(
+      final Path databaseDir, final int maxOpenFiles) {
+    return new OptimisticRocksDBColumnarKeyValueStorage(
+        new RocksDBConfigurationBuilder()
+            .databaseDir(databaseDir)
+            .maxOpenFiles(maxOpenFiles)
+            .build(),
+        Arrays.asList(TestSegment.values()),
+        List.of(),
+        new NoOpMetricsSystem(),
+        RocksDBMetricsFactory.PUBLIC_ROCKS_DB_METRICS);
+  }
+
+  /**
+   * Writes a file below level 0 in each segment and 3 files at level 0 above it, fewer than RocksDB
+   * compacts on its own. The first of them has a newer version of the smallest key below.
+   */
+  private void writeFilesAtTwoLevels(final Path databaseDir) throws Exception {
+    final OptimisticRocksDBColumnarKeyValueStorage store = storeAt(databaseDir, 1024);
+    for (final TestSegment segment : TestSegment.values()) {
+      put(store, segment, bytesOf(0), bytesOf(255));
+      flush(store, segment);
+      store.getDB().compactRange(store.safeColumnHandle(segment));
+
+      for (int i = 0; i < 3; i++) {
+        put(store, segment, bytesOf(10 * i));
+        flush(store, segment);
+      }
+    }
+
+    store.close();
+  }
+
+  private static void put(
+      final OptimisticRocksDBColumnarKeyValueStorage store,
+      final TestSegment segment,
+      final byte[]... keys) {
+    final SegmentedKeyValueStorageTransaction tx = store.startTransaction();
+    for (final byte[] key : keys) {
+      tx.put(segment, key, key);
+    }
+    tx.commit();
+  }
+
+  /** Reads every segment from start to end, which opens every live file not cached. */
+  private static long fileOpensToReadEverything(
+      final OptimisticRocksDBColumnarKeyValueStorage store) {
+    final long fileOpensBefore = store.stats.getTickerCount(TickerType.NO_FILE_OPENS);
+    for (final TestSegment segment : TestSegment.values()) {
+      try (final RocksIterator iterator =
+          store.getDB().newIterator(store.safeColumnHandle(segment))) {
+        iterator.seekToFirst();
+        while (iterator.isValid()) {
+          iterator.next();
+        }
+      }
+    }
+
+    return store.stats.getTickerCount(TickerType.NO_FILE_OPENS) - fileOpensBefore;
   }
 }

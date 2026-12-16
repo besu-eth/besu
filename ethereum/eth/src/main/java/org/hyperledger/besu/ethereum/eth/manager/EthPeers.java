@@ -99,9 +99,24 @@ public class EthPeers implements PeerSelector {
   private static final int INCOMPLETE_CONNECTIONS_CAP_FLOOR = 10;
 
   /**
-   * Maximum number of connections that have completed the devp2p HELLO but not yet the eth STATUS
-   * handshake that we retain. Bounds file-descriptor and heap growth from peers that connect and
-   * never send STATUS, which are otherwise invisible to {@code --max-peers} accounting.
+   * The maximum number of connections the incomplete-connections cache tracks. Entries are added at
+   * the devp2p HELLO and removed only on disconnect, cache eviction, or expiry — not at admission —
+   * so the cache can briefly overlap already-admitted peers. Only the subset that has completed the
+   * status exchange can already deliver gossip, which keeps this value a conservative upper bound
+   * on the not-yet-admitted peers that may concurrently submit work.
+   *
+   * @param maxPeers the configured maximum number of admitted peers
+   * @return the maximum number of incomplete connections tracked alongside the admitted peers
+   */
+  public static int maxIncompleteConnections(final int maxPeers) {
+    return Math.max(maxPeers * 2, INCOMPLETE_CONNECTIONS_CAP_FLOOR);
+  }
+
+  /**
+   * Maximum number of retained connections that have completed the devp2p HELLO but are not yet
+   * admitted; an entry leaves the cache on disconnect, eviction, or expiry rather than at
+   * admission. Bounds file-descriptor and heap growth from peers that connect and never send
+   * STATUS, which are otherwise invisible to {@code --max-peers} accounting.
    */
   private final int maxIncompleteConnections;
 
@@ -160,7 +175,7 @@ public class EthPeers implements PeerSelector {
     this.snapServerTargetNumber =
         peerUpperBound / 2; // 50% of peers should be snap servers while snap syncing
     this.shouldLimitRemoteConnections = maxRemotelyInitiatedConnections < peerUpperBound;
-    this.maxIncompleteConnections = Math.max(peerUpperBound * 2, INCOMPLETE_CONNECTIONS_CAP_FLOOR);
+    this.maxIncompleteConnections = maxIncompleteConnections(peerUpperBound);
     this.incompleteConnections =
         CacheBuilder.newBuilder()
             .maximumSize(maxIncompleteConnections)

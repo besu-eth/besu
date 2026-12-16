@@ -12,25 +12,25 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
-package org.hyperledger.besu.ethereum.blockcreation.txselection;
+package org.hyperledger.besu.datatypes;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import org.hyperledger.besu.evm.tracing.OperationTracer;
-
+import org.apache.tuweni.units.bigints.UInt256;
 import org.junit.jupiter.api.Test;
 
-class InterruptibleOperationTracerTest {
+class StorageSlotKeyTest {
 
   @Test
-  void allowsTheJournalWhenTheWrappedTracerDoes() {
-    assertThat(new InterruptibleOperationTracer(OperationTracer.NO_TRACING).allowsJournal())
-        .isTrue();
-  }
+  void hashSlotMatchesKeccakWhenCacheEntriesCollide() {
+    // more slot keys than cache entries, twice over, so entries are replaced and hit again
+    for (int round = 0; round < 2; round++) {
+      for (long i = 0; i < 100_000; i++) {
+        final UInt256 slotKey = UInt256.valueOf(i).shiftLeft((int) (i % 4) * 64);
 
-  @Test
-  void keepsTheJournalOffWhenTheWrappedTracerDoes() {
-    final OperationTracer worldStateTracer = new OperationTracer() {};
-    assertThat(new InterruptibleOperationTracer(worldStateTracer).allowsJournal()).isFalse();
+        assertThat(StorageSlotKey.hashSlot(slotKey)).isEqualTo(Hash.hash(slotKey));
+        assertThat(new StorageSlotKey(slotKey).getSlotHash()).isEqualTo(Hash.hash(slotKey));
+      }
+    }
   }
 }

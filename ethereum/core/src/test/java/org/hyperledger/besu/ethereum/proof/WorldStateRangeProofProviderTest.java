@@ -22,6 +22,7 @@ import org.hyperledger.besu.ethereum.trie.MerkleTrie;
 import org.hyperledger.besu.ethereum.trie.RangeStorageEntriesCollector;
 import org.hyperledger.besu.ethereum.trie.TrieIterator;
 import org.hyperledger.besu.ethereum.trie.forest.storage.ForestWorldStateKeyValueStorage;
+import org.hyperledger.besu.ethereum.trie.patricia.SimpleMerklePatriciaTrie;
 import org.hyperledger.besu.ethereum.worldstate.WorldStateStorageCoordinator;
 import org.hyperledger.besu.services.kvstore.InMemoryKeyValueStorage;
 
@@ -30,6 +31,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.function.Function;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
@@ -263,6 +265,65 @@ public class WorldStateRangeProofProviderTest {
     assertThat(
             worldStateProofProvider.isValidRangeProof(
                 startKey, accounts.lastKey(), rootHash, proofs, accounts))
+        .isFalse();
+  }
+
+  @Test
+  public void rangeProofValidationMissingStartKeyProof() {
+    final Bytes32 key1 = Bytes32.fromHexString("0x30" + "00".repeat(30) + "01");
+    final Bytes32 key2 = Bytes32.fromHexString("0x5a" + "00".repeat(30) + "02");
+    final Bytes32 key3 = Bytes32.fromHexString("0x5c" + "00".repeat(30) + "03");
+    final Bytes32 key4 = Bytes32.fromHexString("0x70" + "00".repeat(30) + "04");
+    // the start key shares its first nibble with key2 and key3
+    final Bytes32 startKey = Bytes32.fromHexString("0x58" + "00".repeat(30) + "01");
+    final SimpleMerklePatriciaTrie<Bytes, Bytes> trie =
+        new SimpleMerklePatriciaTrie<>(Function.identity());
+    final TreeMap<Bytes32, Bytes> accounts = new TreeMap<>();
+    for (Bytes32 key : List.of(key1, key2, key3, key4)) {
+      trie.put(key, key);
+      accounts.put(key, key);
+    }
+    final Bytes32 rootHash = trie.getRootHash();
+    final List<Bytes> startProof =
+        new ArrayList<>(trie.getValueWithProof(startKey).getProofRelatedNodes());
+    final List<Bytes> lastProof =
+        new ArrayList<>(trie.getValueWithProof(key4).getProofRelatedNodes());
+
+    // the range from the start key with both proofs is valid
+    final List<Bytes> proofs = new ArrayList<>(startProof);
+    proofs.addAll(lastProof);
+    assertThat(
+            worldStateProofProvider.isValidRangeProof(
+                startKey, MAX_RANGE, rootHash, proofs, new TreeMap<>(accounts.tailMap(startKey))))
+        .isTrue();
+    // without the proof of the start key, a range that skips key2 and key3 is not
+    assertThat(
+            worldStateProofProvider.isValidRangeProof(
+                startKey, MAX_RANGE, rootHash, lastProof, new TreeMap<>(accounts.tailMap(key4))))
+        .isFalse();
+    // nor is an empty range proven by the root node alone
+    assertThat(
+            worldStateProofProvider.isValidRangeProof(
+                startKey, MAX_RANGE, rootHash, startProof.subList(0, 1), new TreeMap<>()))
+        .isFalse();
+
+    // a range that continues after key2 starts at key2 + 1, whose path ends at the leaf of key2
+    final Bytes32 continuationKey = Bytes32.fromHexString("0x5a" + "00".repeat(30) + "03");
+    final TreeMap<Bytes32, Bytes> continuation = new TreeMap<>(accounts.tailMap(key3));
+    final List<Bytes> continuationProofs =
+        new ArrayList<>(trie.getValueWithProof(continuationKey).getProofRelatedNodes());
+    continuationProofs.addAll(lastProof);
+    assertThat(
+            worldStateProofProvider.isValidRangeProof(
+                continuationKey, MAX_RANGE, rootHash, continuationProofs, continuation))
+        .isTrue();
+    // the proof of key3, the first key, does not hold the leaf of key2
+    final List<Bytes> firstKeyProofs =
+        new ArrayList<>(trie.getValueWithProof(key3).getProofRelatedNodes());
+    firstKeyProofs.addAll(lastProof);
+    assertThat(
+            worldStateProofProvider.isValidRangeProof(
+                continuationKey, MAX_RANGE, rootHash, firstKeyProofs, continuation))
         .isFalse();
   }
 }

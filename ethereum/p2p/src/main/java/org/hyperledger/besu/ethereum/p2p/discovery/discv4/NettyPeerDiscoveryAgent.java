@@ -30,6 +30,7 @@ import org.hyperledger.besu.ethereum.p2p.discovery.discv4.internal.packet.Packet
 import org.hyperledger.besu.ethereum.p2p.discovery.discv4.internal.packet.PacketDeserializer;
 import org.hyperledger.besu.ethereum.p2p.discovery.discv4.internal.packet.PacketPackage;
 import org.hyperledger.besu.ethereum.p2p.discovery.discv4.internal.packet.PacketSerializer;
+import org.hyperledger.besu.ethereum.p2p.discovery.transport.OutboundBufferFullException;
 import org.hyperledger.besu.ethereum.p2p.permissions.PeerPermissions;
 import org.hyperledger.besu.ethereum.p2p.rlpx.RlpxAgent;
 import org.hyperledger.besu.plugin.services.MetricsSystem;
@@ -275,6 +276,10 @@ public class NettyPeerDiscoveryAgent extends PeerDiscoveryAgentV4 {
           "Operation not permitted sending to peer {}, this might be caused by firewall rules blocking traffic to a specific route.",
           peer,
           err);
+    } else if (err instanceof OutboundBufferFullException) {
+      // Dropped while the channel is congested, and counted in discovery_outbound_dropped_total;
+      // a flood can cause one per send, so log no packet and nothing above trace
+      LOG.trace("Dropped packet to peer {}: outbound buffer full", peer);
     } else if (err instanceof UnsupportedAddressTypeException) {
       LOG.atTrace()
           .setMessage(
