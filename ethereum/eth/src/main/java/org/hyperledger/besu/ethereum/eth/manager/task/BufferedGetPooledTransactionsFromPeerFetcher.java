@@ -27,11 +27,14 @@ import org.hyperledger.besu.ethereum.eth.transactions.FrameClaimCheck;
 import org.hyperledger.besu.ethereum.eth.transactions.PeerTransactionTracker;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionAnnouncement;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPool;
+import org.hyperledger.besu.ethereum.mainnet.ValidationResult;
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.messages.DisconnectMessage.DisconnectReason;
+import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
@@ -153,12 +156,7 @@ public class BufferedGetPooledTransactionsFromPeerFetcher {
 
       } else {
         final List<Transaction> retrievedTransactions = taskResult.result().get();
-        if (!frameClaimCheck.admit(
-            peer,
-            retrievedTransactions,
-            admitted ->
-                transactionPool.addRemoteTransactions(
-                    transactionTracker.receivedTransactions(peer, admitted)))) {
+        if (!frameClaimCheck.admit(peer, retrievedTransactions, this::addUnseenTransactions)) {
           LOG.debug("Proof whose claim does not hold received, disconnecting: {}", peer);
           peer.disconnect(DisconnectReason.SUBPROTOCOL_TRIGGERED_INVALID_PROOF);
           break;
@@ -205,6 +203,18 @@ public class BufferedGetPooledTransactionsFromPeerFetcher {
             .log();
       }
     }
+  }
+
+  // Adds the transactions not seen yet, also once the peer has disconnected.
+  private Map<Hash, ValidationResult<TransactionInvalidReason>> addUnseenTransactions(
+      final List<Transaction> transactions) {
+    final List<Transaction> unseen =
+        transactions.stream()
+            .filter(
+                transaction -> !transactionTracker.alreadySeenTransaction(transaction.getHash()))
+            .toList();
+    transactionTracker.markTransactionsAsSeen(peer, toHashList(transactions));
+    return transactionPool.addRemoteTransactions(unseen);
   }
 
   private static List<Hash> toModifiableHashList(

@@ -64,6 +64,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.IntStream;
 
 import org.apache.tuweni.bytes.Bytes;
@@ -195,6 +196,30 @@ public class BufferedGetPooledTransactionsFromPeerFetcherTest {
 
     verify(ethPeer, never()).disconnect(any(DisconnectReason.class));
     verify(transactionPool).addRemoteTransactions(List.of());
+  }
+
+  @Test
+  public void requestTransactionShouldAddTheTransactionsOfAPeerThatDisconnectedWhileRequested() {
+    final Transaction transaction = generator.transaction();
+    final List<Transaction> taskResult = List.of(transaction);
+    final PeerTaskExecutorResult<List<Transaction>> peerTaskResult =
+        new PeerTaskExecutorResult<>(
+            Optional.of(taskResult), PeerTaskExecutorResponseCode.SUCCESS, List.of(ethPeer));
+    final AtomicBoolean disconnected = new AtomicBoolean(false);
+    when(ethPeer.isDisconnected()).thenAnswer(unused -> disconnected.get());
+    when(peerTaskExecutor.executeAgainstPeer(
+            any(GetPooledTransactionsFromPeerTask.class), eq(ethPeer)))
+        .thenAnswer(
+            unused -> {
+              disconnected.set(true);
+              return peerTaskResult;
+            });
+
+    transactionTracker.receivedAnnouncements(
+        ethPeer, TransactionAnnouncements.create(List.of(transaction)));
+    fetcher.requestTransactions();
+
+    verify(transactionPool).addRemoteTransactions(taskResult);
   }
 
   @Test
