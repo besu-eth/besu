@@ -76,7 +76,7 @@ import org.hyperledger.besu.ethereum.core.MiningConfiguration;
 import org.hyperledger.besu.ethereum.core.TransactionTestFixture;
 import org.hyperledger.besu.ethereum.eth.manager.EthContext;
 import org.hyperledger.besu.ethereum.eth.manager.EthScheduler;
-import org.hyperledger.besu.ethereum.eth.sync.backwardsync.BackwardSyncContext;
+import org.hyperledger.besu.ethereum.eth.sync.backwardsync.BackwardSync;
 import org.hyperledger.besu.ethereum.eth.transactions.BlobCache;
 import org.hyperledger.besu.ethereum.eth.transactions.ImmutableTransactionPoolConfiguration;
 import org.hyperledger.besu.ethereum.eth.transactions.PendingTransaction;
@@ -167,7 +167,7 @@ public class MergeCoordinatorTest implements MergeGenesisConfigHelper {
   private static final long DEFAULT_TARGET_GAS_LIMIT_TESTNET = 60_000_000L;
 
   @Mock MergeContext mergeContext;
-  @Mock BackwardSyncContext backwardSyncContext;
+  @Mock BackwardSync backwardSync;
 
   @Mock(answer = Answers.RETURNS_DEEP_STUBS)
   EthContext ethContext;
@@ -278,7 +278,7 @@ public class MergeCoordinatorTest implements MergeGenesisConfigHelper {
             ethScheduler,
             transactionPool,
             miningConfiguration,
-            backwardSyncContext);
+            backwardSync);
   }
 
   @Test
@@ -354,7 +354,7 @@ public class MergeCoordinatorTest implements MergeGenesisConfigHelper {
                 protocolSchedule,
                 ethScheduler,
                 miningConfiguration,
-                backwardSyncContext,
+                backwardSync,
                 mergeBlockCreatorFactory));
 
     final AtomicLong retries = new AtomicLong(0);
@@ -470,7 +470,7 @@ public class MergeCoordinatorTest implements MergeGenesisConfigHelper {
                 protocolSchedule,
                 ethScheduler,
                 miningConfiguration,
-                backwardSyncContext,
+                backwardSync,
                 mergeBlockCreatorFactory));
     coordinatorRef.set(coordinatorUnderTest);
 
@@ -745,7 +745,7 @@ public class MergeCoordinatorTest implements MergeGenesisConfigHelper {
             ethScheduler,
             transactionPool,
             miningConfiguration,
-            backwardSyncContext);
+            backwardSync);
     final BlockValidator blockValidator =
         spy(
             protocolSchedule
@@ -992,7 +992,7 @@ public class MergeCoordinatorTest implements MergeGenesisConfigHelper {
                         .posBlockCreationRepetitionMinDuration(pauseBetweenBlockCreations)
                         .build())
                 .build(),
-            backwardSyncContext);
+            backwardSync);
 
     // the empty block first, then the block built from the empty pool
     final CountDownLatch firstBlockBuilt = new CountDownLatch(2);
@@ -1244,7 +1244,7 @@ public class MergeCoordinatorTest implements MergeGenesisConfigHelper {
             ethScheduler,
             transactionPool,
             miningConfiguration,
-            backwardSyncContext);
+            backwardSync);
 
     final PayloadIdentifier payloadId =
         this.coordinator.preparePayload(
@@ -1274,7 +1274,7 @@ public class MergeCoordinatorTest implements MergeGenesisConfigHelper {
             ethScheduler,
             transactionPool,
             miningConfiguration,
-            backwardSyncContext,
+            backwardSync,
             Optional.of(prewarmer));
     final BlockHeader terminalHeader = terminalPowBlock();
     final Block terminal = new Block(terminalHeader, BlockBody.empty());
@@ -1305,7 +1305,7 @@ public class MergeCoordinatorTest implements MergeGenesisConfigHelper {
             ethScheduler,
             transactionPool,
             miningConfiguration,
-            backwardSyncContext,
+            backwardSync,
             Optional.of(prewarmer));
     final Block terminal = new Block(terminalPowBlock(), BlockBody.empty());
     final List<Runnable> writes = new ArrayList<>();
@@ -1331,7 +1331,7 @@ public class MergeCoordinatorTest implements MergeGenesisConfigHelper {
             ethScheduler,
             transactionPool,
             miningConfiguration,
-            backwardSyncContext,
+            backwardSync,
             Optional.of(prewarmer));
     final Block block = new Block(terminalPowBlock(), BlockBody.empty());
     final BlockValidator blockValidator = mock(BlockValidator.class);
@@ -1360,7 +1360,7 @@ public class MergeCoordinatorTest implements MergeGenesisConfigHelper {
             ethScheduler,
             transactionPool,
             miningConfiguration,
-            backwardSyncContext,
+            backwardSync,
             Optional.of(prewarmer));
     final ArgumentCaptor<UnverifiedPayloadListener> listener =
         ArgumentCaptor.forClass(UnverifiedPayloadListener.class);
@@ -1381,7 +1381,7 @@ public class MergeCoordinatorTest implements MergeGenesisConfigHelper {
             ethScheduler,
             transactionPool,
             miningConfiguration,
-            backwardSyncContext,
+            backwardSync,
             Optional.of(prewarmer));
 
     coordinator.appendNewPayloadToSync(
@@ -1400,7 +1400,7 @@ public class MergeCoordinatorTest implements MergeGenesisConfigHelper {
             ethScheduler,
             transactionPool,
             miningConfiguration,
-            backwardSyncContext,
+            backwardSync,
             Optional.of(prewarmer));
 
     coordinator.stop();
@@ -1579,7 +1579,7 @@ public class MergeCoordinatorTest implements MergeGenesisConfigHelper {
     BlockHeader mockHeader =
         headerGenerator.parentHash(Hash.fromHexStringLenient("0xbeef")).buildHeader();
     when(mergeContext.isInitialSyncDone()).thenReturn(true);
-    when(backwardSyncContext.syncBackwardsUntil(mockHeader.getBlockHash()))
+    when(backwardSync.syncBackwardsUntil(mockHeader.getBlockHash()))
         .thenReturn(CompletableFuture.completedFuture(null));
 
     var res = coordinator.getOrSyncHeadByHash(mockHeader.getHash(), Hash.ZERO);
@@ -1596,8 +1596,8 @@ public class MergeCoordinatorTest implements MergeGenesisConfigHelper {
     var res = coordinator.getOrSyncHeadByHash(mockHeader.getHash(), Hash.ZERO);
 
     assertThat(res).isNotPresent();
-    verify(backwardSyncContext, never()).maybeUpdateTargetHeight(any());
-    verify(backwardSyncContext, never()).syncBackwardsUntil(any(Hash.class));
+    verify(backwardSync, never()).updateFinalizedBlockHash(any());
+    verify(backwardSync, never()).syncBackwardsUntil(any(Hash.class));
   }
 
   @Test
@@ -1606,13 +1606,13 @@ public class MergeCoordinatorTest implements MergeGenesisConfigHelper {
     final CompletableFuture<Void> firstSession = new CompletableFuture<>();
     final CompletableFuture<Void> secondSession = new CompletableFuture<>();
 
-    when(backwardSyncContext.syncBackwardsUntil(any(Hash.class))).thenReturn(firstSession);
+    when(backwardSync.syncBackwardsUntil(any(Hash.class))).thenReturn(firstSession);
     forkchoiceUpdateWithUnknownHead(1);
     forkchoiceUpdateWithUnknownHead(2);
     final BlockHeader firstSessionFinalized = forkchoiceUpdateWithUnknownHead(3);
     firstSession.complete(null);
 
-    when(backwardSyncContext.syncBackwardsUntil(any(Hash.class))).thenReturn(secondSession);
+    when(backwardSync.syncBackwardsUntil(any(Hash.class))).thenReturn(secondSession);
     forkchoiceUpdateWithUnknownHead(4);
     final BlockHeader secondSessionFinalized = forkchoiceUpdateWithUnknownHead(5);
     secondSession.complete(null);
@@ -1630,22 +1630,22 @@ public class MergeCoordinatorTest implements MergeGenesisConfigHelper {
     final BlockHeader child = headerGenerator.parentHash(badParent.getHash()).buildHeader();
     badBlockManager.addBadHeader(badParent, BadBlockCause.fromValidationFailure("failed"));
 
-    when(backwardSyncContext.getHeader(child.getHash())).thenReturn(Optional.of(child));
+    when(backwardSync.getHeader(child.getHash())).thenReturn(Optional.of(child));
 
     assertThat(coordinator.checkAndMarkBadDescendant(child.getHash())).isTrue();
     assertThat(badBlockManager.isBadBlock(child.getHash())).isTrue();
   }
 
   @Test
-  public void assertCheckAndMarkBadDescendantIgnoresAHeaderTheBackwardChainDoesNotKnow() {
+  public void assertCheckAndMarkBadDescendantIgnoresAHeaderTheBackwardSyncDoesNotKnow() {
     final BlockHeader unknown =
         headerGenerator.parentHash(Hash.fromHexStringLenient("0xbeef")).buildHeader();
-    // a bad block must be known, an empty manager short-circuits before the backward chain
+    // a bad block must be known, an empty manager short-circuits before the backward sync
     badBlockManager.addBadHeader(
         headerGenerator.parentHash(Hash.fromHexStringLenient("0xdead")).buildHeader(),
         BadBlockCause.fromValidationFailure("failed"));
 
-    when(backwardSyncContext.getHeader(unknown.getHash())).thenReturn(Optional.empty());
+    when(backwardSync.getHeader(unknown.getHash())).thenReturn(Optional.empty());
 
     assertThat(coordinator.checkAndMarkBadDescendant(unknown.getHash())).isFalse();
     assertThat(badBlockManager.isBadBlock(unknown.getHash())).isFalse();
@@ -1656,7 +1656,7 @@ public class MergeCoordinatorTest implements MergeGenesisConfigHelper {
     assertThat(coordinator.checkAndMarkBadDescendant(Hash.fromHexStringLenient("0xbeef")))
         .isFalse();
 
-    verify(backwardSyncContext, never()).getHeader(any());
+    verify(backwardSync, never()).getHeader(any());
   }
 
   @Test
@@ -1666,7 +1666,7 @@ public class MergeCoordinatorTest implements MergeGenesisConfigHelper {
     badBlockManager.addBadHeader(chainParent, BadBlockCause.fromValidationFailure("stale"));
     final BlockHeader child = headerGenerator.parentHash(chainParent.getHash()).buildHeader();
 
-    when(backwardSyncContext.getHeader(child.getHash())).thenReturn(Optional.of(child));
+    when(backwardSync.getHeader(child.getHash())).thenReturn(Optional.of(child));
 
     assertThat(coordinator.checkAndMarkBadDescendant(child.getHash())).isFalse();
     assertThat(badBlockManager.isBadBlock(child.getHash())).isFalse();
@@ -1683,7 +1683,7 @@ public class MergeCoordinatorTest implements MergeGenesisConfigHelper {
         .map(BadBlockCause::getDescription)
         .contains("Descends from bad block " + badParent.toLogString());
     assertThat(badBlockManager.isBadBlock(child.getHash())).isTrue();
-    verify(backwardSyncContext, never()).getHeader(any());
+    verify(backwardSync, never()).getHeader(any());
   }
 
   @Test
@@ -1767,7 +1767,7 @@ public class MergeCoordinatorTest implements MergeGenesisConfigHelper {
     final MiningConfiguration mockMiningConfiguration = mock(MiningConfiguration.class);
     when(mockMiningConfiguration.getTargetGasLimit()).thenReturn(OptionalLong.empty());
     when(protocolSchedule.getChainId()).thenReturn(ChainId.of(chainId));
-    doNothing().when(backwardSyncContext).subscribeBadChainListener(any());
+    doNothing().when(backwardSync).subscribeBadChainListener(any());
 
     MergeCoordinator testTargetGasLimitCoordinator =
         new MergeCoordinator(
@@ -1776,7 +1776,7 @@ public class MergeCoordinatorTest implements MergeGenesisConfigHelper {
             ethScheduler,
             transactionPool,
             mockMiningConfiguration,
-            backwardSyncContext);
+            backwardSync);
 
     assertThat(testTargetGasLimitCoordinator).isNotNull();
     verify(mockMiningConfiguration).setTargetGasLimit(expectedTargetGasLimit);
@@ -1928,7 +1928,7 @@ public class MergeCoordinatorTest implements MergeGenesisConfigHelper {
             ethScheduler,
             transactionPool,
             miningConfiguration,
-            backwardSyncContext);
+            backwardSync);
 
     coordinator.rememberBlock(block3);
     clearInvocations(blockchain);
@@ -1975,7 +1975,7 @@ public class MergeCoordinatorTest implements MergeGenesisConfigHelper {
             ethScheduler,
             transactionPool,
             miningConfiguration,
-            backwardSyncContext);
+            backwardSync);
 
     final ForkchoiceResult result =
         movingCoordinator.updateForkChoice(

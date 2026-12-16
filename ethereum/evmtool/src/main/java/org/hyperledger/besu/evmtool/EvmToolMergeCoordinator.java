@@ -40,7 +40,7 @@ import java.util.concurrent.Executor;
 /**
  * Minimal MergeMiningCoordinator for evmtool engine-test. Implements the core methods used by
  * AbstractEngineNewPayload and AbstractEngineForkchoiceUpdated without requiring the full merge
- * infrastructure (TransactionPool, BackwardSyncContext, etc.).
+ * infrastructure (TransactionPool, BackwardSync, etc.).
  */
 public class EvmToolMergeCoordinator implements MergeMiningCoordinator {
 

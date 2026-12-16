@@ -102,8 +102,8 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
   /** The Block builder executor. */
   protected final EthScheduler ethScheduler;
 
-  /** The Backward sync context. */
-  protected final BackwardSync backwardSyncContext;
+  /** The backward sync. */
+  protected final BackwardSync backwardSync;
 
   /** The Protocol schedule. */
   protected final ProtocolSchedule protocolSchedule;
@@ -129,7 +129,7 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
    * @param ethScheduler the block builder executor
    * @param transactionPool the pending transactions
    * @param miningParams the mining params
-   * @param backwardSyncContext the backward sync context
+   * @param backwardSync the backward sync
    */
   public MergeCoordinator(
       final ProtocolContext protocolContext,
@@ -137,14 +137,14 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
       final EthScheduler ethScheduler,
       final TransactionPool transactionPool,
       final MiningConfiguration miningParams,
-      final BackwardSync backwardSyncContext) {
+      final BackwardSync backwardSync) {
     this(
         protocolContext,
         protocolSchedule,
         ethScheduler,
         transactionPool,
         miningParams,
-        backwardSyncContext,
+        backwardSync,
         Optional.empty());
   }
 
@@ -156,7 +156,7 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
    * @param ethScheduler the block builder executor
    * @param transactionPool the pending transactions
    * @param miningParams the mining params
-   * @param backwardSyncContext the backward sync context
+   * @param backwardSync the backward sync
    * @param mempoolPrewarmer prewarms the state for the next block between blocks, if enabled
    */
   public MergeCoordinator(
@@ -165,14 +165,14 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
       final EthScheduler ethScheduler,
       final TransactionPool transactionPool,
       final MiningConfiguration miningParams,
-      final BackwardSync backwardSyncContext,
+      final BackwardSync backwardSync,
       final Optional<MempoolPrewarmer> mempoolPrewarmer) {
     this(
         protocolContext,
         protocolSchedule,
         ethScheduler,
         miningParams,
-        backwardSyncContext,
+        backwardSync,
         (parentHeader, address) -> {
           address.ifPresent(miningParams::setCoinbase);
           return new MergeBlockCreator(
@@ -194,7 +194,7 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
    * @param protocolSchedule the protocol schedule
    * @param ethScheduler the block builder executor
    * @param miningParams the mining params
-   * @param backwardSyncContext the backward sync context
+   * @param backwardSync the backward sync
    * @param mergeBlockCreatorFactory the merge block creator factory
    */
   @VisibleForTesting
@@ -203,14 +203,14 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
       final ProtocolSchedule protocolSchedule,
       final EthScheduler ethScheduler,
       final MiningConfiguration miningParams,
-      final BackwardSync backwardSyncContext,
+      final BackwardSync backwardSync,
       final MergeBlockCreatorFactory mergeBlockCreatorFactory) {
     this(
         protocolContext,
         protocolSchedule,
         ethScheduler,
         miningParams,
-        backwardSyncContext,
+        backwardSync,
         mergeBlockCreatorFactory,
         Optional.empty());
   }
@@ -222,7 +222,7 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
    * @param protocolSchedule the protocol schedule
    * @param ethScheduler the block builder executor
    * @param miningParams the mining params
-   * @param backwardSyncContext the backward sync context
+   * @param backwardSync the backward sync
    * @param mergeBlockCreatorFactory the merge block creator factory
    * @param mempoolPrewarmer prewarms the state for the next block between blocks, if enabled
    */
@@ -232,14 +232,14 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
       final ProtocolSchedule protocolSchedule,
       final EthScheduler ethScheduler,
       final MiningConfiguration miningParams,
-      final BackwardSync backwardSyncContext,
+      final BackwardSync backwardSync,
       final MergeBlockCreatorFactory mergeBlockCreatorFactory,
       final Optional<MempoolPrewarmer> mempoolPrewarmer) {
     this.protocolContext = protocolContext;
     this.protocolSchedule = protocolSchedule;
     this.ethScheduler = ethScheduler;
     this.mergeContext = protocolContext.getConsensusContext(MergeContext.class);
-    this.backwardSyncContext = backwardSyncContext;
+    this.backwardSync = backwardSync;
 
     if (miningParams.getCoinbase().isEmpty()) {
       miningParams.setCoinbase(Address.ZERO);
@@ -255,7 +255,7 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
     mempoolPrewarmer.ifPresent(
         prewarmer -> mergeContext.addNewUnverifiedPayloadListener(prewarmer::stopForPayload));
 
-    this.backwardSyncContext.subscribeBadChainListener(this);
+    this.backwardSync.subscribeBadChainListener(this);
   }
 
   @Override
@@ -814,10 +814,9 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
           .addArgument(maybeHeadHeader.get()::toLogString)
           .log();
     } else if (mergeContext.isInitialSyncDone()) {
-      backwardSyncContext.maybeUpdateTargetHeight(headHash);
-      backwardSyncContext.updateFinalizedBlockHash(finalizedHash);
+      backwardSync.updateFinalizedBlockHash(finalizedHash);
       finalizedHashAfterBackwardSync.set(finalizedHash);
-      final CompletableFuture<Void> session = backwardSyncContext.syncBackwardsUntil(headHash);
+      final CompletableFuture<Void> session = backwardSync.syncBackwardsUntil(headHash);
       // all calls during a session share its future, so one callback applies the latest finalized
       if (backwardSyncWithFinalizedUpdate.getAndSet(session) != session) {
         session.thenRun(
@@ -1136,7 +1135,7 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
 
   @Override
   public boolean isBackwardSyncing() {
-    return backwardSyncContext.isSyncing();
+    return backwardSync.isSyncing();
   }
 
   @Override
@@ -1144,7 +1143,7 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
       final Block newPayload, final Optional<BlockAccessList> blockAccessList) {
     // the head the prewarmer warms for is behind the blocks backward sync imports
     mempoolPrewarmer.ifPresent(prewarmer -> prewarmer.stop(Optional.empty()));
-    return backwardSyncContext.syncBackwardsUntil(newPayload, blockAccessList);
+    return backwardSync.syncBackwardsUntil(newPayload, blockAccessList);
   }
 
   @Override
@@ -1336,10 +1335,7 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
       return false;
     }
     // only a header we already know can be linked to its parent, anything else must be synced
-    return backwardSyncContext
-        .getHeader(blockHash)
-        .flatMap(this::checkAndMarkBadDescendant)
-        .isPresent();
+    return backwardSync.getHeader(blockHash).flatMap(this::checkAndMarkBadDescendant).isPresent();
   }
 
   @Override

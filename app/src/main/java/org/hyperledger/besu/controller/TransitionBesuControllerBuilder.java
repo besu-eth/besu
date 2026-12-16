@@ -17,7 +17,6 @@ package org.hyperledger.besu.controller;
 import org.hyperledger.besu.config.GenesisConfig;
 import org.hyperledger.besu.consensus.merge.MergeContext;
 import org.hyperledger.besu.consensus.merge.PostMergeContext;
-import org.hyperledger.besu.consensus.merge.TransitionBackwardSyncContext;
 import org.hyperledger.besu.consensus.merge.TransitionContext;
 import org.hyperledger.besu.consensus.merge.TransitionProtocolSchedule;
 import org.hyperledger.besu.consensus.merge.blockcreation.TransitionCoordinator;
@@ -44,8 +43,6 @@ import org.hyperledger.besu.ethereum.eth.sync.DefaultSynchronizer;
 import org.hyperledger.besu.ethereum.eth.sync.PivotBlockSelector;
 import org.hyperledger.besu.ethereum.eth.sync.SynchronizerConfiguration;
 import org.hyperledger.besu.ethereum.eth.sync.backwardsync.BackwardSync;
-import org.hyperledger.besu.ethereum.eth.sync.backwardsync.BackwardSyncAlgorithmFactory;
-import org.hyperledger.besu.ethereum.eth.sync.backwardsync2.BackwardSyncV2;
 import org.hyperledger.besu.ethereum.eth.sync.state.SyncState;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPool;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPoolConfiguration;
@@ -116,25 +113,14 @@ public class TransitionBesuControllerBuilder extends BesuControllerBuilder {
     // TransitionCoordinator:
     preMergeBesuControllerBuilder.overrideMiningConfiguration(miningConfiguration);
 
-    // construct a transition backward sync context
-    final BackwardSync transitionBackwardsSyncContext =
-        syncConfig.isBackwardSyncV2Enabled()
-            ? new BackwardSyncV2(
-                protocolContext,
-                transitionProtocolSchedule,
-                syncConfig,
-                metricsSystem,
-                ethProtocolManager.ethContext(),
-                storageProvider)
-            : new TransitionBackwardSyncContext(
-                protocolContext,
-                transitionProtocolSchedule,
-                syncConfig,
-                metricsSystem,
-                ethProtocolManager.ethContext(),
-                syncState,
-                storageProvider,
-                new BackwardSyncAlgorithmFactory());
+    final BackwardSync backwardSync =
+        new BackwardSync(
+            protocolContext,
+            transitionProtocolSchedule,
+            syncConfig,
+            metricsSystem,
+            ethProtocolManager.ethContext(),
+            storageProvider);
 
     final TransitionCoordinator composedCoordinator =
         new TransitionCoordinator(
@@ -158,7 +144,7 @@ public class TransitionBesuControllerBuilder extends BesuControllerBuilder {
                 transactionPool,
                 miningConfiguration,
                 syncState,
-                transitionBackwardsSyncContext,
+                backwardSync,
                 ethProtocolManager.ethContext().getScheduler()),
             mergeBesuControllerBuilder.getPostMergeContext());
     initTransitionWatcher(protocolContext, composedCoordinator);
