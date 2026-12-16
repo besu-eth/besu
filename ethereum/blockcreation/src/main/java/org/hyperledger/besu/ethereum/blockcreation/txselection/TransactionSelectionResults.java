@@ -24,6 +24,7 @@ import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.OptionalLong;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
@@ -35,6 +36,7 @@ import org.slf4j.LoggerFactory;
 
 public class TransactionSelectionResults {
   private static final Logger LOG = LoggerFactory.getLogger(TransactionSelectionResults.class);
+  private static final long NO_ANCESTOR_RECORDED = Long.MAX_VALUE;
 
   private final List<Transaction> selectedTransactions = Lists.newArrayList();
   private final Map<TransactionType, List<Transaction>> transactionsByType =
@@ -59,6 +61,8 @@ public class TransactionSelectionResults {
   // Sum of per-tx evaluation time for txs that were actually included in the block.
   // Accumulated on commit so it excludes invalid, rejected, and timeout-killed txs.
   private long selectedTxsEvaluationTimeNanos = 0;
+
+  private long oldestAccessedAncestor = NO_ANCESTOR_RECORDED;
 
   void updateSelected(
       final Transaction transaction,
@@ -87,9 +91,25 @@ public class TransactionSelectionResults {
         .log();
   }
 
+  void updateOldestAccessedAncestor(final long blockNumber) {
+    oldestAccessedAncestor = Math.min(oldestAccessedAncestor, blockNumber);
+  }
+
   public void updateNotSelected(
       final Transaction transaction, final TransactionSelectionResult res) {
     notSelectedTransactions.put(transaction, res);
+  }
+
+  /**
+   * Number of the oldest ancestor a selected transaction accessed: the oldest one whose hash it
+   * read with {@code BLOCKHASH}, or the parent.
+   *
+   * @return the block number, or empty if no ancestor number was recorded
+   */
+  public OptionalLong getOldestAccessedAncestor() {
+    return oldestAccessedAncestor == NO_ANCESTOR_RECORDED
+        ? OptionalLong.empty()
+        : OptionalLong.of(oldestAccessedAncestor);
   }
 
   public List<Transaction> getSelectedTransactions() {

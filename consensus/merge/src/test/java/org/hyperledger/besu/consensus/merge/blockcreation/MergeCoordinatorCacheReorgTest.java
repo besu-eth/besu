@@ -15,13 +15,20 @@
 package org.hyperledger.besu.consensus.merge.blockcreation;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.entry;
 import static org.hyperledger.besu.ethereum.core.InMemoryKeyValueStorageProvider.createInMemoryBlockchain;
+import static org.hyperledger.besu.ethereum.core.MiningConfiguration.Unstable.DEFAULT_POS_VALIDATED_BLOCK_CACHE_SIZE;
 import static org.hyperledger.besu.ethereum.eth.transactions.PendingTransaction.MAX_SCORE;
+import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import org.hyperledger.besu.config.MergeConfiguration;
@@ -32,6 +39,7 @@ import org.hyperledger.besu.crypto.SECPPrivateKey;
 import org.hyperledger.besu.crypto.SignatureAlgorithm;
 import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
 import org.hyperledger.besu.datatypes.Address;
+import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.BlockProcessingResult;
 import org.hyperledger.besu.ethereum.ProtocolContext;
@@ -59,10 +67,13 @@ import org.hyperledger.besu.ethereum.eth.transactions.TransactionPoolConfigurati
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPoolMetrics;
 import org.hyperledger.besu.ethereum.eth.transactions.sorter.BaseFeePendingTransactionsSorter;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
+import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
+import org.hyperledger.besu.ethereum.mainnet.inclusionlist.InclusionListTransactions;
 import org.hyperledger.besu.ethereum.storage.StorageProvider;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.code.BonsaiCodeCache;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.provider.BonsaiWorldStateProvider;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiWorldStateKeyValueStorage;
+import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.trielog.BonsaiTrieLogFactory;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.accumulator.preload.BonsaiCachedMerkleTrieLoader;
 import org.hyperledger.besu.ethereum.worldstate.DataStorageConfiguration;
 import org.hyperledger.besu.ethereum.worldstate.ExtraStorageConfiguration;
@@ -72,7 +83,9 @@ import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.metrics.StubMetricsSystem;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 import org.hyperledger.besu.plugin.ServiceManager;
+import org.hyperledger.besu.plugin.services.TrieLogService;
 import org.hyperledger.besu.plugin.services.storage.DataStorageFormat;
+import org.hyperledger.besu.plugin.services.trielogs.TrieLogFactory;
 import org.hyperledger.besu.testutil.DeterministicEthScheduler;
 import org.hyperledger.besu.testutil.TestClock;
 import org.hyperledger.besu.util.number.Fraction;
@@ -88,7 +101,6 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import com.google.common.base.Suppliers;
 import org.apache.tuweni.bytes.Bytes32;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Answers;
@@ -100,6 +112,8 @@ import org.mockito.quality.Strictness;
 @ExtendWith(MockitoExtension.class)
 @MockitoSettings(strictness = Strictness.LENIENT)
 public class MergeCoordinatorCacheReorgTest implements MergeGenesisConfigHelper {
+
+  private static final long BUILT_BLOCK_CACHE_SIZE = 4;
 
   private static final com.google.common.base.Supplier<SignatureAlgorithm> SIGNATURE_ALGORITHM =
       Suppliers.memoize(SignatureAlgorithmFactory::getInstance);
@@ -152,9 +166,14 @@ public class MergeCoordinatorCacheReorgTest implements MergeGenesisConfigHelper 
           new DeterministicEthScheduler());
 
   private CompletableFuture<Void> blockCreationTask = CompletableFuture.completedFuture(null);
+  private TransactionPool transactionPool;
 
-  @BeforeEach
-  public void setUp() {
+  private MergeCoordinator createCoordinator(final long builtBlockCacheSize) {
+    return createCoordinator(builtBlockCacheSize, mock(ServiceManager.class));
+  }
+
+  private MergeCoordinator createCoordinator(
+      final long builtBlockCacheSize, final ServiceManager pluginContext) {
     when(mergeContext.as(MergeContext.class)).thenReturn(mergeContext);
     when(mergeContext.getTerminalTotalDifficulty())
         .thenReturn(genesisState.getBlock().getHeader().getDifficulty().plus(1L));
@@ -178,8 +197,6 @@ public class MergeCoordinatorCacheReorgTest implements MergeGenesisConfigHelper 
 
     final BonsaiCachedMerkleTrieLoader cachedMerkleTrieLoader =
         new BonsaiCachedMerkleTrieLoader(noOpMetrics);
-
-    final ServiceManager pluginContext = mock(ServiceManager.class);
 
     worldStateArchive =
         new BonsaiWorldStateProvider(
@@ -219,7 +236,7 @@ public class MergeCoordinatorCacheReorgTest implements MergeGenesisConfigHelper 
 
     when(ethContext.getEthPeers().subscribeConnect(any())).thenReturn(1L);
 
-    TransactionPool transactionPool =
+    transactionPool =
         new TransactionPool(
             () -> transactions,
             protocolSchedule,
@@ -232,28 +249,24 @@ public class MergeCoordinatorCacheReorgTest implements MergeGenesisConfigHelper 
             transactionEventNotifier);
     transactionPool.setEnabled();
 
-    MiningConfiguration miningConfiguration =
+    final MiningConfiguration miningConfiguration =
         ImmutableMiningConfiguration.builder()
             .mutableInitValues(MutableInitValues.builder().coinbase(coinbase).build())
             .unstable(
                 Unstable.builder()
                     .posBlockCreationMaxTime(1)
                     .posBlockCreationRepetitionMinDuration(1)
-                    // building B1 caches its validation result, so with the cache on,
-                    // rememberBlock(B1) would reuse it instead of executing B1 after A1
-                    // became head, which removes the buggy code path this test exercises
-                    .posValidatedBlockCacheSize(0)
+                    .posValidatedBlockCacheSize(builtBlockCacheSize)
                     .build())
             .build();
 
-    coordinator =
-        new MergeCoordinator(
-            protocolContext,
-            protocolSchedule,
-            ethScheduler,
-            transactionPool,
-            miningConfiguration,
-            backwardSyncContext);
+    return new MergeCoordinator(
+        protocolContext,
+        protocolSchedule,
+        ethScheduler,
+        transactionPool,
+        miningConfiguration,
+        backwardSyncContext);
   }
 
   /**
@@ -275,6 +288,7 @@ public class MergeCoordinatorCacheReorgTest implements MergeGenesisConfigHelper 
    */
   @Test
   public void rememberBlockShouldNotFailWithStaleNonceAfterReorg() throws Exception {
+    coordinator = createCoordinator(DEFAULT_POS_VALIDATED_BLOCK_CACHE_SIZE);
 
     // === Step 1: Build block A1 with tx (nonce 0, value 1) ===
     Block blockA1 = buildBlockWithTransaction(Wei.of(1), Bytes32.ZERO);
@@ -318,6 +332,7 @@ public class MergeCoordinatorCacheReorgTest implements MergeGenesisConfigHelper 
 
   @Test
   public void rememberBlockLeavesStoringAValidBlockToTheWriter() throws Exception {
+    coordinator = createCoordinator(DEFAULT_POS_VALIDATED_BLOCK_CACHE_SIZE);
     final Block block = buildBlockWithTransaction(Wei.of(1), Bytes32.ZERO);
     final List<Runnable> writes = new ArrayList<>();
 
@@ -333,6 +348,113 @@ public class MergeCoordinatorCacheReorgTest implements MergeGenesisConfigHelper 
     coordinator.updateForkChoice(
         block.getHeader(), genesisState.getBlock().getHash(), genesisState.getBlock().getHash());
     assertThat(blockchain.getChainHeadHash()).isEqualTo(block.getHash());
+  }
+
+  @Test
+  public void rememberBlockStoresBlockBuiltByThisNodeWithoutExecutingIt() throws Exception {
+    coordinator = createCoordinator(BUILT_BLOCK_CACHE_SIZE);
+    final Block block = buildBlockWithTransaction(Wei.of(1), Bytes32.ZERO);
+    // building the block resolved its protocol spec too, so never() below must see only later calls
+    clearInvocations(protocolSchedule);
+    final List<Runnable> writes = new ArrayList<>();
+
+    final BlockProcessingResult result =
+        coordinator.rememberBlock(block, Optional.empty(), writes::add);
+
+    assertThat(result.isSuccessful()).isTrue();
+    verify(protocolSchedule, never()).getByBlockHeader(any());
+    assertThat(result.getYield().orElseThrow().getAccessedAncestors())
+        .containsExactly(entry(genesisState.getBlock().getHeader().getNumber(), genesisHash()));
+    // the trie log of a built block is written only when the block is stored
+    assertThat(worldStateArchive.getTrieLogManager().getTrieLogLayer(block.getHash())).isEmpty();
+
+    writes.forEach(Runnable::run);
+    assertThat(blockchain.getBlockByHash(block.getHash())).isPresent();
+    assertThat(worldStateArchive.getTrieLogManager().getTrieLogLayer(block.getHash())).isPresent();
+
+    coordinator.updateForkChoice(block.getHeader(), genesisHash(), genesisHash());
+    assertThat(blockchain.getChainHeadHash()).isEqualTo(block.getHash());
+    assertThat(worldStateArchive.getWorldState().rootHash())
+        .isEqualTo(block.getHeader().getStateRoot());
+  }
+
+  @Test
+  public void rememberBlockExecutesBlockBuiltByThisNodeWhenCacheIsDisabled() throws Exception {
+    coordinator = createCoordinator(DEFAULT_POS_VALIDATED_BLOCK_CACHE_SIZE);
+    final Block block = buildBlockWithTransaction(Wei.of(1), Bytes32.ZERO);
+    clearInvocations(protocolSchedule);
+
+    assertThat(coordinator.rememberBlock(block).isSuccessful()).isTrue();
+    verify(protocolSchedule, atLeastOnce()).getByBlockHeader(block.getHeader());
+  }
+
+  @Test
+  public void customTrieLogFactoryOnlyWritesTheTrieLogOnImport() throws Exception {
+    final ServiceManager pluginContext = mock(ServiceManager.class);
+    final TrieLogService customTrieLogService = mock(TrieLogService.class);
+    final TrieLogFactory customTrieLogFactory =
+        mock(TrieLogFactory.class, delegatesTo(new BonsaiTrieLogFactory()));
+    when(pluginContext.getService(TrieLogService.class))
+        .thenReturn(Optional.of(customTrieLogService));
+    when(customTrieLogService.getTrieLogFactory()).thenReturn(Optional.of(customTrieLogFactory));
+    coordinator = createCoordinator(BUILT_BLOCK_CACHE_SIZE, pluginContext);
+
+    final Block block = buildBlockWithTransaction(Wei.of(1), Bytes32.ZERO);
+    // Bonsai cannot defer writes for a plugin-supplied factory. Persisting the state here would
+    // write a trie log for a proposal that might never be imported.
+    assertThat(worldStateArchive.getTrieLogManager().getTrieLogLayer(block.getHash())).isEmpty();
+    clearInvocations(protocolSchedule);
+
+    assertThat(coordinator.rememberBlock(block).isSuccessful()).isTrue();
+    // Without a deferred write, import must re-execute the block. A cache hit would skip
+    // the protocol lookup used to select the block validator.
+    verify(protocolSchedule, atLeastOnce()).getByBlockHeader(block.getHeader());
+    assertThat(worldStateArchive.getTrieLogManager().getTrieLogLayer(block.getHash())).isPresent();
+    coordinator.updateForkChoice(block.getHeader(), genesisHash(), genesisHash());
+    assertThat(blockchain.getChainHeadHash()).isEqualTo(block.getHash());
+  }
+
+  @Test
+  public void rememberBlockExecutesBuiltBlockWithDifferentBlockAccessList() throws Exception {
+    coordinator = createCoordinator(BUILT_BLOCK_CACHE_SIZE);
+    final Block block = buildBlockWithTransaction(Wei.of(1), Bytes32.ZERO);
+    clearInvocations(protocolSchedule);
+
+    coordinator.rememberBlock(block, Optional.of(new BlockAccessList(List.of())));
+
+    verify(protocolSchedule, atLeastOnce()).getByBlockHeader(block.getHeader());
+  }
+
+  @Test
+  public void rememberBlockDoesNotExecuteBuiltBlockThatIncludesInclusionList() throws Exception {
+    coordinator = createCoordinator(BUILT_BLOCK_CACHE_SIZE);
+    final Block block = buildBlockWithTransaction(Wei.of(1), Bytes32.ZERO);
+    clearInvocations(protocolSchedule);
+
+    coordinator.rememberBlock(
+        block, Optional.empty(), new InclusionListTransactions(block.getBody().getTransactions()));
+
+    verify(protocolSchedule, never()).getByBlockHeader(any());
+  }
+
+  @Test
+  public void rememberBlockExecutesBuiltBlockThatLeavesOutInclusionListTransaction()
+      throws Exception {
+    coordinator = createCoordinator(BUILT_BLOCK_CACHE_SIZE);
+    final Block block = buildBlockWithTransaction(Wei.of(1), Bytes32.ZERO);
+    clearInvocations(protocolSchedule);
+
+    coordinator.rememberBlock(
+        block,
+        Optional.empty(),
+        new InclusionListTransactions(
+            List.of(createLocalTransaction(1, Wei.of(1)).getTransaction())));
+
+    verify(protocolSchedule, atLeastOnce()).getByBlockHeader(block.getHeader());
+  }
+
+  private Hash genesisHash() {
+    return genesisState.getBlock().getHash();
   }
 
   private Block buildBlockWithTransaction(final Wei value, final Bytes32 random) throws Exception {

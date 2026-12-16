@@ -37,6 +37,8 @@ import org.apache.tuweni.bytes.Bytes32;
 /** The Merge block creator. */
 class MergeBlockCreator extends AbstractBlockCreator {
 
+  private final boolean defersTrieLogOfCreatedBlocks;
+
   /**
    * Instantiates a new Merge block creator.
    *
@@ -55,6 +57,37 @@ class MergeBlockCreator extends AbstractBlockCreator {
       final ProtocolSchedule protocolSchedule,
       final BlockHeader parentHeader,
       final EthScheduler ethScheduler) {
+    this(
+        miningConfiguration,
+        extraDataCalculator,
+        transactionPool,
+        protocolContext,
+        protocolSchedule,
+        parentHeader,
+        ethScheduler,
+        false);
+  }
+
+  /**
+   * Instantiates a new Merge block creator.
+   *
+   * @param miningConfiguration the mining parameters
+   * @param extraDataCalculator the extra data calculator
+   * @param transactionPool the pending transactions
+   * @param protocolContext the protocol context
+   * @param protocolSchedule the protocol schedule
+   * @param parentHeader the parent header
+   * @param defersTrieLogOfCreatedBlocks whether to defer writing the trie log of created blocks
+   */
+  public MergeBlockCreator(
+      final MiningConfiguration miningConfiguration,
+      final ExtraDataCalculator extraDataCalculator,
+      final TransactionPool transactionPool,
+      final ProtocolContext protocolContext,
+      final ProtocolSchedule protocolSchedule,
+      final BlockHeader parentHeader,
+      final EthScheduler ethScheduler,
+      final boolean defersTrieLogOfCreatedBlocks) {
     super(
         miningConfiguration,
         (__, ___) -> miningConfiguration.getCoinbase().orElseThrow(),
@@ -63,6 +96,7 @@ class MergeBlockCreator extends AbstractBlockCreator {
         protocolContext,
         protocolSchedule,
         ethScheduler);
+    this.defersTrieLogOfCreatedBlocks = defersTrieLogOfCreatedBlocks;
   }
 
   /**
@@ -111,6 +145,11 @@ class MergeBlockCreator extends AbstractBlockCreator {
       final long timestamp,
       final BlockHeader parentHeader) {
     throw new UnsupportedOperationException("random is required");
+  }
+
+  @Override
+  protected TrieLogPersistence trieLogPersistence() {
+    return defersTrieLogOfCreatedBlocks ? TrieLogPersistence.DEFERRED : TrieLogPersistence.NONE;
   }
 
   @Override

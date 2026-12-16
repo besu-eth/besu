@@ -196,7 +196,7 @@ public class MiningOptions implements CLIOptions<MiningConfiguration> {
         hidden = true,
         names = {"--Xpos-validated-block-cache-size"},
         description =
-            "Number of blocks built by this node whose validation results are cached, so that importing them does not execute them again. 0 disables the cache, so that every imported block is executed (default: ${DEFAULT-VALUE})")
+            "Number of blocks built by this node whose execution outputs and trie logs are cached, so that engine_newPayload stores them without executing them again. Every block built for a payload is cached, so the size should exceed the number of blocks built after the one engine_getPayload returns. Applies only to blocks with transactions when using Bonsai without a plugin trie log factory. 0 disables the cache (default: ${DEFAULT-VALUE})")
     private Long posValidatedBlockCacheSize = DEFAULT_POS_VALIDATED_BLOCK_CACHE_SIZE;
   }
 

@@ -177,6 +177,11 @@ public abstract class PathBasedWorldState
     return isStorageFrozen;
   }
 
+  /** Returns whether the next persist can leave the trie log for the caller to write. */
+  public boolean canDeferTrieLog() {
+    return isStorageFrozen && trieLogManager.canDeferTrieLog();
+  }
+
   /**
    * Leaves the trie log of the block persisted next to {@link #takeTrieLogWrite()}, for the caller
    * to write once it has found the block valid. Only a frozen world state defers it: any other
@@ -184,7 +189,7 @@ public abstract class PathBasedWorldState
    * manager cannot defer it.
    */
   public void deferTrieLog() {
-    deferTrieLog = isStorageFrozen && trieLogManager.canDeferTrieLog();
+    deferTrieLog = canDeferTrieLog();
   }
 
   /**

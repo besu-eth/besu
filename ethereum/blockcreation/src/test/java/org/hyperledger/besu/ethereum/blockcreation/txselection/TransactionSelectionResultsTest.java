@@ -63,4 +63,21 @@ public class TransactionSelectionResultsTest {
 
     assertThat(results.getSelectedTxsEvaluationTimeNanos()).isEqualTo(1_000_000L);
   }
+
+  @Test
+  public void oldestAccessedAncestorIsEmptyWithoutSelectedTransactions() {
+    final TransactionSelectionResults results = new TransactionSelectionResults();
+    assertThat(results.getOldestAccessedAncestor()).isEmpty();
+  }
+
+  @Test
+  public void updateOldestAccessedAncestorKeepsTheOldest() {
+    final TransactionSelectionResults results = new TransactionSelectionResults();
+
+    results.updateOldestAccessedAncestor(10L);
+    results.updateOldestAccessedAncestor(7L);
+    results.updateOldestAccessedAncestor(9L);
+
+    assertThat(results.getOldestAccessedAncestor()).hasValue(7L);
+  }
 }

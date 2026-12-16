@@ -308,9 +308,9 @@ public class MiningOptionsTest extends AbstractCLIOptionsTest<MiningConfiguratio
   public void posValidatedBlockCacheSizeOption() {
     internalTestSuccess(
         miningParams ->
-            assertThat(miningParams.getUnstable().getPosValidatedBlockCacheSize()).isZero(),
+            assertThat(miningParams.getUnstable().getPosValidatedBlockCacheSize()).isEqualTo(4),
         "--Xpos-validated-block-cache-size",
-        "0");
+        "4");
   }
 
   @Test

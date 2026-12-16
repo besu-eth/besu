@@ -24,11 +24,13 @@ import org.hyperledger.besu.consensus.merge.PayloadWrapper;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.Wei;
+import org.hyperledger.besu.ethereum.BlockProcessingOutputs;
 import org.hyperledger.besu.ethereum.BlockProcessingResult;
 import org.hyperledger.besu.ethereum.BlockValidationResult;
 import org.hyperledger.besu.ethereum.ProtocolContext;
 import org.hyperledger.besu.ethereum.blockcreation.BlockCreator.BlockCreationResult;
 import org.hyperledger.besu.ethereum.blockcreation.MempoolPrewarmer;
+import org.hyperledger.besu.ethereum.blockcreation.txselection.TransactionSelectionResults;
 import org.hyperledger.besu.ethereum.chain.BadBlockCause;
 import org.hyperledger.besu.ethereum.chain.BadBlockManager;
 import org.hyperledger.besu.ethereum.chain.Blockchain;
@@ -50,6 +52,8 @@ import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
 import org.hyperledger.besu.ethereum.mainnet.inclusionlist.InclusionListTransactions;
+import org.hyperledger.besu.ethereum.mainnet.inclusionlist.InclusionListValidationResult;
+import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
 import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
 
 import java.io.PrintWriter;
@@ -58,6 +62,7 @@ import java.math.BigInteger;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -123,7 +128,9 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
   private final AtomicReference<CompletableFuture<Void>> backwardSyncWithFinalizedUpdate =
       new AtomicReference<>();
 
-  private final Cache<Hash, ValidatedBlock> validatedBlockCache;
+  private final boolean builtBlockCacheEnabled;
+  // blocks built by this node, so that engine_newPayload stores them without executing them again
+  private final Cache<Hash, BuiltBlock> builtBlockCache;
 
   /**
    * Instantiates a new Merge coordinator.
@@ -179,6 +186,8 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
         backwardSyncContext,
         (parentHeader, address) -> {
           address.ifPresent(miningParams::setCoinbase);
+          // the trie log is what the cache needs to store a block without executing it
+          final boolean defersTrieLogOfCreatedBlocks = builtBlockCacheEnabled(miningParams);
           return new MergeBlockCreator(
               miningParams,
               parent -> miningParams.getExtraData(),
@@ -186,7 +195,8 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
               protocolContext,
               protocolSchedule,
               parentHeader,
-              ethScheduler);
+              ethScheduler,
+              defersTrieLogOfCreatedBlocks);
         },
         mempoolPrewarmer);
   }
@@ -252,7 +262,8 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
       getDefaultGasLimit(protocolSchedule).ifPresent(miningParams::setTargetGasLimit);
     }
     this.miningConfiguration = miningParams;
-    this.validatedBlockCache =
+    this.builtBlockCacheEnabled = builtBlockCacheEnabled(miningParams);
+    this.builtBlockCache =
         CacheBuilder.newBuilder()
             .maximumSize(miningParams.getUnstable().getPosValidatedBlockCacheSize())
             .build();
@@ -264,6 +275,10 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
         prewarmer -> mergeContext.addNewUnverifiedPayloadListener(prewarmer::stopForPayload));
 
     this.backwardSyncContext.subscribeBadChainListener(this);
+  }
+
+  private static boolean builtBlockCacheEnabled(final MiningConfiguration miningParams) {
+    return miningParams.getUnstable().getPosValidatedBlockCacheSize() > 0;
   }
 
   @Override
@@ -690,7 +705,8 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
    * the candidate by about as long as building it took, and a cancelled build that getPayload is
    * waiting for could not be returned in time. When {@code
    * --Xpos-block-proposal-validate-execution} is set, the block is instead executed again with
-   * {@link #validateProposal}, which includes the checks of the light validation.
+   * {@link #validateProposal}, which includes the checks of the light validation. A published block
+   * may be cached, see {@link #cacheBuiltBlock}.
    *
    * @param payloadIdentifier the payload the block was built for
    * @param blockCreationResult the built block, with the results of its execution
@@ -715,15 +731,81 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
       return false;
     }
 
-    mergeContext.putPayloadById(
+    final PayloadWrapper payload =
         new PayloadWrapper(
             payloadIdentifier,
             new BlockWithReceipts(
                 block, blockCreationResult.getTransactionSelectionResults().getReceipts()),
             blockCreationResult.getBlockAccessList(),
             blockCreationResult.getRequests(),
-            blockCreationResult.getBlockCreationTimings()));
+            blockCreationResult.getBlockCreationTimings());
+    mergeContext.putPayloadById(payload);
+    cacheBuiltBlock(blockCreationResult);
     return true;
+  }
+
+  /**
+   * Caches the outputs of a block built by this node, a candidate for engine_getPayload, so that
+   * engine_newPayload stores it without executing it again. The block is cached if the cache is
+   * enabled and block creation kept the block's trie log, which needs a path-based world state that
+   * can defer it and a block with transactions.
+   *
+   * @param blockCreationResult the built block, with the results of its execution
+   */
+  private void cacheBuiltBlock(final BlockCreationResult blockCreationResult) {
+    if (!builtBlockCacheEnabled) {
+      return;
+    }
+    blockCreationResult
+        .getTrieLogWrite()
+        .ifPresent(
+            trieLogWrite -> {
+              final Block block = blockCreationResult.getBlock();
+              final BlockHeader header = block.getHeader();
+              final TransactionSelectionResults transactionResults =
+                  blockCreationResult.getTransactionSelectionResults();
+              final Map<Long, Hash> accessedAncestors =
+                  accessedAncestors(header, transactionResults.getOldestAccessedAncestor());
+              final BlockProcessingOutputs outputs =
+                  new BlockProcessingOutputs(
+                      transactionResults.getReceipts(),
+                      blockCreationResult.getRequests(),
+                      blockCreationResult.getBlockAccessList(),
+                      header.getGasUsed(),
+                      accessedAncestors,
+                      InclusionListValidationResult.valid(),
+                      trieLogWrite);
+              builtBlockCache.put(
+                  block.getHash(),
+                  new BuiltBlock(
+                      blockCreationResult.getBlockAccessList(),
+                      new BlockProcessingResult(Optional.of(outputs))));
+            });
+  }
+
+  /**
+   * The ancestors that executing the block would record, see {@link
+   * BlockHashLookup#getAccessedAncestors()}: every ancestor from its parent back to the oldest one
+   * the block accessed.
+   *
+   * @param header the header of the block
+   * @param oldestAccessedAncestor the oldest ancestor the block accessed, empty for the parent
+   * @return the hashes of the accessed ancestors by block number
+   */
+  private Map<Long, Hash> accessedAncestors(
+      final BlockHeader header, final OptionalLong oldestAccessedAncestor) {
+    final long oldest = oldestAccessedAncestor.orElse(header.getNumber() - 1);
+    final Map<Long, Hash> ancestors = new HashMap<>();
+    Optional<BlockHeader> maybeChild = Optional.of(header);
+    while (maybeChild.isPresent()) {
+      final BlockHeader child = maybeChild.get();
+      ancestors.put(child.getNumber() - 1, child.getParentHash());
+      maybeChild =
+          child.getNumber() - 1 > oldest
+              ? protocolContext.getBlockchain().getBlockHeader(child.getParentHash())
+              : Optional.empty();
+    }
+    return ancestors;
   }
 
   /**
@@ -918,27 +1000,7 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
     final var chain = protocolContext.getBlockchain();
     try {
       final var validationResult =
-          Optional.ofNullable(validatedBlockCache.getIfPresent(block.getHash()))
-              .filter(validated -> validated.blockAccessList().equals(blockAccessList))
-              // built without the inclusion list: reusable only if the block includes all of it
-              .filter(
-                  validated ->
-                      inclusionListTransactions
-                          .notIncludedIn(block.getBody().getTransactions())
-                          .isEmpty())
-              .map(ValidatedBlock::result)
-              .orElseGet(
-                  () ->
-                      protocolSchedule
-                          .getByBlockHeader(block.getHeader())
-                          .getBlockValidator()
-                          .validateAndProcessBlockDeferringTrieLog(
-                              protocolContext,
-                              block,
-                              HeaderValidationMode.FULL,
-                              HeaderValidationMode.NONE,
-                              blockAccessList,
-                              inclusionListTransactions));
+          validateBlockForImport(block, blockAccessList, inclusionListTransactions);
       validationResult
           .getYield()
           .ifPresentOrElse(
@@ -956,7 +1018,32 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
     }
   }
 
-  private record ValidatedBlock(
+  private BlockProcessingResult validateBlockForImport(
+      final Block block,
+      final Optional<BlockAccessList> blockAccessList,
+      final InclusionListTransactions inclusionListTransactions) {
+    final @Nullable BuiltBlock built =
+        builtBlockCacheEnabled ? builtBlockCache.getIfPresent(block.getHash()) : null;
+    // Omitted inclusion list transactions require validation during execution.
+    if (built != null
+        && built.blockAccessList().equals(blockAccessList)
+        && inclusionListTransactions.notIncludedIn(block.getBody().getTransactions()).isEmpty()) {
+      return built.result();
+    }
+
+    return protocolSchedule
+        .getByBlockHeader(block.getHeader())
+        .getBlockValidator()
+        .validateAndProcessBlockDeferringTrieLog(
+            protocolContext,
+            block,
+            HeaderValidationMode.FULL,
+            HeaderValidationMode.NONE,
+            blockAccessList,
+            inclusionListTransactions);
+  }
+
+  private record BuiltBlock(
       Optional<BlockAccessList> blockAccessList, BlockProcessingResult result) {}
 
   @Override

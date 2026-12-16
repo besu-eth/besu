@@ -352,7 +352,7 @@ public abstract class MiningConfiguration {
     int DEFAULT_MEMPOOL_PREWARM_THREADS =
         Math.max(1, Runtime.getRuntime().availableProcessors() / 2);
     int DEFAULT_MEMPOOL_PREWARM_GAS_LIMIT_MULTIPLIER = 4;
-    long DEFAULT_POS_VALIDATED_BLOCK_CACHE_SIZE = 4L;
+    long DEFAULT_POS_VALIDATED_BLOCK_CACHE_SIZE = 0L;
 
     MiningConfiguration.Unstable DEFAULT = ImmutableMiningConfiguration.Unstable.builder().build();
 
