@@ -38,10 +38,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.event.Level;
 
-/**
- * Backward sync on the Besu pipelines. While the chain does not hold the latest head the consensus
- * client sent, it syncs to that head, one {@link HeadSync} at a time.
- */
+/** Syncs the chain up to the latest head the consensus client sent, when the chain lacks it. */
 public class BackwardSync {
 
   private static final Logger LOG = LoggerFactory.getLogger(BackwardSync.class);
