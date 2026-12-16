@@ -67,9 +67,14 @@ public class FullImportBlockStep implements Consumer<Block> {
 
   @Override
   public void accept(final Block block) {
+    importBlock(block);
+  }
+
+  /** Returns the importer status so an archive can resume over previously stored payloads. */
+  public BlockImportResult.BlockImportStatus importBlock(final Block block) {
     if (fullSyncTerminationCondition.shouldStopDownload()) {
       LOG.debug("Not importing another block, because terminal condition was reached.");
-      return;
+      return BlockImportResult.BlockImportStatus.NOT_IMPORTED;
     }
     final long blockNumber = block.getHeader().getNumber();
     final String blockHash = block.getHash().getBytes().toHexString();
@@ -101,5 +106,6 @@ public class FullImportBlockStep implements Consumer<Block> {
       lastReportMillis = nowMilli;
       gasAccumulator = 0;
     }
+    return blockImportResult.getStatus();
   }
 }

@@ -16,6 +16,7 @@ package org.hyperledger.besu;
 
 import static java.util.Collections.emptySet;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.hyperledger.besu.config.NetworkDefinition.DEV;
 import static org.hyperledger.besu.config.NetworkDefinition.MAINNET;
 import static org.hyperledger.besu.plugin.services.storage.rocksdb.configuration.RocksDBCLIOptions.DEFAULT_BACKGROUND_THREAD_COUNT;
@@ -86,6 +87,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -164,6 +166,64 @@ public final class RunnerTest {
     syncFromGenesis(SyncMode.FULL, getFastSyncGenesis());
   }
 
+  @Test
+  void failedArchiveImportWakesTheRunnerWithTheCause() throws Exception {
+    MergeConfiguration.setMergeEnabled(false);
+    final var metrics = new NoOpMetricsSystem();
+    final var config =
+        SynchronizerConfiguration.builder()
+            .syncMode(SyncMode.FULL)
+            .ereImportPrepipelineEnabled(true)
+            .ereDataUri(Files.createDirectory(temp.resolve("empty")).toUri())
+            .build();
+    final var controller =
+        getController(
+            getFastSyncGenesis(),
+            config,
+            temp,
+            NodeKeyUtils.generate(),
+            new InMemoryKeyValueStorageProvider(),
+            metrics,
+            MiningConfiguration.newDefault());
+    try (var runner =
+        createRunnerBuilder(InetAddress.getLoopbackAddress().getHostAddress(), metrics)
+            .besuController(controller)
+            .ethNetworkConfig(EthNetworkConfig.getNetworkConfig(DEV))
+            .jsonRpcConfiguration(jsonRpcConfiguration())
+            .graphQLConfiguration(graphQLConfiguration())
+            .webSocketConfiguration(wsRpcConfiguration())
+            .jsonRpcIpcConfiguration(new JsonRpcIpcConfiguration())
+            .inProcessRpcConfiguration(ImmutableInProcessRpcConfiguration.builder().build())
+            .metricsConfiguration(metricsConfiguration())
+            .dataDir(temp)
+            .pidPath(temp.resolve("pid"))
+            .besuPluginContext(new BesuPluginContextImpl())
+            .build()) {
+      runner.startExternalServices();
+      runner.startEthereumMainLoop();
+      final var stopped = CompletableFuture.runAsync(runner::awaitStop);
+      assertThatThrownBy(() -> stopped.get(30, TimeUnit.SECONDS))
+          .hasCauseInstanceOf(IllegalStateException.class)
+          .hasRootCauseMessage("No current-format .ere archives found");
+    }
+  }
+
+  private RunnerBuilder createRunnerBuilder(
+      final String listenHost, final ObservableMetricsSystem metricsSystem) {
+    return new RunnerBuilder()
+        .vertx(vertx)
+        .discoveryEnabled(true)
+        .p2pAdvertisedHost(listenHost)
+        .p2pListenPort(0)
+        .metricsSystem(metricsSystem)
+        .permissioningService(new PermissioningServiceImpl())
+        .staticNodes(emptySet())
+        .storageProvider(new InMemoryKeyValueStorageProvider())
+        .rpcEndpointService(new RpcEndpointServiceImpl())
+        .apiConfiguration(ImmutableApiConfiguration.builder().build())
+        .transactionValidatorService(new TransactionValidatorServiceImpl());
+  }
+
   private void syncFromGenesis(final SyncMode mode, final GenesisConfig genesisConfig)
       throws Exception {
     final Path dataDirAhead = Files.createTempDirectory(temp, "db-ahead");
@@ -192,19 +252,7 @@ public final class RunnerTest {
 
     final String listenHost = InetAddress.getLoopbackAddress().getHostAddress();
     final Path pidPath = dataDirAhead.resolve("pid");
-    final RunnerBuilder runnerBuilder =
-        new RunnerBuilder()
-            .vertx(vertx)
-            .discoveryEnabled(true)
-            .p2pAdvertisedHost(listenHost)
-            .p2pListenPort(0)
-            .metricsSystem(noOpMetricsSystem)
-            .permissioningService(new PermissioningServiceImpl())
-            .staticNodes(emptySet())
-            .storageProvider(new InMemoryKeyValueStorageProvider())
-            .rpcEndpointService(new RpcEndpointServiceImpl())
-            .apiConfiguration(ImmutableApiConfiguration.builder().build())
-            .transactionValidatorService(new TransactionValidatorServiceImpl());
+    final RunnerBuilder runnerBuilder = createRunnerBuilder(listenHost, noOpMetricsSystem);
 
     Runner runnerBehind = null;
     final Runner runnerAhead =

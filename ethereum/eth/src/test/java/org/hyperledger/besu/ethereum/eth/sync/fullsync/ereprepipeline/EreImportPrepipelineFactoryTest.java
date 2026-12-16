@@ -28,8 +28,8 @@ import org.hyperledger.besu.ethereum.eth.manager.EthContext;
 import org.hyperledger.besu.ethereum.eth.manager.EthProtocolManager;
 import org.hyperledger.besu.ethereum.eth.manager.EthProtocolManagerTestBuilder;
 import org.hyperledger.besu.ethereum.eth.manager.EthScheduler;
+import org.hyperledger.besu.ethereum.eth.sync.fullsync.FileImportChainDownloader;
 import org.hyperledger.besu.ethereum.eth.sync.fullsync.SyncTerminationCondition;
-import org.hyperledger.besu.ethereum.eth.sync.fullsync.era1prepipeline.FileImportChainDownloader;
 import org.hyperledger.besu.ethereum.eth.sync.tasks.exceptions.InvalidBlockException;
 import org.hyperledger.besu.ethereum.mainnet.MainnetBlockHeaderFunctions;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
@@ -108,7 +108,7 @@ class EreImportPrepipelineFactoryTest {
   }
 
   @Test
-  void importsFromHttpDirectory() throws Exception {
+  void completedImportCanRestartWithTheArchiveHostOffline() throws Exception {
     final HttpServer server =
         HttpServer.create(
             new InetSocketAddress(InetAddress.getByAddress(new byte[] {127, 0, 0, 1}), 0), 0);
@@ -126,14 +126,40 @@ class EreImportPrepipelineFactoryTest {
           }
         });
     server.start();
+    final URI source = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/");
     try {
-      downloader(URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/"))
-          .start()
-          .get(30, TimeUnit.SECONDS);
+      downloader(source).start().get(30, TimeUnit.SECONDS);
       assertImportedToEnd();
     } finally {
       server.stop(0);
     }
+    downloader(source).start().get(30, TimeUnit.SECONDS);
+    assertImportedToEnd();
+    final var checkpoint = new EreImportCheckpoint(directory.resolve("data/ere"), source);
+    assertThat(checkpoint.isComplete(chain.getBlockchain())).isTrue();
+    assertThat(
+            new EreImportCheckpoint(directory.resolve("data/ere"), source.resolve("new/"))
+                .isComplete(chain.getBlockchain()))
+        .isFalse();
+    assertThat(chain.getBlockchain().rewindToBlock(4)).isTrue();
+    assertThat(checkpoint.isComplete(chain.getBlockchain())).isFalse();
+  }
+
+  @Test
+  void ignoresInvalidAndLinkedCheckpoints() throws IOException {
+    final var checkpoint = new EreImportCheckpoint(directory, URI.create("https://example.org/"));
+    final var blockchain = chain.getBlockchain();
+    final Path marker = directory.resolve("completed");
+    checkpoint.save(blockchain.getChainHeadHeader());
+    assertThat(checkpoint.isComplete(blockchain)).isTrue();
+    final Path original = Files.move(marker, directory.resolve("original"));
+    Files.createSymbolicLink(marker, original);
+    assertThat(checkpoint.isComplete(blockchain)).isFalse();
+    Files.delete(marker);
+    Files.write(marker, new byte[] {(byte) 0xff});
+    assertThat(checkpoint.isComplete(blockchain)).isFalse();
+    Files.writeString(marker, "0".repeat(1024));
+    assertThat(checkpoint.isComplete(blockchain)).isFalse();
   }
 
   @Test
@@ -194,6 +220,9 @@ class EreImportPrepipelineFactoryTest {
     assertThatThrownBy(() -> downloader(directory.toUri()).start().get(30, TimeUnit.SECONDS))
         .hasRootCauseInstanceOf(IOException.class);
     assertThat(chain.getBlockchain().getChainHeadBlockNumber()).isEqualTo(7);
+    assertThat(chain.getBlockchain().getChainHeadHeader().getHash())
+        .isEqualTo(blocks.get(7).getHash());
+    assertThat(chain.getBlockchain().contains(blocks.get(8).getHash())).isFalse();
     Files.write(file, original);
     downloader(directory.toUri()).start().get(30, TimeUnit.SECONDS);
     assertImportedToEnd();
@@ -208,7 +237,8 @@ class EreImportPrepipelineFactoryTest {
             chain.getProtocolSchedule(),
             chain.getProtocolContext(),
             ethContext,
-            SyncTerminationCondition.never());
+            SyncTerminationCondition.never(),
+            directory.resolve("data"));
     return new FileImportChainDownloader(factory, chain.getBlockchain(), ethContext.getScheduler());
   }
 

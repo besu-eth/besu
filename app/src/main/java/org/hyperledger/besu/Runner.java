@@ -30,6 +30,7 @@ import org.hyperledger.besu.ethereum.api.query.cache.AutoTransactionLogBloomCach
 import org.hyperledger.besu.ethereum.api.query.cache.TransactionLogBloomCacher;
 import org.hyperledger.besu.ethereum.chain.Blockchain;
 import org.hyperledger.besu.ethereum.core.ChainId;
+import org.hyperledger.besu.ethereum.eth.sync.fullsync.FileImportException;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPoolEvictionService;
 import org.hyperledger.besu.ethereum.p2p.network.NetworkRunner;
 import org.hyperledger.besu.ethereum.p2p.network.P2PNetwork;
@@ -50,6 +51,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
@@ -70,7 +72,7 @@ public class Runner implements AutoCloseable {
 
   private final Vertx vertx;
   private final CountDownLatch vertxShutdownLatch = new CountDownLatch(1);
-  private final CountDownLatch shutdown = new CountDownLatch(1);
+  private final CompletableFuture<Void> shutdown = new CompletableFuture<>();
 
   private final NatService natService;
   private final NetworkRunner networkRunner;
@@ -181,7 +183,18 @@ public class Runner implements AutoCloseable {
       networkRunner.start();
       besuController.getMiningCoordinator().subscribe();
       if (networkRunner.getNetwork().isP2pEnabled()) {
-        besuController.getSynchronizer().start();
+        besuController
+            .getSynchronizer()
+            .start()
+            .whenComplete(
+                (result, error) -> {
+                  final Throwable cause =
+                      error instanceof CompletionException ? error.getCause() : error;
+                  if (cause instanceof FileImportException failure) {
+                    LOG.error("Archive import failed. Stopping Besu.", failure);
+                    shutdown.completeExceptionally(failure);
+                  }
+                });
       }
       besuController.getMiningCoordinator().start();
       transactionPoolEvictionService.start();
@@ -337,13 +350,15 @@ public class Runner implements AutoCloseable {
     if (ephemeryService != null) {
       ephemeryService.close();
     }
-    shutdown.countDown();
+    shutdown.complete(null);
   }
 
   /** Await stop. */
   public void awaitStop() {
     try {
-      shutdown.await();
+      shutdown.get();
+    } catch (final ExecutionException e) {
+      throw new IllegalStateException(e.getCause().getMessage(), e.getCause());
     } catch (final InterruptedException e) {
       LOG.debug("Interrupted, exiting", e);
       Thread.currentThread().interrupt();
@@ -353,7 +368,6 @@ public class Runner implements AutoCloseable {
   @Override
   public void close() {
     stop();
-    awaitStop();
   }
 
   private void waitForServiceToStop(

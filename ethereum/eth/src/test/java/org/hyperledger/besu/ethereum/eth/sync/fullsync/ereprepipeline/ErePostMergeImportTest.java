@@ -24,8 +24,8 @@ import org.hyperledger.besu.ethereum.core.BlockBody;
 import org.hyperledger.besu.ethereum.core.BlockHeaderBuilder;
 import org.hyperledger.besu.ethereum.core.Difficulty;
 import org.hyperledger.besu.ethereum.core.Withdrawal;
+import org.hyperledger.besu.ethereum.eth.sync.fullsync.FileImportChainDownloader;
 import org.hyperledger.besu.ethereum.eth.sync.fullsync.SyncTerminationCondition;
-import org.hyperledger.besu.ethereum.eth.sync.fullsync.era1prepipeline.FileImportChainDownloader;
 import org.hyperledger.besu.ethereum.eth.sync.tasks.exceptions.InvalidBlockException;
 import org.hyperledger.besu.ethereum.mainnet.MainnetBlockHeaderFunctions;
 import org.hyperledger.besu.ethereum.worldstate.WorldStateQueryParams;
@@ -48,13 +48,11 @@ class ErePostMergeImportTest {
   @TempDir Path directory;
 
   @Test
-  void executesPoSHistoryWithoutSelectingCanonicalSafeOrFinalizedHeads() throws Exception {
+  void advancesTheCanonicalHeadAndBonsaiStateWithoutSettingSafeOrFinalized() throws Exception {
     try (var chain = new ErePosTestChain(32)) {
       EreTestFixtures.write(directory, chain.blocks);
       importFiles(chain);
       assertStoredThrough(chain, 32);
-      assertThat(chain.blockchain.getChainHeadBlockNumber()).isZero();
-      assertThat(chain.blockchain.getBlockHashByNumber(32)).isEmpty();
       assertThat(chain.blockchain.getSafeBlock()).isEmpty();
       assertThat(chain.blockchain.getFinalized()).isEmpty();
     }
@@ -66,31 +64,25 @@ class ErePostMergeImportTest {
       EreTestFixtures.write(directory, chain.blocks);
       final var importer =
           new EreImportBlockStep(
-              chain.schedule,
-              chain.context,
-              chain.manager.ethContext(),
-              chain.blocks.getFirst().getHeader(),
-              () -> true);
+              chain.schedule, chain.context, chain.manager.ethContext(), () -> true);
       chain.blocks.subList(1, 9).forEach(importer);
       assertThat(chain.blockchain.rewindToBlock(chain.blocks.get(4).getHash())).isTrue();
       chain.blockchain.setSafeBlock(chain.blocks.get(4).getHash());
       chain.blockchain.setFinalized(chain.blocks.get(4).getHash());
       importFiles(chain);
       assertStoredThrough(chain, 32);
-      assertThat(chain.blockchain.getChainHeadBlockNumber()).isEqualTo(4);
       assertThat(chain.blockchain.getSafeBlock()).contains(chain.blocks.get(4).getHash());
       assertThat(chain.blockchain.getFinalized()).contains(chain.blocks.get(4).getHash());
     }
   }
 
   @Test
-  void continuesAcrossFilesUsingExecutionCursorInsteadOfCanonicalHead() throws Exception {
+  void advancesStateAcrossTheArchiveBoundary() throws Exception {
     try (var chain = new ErePosTestChain(8193)) {
       EreTestFixtures.write(directory, chain.blocks.subList(0, 8192));
       EreTestFixtures.write(directory, chain.blocks.subList(8192, 8194));
       importFiles(chain);
       assertStoredThrough(chain, 8193);
-      assertThat(chain.blockchain.getChainHeadBlockNumber()).isZero();
     }
   }
 
@@ -100,12 +92,10 @@ class ErePostMergeImportTest {
       EreTestFixtures.write(directory, chain.blocks);
       importFiles(chain);
       assertStoredThrough(chain, 16);
-      assertThat(chain.blockchain.getChainHeadBlockNumber()).isEqualTo(1);
       assertThat(chain.blockchain.getChainHead().getTotalDifficulty())
           .isEqualTo(chain.terminalDifficulty);
       importFiles(chain);
       assertStoredThrough(chain, 16);
-      assertThat(chain.blockchain.getChainHeadBlockNumber()).isEqualTo(1);
     }
   }
 
@@ -119,9 +109,10 @@ class ErePostMergeImportTest {
               assertThat(chain.blockchain.rewindToBlock(chain.blocks.get(4).getHash())).isTrue();
             }
           });
-      importFiles(chain);
-      assertStoredThrough(chain, 16);
+      assertThatThrownBy(() -> importFiles(chain))
+          .hasRootCauseInstanceOf(IllegalStateException.class);
       assertThat(chain.blockchain.getChainHeadBlockNumber()).isEqualTo(4);
+      assertThat(chain.blockchain.getBlockBody(chain.blocks.get(9).getHash())).isEmpty();
     }
   }
 
@@ -149,6 +140,7 @@ class ErePostMergeImportTest {
     try (var chain = new ErePosTestChain(16)) {
       EreTestFixtures.write(directory, chain.blocks);
       importFiles(chain);
+      assertThat(chain.blockchain.rewindToBlock(chain.blocks.get(15).getHash())).isTrue();
       final var last = chain.blocks.getLast();
       final var withdrawal = last.getBody().getWithdrawals().orElseThrow().getFirst();
       final var different =
@@ -166,8 +158,8 @@ class ErePostMergeImportTest {
       EreTestFixtures.write(directory, replacements);
       assertThatThrownBy(() -> importFiles(chain))
           .hasRootCauseInstanceOf(InvalidBlockException.class);
-      assertStoredThrough(chain, 16);
-      assertThat(chain.blockchain.getChainHeadBlockNumber()).isZero();
+      assertThat(chain.blockchain.getBlockBody(last.getHash())).contains(last.getBody());
+      assertThat(chain.blockchain.getChainHeadBlockNumber()).isEqualTo(15);
     }
   }
 
@@ -190,7 +182,7 @@ class ErePostMergeImportTest {
   }
 
   @Test
-  void resumesAfterRepairingCorruptPostMergeBodyWithCanonicalHeadUnchanged() throws Exception {
+  void resumesAtLastCanonicalBlockAfterRepairingCorruptPostMergeBody() throws Exception {
     try (var chain = new ErePosTestChain(16)) {
       final var file = EreTestFixtures.write(directory, chain.blocks);
       final byte[] original = Files.readAllBytes(file);
@@ -208,13 +200,11 @@ class ErePostMergeImportTest {
       }
       Files.write(file, corrupt);
       assertThatThrownBy(() -> importFiles(chain)).hasRootCauseInstanceOf(IOException.class);
-      assertThat(chain.blockchain.getBlockBody(chain.blocks.get(7).getHash())).isPresent();
+      assertStoredThrough(chain, 7);
       assertThat(chain.blockchain.getBlockBody(chain.blocks.get(8).getHash())).isEmpty();
-      assertThat(chain.blockchain.getChainHeadBlockNumber()).isZero();
       Files.write(file, original);
       importFiles(chain);
       assertStoredThrough(chain, 16);
-      assertThat(chain.blockchain.getChainHeadBlockNumber()).isZero();
     }
   }
 
@@ -227,7 +217,8 @@ class ErePostMergeImportTest {
             chain.schedule,
             chain.context,
             chain.manager.ethContext(),
-            SyncTerminationCondition.difficulty(chain.terminalDifficulty, chain.blockchain));
+            SyncTerminationCondition.difficulty(chain.terminalDifficulty, chain.blockchain),
+            directory.resolve("data"));
     new FileImportChainDownloader(
             factory, chain.blockchain, chain.manager.ethContext().getScheduler())
         .start()
@@ -236,6 +227,9 @@ class ErePostMergeImportTest {
 
   private void assertStoredThrough(final ErePosTestChain chain, final int number) throws Exception {
     final var last = chain.blocks.get(number);
+    assertThat(chain.blockchain.getChainHeadBlockNumber()).isEqualTo(number);
+    assertThat(chain.blockchain.getBlockHashByNumber(number)).contains(last.getHash());
+    assertThat(chain.archive.getWorldState().rootHash()).isEqualTo(last.getHeader().getStateRoot());
     assertThat(chain.blockchain.getBlockBody(last.getHash())).contains(last.getBody());
     try (var state =
         chain

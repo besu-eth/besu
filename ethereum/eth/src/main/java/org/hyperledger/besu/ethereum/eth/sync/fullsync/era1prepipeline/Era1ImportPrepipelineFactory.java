@@ -17,6 +17,7 @@ package org.hyperledger.besu.ethereum.eth.sync.fullsync.era1prepipeline;
 import org.hyperledger.besu.ethereum.ProtocolContext;
 import org.hyperledger.besu.ethereum.core.Block;
 import org.hyperledger.besu.ethereum.eth.manager.EthContext;
+import org.hyperledger.besu.ethereum.eth.sync.fullsync.FileImportPipelineFactory;
 import org.hyperledger.besu.ethereum.eth.sync.fullsync.FullImportBlockStep;
 import org.hyperledger.besu.ethereum.eth.sync.fullsync.SyncTerminationCondition;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
@@ -29,6 +30,7 @@ import org.hyperledger.besu.services.pipeline.Pipeline;
 import org.hyperledger.besu.services.pipeline.PipelineBuilder;
 
 import java.net.URI;
+import java.nio.file.Path;
 import java.util.Iterator;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -68,17 +70,11 @@ public class Era1ImportPrepipelineFactory implements FileImportPipelineFactory {
       final long currentHeadBlockNumber) {
     URI dataUri =
         era1DataUri.getScheme() == null
-            ? URI.create("file://" + era1DataUri.getPath())
+            ? Path.of(era1DataUri.getPath()).toAbsolutePath().toUri()
             : era1DataUri;
 
     final String inputSourceName = "ERA1 File Source";
-    final Iterator<URI> era1UriSource =
-        switch (dataUri.getScheme()) {
-          case "file" -> new Era1FileSource(dataUri, currentHeadBlockNumber);
-          case "http", "https" -> new Era1HttpFileSource(dataUri, currentHeadBlockNumber);
-          default ->
-              throw new IllegalStateException("Unexpected URI scheme: " + era1DataUri.getScheme());
-        };
+    final Iterator<URI> era1UriSource = new Era1FileSource(dataUri, currentHeadBlockNumber);
     final LabelledMetric<Counter> processedTotalMetric =
         metricsSystem.createLabelledCounter(
             BesuMetricCategory.SYNCHRONIZER,

@@ -37,7 +37,6 @@ import org.hyperledger.besu.ethereum.eth.manager.RespondingEthPeer;
 import org.hyperledger.besu.ethereum.eth.sync.ChainDownloader;
 import org.hyperledger.besu.ethereum.eth.sync.SynchronizerConfiguration;
 import org.hyperledger.besu.ethereum.eth.sync.TrailingPeerRequirements;
-import org.hyperledger.besu.ethereum.eth.sync.fullsync.era1prepipeline.FileImportChainDownloader;
 import org.hyperledger.besu.ethereum.eth.sync.state.SyncState;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
 import org.hyperledger.besu.metrics.SyncDurationMetrics;
@@ -47,16 +46,19 @@ import org.hyperledger.besu.plugin.services.storage.DataStorageFormat;
 
 import java.io.IOException;
 import java.net.URI;
+import java.nio.file.Path;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.Stream;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtensionContext;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.ArgumentsProvider;
 import org.junit.jupiter.params.provider.ArgumentsSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 public class FullSyncDownloaderTest {
 
@@ -65,6 +67,7 @@ public class FullSyncDownloaderTest {
   protected EthContext ethContext;
   protected ProtocolContext protocolContext;
   private SyncState syncState;
+  @TempDir Path dataDirectory;
 
   private BlockchainSetupUtil localBlockchainSetup;
   protected MutableBlockchain localBlockchain;
@@ -119,11 +122,13 @@ public class FullSyncDownloaderTest {
         metricsSystem,
         termination,
         null,
-        SyncDurationMetrics.NO_OP_SYNC_DURATION_METRICS);
+        SyncDurationMetrics.NO_OP_SYNC_DURATION_METRICS,
+        dataDirectory);
   }
 
-  @Test
-  void waitsForEreImportThenPropagatesNetworkSyncFailure() {
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void waitsForFileImportThenPropagatesNetworkSyncFailure(final boolean ere) {
     setupTest(DataStorageFormat.BONSAI);
     final var fileFuture = new CompletableFuture<Void>();
     final var networkFuture = new CompletableFuture<Void>();
@@ -143,14 +148,26 @@ public class FullSyncDownloaderTest {
       final var synchronizer =
           downloader(
               SynchronizerConfiguration.builder()
-                  .ereImportPrepipelineEnabled(true)
+                  .era1ImportPrepipelineEnabled(!ere)
+                  .ereImportPrepipelineEnabled(ere)
                   .ereDataUri(URI.create("file:///unused/"))
                   .build());
       final var result = synchronizer.start();
-      assertThat(syncState.isInitialSyncPhaseDone()).isFalse();
+      if (ere) {
+        assertThat(syncState.isInitialSyncPhaseDone()).isFalse();
+        assertThat(syncState.syncStatus().orElseThrow().getCurrentBlock()).isZero();
+        localBlockchainSetup.importFirstBlocks(2);
+        final var progress = syncState.syncStatus().orElseThrow();
+        assertThat(progress.getStartingBlock()).isZero();
+        assertThat(localBlockchain.getChainHeadBlockNumber()).isPositive();
+        assertThat(progress.getCurrentBlock()).isEqualTo(localBlockchain.getChainHeadBlockNumber());
+      } else {
+        assertThat(syncState.syncStatus()).isEmpty();
+      }
       assertThat(imports.constructed()).hasSize(1);
       verify(network, never()).start();
       fileFuture.complete(null);
+      assertThat(syncState.syncStatus()).isEmpty();
       assertThat(syncState.isInitialSyncPhaseDone()).isTrue();
       verify(network).start();
       assertThat(result).isNotDone();
@@ -186,7 +203,9 @@ public class FullSyncDownloaderTest {
                       .build())
               .start();
       fileFuture.completeExceptionally(new IOException("archive import failed"));
-      assertThatThrownBy(result::join).hasRootCauseMessage("archive import failed");
+      assertThatThrownBy(result::join)
+          .hasCauseInstanceOf(FileImportException.class)
+          .hasRootCauseMessage("archive import failed");
       verify(network, never()).start();
       assertThat(imports.constructed()).hasSize(1);
       assertThat(syncState.isInitialSyncPhaseDone()).isFalse();

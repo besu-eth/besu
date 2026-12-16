@@ -14,63 +14,62 @@
  */
 package org.hyperledger.besu.ethereum.eth.sync.fullsync.era1prepipeline;
 
+import org.hyperledger.besu.ethereum.eth.sync.fullsync.ArchiveClient;
+import org.hyperledger.besu.util.e2store.E2StoreReader;
+
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.URI;
-import java.nio.file.DirectoryStream;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public class Era1FileSource implements Iterator<URI> {
   private static final Pattern ERA1_FILE_PATTERN =
-      Pattern.compile("(?:mainnet|sepolia)-(?<fileNumber>\\d{5})-[0-9a-fA-F]{8}.era1");
+      Pattern.compile("(?:mainnet|sepolia)-(?<fileNumber>\\d{5})-[0-9a-fA-F]{8}\\.era1");
   private static final String ERA1_PATTERN_FILE_NUMBER_GROUP = "fileNumber";
-  private static final int ERA1_BLOCK_COUNT = 8192;
 
   private final URI era1PathUri;
 
   private int currentFileNumber;
+  private boolean loaded;
   private final Map<Integer, URI> era1DirectoryContentsByFileNumber = new HashMap<>();
 
   public Era1FileSource(final URI era1PathUri, final long currentHeadBlockNumber) {
     this.era1PathUri = era1PathUri;
-    currentFileNumber = (int) (currentHeadBlockNumber / ERA1_BLOCK_COUNT);
+    currentFileNumber = (int) (currentHeadBlockNumber / E2StoreReader.MAX_BLOCKS);
   }
 
   @Override
   public boolean hasNext() {
-    if (era1DirectoryContentsByFileNumber.isEmpty()) {
-      populateEra1DirectoryContents();
-    }
+    load();
 
     return era1DirectoryContentsByFileNumber.containsKey(currentFileNumber);
   }
 
   @Override
   public URI next() {
-    if (era1DirectoryContentsByFileNumber.isEmpty()) {
-      populateEra1DirectoryContents();
-    }
+    load();
     return era1DirectoryContentsByFileNumber.get(currentFileNumber++);
   }
 
-  private void populateEra1DirectoryContents() {
-
-    try (DirectoryStream<Path> directoryStream = Files.newDirectoryStream(Path.of(era1PathUri))) {
-      directoryStream.forEach(
-          (file) -> {
-            Matcher matcher = ERA1_FILE_PATTERN.matcher(file.getFileName().toString());
-            if (matcher.matches()) {
-              era1DirectoryContentsByFileNumber.put(
-                  Integer.parseInt(matcher.group(ERA1_PATTERN_FILE_NUMBER_GROUP)), file.toUri());
-            }
-          });
+  private void load() {
+    if (loaded) {
+      return;
+    }
+    try {
+      for (final URI uri : ArchiveClient.list(era1PathUri, ERA1_FILE_PATTERN, "ERA1")) {
+        final String path = uri.getPath();
+        final var matcher = ERA1_FILE_PATTERN.matcher(path.substring(path.lastIndexOf('/') + 1));
+        if (matcher.matches()) {
+          era1DirectoryContentsByFileNumber.put(
+              Integer.parseInt(matcher.group(ERA1_PATTERN_FILE_NUMBER_GROUP)), uri);
+        }
+      }
+      loaded = true;
     } catch (IOException e) {
-      throw new RuntimeException("IOException attempting to inspect supplied era1 data path", e);
+      throw new UncheckedIOException("Unable to list ERA1 directory", e);
     }
   }
 }

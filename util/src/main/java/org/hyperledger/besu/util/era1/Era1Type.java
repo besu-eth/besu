@@ -14,31 +14,45 @@
  */
 package org.hyperledger.besu.util.era1;
 
+import org.hyperledger.besu.util.e2store.E2StoreReader;
+
 import java.util.HexFormat;
 
 /** An enumeration of known sections of era1 files */
 public enum Era1Type {
   /** An empty section */
-  EMPTY(new byte[] {0x00, 0x00}),
+  EMPTY(0x0000),
   /** A snappy compressed execution block header */
-  COMPRESSED_EXECUTION_BLOCK_HEADER(new byte[] {0x03, 0x00}),
+  COMPRESSED_EXECUTION_BLOCK_HEADER(E2StoreReader.HEADER),
   /** A snappy compressed execution block body */
-  COMPRESSED_EXECUTION_BLOCK_BODY(new byte[] {0x04, 0x00}),
+  COMPRESSED_EXECUTION_BLOCK_BODY(E2StoreReader.BODY),
   /** A snappy compressed list of execution block transaction receipts */
-  COMPRESSED_EXECUTION_BLOCK_RECEIPTS(new byte[] {0x05, 0x00}),
+  COMPRESSED_EXECUTION_BLOCK_RECEIPTS(0x0005),
   /** The total difficulty */
-  TOTAL_DIFFICULTY(new byte[] {0x06, 0x00}),
+  TOTAL_DIFFICULTY(E2StoreReader.DIFFICULTY),
   /** The accumulator */
-  ACCUMULATOR(new byte[] {0x07, 0x00}),
+  ACCUMULATOR(E2StoreReader.ACCUMULATOR),
   /** A version section */
-  VERSION(new byte[] {0x65, 0x32}),
+  VERSION(E2StoreReader.VERSION),
   /** An execution block index */
-  BLOCK_INDEX(new byte[] {0x66, 0x32}),
+  BLOCK_INDEX(0x3266),
   ;
-  private final byte[] typeCode;
+  private final int typeCode;
 
-  Era1Type(final byte[] typeCode) {
+  Era1Type(final int typeCode) {
     this.typeCode = typeCode;
+  }
+
+  static Era1Type getForTypeCode(final int code) {
+    for (final Era1Type type : values()) {
+      if (type.typeCode == code) {
+        return type;
+      }
+    }
+    throw new IllegalArgumentException(
+        "typeCode "
+            + HexFormat.of().toHexDigits(Short.reverseBytes((short) code))
+            + " is not recognised");
   }
 
   /**
@@ -47,7 +61,7 @@ public enum Era1Type {
    * @return the type code
    */
   public byte[] getTypeCode() {
-    return typeCode;
+    return new byte[] {(byte) typeCode, (byte) (typeCode >>> 8)};
   }
 
   /**
@@ -62,16 +76,6 @@ public enum Era1Type {
       throw new IllegalArgumentException("typeCode must be 2 bytes");
     }
 
-    Era1Type result = null;
-    for (Era1Type era1Type : values()) {
-      if (era1Type.typeCode[0] == typeCode[0] && era1Type.typeCode[1] == typeCode[1]) {
-        result = era1Type;
-      }
-    }
-    if (result == null) {
-      throw new IllegalArgumentException(
-          "typeCode " + HexFormat.of().formatHex(typeCode) + " is not recognised");
-    }
-    return result;
+    return getForTypeCode(Byte.toUnsignedInt(typeCode[0]) | (Byte.toUnsignedInt(typeCode[1]) << 8));
   }
 }

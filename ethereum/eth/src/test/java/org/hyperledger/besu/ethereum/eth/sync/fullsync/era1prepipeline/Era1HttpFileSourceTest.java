@@ -14,25 +14,49 @@
  */
 package org.hyperledger.besu.ethereum.eth.sync.fullsync.era1prepipeline;
 
-import java.net.URI;
-import java.net.URISyntaxException;
+import static org.assertj.core.api.Assertions.assertThat;
 
-import org.junit.jupiter.api.Assertions;
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+
+import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 
-public class Era1HttpFileSourceTest {
-  private static final URI testFilePath = URI.create("https://mainnet.era1.nimbus.team/");
-
+class Era1HttpFileSourceTest {
   @Test
-  public void testHasNext() {
-    Era1HttpFileSource era1FileSource = new Era1HttpFileSource(testFilePath, 0);
-    Assertions.assertTrue(era1FileSource.hasNext());
-  }
-
-  @Test
-  public void testNext() throws URISyntaxException {
-    Era1HttpFileSource era1FileSource = new Era1HttpFileSource(testFilePath, 0);
-    Assertions.assertEquals(
-        testFilePath.resolve("mainnet-00000-5ec1ffb8.era1"), era1FileSource.next());
+  void listsOnlyEra1FilesFromTheConfiguredDirectory() throws IOException {
+    final var server =
+        HttpServer.create(
+            new InetSocketAddress(InetAddress.getByAddress(new byte[] {127, 0, 0, 1}), 0), 0);
+    final String file = "mainnet-00000-5ec1ffb8.era1";
+    final byte[] listing =
+        ("<a href='"
+                + file
+                + "'>archive</a>"
+                + "<a data-href='mainnet-00001-12345678.era1'>metadata</a>"
+                + "<a href='../mainnet-00001-12345678.era1'>parent</a>"
+                + "<a href='mainnet-00001-12345678.ere'>other format</a>")
+            .getBytes(StandardCharsets.UTF_8);
+    server.createContext(
+        "/",
+        exchange -> {
+          try (exchange) {
+            exchange.sendResponseHeaders(200, listing.length);
+            exchange.getResponseBody().write(listing);
+          }
+        });
+    server.start();
+    try {
+      final URI root = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+      final var source = new Era1FileSource(root, 0);
+      assertThat(source.hasNext()).isTrue();
+      assertThat(source.next()).isEqualTo(root.resolve(file));
+      assertThat(source.hasNext()).isFalse();
+    } finally {
+      server.stop(0);
+    }
   }
 }

@@ -72,7 +72,7 @@ public class DefaultSynchronizer implements Synchronizer, UnverifiedForkchoiceLi
   private final PivotBlockSelector pivotBlockSelector;
   private final boolean keepsPivotBlockSelector;
   private final SyncTerminationCondition terminationCondition;
-  private final boolean ereImportPrepipelineEnabled;
+  private final boolean fileImportOwnsInitialSync;
   private final BackgroundBackfill backgroundBackfill;
 
   public DefaultSynchronizer(
@@ -97,7 +97,7 @@ public class DefaultSynchronizer implements Synchronizer, UnverifiedForkchoiceLi
     this.keepsPivotBlockSelector = syncConfig.getSyncMode() == SyncMode.SNAP2;
     this.protocolContext = protocolContext;
     this.terminationCondition = terminationCondition;
-    this.ereImportPrepipelineEnabled = syncConfig.ereImportPrepipelineEnabled();
+    this.fileImportOwnsInitialSync = syncConfig.fileImportOwnsInitialSyncPhase();
     this.backgroundBackfill =
         BackgroundBackfill.create(
             protocolContext.getBlockchain(),
@@ -137,7 +137,7 @@ public class DefaultSynchronizer implements Synchronizer, UnverifiedForkchoiceLi
     syncDurationMetrics = new SyncDurationMetrics(metricsSystem);
 
     this.fullSyncDownloader =
-        terminationCondition.shouldStopDownload() && !ereImportPrepipelineEnabled
+        terminationCondition.shouldStopDownload() && !fileImportOwnsInitialSync
             ? Optional.empty()
             : Optional.of(
                 new FullSyncDownloader(
@@ -149,7 +149,8 @@ public class DefaultSynchronizer implements Synchronizer, UnverifiedForkchoiceLi
                     metricsSystem,
                     terminationCondition,
                     peerTaskExecutor,
-                    syncDurationMetrics));
+                    syncDurationMetrics,
+                    dataDirectory));
 
     this.fastSyncFactory =
         switch (syncConfig.getSyncMode()) {
@@ -234,7 +235,7 @@ public class DefaultSynchronizer implements Synchronizer, UnverifiedForkchoiceLi
         syncState.setSyncProgress(chainHead, chainHead);
         future = fastSyncDownloader.get().start().thenCompose(this::handleSyncResult);
       } else {
-        if (!ereImportPrepipelineEnabled) {
+        if (!fileImportOwnsInitialSync) {
           syncState.markInitialSyncPhaseAsDone();
         }
         future = startFullSync();

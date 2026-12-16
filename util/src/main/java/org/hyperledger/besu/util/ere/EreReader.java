@@ -14,21 +14,31 @@
  */
 package org.hyperledger.besu.util.ere;
 
+import static org.hyperledger.besu.util.e2store.E2StoreReader.ACCUMULATOR;
+import static org.hyperledger.besu.util.e2store.E2StoreReader.BODY;
+import static org.hyperledger.besu.util.e2store.E2StoreReader.DIFFICULTY;
+import static org.hyperledger.besu.util.e2store.E2StoreReader.ENTRY_HEADER_SIZE;
+import static org.hyperledger.besu.util.e2store.E2StoreReader.HEADER;
+import static org.hyperledger.besu.util.e2store.E2StoreReader.MAX_BLOCKS;
+import static org.hyperledger.besu.util.e2store.E2StoreReader.VERSION;
+import static org.hyperledger.besu.util.e2store.E2StoreReader.readBytes;
+import static org.hyperledger.besu.util.e2store.E2StoreReader.readEntry;
+
+import org.hyperledger.besu.util.e2store.E2StoreReader;
+import org.hyperledger.besu.util.e2store.E2StoreReader.Entry;
 import org.hyperledger.besu.util.snappy.SnappyFactory;
 
-import java.io.EOFException;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.nio.channels.SeekableByteChannel;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-
-import org.xerial.snappy.Snappy;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 /**
  * Reads the header and body components of an Ere archive for full block import. RLP decoding, block
@@ -36,21 +46,10 @@ import org.xerial.snappy.Snappy;
  * total difficulty are indexed but not decoded or cryptographically verified here.
  */
 public class EreReader {
-  private static final int VERSION = 0x3265;
   private static final int INDEX = 0x3267;
-  private static final int HEADER = 0x03;
-  private static final int BODY = 0x04;
-  private static final int DIFFICULTY = 0x06;
-  private static final int ACCUMULATOR = 0x07;
   private static final int RECEIPTS = 0x0a;
   private static final int PROOF = 0x0b;
-  private static final int MAX_BLOCKS = 8192;
-  private static final int ENTRY_HEADER_SIZE = 8;
-  private static final int MAX_SNAPPY_CHUNK_SIZE = 65536;
-  private static final byte[] SNAPPY_STREAM_HEADER = {
-    (byte) 0xff, 6, 0, 0, 's', 'N', 'a', 'P', 'p', 'Y'
-  };
-  private final SnappyFactory snappyFactory;
+  private final E2StoreReader entries;
 
   /**
    * Creates an Ere reader.
@@ -58,26 +57,51 @@ public class EreReader {
    * @param snappyFactory the factory for framed Snappy decompression
    */
   public EreReader(final SnappyFactory snappyFactory) {
-    this.snappyFactory = snappyFactory;
+    this.entries = new E2StoreReader(snappyFactory);
   }
 
   /**
-   * Reads blocks in index order, retaining at most one decoded block at a time. The caller owns the
-   * channel and must close it. The complete index is checked before any callbacks, but a later
-   * decompression failure can occur after earlier blocks have been delivered.
+   * RLP-encoded block components and their position in the index.
+   *
+   * @param number block number declared by the index
+   * @param header decoded header bytes
+   * @param body decoded body bytes
+   * @param last whether the block ends the archive
+   */
+  public record BlockData(long number, byte[] header, byte[] body, boolean last) {}
+
+  /**
+   * Validates the complete index, then decompresses each block on demand in index order. The caller
+   * must keep the channel open during sequential consumption and close it afterwards.
    *
    * @param channel a seekable channel containing one complete Ere archive
-   * @param maxComponentSize maximum encoded and decoded bytes per header or body; an operational
-   *     resource limit, not a consensus limit
-   * @param consumer receives the indexed block number and RLP-encoded header and body
-   * @throws IOException for malformed, truncated or oversized input
+   * @param maxComponentSize maximum encoded and decoded bytes per header or body
+   * @return the ordered blocks, throwing UncheckedIOException on a payload error
+   * @throws IOException for malformed or truncated framing or index data
    */
-  public void read(
-      final SeekableByteChannel channel, final int maxComponentSize, final BlockConsumer consumer)
+  public Stream<BlockData> read(final SeekableByteChannel channel, final int maxComponentSize)
       throws IOException {
     if (maxComponentSize <= 0 || maxComponentSize == Integer.MAX_VALUE) {
       throw new IllegalArgumentException("Component size limit must be between 1 and 2147483646");
     }
+    final BlockIndex index = scan(channel);
+    return IntStream.range(0, index.blocks().size())
+        .mapToObj(
+            i -> {
+              final BlockEntries block = index.blocks().get(i);
+              try {
+                return new BlockData(
+                    index.start() + i,
+                    entries.decompress(channel, block.header(), maxComponentSize),
+                    entries.decompress(channel, block.body(), maxComponentSize),
+                    i == index.blocks().size() - 1);
+              } catch (IOException e) {
+                throw new UncheckedIOException(e);
+              }
+            });
+  }
+
+  private BlockIndex scan(final SeekableByteChannel channel) throws IOException {
     final long size = channel.size();
     final Entry version = readEntry(channel, 0, size);
     if (version.type() != VERSION || version.length() != 0) {
@@ -93,15 +117,7 @@ public class EreReader {
         if (end != size) {
           throw new IOException("Ere index must be the final entry");
         }
-        final BlockIndex index = readIndex(channel, entry, components);
-        for (int i = 0; i < index.blocks().size(); i++) {
-          final BlockEntries block = index.blocks().get(i);
-          consumer.accept(
-              index.start() + i,
-              decompress(channel, block.header(), maxComponentSize),
-              decompress(channel, block.body(), maxComponentSize));
-        }
-        return;
+        return readIndex(channel, entry, components);
       }
       switch (entry.type()) {
         case HEADER, BODY, RECEIPTS, PROOF, DIFFICULTY -> {
@@ -187,134 +203,7 @@ public class EreReader {
     return new BlockIndex(start, blocks);
   }
 
-  private Entry readEntry(final SeekableByteChannel channel, final long position, final long size)
-      throws IOException {
-    if (position < 0 || size - position < ENTRY_HEADER_SIZE) {
-      throw new EOFException("Truncated e2store entry header");
-    }
-    final ByteBuffer header = readBytes(channel, position, ENTRY_HEADER_SIZE);
-    final int type = Short.toUnsignedInt(header.getShort());
-    final long length = Integer.toUnsignedLong(header.getInt());
-    if (header.getShort() != 0) {
-      throw new IOException("Nonzero e2store reserved bytes");
-    }
-    if (length > size - position - ENTRY_HEADER_SIZE) {
-      throw new EOFException("Truncated e2store entry payload");
-    }
-    return new Entry(type, position, length);
-  }
-
-  private byte[] decompress(
-      final SeekableByteChannel channel, final Entry entry, final int maxComponentSize)
-      throws IOException {
-    if (entry.length() > maxComponentSize) {
-      throw new IOException("Encoded Ere component exceeds size limit");
-    }
-    final byte[] encoded =
-        readBytes(channel, entry.offset() + ENTRY_HEADER_SIZE, (int) entry.length()).array();
-    try (var stream =
-        snappyFactory.createFramedInputStream(checkSnappyFrames(encoded, maxComponentSize))) {
-      final byte[] decoded = stream.readNBytes(maxComponentSize + 1);
-      if (decoded.length > maxComponentSize) {
-        throw new IOException("Decoded Ere component exceeds size limit");
-      }
-      return decoded;
-    }
-  }
-
-  private byte[] checkSnappyFrames(final byte[] encoded, final int maxComponentSize)
-      throws IOException {
-    if (encoded.length < SNAPPY_STREAM_HEADER.length
-        || !Arrays.equals(
-            encoded,
-            0,
-            SNAPPY_STREAM_HEADER.length,
-            SNAPPY_STREAM_HEADER,
-            0,
-            SNAPPY_STREAM_HEADER.length)) {
-      throw new IOException("Invalid Ere Snappy stream identifier");
-    }
-    long decodedSize = 0;
-    int retained = SNAPPY_STREAM_HEADER.length;
-    int position = retained;
-    while (position < encoded.length) {
-      if (encoded.length - position < 4) {
-        throw new EOFException("Truncated Ere Snappy chunk header");
-      }
-      final int type = Byte.toUnsignedInt(encoded[position]);
-      final int length =
-          Byte.toUnsignedInt(encoded[position + 1])
-              | (Byte.toUnsignedInt(encoded[position + 2]) << 8)
-              | (Byte.toUnsignedInt(encoded[position + 3]) << 16);
-      if (length > encoded.length - position - 4) {
-        throw new EOFException("Truncated Ere Snappy chunk payload");
-      }
-      if (type == 0 || type == 1) {
-        if (length < (type == 0 ? 5 : 4)) {
-          throw new IOException("Invalid Ere Snappy data chunk length");
-        }
-        // Check declared sizes before the framed decoder allocates its output buffers.
-        final int decoded =
-            type == 0 ? Snappy.uncompressedLength(encoded, position + 8, length - 4) : length - 4;
-        if (decoded < 0 || decoded > MAX_SNAPPY_CHUNK_SIZE) {
-          throw new IOException("Ere Snappy chunk exceeds the format size limit");
-        }
-        decodedSize += decoded;
-        if (decodedSize > maxComponentSize) {
-          throw new IOException("Decoded Ere component exceeds size limit");
-        }
-        // Remove skippable chunks and repeated identifiers iteratively so the framed decoder
-        // cannot recurse through an attacker-controlled sequence of metadata chunks.
-        System.arraycopy(encoded, position, encoded, retained, length + 4);
-        retained += length + 4;
-      } else if (type == 0xff) {
-        if (length != 6
-            || !Arrays.equals(
-                encoded,
-                position,
-                position + 10,
-                SNAPPY_STREAM_HEADER,
-                0,
-                SNAPPY_STREAM_HEADER.length)) {
-          throw new IOException("Invalid Ere Snappy stream identifier");
-        }
-      } else if (type < 0x80) {
-        throw new IOException("Unsupported unskippable Ere Snappy chunk");
-      }
-      position += length + 4;
-    }
-    return retained == encoded.length ? encoded : Arrays.copyOf(encoded, retained);
-  }
-
-  private ByteBuffer readBytes(
-      final SeekableByteChannel channel, final long position, final int length) throws IOException {
-    channel.position(position);
-    final ByteBuffer buffer = ByteBuffer.allocate(length).order(ByteOrder.LITTLE_ENDIAN);
-    while (buffer.hasRemaining()) {
-      if (channel.read(buffer) < 0) {
-        throw new EOFException("Truncated Ere archive");
-      }
-    }
-    return buffer.flip();
-  }
-
-  private record Entry(int type, long offset, long length) {}
-
   private record BlockEntries(Entry header, Entry body) {}
 
   private record BlockIndex(long start, List<BlockEntries> blocks) {}
-
-  /** Receives decoded block components; implementations may reject them with an IOException. */
-  @FunctionalInterface
-  public interface BlockConsumer {
-    /**
-     * Consumes a block's RLP-encoded components.
-     *
-     * @param number the number from the file index, to be checked against the decoded header
-     * @param header RLP-encoded execution header
-     * @param body RLP-encoded execution body
-     * @throws IOException if the consumer cannot process the block
-     */
-    void accept(long number, byte[] header, byte[] body) throws IOException;
-  }
 }

@@ -12,7 +12,7 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
-package org.hyperledger.besu.ethereum.eth.sync.fullsync.era1prepipeline;
+package org.hyperledger.besu.ethereum.eth.sync.fullsync;
 
 import org.hyperledger.besu.services.pipeline.Pipeline;
 
@@ -25,6 +25,9 @@ public interface FileImportPipelineFactory extends AutoCloseable {
    * @return a FileImportPipeline starting from the supplied currentHeadBlockNumber + 1
    */
   Pipeline<?> createFileImportPipelineForCurrentBlockNumber(final long currentHeadBlockNumber);
+
+  /** Called only when all stages, including block import, have finished successfully. */
+  default void onImportComplete() {}
 
   @Override
   default void close() {}

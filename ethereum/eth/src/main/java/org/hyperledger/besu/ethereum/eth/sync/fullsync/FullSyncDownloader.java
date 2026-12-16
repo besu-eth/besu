@@ -18,19 +18,20 @@ import org.hyperledger.besu.ethereum.ProtocolContext;
 import org.hyperledger.besu.ethereum.eth.manager.EthContext;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.PeerTaskExecutor;
 import org.hyperledger.besu.ethereum.eth.sync.ChainDownloader;
-import org.hyperledger.besu.ethereum.eth.sync.SyncMode;
 import org.hyperledger.besu.ethereum.eth.sync.SynchronizerConfiguration;
 import org.hyperledger.besu.ethereum.eth.sync.TrailingPeerRequirements;
 import org.hyperledger.besu.ethereum.eth.sync.fullsync.era1prepipeline.Era1ImportPrepipelineFactory;
-import org.hyperledger.besu.ethereum.eth.sync.fullsync.era1prepipeline.FileImportChainDownloader;
 import org.hyperledger.besu.ethereum.eth.sync.fullsync.ereprepipeline.EreImportPrepipelineFactory;
 import org.hyperledger.besu.ethereum.eth.sync.state.SyncState;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
 import org.hyperledger.besu.metrics.SyncDurationMetrics;
 import org.hyperledger.besu.plugin.services.MetricsSystem;
 
+import java.nio.file.Path;
 import java.util.Optional;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -39,7 +40,7 @@ public class FullSyncDownloader {
 
   private static final Logger LOG = LoggerFactory.getLogger(FullSyncDownloader.class);
   private final ChainDownloader chainDownloader;
-  private final Optional<ChainDownloader> fileImportPrepipelineChainDownloader;
+  private final Optional<ChainDownloader> fileImportDownloader;
   private final SynchronizerConfiguration syncConfig;
   private final ProtocolContext protocolContext;
   private final SyncState syncState;
@@ -54,44 +55,45 @@ public class FullSyncDownloader {
       final MetricsSystem metricsSystem,
       final SyncTerminationCondition terminationCondition,
       final PeerTaskExecutor peerTaskExecutor,
-      final SyncDurationMetrics syncDurationMetrics) {
+      final SyncDurationMetrics syncDurationMetrics,
+      final Path dataDirectory) {
     this.syncConfig = syncConfig;
     this.protocolContext = protocolContext;
     this.syncState = syncState;
     this.terminationCondition = terminationCondition;
 
-    if (syncConfig.ereImportPrepipelineEnabled()) {
-      this.fileImportPrepipelineChainDownloader =
-          Optional.of(
-              new FileImportChainDownloader(
-                  new EreImportPrepipelineFactory(
-                      metricsSystem,
-                      syncConfig.ereDataUri().orElseThrow(),
-                      syncConfig.era1ImportPrepipelineConcurrency(),
-                      protocolSchedule,
-                      protocolContext,
-                      ethContext,
-                      terminationCondition),
-                  protocolContext.getBlockchain(),
-                  ethContext.getScheduler()));
-    } else if (syncConfig.getSyncMode() == SyncMode.FULL
-        && syncConfig.era1ImportPrepipelineEnabled()) {
-      this.fileImportPrepipelineChainDownloader =
-          Optional.of(
-              new FileImportChainDownloader(
-                  new Era1ImportPrepipelineFactory(
-                      metricsSystem,
-                      syncConfig.era1DataUri(),
-                      syncConfig.era1ImportPrepipelineConcurrency(),
-                      protocolSchedule,
-                      protocolContext,
-                      ethContext,
-                      terminationCondition),
-                  protocolContext.getBlockchain(),
-                  ethContext.getScheduler()));
-    } else {
-      this.fileImportPrepipelineChainDownloader = Optional.empty();
-    }
+    final int concurrency = syncConfig.era1ImportPrepipelineConcurrency();
+    final Optional<FileImportPipelineFactory> factory =
+        syncConfig
+            .fileImportPrepipeline()
+            .map(
+                format ->
+                    switch (format) {
+                      case ERA1 ->
+                          new Era1ImportPrepipelineFactory(
+                              metricsSystem,
+                              syncConfig.era1DataUri(),
+                              concurrency,
+                              protocolSchedule,
+                              protocolContext,
+                              ethContext,
+                              terminationCondition);
+                      case ERE ->
+                          new EreImportPrepipelineFactory(
+                              metricsSystem,
+                              syncConfig.ereDataUri().orElseThrow(),
+                              concurrency,
+                              protocolSchedule,
+                              protocolContext,
+                              ethContext,
+                              terminationCondition,
+                              dataDirectory);
+                    });
+    this.fileImportDownloader =
+        factory.map(
+            pipeline ->
+                new FileImportChainDownloader(
+                    pipeline, protocolContext.getBlockchain(), ethContext.getScheduler()));
 
     this.chainDownloader =
         FullSyncChainDownloader.create(
@@ -107,35 +109,56 @@ public class FullSyncDownloader {
   }
 
   public CompletableFuture<Void> start() {
-    if (fileImportPrepipelineChainDownloader.isPresent()) {
-      if (syncConfig.ereImportPrepipelineEnabled()) {
-        syncState.markInitialSyncRestart();
-      }
-      LOG.info(
-          "Starting {} file import prepipeline. Full sync will start after prepipeline completion",
-          syncConfig.ereImportPrepipelineEnabled() ? "Ere" : "ERA1");
-      CompletableFuture<Void> pipelineFuture = fileImportPrepipelineChainDownloader.get().start();
-      return pipelineFuture.thenCompose(
-          (v) -> {
-            if (syncConfig.ereImportPrepipelineEnabled()) {
-              syncState.markInitialSyncPhaseAsDone();
-              if (terminationCondition.shouldStopDownload()) {
-                LOG.info("Ere import complete; waiting for consensus-client forkchoice.");
-                return CompletableFuture.completedFuture(null);
-              }
-            }
-            LOG.info("Starting full sync.");
-            return chainDownloader.start();
-          });
-
-    } else {
-      LOG.info("Starting full sync.");
+    if (fileImportDownloader.isEmpty()) {
       return chainDownloader.start();
     }
+    final var prepipeline = syncConfig.fileImportPrepipeline().orElseThrow();
+    LOG.info("Starting {} file import", prepipeline);
+    final var downloader = fileImportDownloader.orElseThrow();
+    final CompletableFuture<Void> imported =
+        prepipeline.ownsInitialSyncPhase() ? startInitialImport(downloader) : downloader.start();
+    return imported
+        .exceptionally(
+            error -> {
+              final Throwable cause =
+                  error instanceof CompletionException ? error.getCause() : error;
+              if (cause instanceof CancellationException cancelled) {
+                throw cancelled;
+              }
+              throw new FileImportException(prepipeline + " archive import failed", cause);
+            })
+        .thenCompose(
+            ignored -> {
+              if (prepipeline.ownsInitialSyncPhase()) {
+                syncState.markInitialSyncPhaseAsDone();
+                if (terminationCondition.shouldStopDownload()) {
+                  LOG.info(
+                      "{} import complete. Waiting for consensus-client forkchoice.", prepipeline);
+                  return CompletableFuture.completedFuture(null);
+                }
+              }
+              LOG.info("Starting full sync.");
+              return chainDownloader.start();
+            });
+  }
+
+  private CompletableFuture<Void> startInitialImport(final ChainDownloader downloader) {
+    final var blockchain = protocolContext.getBlockchain();
+    final long start = blockchain.getChainHeadBlockNumber();
+    syncState.markInitialSyncRestart();
+    syncState.setSyncProgress(start, start);
+    final long observer =
+        blockchain.observeBlockAdded(
+            event -> {
+              if (event.isNewCanonicalHead()) {
+                syncState.setSyncProgress(start, event.getHeader().getNumber());
+              }
+            });
+    return downloader.start().whenComplete((result, error) -> blockchain.removeObserver(observer));
   }
 
   public void stop() {
-    fileImportPrepipelineChainDownloader.ifPresent((p) -> p.cancel());
+    fileImportDownloader.ifPresent((p) -> p.cancel());
     chainDownloader.cancel();
   }
 

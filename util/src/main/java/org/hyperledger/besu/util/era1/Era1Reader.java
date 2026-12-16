@@ -14,31 +14,26 @@
  */
 package org.hyperledger.besu.util.era1;
 
+import static org.hyperledger.besu.util.e2store.E2StoreReader.MAX_COMPONENT_SIZE;
+
+import org.hyperledger.besu.util.e2store.E2StoreReader;
+import org.hyperledger.besu.util.e2store.E2StoreReader.Entry;
 import org.hyperledger.besu.util.io.InputStreamFactory;
 import org.hyperledger.besu.util.snappy.SnappyFactory;
 
-import java.io.BufferedInputStream;
-import java.io.ByteArrayInputStream;
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.List;
 
-import org.bouncycastle.util.Pack;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.xerial.snappy.SnappyFramedInputStream;
+import org.jspecify.annotations.Nullable;
 
 /** Reads era1 files */
 public class Era1Reader {
-  private static final Logger LOG = LoggerFactory.getLogger(Era1Reader.class);
-  private static final int TYPE_LENGTH = 2;
-  private static final int LENGTH_LENGTH = 6;
-  private static final int STARTING_BLOCK_INDEX_LENGTH = 8;
-  private static final int BLOCK_INDEX_LENGTH = 8;
-  private static final int BLOCK_INDEX_COUNT_LENGTH = 8;
-
-  private final SnappyFactory snappyFactory;
+  private final E2StoreReader entries;
   private final InputStreamFactory inputStreamFactory;
 
   /**
@@ -49,7 +44,7 @@ public class Era1Reader {
    */
   public Era1Reader(
       final SnappyFactory snappyFactory, final InputStreamFactory inputStreamFactory) {
-    this.snappyFactory = snappyFactory;
+    this.entries = new E2StoreReader(snappyFactory);
     this.inputStreamFactory = inputStreamFactory;
   }
 
@@ -64,83 +59,108 @@ public class Era1Reader {
    */
   public void read(final InputStream inputStream, final Era1ReaderListener listener)
       throws IOException {
-    int blockIndex = 0;
-    BufferedInputStream bufferedInputStream =
-        inputStreamFactory.wrapInBufferedInputStream(inputStream);
-    byte[] typeBytes = bufferedInputStream.readNBytes(TYPE_LENGTH);
-    while (typeBytes.length != 0) {
-      Era1Type type = Era1Type.getForTypeCode(typeBytes);
-      int length =
-          (int) convertLittleEndianBytesToLong(bufferedInputStream.readNBytes(LENGTH_LENGTH));
-      switch (type) {
-        case VERSION -> {
-          // do nothing
+    try (var input = inputStreamFactory.wrapInBufferedInputStream(inputStream)) {
+      int blockIndex = 0;
+      Era1Type previous = null;
+      long offset = 0;
+      while (true) {
+        final var next = E2StoreReader.readEntry(input, offset);
+        if (next.isEmpty()) {
+          if (previous != Era1Type.BLOCK_INDEX) {
+            throw new EOFException("Truncated ERA1 archive before block index");
+          }
+          return;
         }
-        case EMPTY -> {
-          // skip the bytes that were indicated to be empty
-          bufferedInputStream.skipNBytes(length);
-        }
-        case COMPRESSED_EXECUTION_BLOCK_HEADER -> {
-          byte[] compressedExecutionBlockHeader = bufferedInputStream.readNBytes(length);
-          try (SnappyFramedInputStream decompressionStream =
-              snappyFactory.createFramedInputStream(compressedExecutionBlockHeader)) {
+        final Entry entry = next.get();
+        offset += E2StoreReader.ENTRY_HEADER_SIZE + entry.length();
+        final Era1Type type = Era1Type.getForTypeCode(entry.type());
+        checkOrder(previous, type);
+        switch (type) {
+          case EMPTY -> {
+            input.skipNBytes(entry.length());
+            continue;
+          }
+          case VERSION -> requireSize(entry, 0);
+          case COMPRESSED_EXECUTION_BLOCK_HEADER -> {
+            if (blockIndex >= E2StoreReader.MAX_BLOCKS) {
+              throw new IOException("Too many ERA1 blocks");
+            }
             listener.handleExecutionBlockHeader(
-                new Era1ExecutionBlockHeader(decompressionStream.readAllBytes(), blockIndex));
+                new Era1ExecutionBlockHeader(decompress(input, entry), blockIndex));
           }
-        }
-        case COMPRESSED_EXECUTION_BLOCK_BODY -> {
-          byte[] compressedExecutionBlock = bufferedInputStream.readNBytes(length);
-          try (SnappyFramedInputStream decompressionStream =
-              snappyFactory.createFramedInputStream(compressedExecutionBlock)) {
-            listener.handleExecutionBlockBody(
-                new Era1ExecutionBlockBody(decompressionStream.readAllBytes(), blockIndex));
+          case COMPRESSED_EXECUTION_BLOCK_BODY ->
+              listener.handleExecutionBlockBody(
+                  new Era1ExecutionBlockBody(decompress(input, entry), blockIndex));
+          case COMPRESSED_EXECUTION_BLOCK_RECEIPTS ->
+              listener.handleExecutionBlockReceipts(
+                  new Era1ExecutionBlockReceipts(decompress(input, entry), blockIndex));
+          case TOTAL_DIFFICULTY -> {
+            requireSize(entry, 32);
+            listener.handleTotalDifficulty(
+                new Era1TotalDifficulty(E2StoreReader.readPayload(input, entry, 32), blockIndex++));
           }
-        }
-        case COMPRESSED_EXECUTION_BLOCK_RECEIPTS -> {
-          byte[] compressedReceipts = bufferedInputStream.readNBytes(length);
-          try (SnappyFramedInputStream decompressionStream =
-              snappyFactory.createFramedInputStream(compressedReceipts)) {
-            listener.handleExecutionBlockReceipts(
-                new Era1ExecutionBlockReceipts(decompressionStream.readAllBytes(), blockIndex));
+          case ACCUMULATOR -> {
+            requireSize(entry, 32);
+            listener.handleAccumulator(
+                new Era1Accumulator(E2StoreReader.readPayload(input, entry, 32)));
           }
+          case BLOCK_INDEX -> listener.handleBlockIndex(readIndex(input, entry, blockIndex));
         }
-        case TOTAL_DIFFICULTY -> {
-          byte[] totalDifficulty = bufferedInputStream.readNBytes(length);
-          listener.handleTotalDifficulty(new Era1TotalDifficulty(totalDifficulty, blockIndex++));
-        }
-        case ACCUMULATOR -> {
-          byte[] accumulator = bufferedInputStream.readNBytes(length);
-          listener.handleAccumulator(new Era1Accumulator(accumulator));
-        }
-        case BLOCK_INDEX -> {
-          ByteArrayInputStream blockIndexInputStream =
-              new ByteArrayInputStream(bufferedInputStream.readNBytes(length));
-          long startingBlockIndex =
-              convertLittleEndianBytesToLong(
-                  blockIndexInputStream.readNBytes(STARTING_BLOCK_INDEX_LENGTH));
-          List<Long> indexes = new ArrayList<>();
-          while (blockIndexInputStream.available() > BLOCK_INDEX_COUNT_LENGTH) {
-            indexes.add(
-                convertLittleEndianBytesToLong(
-                    blockIndexInputStream.readNBytes(BLOCK_INDEX_LENGTH)));
-          }
-          long indexCount =
-              convertLittleEndianBytesToLong(
-                  blockIndexInputStream.readNBytes(BLOCK_INDEX_COUNT_LENGTH));
-          if (indexCount != indexes.size()) {
-            LOG.warn(
-                "index count does not match number of indexes present for InputStream: {}",
-                bufferedInputStream);
-          }
-          listener.handleBlockIndex(new Era1BlockIndex(startingBlockIndex, indexes));
-        }
+        previous = type;
       }
-      typeBytes = bufferedInputStream.readNBytes(TYPE_LENGTH);
     }
-    bufferedInputStream.close();
   }
 
-  private long convertLittleEndianBytesToLong(final byte[] bytes) {
-    return Pack.littleEndianToLong_Low(bytes, 0, bytes.length);
+  private static void checkOrder(final @Nullable Era1Type previous, final Era1Type type)
+      throws IOException {
+    final boolean valid =
+        switch (type) {
+          case VERSION -> previous == null;
+          case COMPRESSED_EXECUTION_BLOCK_HEADER ->
+              previous == Era1Type.VERSION || previous == Era1Type.TOTAL_DIFFICULTY;
+          case COMPRESSED_EXECUTION_BLOCK_BODY ->
+              previous == Era1Type.COMPRESSED_EXECUTION_BLOCK_HEADER;
+          case COMPRESSED_EXECUTION_BLOCK_RECEIPTS ->
+              previous == Era1Type.COMPRESSED_EXECUTION_BLOCK_BODY;
+          case TOTAL_DIFFICULTY -> previous == Era1Type.COMPRESSED_EXECUTION_BLOCK_RECEIPTS;
+          case ACCUMULATOR -> previous == Era1Type.TOTAL_DIFFICULTY;
+          case BLOCK_INDEX -> previous == Era1Type.ACCUMULATOR;
+          case EMPTY -> true;
+        };
+    if (!valid) {
+      throw new IOException("Unexpected ERA1 entry " + type + " after " + previous);
+    }
+  }
+
+  private static void requireSize(final Entry entry, final int size) throws IOException {
+    if (entry.length() != size) {
+      throw new IOException("Unexpected ERA1 entry size for type " + entry.type());
+    }
+  }
+
+  private byte[] decompress(final InputStream input, final Entry entry) throws IOException {
+    return entries.decompress(
+        E2StoreReader.readPayload(input, entry, MAX_COMPONENT_SIZE), MAX_COMPONENT_SIZE);
+  }
+
+  private static Era1BlockIndex readIndex(
+      final InputStream input, final Entry entry, final int blockCount) throws IOException {
+    if (entry.length() < 2 * Long.BYTES || entry.length() % Long.BYTES != 0) {
+      throw new IOException("Invalid ERA1 index length");
+    }
+    final ByteBuffer data =
+        ByteBuffer.wrap(
+                E2StoreReader.readPayload(
+                    input, entry, (E2StoreReader.MAX_BLOCKS + 2) * Long.BYTES))
+            .order(ByteOrder.LITTLE_ENDIAN);
+    final long start = data.getLong();
+    final List<Long> indexes = new ArrayList<>();
+    while (data.remaining() > Long.BYTES) {
+      indexes.add(data.getLong());
+    }
+    if (data.getLong() != indexes.size() || indexes.size() != blockCount) {
+      throw new IOException("ERA1 index count does not match the archive");
+    }
+    return new Era1BlockIndex(start, indexes);
   }
 }

@@ -22,6 +22,7 @@ import org.hyperledger.besu.util.snappy.SnappyFactory;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
@@ -374,22 +375,22 @@ class EreReaderTest {
   }
 
   @Test
-  void leavesChannelOpenWhenConsumerFails() throws IOException {
+  void readsOnlyRequestedComponentsAndLeavesTheChannelOpen() throws IOException {
     final Path file = tempDir.resolve("consumer.ere");
     Files.write(file, archive(0, new byte[] {1}).bytes());
     try (var channel = Files.newByteChannel(file, StandardOpenOption.READ)) {
-      assertThatIOException()
-          .isThrownBy(
-              () ->
-                  reader.read(
-                      channel,
-                      1024,
-                      (number, header, body) -> {
-                        throw new IOException("consumer failed");
-                      }))
-          .withMessage("consumer failed");
+      try (var blocks = reader.read(channel, 1024)) {
+        final var first = blocks.findFirst().orElseThrow();
+        assertThat(first.last()).isFalse();
+        assertThat(channel.position()).isLessThan(channel.size());
+      }
       assertThat(channel.isOpen()).isTrue();
     }
+  }
+
+  @FunctionalInterface
+  private interface BlockConsumer {
+    void accept(long number, byte[] header, byte[] body) throws IOException;
   }
 
   private void assertInvalid(final byte[] data, final String message) throws IOException {
@@ -400,12 +401,20 @@ class EreReaderTest {
     assertThat(delivered).isEmpty();
   }
 
-  private void read(final byte[] data, final int limit, final EreReader.BlockConsumer consumer)
+  private void read(final byte[] data, final int limit, final BlockConsumer consumer)
       throws IOException {
     final Path file = tempDir.resolve("sample.ere");
     Files.write(file, data);
     try (var channel = Files.newByteChannel(file, StandardOpenOption.READ)) {
-      reader.read(channel, limit, consumer);
+      try (var stream = reader.read(channel, limit)) {
+        final var blocks = stream.iterator();
+        while (blocks.hasNext()) {
+          final var block = blocks.next();
+          consumer.accept(block.number(), block.header(), block.body());
+        }
+      } catch (UncheckedIOException e) {
+        throw e.getCause();
+      }
       assertThat(channel.isOpen()).isTrue();
     }
   }

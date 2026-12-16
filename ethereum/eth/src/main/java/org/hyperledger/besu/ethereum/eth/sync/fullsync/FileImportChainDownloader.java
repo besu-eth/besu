@@ -12,7 +12,7 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
-package org.hyperledger.besu.ethereum.eth.sync.fullsync.era1prepipeline;
+package org.hyperledger.besu.ethereum.eth.sync.fullsync;
 
 import org.hyperledger.besu.ethereum.chain.Blockchain;
 import org.hyperledger.besu.ethereum.eth.manager.EthScheduler;
@@ -28,7 +28,7 @@ public class FileImportChainDownloader implements ChainDownloader {
   private final Blockchain blockchain;
   private final EthScheduler ethScheduler;
 
-  private Optional<Pipeline<?>> pipeline = Optional.empty();
+  private volatile Optional<Pipeline<?>> pipeline = Optional.empty();
 
   public FileImportChainDownloader(
       final FileImportPipelineFactory fileImportPipelineFactory,
@@ -41,18 +41,19 @@ public class FileImportChainDownloader implements ChainDownloader {
 
   @Override
   public CompletableFuture<Void> start() {
-    pipeline =
-        Optional.of(
-            fileImportPipelineFactory.createFileImportPipelineForCurrentBlockNumber(
-                blockchain.getChainHeadBlockNumber()));
-    return pipeline
-        .map(
-            (p) ->
-                ethScheduler
-                    .startPipeline(p)
-                    .whenComplete((result, error) -> fileImportPipelineFactory.close()))
-        .orElseThrow(
-            () -> new RuntimeException("Failed to construct and start file import pipeline"));
+    try {
+      final Pipeline<?> current =
+          fileImportPipelineFactory.createFileImportPipelineForCurrentBlockNumber(
+              blockchain.getChainHeadBlockNumber());
+      pipeline = Optional.of(current);
+      return ethScheduler
+          .startPipeline(current)
+          .thenRun(fileImportPipelineFactory::onImportComplete)
+          .whenComplete((result, error) -> fileImportPipelineFactory.close());
+    } catch (RuntimeException e) {
+      fileImportPipelineFactory.close();
+      return CompletableFuture.failedFuture(e);
+    }
   }
 
   @Override

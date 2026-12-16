@@ -14,243 +14,156 @@
  */
 package org.hyperledger.besu.util.era1;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatIOException;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
+
 import org.hyperledger.besu.util.io.InputStreamFactory;
 import org.hyperledger.besu.util.snappy.SnappyFactory;
 
-import java.io.BufferedInputStream;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.List;
 
-import org.junit.jupiter.api.Assertions;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
-import org.mockito.Mock;
-import org.mockito.Mockito;
-import org.mockito.junit.jupiter.MockitoExtension;
-import org.xerial.snappy.SnappyFramedInputStream;
 
-@ExtendWith(MockitoExtension.class)
-public class Era1ReaderTest {
+class Era1ReaderTest {
+  private final SnappyFactory snappy = new SnappyFactory();
+  private final Era1Reader reader = new Era1Reader(snappy, new InputStreamFactory());
+  private final Era1ReaderListener listener = mock(Era1ReaderListener.class);
 
-  private @Mock SnappyFactory snappyFactory;
-  private @Mock InputStreamFactory inputStreamFactory;
+  @Test
+  void readsFramedComponentsAndSkipsPadding() throws IOException {
+    final var archive = archiveWithComponents();
+    archive.write(entry(Era1Type.TOTAL_DIFFICULTY, new byte[32]));
+    archive.write(entry(Era1Type.ACCUMULATOR, new byte[32]));
+    archive.write(entry(Era1Type.BLOCK_INDEX, index(1)));
 
-  private Era1Reader reader;
+    reader.read(new ByteArrayInputStream(archive.toByteArray()), listener);
 
-  @BeforeEach
-  public void beforeTest() {
-    reader = new Era1Reader(snappyFactory, inputStreamFactory);
+    final var header = ArgumentCaptor.forClass(Era1ExecutionBlockHeader.class);
+    final var body = ArgumentCaptor.forClass(Era1ExecutionBlockBody.class);
+    final var receipts = ArgumentCaptor.forClass(Era1ExecutionBlockReceipts.class);
+    final var difficulty = ArgumentCaptor.forClass(Era1TotalDifficulty.class);
+    final var accumulator = ArgumentCaptor.forClass(Era1Accumulator.class);
+    verify(listener).handleExecutionBlockHeader(header.capture());
+    verify(listener).handleExecutionBlockBody(body.capture());
+    verify(listener).handleExecutionBlockReceipts(receipts.capture());
+    verify(listener).handleTotalDifficulty(difficulty.capture());
+    verify(listener).handleAccumulator(accumulator.capture());
+    verify(listener).handleBlockIndex(new Era1BlockIndex(8192, List.of(-32L)));
+    verifyNoMoreInteractions(listener);
+    assertThat(header.getValue().header()).containsExactly(1);
+    assertThat(header.getValue().blockIndex()).isZero();
+    assertThat(body.getValue().block()).containsExactly(2);
+    assertThat(body.getValue().blockIndex()).isZero();
+    assertThat(receipts.getValue().receipts()).containsExactly(3);
+    assertThat(receipts.getValue().blockIndex()).isZero();
+    assertThat(difficulty.getValue().totalDifficulty()).hasSize(32);
+    assertThat(accumulator.getValue().accumulator()).hasSize(32);
   }
 
   @Test
-  public void testReadForVersionType() throws IOException {
-    InputStream inputStream = Mockito.mock(InputStream.class);
-    BufferedInputStream bufferedInputStream = Mockito.mock(BufferedInputStream.class);
-    Era1ReaderListener listener = Mockito.mock(Era1ReaderListener.class);
-
-    Mockito.when(inputStreamFactory.wrapInBufferedInputStream(inputStream))
-        .thenReturn(bufferedInputStream);
-    Mockito.when(bufferedInputStream.readNBytes(2))
-        .thenReturn(Era1Type.VERSION.getTypeCode())
-        .thenReturn(new byte[0]);
-    Mockito.when(bufferedInputStream.readNBytes(6))
-        .thenReturn(new byte[] {0x00, 0x00, 0x00, 0x00, 0x00, 0x00});
-
-    reader.read(inputStream, listener);
-
-    Mockito.verifyNoInteractions(snappyFactory, inputStream);
-    Mockito.verify(inputStreamFactory).wrapInBufferedInputStream(inputStream);
-    Mockito.verify(bufferedInputStream, Mockito.times(2)).readNBytes(2);
-    Mockito.verify(bufferedInputStream).readNBytes(6);
-    Mockito.verifyNoInteractions(listener);
+  void rejectsTruncatedHeadersAndPayloads() {
+    assertInvalid(new byte[7], "Truncated");
+    assertInvalid(withVersion(new byte[] {3, 0, 2, 0, 0, 0, 0, 0, 1}), "Truncated");
   }
 
   @Test
-  public void testReadForEmptyType() throws IOException {
-    InputStream inputStream = Mockito.mock(InputStream.class);
-    BufferedInputStream bufferedInputStream = Mockito.mock(BufferedInputStream.class);
-    Era1ReaderListener listener = Mockito.mock(Era1ReaderListener.class);
-
-    Mockito.when(inputStreamFactory.wrapInBufferedInputStream(inputStream))
-        .thenReturn(bufferedInputStream);
-    Mockito.when(bufferedInputStream.readNBytes(2))
-        .thenReturn(Era1Type.EMPTY.getTypeCode())
-        .thenReturn(new byte[0]);
-    Mockito.when(bufferedInputStream.readNBytes(6))
-        .thenReturn(new byte[] {0x08, 0x00, 0x00, 0x00, 0x00, 0x00});
-
-    reader.read(inputStream, listener);
-
-    Mockito.verifyNoInteractions(snappyFactory, inputStream);
-    Mockito.verify(inputStreamFactory).wrapInBufferedInputStream(inputStream);
-    Mockito.verify(bufferedInputStream, Mockito.times(2)).readNBytes(2);
-    Mockito.verify(bufferedInputStream).readNBytes(6);
-    Mockito.verify(bufferedInputStream).skipNBytes(8);
-    Mockito.verifyNoInteractions(listener);
+  void rejectsReservedBytesAndOversizedUnsignedLengthBeforeAllocation() {
+    assertInvalid(new byte[] {3, 0, 0, 0, 0, 0, 1, 0}, "reserved");
+    assertInvalid(withVersion(new byte[] {3, 0, -1, -1, -1, -1, 0, 0}), "size limit");
   }
 
   @Test
-  public void testReadForCompressedExecutionBlockHeader() throws IOException {
-    InputStream inputStream = Mockito.mock(InputStream.class);
-    BufferedInputStream bufferedInputStream = Mockito.mock(BufferedInputStream.class);
-    Era1ReaderListener listener = Mockito.mock(Era1ReaderListener.class);
-    SnappyFramedInputStream snappyFramedInputStream = Mockito.mock(SnappyFramedInputStream.class);
-
-    Mockito.when(inputStreamFactory.wrapInBufferedInputStream(inputStream))
-        .thenReturn(bufferedInputStream);
-    Mockito.when(bufferedInputStream.readNBytes(2))
-        .thenReturn(Era1Type.COMPRESSED_EXECUTION_BLOCK_HEADER.getTypeCode())
-        .thenReturn(new byte[0]);
-    Mockito.when(bufferedInputStream.readNBytes(6))
-        .thenReturn(new byte[] {0x07, 0x00, 0x00, 0x00, 0x00, 0x00});
-    byte[] compressedExecutionBlockHeader = new byte[] {1, 2, 3, 4, 5, 6, 7};
-    Mockito.when(bufferedInputStream.readNBytes(7)).thenReturn(compressedExecutionBlockHeader);
-    Mockito.when(snappyFactory.createFramedInputStream(compressedExecutionBlockHeader))
-        .thenReturn(snappyFramedInputStream);
-    byte[] executionBlockHeader = new byte[] {10, 9, 8, 7, 6, 5, 4, 3, 2, 1};
-    Mockito.when(snappyFramedInputStream.readAllBytes()).thenReturn(executionBlockHeader);
-
-    reader.read(inputStream, listener);
-
-    Mockito.verifyNoInteractions(inputStream);
-    Mockito.verify(inputStreamFactory).wrapInBufferedInputStream(inputStream);
-    Mockito.verify(bufferedInputStream, Mockito.times(2)).readNBytes(2);
-    Mockito.verify(bufferedInputStream).readNBytes(6);
-    Mockito.verify(bufferedInputStream).readNBytes(7);
-    Mockito.verify(snappyFactory).createFramedInputStream(compressedExecutionBlockHeader);
-    Mockito.verify(snappyFramedInputStream).readAllBytes();
-    ArgumentCaptor<Era1ExecutionBlockHeader> executionBlockHeaderArgumentCaptor =
-        ArgumentCaptor.forClass(Era1ExecutionBlockHeader.class);
-    Mockito.verify(listener)
-        .handleExecutionBlockHeader(executionBlockHeaderArgumentCaptor.capture());
-    Mockito.verifyNoMoreInteractions(listener);
-
-    Era1ExecutionBlockHeader era1ExecutionBlockHeader =
-        executionBlockHeaderArgumentCaptor.getValue();
-    Assertions.assertEquals(executionBlockHeader, era1ExecutionBlockHeader.header());
-    Assertions.assertEquals(0, era1ExecutionBlockHeader.blockIndex());
+  void rejectsIncompleteAndRepeatedBlockComponents() throws IOException {
+    final byte[] header = entry(Era1Type.COMPRESSED_EXECUTION_BLOCK_HEADER, compressed(1));
+    assertInvalid(withVersion(header), "Truncated");
+    assertInvalid(withVersion(header, header), "Unexpected ERA1 entry");
+    assertInvalid(
+        withVersion(entry(Era1Type.COMPRESSED_EXECUTION_BLOCK_BODY, compressed(2))),
+        "Unexpected ERA1 entry");
   }
 
   @Test
-  public void testReadForCompressedExecutionBlockBody() throws IOException {
-    InputStream inputStream = Mockito.mock(InputStream.class);
-    BufferedInputStream bufferedInputStream = Mockito.mock(BufferedInputStream.class);
-    Era1ReaderListener listener = Mockito.mock(Era1ReaderListener.class);
-    SnappyFramedInputStream snappyFramedInputStream = Mockito.mock(SnappyFramedInputStream.class);
-
-    Mockito.when(inputStreamFactory.wrapInBufferedInputStream(inputStream))
-        .thenReturn(bufferedInputStream);
-    Mockito.when(bufferedInputStream.readNBytes(2))
-        .thenReturn(Era1Type.COMPRESSED_EXECUTION_BLOCK_BODY.getTypeCode())
-        .thenReturn(new byte[0]);
-    Mockito.when(bufferedInputStream.readNBytes(6))
-        .thenReturn(new byte[] {0x07, 0x00, 0x00, 0x00, 0x00, 0x00});
-    byte[] compressedExecutionBlockBody = new byte[] {1, 2, 3, 4, 5, 6, 7};
-    Mockito.when(bufferedInputStream.readNBytes(7)).thenReturn(compressedExecutionBlockBody);
-    Mockito.when(snappyFactory.createFramedInputStream(compressedExecutionBlockBody))
-        .thenReturn(snappyFramedInputStream);
-    byte[] executionBlockBody = new byte[] {10, 9, 8, 7, 6, 5, 4, 3, 2, 1};
-    Mockito.when(snappyFramedInputStream.readAllBytes()).thenReturn(executionBlockBody);
-
-    reader.read(inputStream, listener);
-
-    Mockito.verifyNoInteractions(inputStream);
-    Mockito.verify(inputStreamFactory).wrapInBufferedInputStream(inputStream);
-    Mockito.verify(bufferedInputStream, Mockito.times(2)).readNBytes(2);
-    Mockito.verify(bufferedInputStream).readNBytes(6);
-    Mockito.verify(bufferedInputStream).readNBytes(7);
-    Mockito.verify(snappyFactory).createFramedInputStream(compressedExecutionBlockBody);
-    Mockito.verify(snappyFramedInputStream).readAllBytes();
-    ArgumentCaptor<Era1ExecutionBlockBody> executionBlockBodyArgumentCaptor =
-        ArgumentCaptor.forClass(Era1ExecutionBlockBody.class);
-    Mockito.verify(listener).handleExecutionBlockBody(executionBlockBodyArgumentCaptor.capture());
-    Mockito.verifyNoMoreInteractions(listener);
-
-    Era1ExecutionBlockBody era1ExecutionBlockBody = executionBlockBodyArgumentCaptor.getValue();
-    Assertions.assertEquals(executionBlockBody, era1ExecutionBlockBody.block());
-    Assertions.assertEquals(0, era1ExecutionBlockBody.blockIndex());
+  void rejectsMalformedComponents() throws IOException {
+    assertInvalid(
+        withVersion(entry(Era1Type.COMPRESSED_EXECUTION_BLOCK_HEADER, new byte[16])), "Snappy");
+    final var archive = archiveWithComponents();
+    archive.write(entry(Era1Type.TOTAL_DIFFICULTY, new byte[33]));
+    assertInvalid(archive.toByteArray(), "size");
   }
 
   @Test
-  public void testReadForCompressedExecutionBlockReceipts() throws IOException {
-    InputStream inputStream = Mockito.mock(InputStream.class);
-    BufferedInputStream bufferedInputStream = Mockito.mock(BufferedInputStream.class);
-    Era1ReaderListener listener = Mockito.mock(Era1ReaderListener.class);
-    SnappyFramedInputStream snappyFramedInputStream = Mockito.mock(SnappyFramedInputStream.class);
-
-    Mockito.when(inputStreamFactory.wrapInBufferedInputStream(inputStream))
-        .thenReturn(bufferedInputStream);
-    Mockito.when(bufferedInputStream.readNBytes(2))
-        .thenReturn(Era1Type.COMPRESSED_EXECUTION_BLOCK_RECEIPTS.getTypeCode())
-        .thenReturn(new byte[0]);
-    Mockito.when(bufferedInputStream.readNBytes(6))
-        .thenReturn(new byte[] {0x07, 0x00, 0x00, 0x00, 0x00, 0x00});
-    byte[] compressedExecutionBlockReceipts = new byte[] {1, 2, 3, 4, 5, 6, 7};
-    Mockito.when(bufferedInputStream.readNBytes(7)).thenReturn(compressedExecutionBlockReceipts);
-    Mockito.when(snappyFactory.createFramedInputStream(compressedExecutionBlockReceipts))
-        .thenReturn(snappyFramedInputStream);
-    byte[] executionBlockReceipts = new byte[] {10, 9, 8, 7, 6, 5, 4, 3, 2, 1};
-    Mockito.when(snappyFramedInputStream.readAllBytes()).thenReturn(executionBlockReceipts);
-
-    reader.read(inputStream, listener);
-
-    Mockito.verifyNoInteractions(inputStream);
-    Mockito.verify(inputStreamFactory).wrapInBufferedInputStream(inputStream);
-    Mockito.verify(bufferedInputStream, Mockito.times(2)).readNBytes(2);
-    Mockito.verify(bufferedInputStream).readNBytes(6);
-    Mockito.verify(bufferedInputStream).readNBytes(7);
-    Mockito.verify(snappyFactory).createFramedInputStream(compressedExecutionBlockReceipts);
-    Mockito.verify(snappyFramedInputStream).readAllBytes();
-    ArgumentCaptor<Era1ExecutionBlockReceipts> executionBlockReceiptsArgumentCaptor =
-        ArgumentCaptor.forClass(Era1ExecutionBlockReceipts.class);
-    Mockito.verify(listener)
-        .handleExecutionBlockReceipts(executionBlockReceiptsArgumentCaptor.capture());
-    Mockito.verifyNoMoreInteractions(listener);
-
-    Era1ExecutionBlockReceipts era1ExecutionBlockReceipts =
-        executionBlockReceiptsArgumentCaptor.getValue();
-    Assertions.assertEquals(executionBlockReceipts, era1ExecutionBlockReceipts.receipts());
-    Assertions.assertEquals(0, era1ExecutionBlockReceipts.blockIndex());
+  void requiresAnIndexThatMatchesTheBlocksRead() throws IOException {
+    final var archive = archiveWithComponents();
+    archive.write(entry(Era1Type.TOTAL_DIFFICULTY, new byte[32]));
+    archive.write(entry(Era1Type.ACCUMULATOR, new byte[32]));
+    assertInvalid(archive.toByteArray(), "Truncated");
+    for (final byte[] invalid : List.of(new byte[17], index(2), new byte[16])) {
+      final var copy = new ByteArrayOutputStream();
+      archive.writeTo(copy);
+      copy.write(entry(Era1Type.BLOCK_INDEX, invalid));
+      assertInvalid(copy.toByteArray(), "index");
+    }
   }
 
-  @Test
-  public void testReadForBlockIndexType() throws IOException {
-    InputStream inputStream = Mockito.mock(InputStream.class);
-    BufferedInputStream bufferedInputStream = Mockito.mock(BufferedInputStream.class);
-    Era1ReaderListener listener = Mockito.mock(Era1ReaderListener.class);
+  private ByteArrayOutputStream archiveWithComponents() throws IOException {
+    final var archive = new ByteArrayOutputStream();
+    archive.write(
+        withVersion(
+            entry(Era1Type.EMPTY, new byte[5]),
+            entry(Era1Type.COMPRESSED_EXECUTION_BLOCK_HEADER, compressed(1)),
+            entry(Era1Type.COMPRESSED_EXECUTION_BLOCK_BODY, compressed(2)),
+            entry(Era1Type.COMPRESSED_EXECUTION_BLOCK_RECEIPTS, compressed(3))));
+    return archive;
+  }
 
-    Mockito.when(inputStreamFactory.wrapInBufferedInputStream(inputStream))
-        .thenReturn(bufferedInputStream);
-    Mockito.when(bufferedInputStream.readNBytes(2))
-        .thenReturn(Era1Type.BLOCK_INDEX.getTypeCode())
-        .thenReturn(new byte[0]);
-    Mockito.when(bufferedInputStream.readNBytes(6))
-        .thenReturn(new byte[] {0x20, 0x00, 0x00, 0x00, 0x00, 0x00});
-    Mockito.when(bufferedInputStream.readNBytes(32))
-        .thenReturn(
-            new byte[] {
-              0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00,
-              0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00,
-              0x00, 0x00, 0x00, 0x00
-            });
+  private static byte[] withVersion(final byte[]... entries) {
+    final var archive = new ByteArrayOutputStream();
+    archive.writeBytes(entry(Era1Type.VERSION, new byte[0]));
+    for (final var data : entries) {
+      archive.writeBytes(data);
+    }
+    return archive.toByteArray();
+  }
 
-    reader.read(inputStream, listener);
+  private void assertInvalid(final byte[] data, final String message) {
+    assertThatIOException()
+        .isThrownBy(() -> reader.read(new ByteArrayInputStream(data), listener))
+        .withMessageContaining(message);
+  }
 
-    Mockito.verifyNoInteractions(snappyFactory, inputStream);
-    Mockito.verify(inputStreamFactory).wrapInBufferedInputStream(inputStream);
-    Mockito.verify(bufferedInputStream, Mockito.times(2)).readNBytes(2);
-    Mockito.verify(bufferedInputStream).readNBytes(6);
-    Mockito.verify(bufferedInputStream).readNBytes(32);
-    ArgumentCaptor<Era1BlockIndex> blockIndexArgumentCaptor =
-        ArgumentCaptor.forClass(Era1BlockIndex.class);
-    Mockito.verify(listener).handleBlockIndex(blockIndexArgumentCaptor.capture());
-    Mockito.verifyNoMoreInteractions(listener);
+  private static byte[] index(final long count) {
+    return ByteBuffer.allocate(24)
+        .order(ByteOrder.LITTLE_ENDIAN)
+        .putLong(8192)
+        .putLong(-32)
+        .putLong(count)
+        .array();
+  }
 
-    Era1BlockIndex blockIndex = blockIndexArgumentCaptor.getValue();
-    Assertions.assertEquals(1, blockIndex.startingBlockIndex());
-    Assertions.assertEquals(List.of(2L, 3L), blockIndex.indexes());
+  private static byte[] entry(final Era1Type type, final byte[] payload) {
+    return ByteBuffer.allocate(8 + payload.length)
+        .order(ByteOrder.LITTLE_ENDIAN)
+        .put(type.getTypeCode())
+        .putInt(payload.length)
+        .putShort((short) 0)
+        .put(payload)
+        .array();
+  }
+
+  private byte[] compressed(final int content) throws IOException {
+    final var output = new ByteArrayOutputStream();
+    try (var stream = snappy.createFramedOutputStream(output)) {
+      stream.write(content);
+    }
+    return output.toByteArray();
   }
 }

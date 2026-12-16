@@ -22,6 +22,8 @@ import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.ethereum.core.Block;
 import org.hyperledger.besu.ethereum.core.BlockDataGenerator;
 import org.hyperledger.besu.ethereum.core.BlockDataGenerator.BlockOptions;
+import org.hyperledger.besu.ethereum.core.BlockHeader;
+import org.hyperledger.besu.ethereum.eth.sync.fullsync.ArchiveClient;
 import org.hyperledger.besu.ethereum.mainnet.MainnetBlockHeaderFunctions;
 
 import java.io.IOException;
@@ -38,6 +40,9 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.BeforeEach;
@@ -60,7 +65,7 @@ class EreFileReaderTest {
   @Test
   void decodesBlocksAndPreservesCallerOwnedFile() throws IOException {
     final List<Block> delivered = new ArrayList<>();
-    reader.read(
+    read(
         reader.prepare(file.toUri()),
         blocks.getFirst().getHeader(),
         blocks.getFirst().getHash(),
@@ -72,7 +77,7 @@ class EreFileReaderTest {
   @Test
   void resumesAfterExistingHeadWithoutReimportingEarlierBlocks() throws IOException {
     final List<Block> delivered = new ArrayList<>();
-    reader.read(
+    read(
         reader.prepare(file.toUri()),
         blocks.get(1).getHeader(),
         blocks.getFirst().getHash(),
@@ -86,7 +91,7 @@ class EreFileReaderTest {
     assertThatIOException()
         .isThrownBy(
             () ->
-                reader.read(
+                read(
                     reader.prepare(file.toUri()),
                     blocks.getFirst().getHeader(),
                     Hash.ZERO,
@@ -101,7 +106,7 @@ class EreFileReaderTest {
     assertThatIOException()
         .isThrownBy(
             () ->
-                reader.read(
+                read(
                     reader.prepare(file.toUri()),
                     other.getHeader(),
                     blocks.getFirst().getHash(),
@@ -119,7 +124,7 @@ class EreFileReaderTest {
     assertThatIOException()
         .isThrownBy(
             () ->
-                reader.read(
+                read(
                     reader.prepare(file.toUri()),
                     blocks.getFirst().getHeader(),
                     blocks.getFirst().getHash(),
@@ -136,7 +141,7 @@ class EreFileReaderTest {
     assertThatIOException()
         .isThrownBy(
             () ->
-                reader.read(
+                read(
                     reader.prepare(broken.toUri()),
                     blocks.getFirst().getHeader(),
                     blocks.getFirst().getHash(),
@@ -151,7 +156,7 @@ class EreFileReaderTest {
     assertThatIOException()
         .isThrownBy(
             () ->
-                reader.read(
+                read(
                     reader.prepare(wrongName.toUri()),
                     blocks.getFirst().getHeader(),
                     blocks.getFirst().getHash(),
@@ -166,8 +171,7 @@ class EreFileReaderTest {
       final var archive = reader.prepare(remote(server));
       assertThat(archive.path()).exists().isNotEqualTo(file);
       final List<Block> delivered = new ArrayList<>();
-      reader.read(
-          archive, blocks.getFirst().getHeader(), blocks.getFirst().getHash(), delivered::add);
+      read(archive, blocks.getFirst().getHeader(), blocks.getFirst().getHash(), delivered::add);
       assertThat(delivered).hasSize(2);
       assertThat(archive.path()).doesNotExist();
       assertThat(file).exists();
@@ -186,7 +190,7 @@ class EreFileReaderTest {
       assertThatIOException()
           .isThrownBy(
               () ->
-                  reader.read(
+                  read(
                       archive,
                       blocks.getFirst().getHeader(),
                       blocks.getFirst().getHash(),
@@ -284,6 +288,28 @@ class EreFileReaderTest {
   }
 
   @Test
+  void doesNotRetryLocalWriteFailures() throws IOException {
+    final var server = server(200, Files.readAllBytes(file));
+    final var attempts = new AtomicInteger();
+    try {
+      assertThatIOException()
+          .isThrownBy(
+              () ->
+                  ArchiveClient.read(
+                      remote(server),
+                      "Ere archive",
+                      (input, size) -> {
+                        attempts.incrementAndGet();
+                        throw new IOException("No space left on device");
+                      }))
+          .withMessage("No space left on device");
+      assertThat(attempts.get()).isOne();
+    } finally {
+      server.stop(0);
+    }
+  }
+
+  @Test
   void rejectsOversizedDownloadBeforeReadingItsBody() throws IOException {
     final var server =
         HttpServer.create(
@@ -363,7 +389,7 @@ class EreFileReaderTest {
         assertThatIOException()
             .isThrownBy(
                 () ->
-                    reader.read(
+                    read(
                         archive,
                         blocks.getFirst().getHeader(),
                         blocks.getFirst().getHash(),
@@ -424,6 +450,106 @@ class EreFileReaderTest {
       finish.countDown();
       reader.close();
       server.stop(0);
+    }
+  }
+
+  @Test
+  void retriesTransientResponsesAndTruncatedDownloadsFromTheBeginning() throws IOException {
+    final var attempts = new AtomicInteger();
+    final byte[] data = Files.readAllBytes(file);
+    final var server =
+        HttpServer.create(
+            new InetSocketAddress(InetAddress.getByAddress(new byte[] {127, 0, 0, 1}), 0), 0);
+    server.createContext(
+        "/",
+        exchange -> {
+          try (exchange) {
+            final int attempt = attempts.incrementAndGet();
+            if (attempt == 1) {
+              exchange.sendResponseHeaders(503, -1);
+              return;
+            }
+            exchange.sendResponseHeaders(200, data.length);
+            exchange.getResponseBody().write(data, 0, attempt == 2 ? data.length / 2 : data.length);
+          }
+        });
+    server.start();
+    try {
+      final var archive = reader.prepare(remote(server));
+      assertThat(archive.path().getParent()).isEqualTo(directory);
+      assertThat(attempts.get()).isEqualTo(3);
+      try (var stream =
+          reader.read(archive, blocks.getFirst().getHeader(), blocks.getFirst().getHash())) {
+        assertThat(stream.findFirst()).contains(blocks.get(1));
+      }
+      assertNoTemporaryFiles();
+    } finally {
+      server.stop(0);
+    }
+  }
+
+  @Test
+  void onlyOneMoreDownloadCanWaitWhileAnArchiveIsOpen() throws Exception {
+    final var server = server(200, Files.readAllBytes(file));
+    try {
+      final URI uri = remote(server);
+      final var first = reader.prepare(reader.reserveDownload(uri));
+      final var queued = reader.prepare(reader.reserveDownload(uri));
+      final var requesting = new CountDownLatch(1);
+      final var third =
+          CompletableFuture.supplyAsync(
+              () -> {
+                requesting.countDown();
+                return reader.reserveDownload(uri);
+              });
+      try (var blocksFromFirst =
+          reader.read(first, blocks.getFirst().getHeader(), blocks.getFirst().getHash())) {
+        assertThat(blocksFromFirst.findFirst()).contains(blocks.get(1));
+        assertThat(requesting.await(5, TimeUnit.SECONDS)).isTrue();
+        assertThatThrownBy(() -> third.get(100, TimeUnit.MILLISECONDS))
+            .isInstanceOf(TimeoutException.class);
+      }
+      assertThat(third.get(5, TimeUnit.SECONDS)).isEqualTo(uri);
+      assertThat(first.path()).doesNotExist();
+      assertThat(queued.path()).exists();
+    } finally {
+      reader.close();
+      server.stop(0);
+    }
+    assertNoTemporaryFiles();
+  }
+
+  @Test
+  void refusesToCleanUpThroughASymbolicLink() throws IOException {
+    final Path outside = Files.createDirectory(directory.resolve("outside"));
+    final Path otherFile = Files.createFile(outside.resolve("besu-ere-123.tmp"));
+    final Path staging = Files.createSymbolicLink(directory.resolve("ere"), outside);
+    try (var linked = new EreFileReader(new MainnetBlockHeaderFunctions(), staging)) {
+      assertThatIOException().isThrownBy(linked::initialize).withMessageContaining("symbolic link");
+    }
+    assertThat(otherFile).exists();
+  }
+
+  @Test
+  void removesOnlyAbandonedEreDownloadsAtStartup() throws IOException {
+    final Path abandoned = Files.createFile(directory.resolve("besu-ere-123.tmp"));
+    final Path unrelated = Files.createFile(directory.resolve("unrelated.tmp"));
+    reader.initialize();
+    assertThat(abandoned).doesNotExist();
+    assertThat(unrelated).exists();
+    assertThat(file).exists();
+  }
+
+  private void read(
+      final EreFileReader.Archive archive,
+      final BlockHeader currentHead,
+      final Hash genesisHash,
+      final Consumer<Block> consumer)
+      throws IOException {
+    try (var stream = reader.read(archive, currentHead, genesisHash)) {
+      stream.forEachOrdered(consumer);
+    } catch (UncheckedIOException e) {
+      throw e.getCause();
     }
   }
 

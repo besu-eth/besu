@@ -477,7 +477,8 @@ public class SynchronizerOptions implements CLIOptions<SynchronizerConfiguration
       names = {ERA1_IMPORT_PREPIPELINE_CONCURRENCY_FLAG, ERE_IMPORT_PREPIPELINE_CONCURRENCY_FLAG},
       paramLabel = "<INTEGER>",
       description =
-          "How many archives to read concurrently in the ERA1 or Ere import prepipeline (default: ${DEFAULT-VALUE})")
+          "Maximum concurrent archive reads. Ere stages at most two archives in the data directory "
+              + "(one being read and one waiting or downloading). Allow disk space for two full archives. (default: ${DEFAULT-VALUE})")
   private Integer era1ImportPrepipelineConcurrency =
       SynchronizerConfiguration.DEFAULT_ERA1_IMPORT_PREPIPELINE_CONCURRENCY;
 
@@ -487,7 +488,9 @@ public class SynchronizerOptions implements CLIOptions<SynchronizerConfiguration
       arity = "0..1",
       fallbackValue = "true",
       description =
-          "Enable current-format .ere history import before FULL sync. Requires --erae-data-uri "
+          "Import finalized .ere history from a trusted source as canonical blocks before FULL sync. "
+              + "Completed remote imports are skipped on restart while the imported head remains canonical. "
+              + "Requires --erae-data-uri "
               + "and cannot be combined with ERA1 import. Earlier .erae files are not supported. (default: ${DEFAULT-VALUE})")
   private Boolean ereImportPrepipelineEnabled = false;
 
@@ -715,12 +718,12 @@ public class SynchronizerOptions implements CLIOptions<SynchronizerConfiguration
             OptionParser.format(era1DataUri),
             ERA1_IMPORT_PREPIPELINE_CONCURRENCY_FLAG,
             OptionParser.format(era1ImportPrepipelineConcurrency),
+            ERE_IMPORT_PREPIPELINE_ENABLED_FLAG,
+            OptionParser.format(ereImportPrepipelineEnabled),
             SNAP_SYNC_SKIP_PRE_CHECKPOINT_HEADERS_FLAG,
             OptionParser.format(snapSyncHeadersToCheckpointOnly));
-    value = new ArrayList<>(value);
-    value.add(ERE_IMPORT_PREPIPELINE_ENABLED_FLAG);
-    value.add(OptionParser.format(ereImportPrepipelineEnabled));
     if (ereDataUri != null) {
+      value = new ArrayList<>(value);
       value.add(ERE_DATA_URI_FLAG);
       value.add(OptionParser.format(ereDataUri));
     }

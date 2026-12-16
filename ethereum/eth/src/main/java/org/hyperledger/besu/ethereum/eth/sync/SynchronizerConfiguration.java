@@ -327,6 +327,38 @@ public class SynchronizerConfiguration {
     return era1ImportPrepipelineConcurrency;
   }
 
+  /** Whether a file import must finish before the node can report initial sync completion. */
+  public enum FileImportPrepipeline {
+    ERA1(false),
+    ERE(true);
+
+    private final boolean ownsInitialSyncPhase;
+
+    FileImportPrepipeline(final boolean ownsInitialSyncPhase) {
+      this.ownsInitialSyncPhase = ownsInitialSyncPhase;
+    }
+
+    public boolean ownsInitialSyncPhase() {
+      return ownsInitialSyncPhase;
+    }
+  }
+
+  public Optional<FileImportPrepipeline> fileImportPrepipeline() {
+    if (syncMode != SyncMode.FULL) {
+      return Optional.empty();
+    }
+    if (ereImportPrepipelineEnabled) {
+      return Optional.of(FileImportPrepipeline.ERE);
+    }
+    return era1ImportPrepipelineEnabled
+        ? Optional.of(FileImportPrepipeline.ERA1)
+        : Optional.empty();
+  }
+
+  public boolean fileImportOwnsInitialSyncPhase() {
+    return fileImportPrepipeline().filter(FileImportPrepipeline::ownsInitialSyncPhase).isPresent();
+  }
+
   public boolean ereImportPrepipelineEnabled() {
     return ereImportPrepipelineEnabled;
   }

@@ -16,8 +16,8 @@ package org.hyperledger.besu.ethereum.eth.sync.fullsync.ereprepipeline;
 
 import org.hyperledger.besu.ethereum.ProtocolContext;
 import org.hyperledger.besu.ethereum.eth.manager.EthContext;
+import org.hyperledger.besu.ethereum.eth.sync.fullsync.FileImportPipelineFactory;
 import org.hyperledger.besu.ethereum.eth.sync.fullsync.SyncTerminationCondition;
-import org.hyperledger.besu.ethereum.eth.sync.fullsync.era1prepipeline.FileImportPipelineFactory;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
 import org.hyperledger.besu.ethereum.mainnet.ScheduleBasedBlockHeaderFunctions;
 import org.hyperledger.besu.metrics.BesuMetricCategory;
@@ -28,7 +28,12 @@ import org.hyperledger.besu.services.pipeline.PipelineBuilder;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.URI;
+import java.nio.file.Path;
+import java.util.Collections;
+import java.util.Iterator;
 import java.util.concurrent.CompletableFuture;
+
+import com.google.common.collect.Iterators;
 
 /** Imports Ere archives through the existing full block validation path. */
 public class EreImportPrepipelineFactory implements FileImportPipelineFactory {
@@ -40,6 +45,8 @@ public class EreImportPrepipelineFactory implements FileImportPipelineFactory {
   private final EthContext ethContext;
   private final SyncTerminationCondition mergeTransitionReached;
   private final EreFileReader reader;
+  private final EreImportCheckpoint checkpoint;
+  private boolean alreadyComplete;
 
   public EreImportPrepipelineFactory(
       final MetricsSystem metrics,
@@ -48,7 +55,8 @@ public class EreImportPrepipelineFactory implements FileImportPipelineFactory {
       final ProtocolSchedule schedule,
       final ProtocolContext context,
       final EthContext ethContext,
-      final SyncTerminationCondition mergeTransitionReached) {
+      final SyncTerminationCondition mergeTransitionReached,
+      final Path dataDirectory) {
     this.metrics = metrics;
     this.directory = directory;
     this.concurrency = concurrency;
@@ -56,7 +64,9 @@ public class EreImportPrepipelineFactory implements FileImportPipelineFactory {
     this.context = context;
     this.ethContext = ethContext;
     this.mergeTransitionReached = mergeTransitionReached;
-    this.reader = new EreFileReader(ScheduleBasedBlockHeaderFunctions.create(schedule));
+    final Path staging = dataDirectory.resolve("ere");
+    this.reader = new EreFileReader(ScheduleBasedBlockHeaderFunctions.create(schedule), staging);
+    this.checkpoint = new EreImportCheckpoint(staging, directory);
   }
 
   @Override
@@ -68,20 +78,24 @@ public class EreImportPrepipelineFactory implements FileImportPipelineFactory {
             "Number of entries processed by each Ere pipeline stage",
             "step",
             "action");
+    final var blockchain = context.getBlockchain();
+    final var currentHead = blockchain.getBlockHeader(head).orElseThrow();
+    final var genesis = blockchain.getBlockHeader(0).orElseThrow().getHash();
+    final Iterator<URI> source;
+    try {
+      reader.initialize();
+      alreadyComplete = checkpoint.isComplete(blockchain);
+      source =
+          alreadyComplete
+              ? Collections.emptyIterator()
+              : Iterators.transform(new EreFileSource(directory, head), reader::reserveDownload);
+    } catch (IOException e) {
+      throw new UncheckedIOException("Failed to initialize Ere staging", e);
+    }
     final var importBlock =
-        new EreImportBlockStep(
-            schedule,
-            context,
-            ethContext,
-            context.getBlockchain().getBlockHeader(head).orElseThrow(),
-            mergeTransitionReached);
+        new EreImportBlockStep(schedule, context, ethContext, mergeTransitionReached);
     return PipelineBuilder.createPipelineFrom(
-            "Ere file source",
-            new EreFileSource(directory, head),
-            concurrency,
-            counter,
-            true,
-            "Ere file import prepipeline")
+            "Ere file source", source, 1, counter, true, "Ere file import prepipeline")
         .thenProcessAsyncOrdered(
             "Stage Ere archive",
             uri ->
@@ -95,23 +109,23 @@ public class EreImportPrepipelineFactory implements FileImportPipelineFactory {
                             return CompletableFuture.failedFuture(e);
                           }
                         }),
-            concurrency)
+            Math.min(concurrency, EreFileReader.MAX_STAGED_ARCHIVES))
         .andFinishWith(
             "Import Ere blocks",
             archive -> {
-              try {
-                reader.read(
-                    archive,
-                    importBlock.getLastImportedHeader(),
-                    context.getBlockchain().getBlockHeader(0).orElseThrow().getHash(),
-                    importBlock);
-              } catch (IOException e) {
-                throw new UncheckedIOException(
-                    "Failed importing Ere archive for epoch "
-                        + EreFileSource.metadata(archive.uri()).epoch(),
-                    e);
+              // Consume the lazy stream on the import thread. A bad component must not abort an
+              // earlier block mid-import or race a restart from the last canonical block.
+              try (var blocks = reader.read(archive, currentHead, genesis)) {
+                blocks.forEachOrdered(importBlock);
               }
             });
+  }
+
+  @Override
+  public void onImportComplete() {
+    if (!alreadyComplete) {
+      checkpoint.save(context.getBlockchain().getChainHeadHeader());
+    }
   }
 
   @Override

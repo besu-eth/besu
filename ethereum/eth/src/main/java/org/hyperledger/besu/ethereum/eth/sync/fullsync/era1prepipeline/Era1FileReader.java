@@ -19,7 +19,9 @@ import org.hyperledger.besu.ethereum.core.BlockBody;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.BlockHeaderFunctions;
 import org.hyperledger.besu.ethereum.eth.manager.EthScheduler;
+import org.hyperledger.besu.ethereum.eth.sync.fullsync.ArchiveClient;
 import org.hyperledger.besu.ethereum.rlp.BytesValueRLPInput;
+import org.hyperledger.besu.util.e2store.E2StoreReader;
 import org.hyperledger.besu.util.era1.Era1BlockIndex;
 import org.hyperledger.besu.util.era1.Era1ExecutionBlockBody;
 import org.hyperledger.besu.util.era1.Era1ExecutionBlockHeader;
@@ -30,6 +32,7 @@ import org.hyperledger.besu.util.io.InputStreamFactory;
 import org.hyperledger.besu.util.snappy.SnappyFactory;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
@@ -42,7 +45,6 @@ import org.slf4j.LoggerFactory;
 
 public class Era1FileReader implements Function<URI, CompletableFuture<List<Block>>> {
   private static final Logger LOG = LoggerFactory.getLogger(Era1FileReader.class);
-  private static final int ERA1_BLOCK_COUNT_MAX = 8192;
 
   private final BlockHeaderFunctions blockHeaderFunctions;
   private final EthScheduler ethScheduler;
@@ -57,58 +59,53 @@ public class Era1FileReader implements Function<URI, CompletableFuture<List<Bloc
   public CompletableFuture<List<Block>> apply(final URI pathUri) {
     return ethScheduler.scheduleServiceTask(
         () -> {
-          LOG.info("Reading {} and producing blocks for import", pathUri.toString());
-          Era1Reader reader = new Era1Reader(new SnappyFactory(), new InputStreamFactory());
-
-          final List<BlockHeader> headersFutures = new ArrayList<>(ERA1_BLOCK_COUNT_MAX);
-          final List<BlockBody> bodiesFutures = new ArrayList<>(ERA1_BLOCK_COUNT_MAX);
+          LOG.info("Reading ERA1 archive for import");
           try {
-            reader.read(
-                pathUri.toURL().openStream(),
-                new Era1ReaderListener() {
-
-                  @Override
-                  public void handleExecutionBlockHeader(
-                      final Era1ExecutionBlockHeader executionBlockHeader) {
-                    headersFutures.add(
-                        BlockHeader.readFrom(
-                            new BytesValueRLPInput(
-                                Bytes.wrap(executionBlockHeader.header()), false),
-                            blockHeaderFunctions));
-                  }
-
-                  @Override
-                  public void handleExecutionBlockBody(
-                      final Era1ExecutionBlockBody executionBlockBody) {
-                    bodiesFutures.add(
-                        BlockBody.readWrappedBodyFrom(
-                            new BytesValueRLPInput(Bytes.wrap(executionBlockBody.block()), false),
-                            blockHeaderFunctions,
-                            true));
-                  }
-
-                  @Override
-                  public void handleExecutionBlockReceipts(
-                      final Era1ExecutionBlockReceipts executionBlockReceipts) {
-                    // Not needed for FULL sync
-                  }
-
-                  @Override
-                  public void handleBlockIndex(final Era1BlockIndex blockIndex) {
-                    // not necessary, do nothing
-                  }
-                });
+            return CompletableFuture.completedFuture(
+                ArchiveClient.read(pathUri, "ERA1 archive", (input, size) -> readBlocks(input)));
           } catch (IOException e) {
-            LOG.error("Failed reading {} and creating blocks", pathUri, e);
-            throw new RuntimeException(e);
+            return CompletableFuture.failedFuture(e);
           }
-
-          List<Block> blocks = new ArrayList<>(ERA1_BLOCK_COUNT_MAX);
-          for (int i = 0; i < headersFutures.size(); i++) {
-            blocks.add(new Block(headersFutures.get(i), bodiesFutures.get(i)));
-          }
-
-          return CompletableFuture.completedFuture(blocks);
         });
+  }
+
+  private List<Block> readBlocks(final InputStream input) throws IOException {
+    final var reader = new Era1Reader(new SnappyFactory(), new InputStreamFactory());
+
+    final List<Block> blocks = new ArrayList<>(E2StoreReader.MAX_BLOCKS);
+    reader.read(
+        input,
+        new Era1ReaderListener() {
+          private BlockHeader header;
+
+          @Override
+          public void handleExecutionBlockHeader(final Era1ExecutionBlockHeader entry) {
+            header =
+                BlockHeader.readFrom(
+                    new BytesValueRLPInput(Bytes.wrap(entry.header()), false),
+                    blockHeaderFunctions);
+          }
+
+          @Override
+          public void handleExecutionBlockBody(final Era1ExecutionBlockBody entry) {
+            final var body =
+                BlockBody.readWrappedBodyFrom(
+                    new BytesValueRLPInput(Bytes.wrap(entry.block()), false),
+                    blockHeaderFunctions,
+                    true);
+            blocks.add(new Block(header, body));
+          }
+
+          @Override
+          public void handleExecutionBlockReceipts(final Era1ExecutionBlockReceipts receipts) {
+            // Full sync computes receipts during block execution.
+          }
+
+          @Override
+          public void handleBlockIndex(final Era1BlockIndex index) {
+            // The reader validates the index during the sequential scan.
+          }
+        });
+    return blocks;
   }
 }

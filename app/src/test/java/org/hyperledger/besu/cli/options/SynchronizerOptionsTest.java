@@ -86,6 +86,20 @@ public class SynchronizerOptionsTest
   }
 
   @Test
+  void rejectsNonpositiveEra1Concurrency() {
+    for (final int concurrency : new int[] {0, -1}) {
+      final var command =
+          parseCommand(
+              "--sync-mode=FULL",
+              "--era1-import-prepipeline-enabled",
+              "--era1-import-prepipeline-concurrency=" + concurrency);
+      assertThatIllegalArgumentException()
+          .isThrownBy(() -> command.getSynchronizerOptions().toDomainObject().build())
+          .withMessageContaining("positive");
+    }
+  }
+
+  @Test
   void rejectsNonFullEreImportAndNonpositiveConcurrency() {
     assertThatIllegalArgumentException()
         .isThrownBy(
