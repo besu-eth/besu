@@ -22,7 +22,9 @@ import org.hyperledger.besu.ethereum.chain.BlockAddedEvent;
 import org.hyperledger.besu.ethereum.core.Block;
 import org.hyperledger.besu.ethereum.core.BlockDataGenerator;
 
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
@@ -35,7 +37,8 @@ class ProofGasBudgetTest {
   private static final Bytes PEER_3 = Bytes.of(3);
 
   private final BlockDataGenerator generator = new BlockDataGenerator();
-  private final ProofGasBudget budget = new ProofGasBudget(2);
+  private final Set<Bytes> connected = new HashSet<>();
+  private final ProofGasBudget budget = new ProofGasBudget(2, () -> Set.copyOf(connected));
 
   @Test
   void reservesUpToThePeersBudget() {
@@ -57,7 +60,7 @@ class ProofGasBudgetTest {
 
   @Test
   void keepsOnePeersBudgetWhenMaxPeersIsZero() {
-    final ProofGasBudget noPeers = new ProofGasBudget(0);
+    final ProofGasBudget noPeers = new ProofGasBudget(0, Set::of);
 
     assertThat(noPeers.reserve(PEER_1, hash(1), PEER_GAS)).isTrue();
     assertThat(noPeers.reserve(PEER_2, hash(2), 1)).isFalse();
@@ -112,6 +115,32 @@ class ProofGasBudgetTest {
             block, List.of(), List.of(), List.of(), List.of(), block.getHeader().getParentHash()));
 
     assertThat(budget.reserve(PEER_1, hash(2), PEER_GAS)).isTrue();
+  }
+
+  @Test
+  void keepsTheBudgetOfAPeerConnectedAtTheHeadOnceNewerPeersSpentTheTotal() {
+    connected.add(PEER_1);
+    budget.onBlockAdded(newHead());
+    budget.reserve(PEER_2, hash(1), PEER_GAS);
+    budget.reserve(PEER_3, hash(2), PEER_GAS);
+
+    assertThat(budget.reserve(PEER_1, hash(3), PEER_GAS)).isTrue();
+    assertThat(budget.reserve(PEER_1, hash(4), 1)).isFalse();
+  }
+
+  @Test
+  void takesThePeersConnectedWhenTheChainHeadMoves() {
+    budget.reserve(PEER_2, hash(1), PEER_GAS);
+    budget.reserve(PEER_3, hash(2), PEER_GAS);
+    connected.add(PEER_1);
+    assertThat(budget.reserve(PEER_1, hash(3), 1)).isFalse();
+
+    budget.onBlockAdded(newHead());
+    assertThat(budget.reserve(PEER_1, hash(3), 1)).isTrue();
+
+    connected.clear();
+    budget.onBlockAdded(newHead());
+    assertThat(budget.reserve(PEER_1, hash(4), 1)).isFalse();
   }
 
   @Test

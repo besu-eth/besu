@@ -23,13 +23,15 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 
 import org.apache.tuweni.bytes.Bytes;
 
 /**
  * Bounds the protocol verifier gas spent on the proofs of remote frame transactions, per peer node
  * and for all peers together. Gas is reserved before the proofs are verified and settled after:
- * in-flight gas counts until it is settled, charged gas until the chain head moves.
+ * in-flight gas counts until it is settled, charged gas until the chain head moves. The peers
+ * connected when the head moved are bound only by their own budget.
  */
 public final class ProofGasBudget implements BlockAddedObserver {
 
@@ -37,6 +39,8 @@ public final class ProofGasBudget implements BlockAddedObserver {
   static final long PEER_GAS = 64 * FrameTransactionPoolPolicy.MAX_VERIFY_GAS;
 
   private final long totalGas;
+  private final Supplier<Set<Bytes>> connectedPeers;
+  private Set<Bytes> establishedPeers = Set.of();
   private final Map<Bytes, Long> inFlightByPeer = new HashMap<>();
   private final Map<Bytes, Long> chargedByPeer = new HashMap<>();
   private final Set<Hash> inFlightTransactions = new HashSet<>();
@@ -48,9 +52,11 @@ public final class ProofGasBudget implements BlockAddedObserver {
    * peer's budget if that is 0.
    *
    * @param maxPeers the maximum number of peers
+   * @param connectedPeers supplies the node ids of the connected peers
    */
-  public ProofGasBudget(final int maxPeers) {
+  public ProofGasBudget(final int maxPeers, final Supplier<Set<Bytes>> connectedPeers) {
     this.totalGas = Math.max(1, maxPeers) * PEER_GAS;
+    this.connectedPeers = connectedPeers;
   }
 
   /**
@@ -59,15 +65,16 @@ public final class ProofGasBudget implements BlockAddedObserver {
    * @param peerId the node id of the peer that sent the transaction
    * @param transaction the hash of the transaction
    * @param gas the verifier gas of its proofs
-   * @return false, reserving nothing, if the transaction is already in flight or the gas does not
-   *     fit the peer's budget or the total
+   * @return false, reserving nothing, if the transaction is already in flight, the gas does not fit
+   *     the peer's budget, or the peer connected after the head moved and the gas does not fit the
+   *     total
    */
   synchronized boolean reserve(final Bytes peerId, final Hash transaction, final long gas) {
     final long peerUsed =
         inFlightByPeer.getOrDefault(peerId, 0L) + chargedByPeer.getOrDefault(peerId, 0L);
     if (inFlightTransactions.contains(transaction)
         || peerUsed + gas > PEER_GAS
-        || inFlight + charged + gas > totalGas) {
+        || (inFlight + charged + gas > totalGas && !establishedPeers.contains(peerId))) {
       return false;
     }
     inFlightTransactions.add(transaction);
@@ -99,12 +106,14 @@ public final class ProofGasBudget implements BlockAddedObserver {
   public void onBlockAdded(final BlockAddedEvent event) {
     if (event.getEventType() == EventType.HEAD_ADVANCED
         || event.getEventType() == EventType.CHAIN_REORG) {
-      clearCharges();
+      startHead(connectedPeers.get());
     }
   }
 
-  private synchronized void clearCharges() {
+  // Peers connected at the head keep their own budget, whatever newer peers spent.
+  private synchronized void startHead(final Set<Bytes> connected) {
     chargedByPeer.clear();
     charged = 0;
+    establishedPeers = connected;
   }
 }

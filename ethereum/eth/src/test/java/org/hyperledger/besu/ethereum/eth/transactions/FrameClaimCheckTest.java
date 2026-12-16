@@ -44,6 +44,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Function;
 
 import org.apache.tuweni.bytes.Bytes;
@@ -72,7 +73,7 @@ class FrameClaimCheckTest {
           TransactionPoolConfiguration.DEFAULT,
           mock(EthPeers.class),
           new DeterministicEthScheduler());
-  private final ProofGasBudget budget = new ProofGasBudget(25);
+  private final ProofGasBudget budget = new ProofGasBudget(25, Set::of);
   private final List<List<Transaction>> handedToPool = new ArrayList<>();
   private EthPeer peer;
   private FrameClaimCheck frameClaimCheck;

@@ -59,6 +59,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.junit.jupiter.api.BeforeEach;
@@ -86,7 +87,7 @@ public class TransactionsMessageProcessorTest {
 
   private TransactionsMessageProcessor messageHandler;
   private StubMetricsSystem metricsSystem;
-  private final ProofGasBudget budget = new ProofGasBudget(25);
+  private final ProofGasBudget budget = new ProofGasBudget(25, Set::of);
   private FrameClaimCheck frameClaimCheck;
 
   @BeforeEach
