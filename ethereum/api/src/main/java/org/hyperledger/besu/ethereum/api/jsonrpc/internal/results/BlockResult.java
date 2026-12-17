@@ -14,12 +14,10 @@
  */
 package org.hyperledger.besu.ethereum.api.jsonrpc.internal.results;
 
-import static java.util.stream.Collectors.toList;
-
 import org.hyperledger.besu.datatypes.Hash;
-import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.WithdrawalParameter;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.Withdrawal;
+import org.hyperledger.besu.ethereum.core.json.WithdrawalJson;
 
 import java.util.List;
 import java.util.Optional;
@@ -29,6 +27,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonInclude.Include;
 import com.fasterxml.jackson.annotation.JsonPropertyOrder;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.annotation.JsonSerialize;
 import org.apache.tuweni.bytes.Bytes32;
 
 @JsonInclude(JsonInclude.Include.NON_ABSENT)
@@ -83,7 +82,7 @@ public class BlockResult implements JsonRpcResult {
   private final List<JsonNode> ommers;
   private final String coinbase;
   private final String withdrawalsRoot;
-  private final List<WithdrawalParameter> withdrawals;
+  private final List<Withdrawal> withdrawals;
 
   private final String blobGasUsed;
   private final String excessBlobGas;
@@ -129,10 +128,7 @@ public class BlockResult implements JsonRpcResult {
     this.transactions = transactions;
     this.coinbase = includeCoinbase ? header.getCoinbase().toString() : null;
     this.withdrawalsRoot = header.getWithdrawalsRoot().map(Hash::toString).orElse(null);
-    this.withdrawals =
-        withdrawals
-            .map(w -> w.stream().map(WithdrawalParameter::fromWithdrawal).collect(toList()))
-            .orElse(null);
+    this.withdrawals = withdrawals.orElse(null);
 
     this.blobGasUsed = header.getBlobGasUsed().map(Quantity::create).orElse(null);
     this.excessBlobGas = header.getExcessBlobGas().map(Quantity::create).orElse(null);
@@ -254,8 +250,10 @@ public class BlockResult implements JsonRpcResult {
     return withdrawalsRoot;
   }
 
+  // Pinned rather than left to the mapper's modules: EthStats serializes this with its own mapper.
   @JsonGetter(value = "withdrawals")
-  public List<WithdrawalParameter> getWithdrawals() {
+  @JsonSerialize(contentUsing = WithdrawalJson.Serializer.class)
+  public List<Withdrawal> getWithdrawals() {
     return withdrawals;
   }
 

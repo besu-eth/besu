@@ -15,13 +15,12 @@
 package org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters;
 
 import org.hyperledger.besu.datatypes.Address;
+import org.hyperledger.besu.ethereum.core.Withdrawal;
 
 import java.util.List;
-import java.util.stream.Collectors;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
-import io.vertx.core.json.JsonObject;
 import org.apache.tuweni.bytes.Bytes32;
 
 public class EnginePayloadAttributesParameter {
@@ -29,7 +28,7 @@ public class EnginePayloadAttributesParameter {
   final Long timestamp;
   final Bytes32 prevRandao;
   final Address suggestedFeeRecipient;
-  final List<WithdrawalParameter> withdrawals;
+  final List<Withdrawal> withdrawals;
   private final Bytes32 parentBeaconBlockRoot;
   private final Long slotNumber;
   private final Long targetGasLimit;
@@ -39,14 +38,14 @@ public class EnginePayloadAttributesParameter {
       @JsonProperty("timestamp") final String timestamp,
       @JsonProperty("prevRandao") final String prevRandao,
       @JsonProperty("suggestedFeeRecipient") final String suggestedFeeRecipient,
-      @JsonProperty("withdrawals") final List<WithdrawalParameter> withdrawals,
+      @JsonProperty("withdrawals") final List<Withdrawal> withdrawals,
       @JsonProperty("parentBeaconBlockRoot") final String parentBeaconBlockRoot,
       @JsonProperty("slotNumber") final String slotNumber,
       @JsonProperty("targetGasLimit") final String targetGasLimit) {
     this.timestamp = Long.decode(timestamp);
     this.prevRandao = Bytes32.fromHexString(prevRandao);
     this.suggestedFeeRecipient = Address.fromHexString(suggestedFeeRecipient);
-    this.withdrawals = withdrawals;
+    this.withdrawals = withdrawals == null ? null : List.copyOf(withdrawals);
     this.parentBeaconBlockRoot =
         parentBeaconBlockRoot == null ? null : Bytes32.fromHexString(parentBeaconBlockRoot);
     this.slotNumber = slotNumber == null ? null : Long.decode(slotNumber);
@@ -69,7 +68,7 @@ public class EnginePayloadAttributesParameter {
     return parentBeaconBlockRoot;
   }
 
-  public List<WithdrawalParameter> getWithdrawals() {
+  public List<Withdrawal> getWithdrawals() {
     return withdrawals;
   }
 
@@ -79,28 +78,5 @@ public class EnginePayloadAttributesParameter {
 
   public Long getTargetGasLimit() {
     return targetGasLimit;
-  }
-
-  public String serialize() {
-    final JsonObject json =
-        new JsonObject()
-            .put("timestamp", timestamp)
-            .put("prevRandao", prevRandao.toHexString())
-            .put("suggestedFeeRecipient", suggestedFeeRecipient.getBytes().toHexString());
-    if (withdrawals != null) {
-      json.put(
-          "withdrawals",
-          withdrawals.stream().map(WithdrawalParameter::asJsonObject).collect(Collectors.toList()));
-    }
-    if (parentBeaconBlockRoot != null) {
-      json.put("parentBeaconBlockRoot", parentBeaconBlockRoot.toHexString());
-    }
-    if (slotNumber != null) {
-      json.put("slotNumber", slotNumber);
-    }
-    if (targetGasLimit != null) {
-      json.put("targetGasLimit", targetGasLimit);
-    }
-    return json.encode();
   }
 }

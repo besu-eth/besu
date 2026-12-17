@@ -228,7 +228,35 @@ public abstract class AbstractPendingTransactionsSorter implements PendingTransa
       final List<Transaction> reorgTransactions,
       final FeeMarket feeMarket) {
     synchronized (lock) {
+      reorgTransactions.forEach(this::transactionReorged);
       confirmedTransactions.forEach(this::transactionAddedToBlock);
+      manageBlockAdded(blockHeader);
+    }
+  }
+
+  @Override
+  public void manageDeepChainReorg(
+      final BlockHeader blockHeader,
+      final Map<Address, Long> senderNonces,
+      final FeeMarket feeMarket) {
+    synchronized (lock) {
+      senderNonces.forEach(
+          (sender, nonce) -> {
+            final PendingTransactionsForSender senderTxs = transactionsBySender.get(sender);
+            if (senderTxs != null) {
+              senderTxs
+                  .streamPendingTransactions()
+                  .filter(pendingTx -> pendingTx.getNonce() < nonce)
+                  .map(PendingTransaction::getTransaction)
+                  .toList()
+                  .forEach(this::transactionAddedToBlock);
+              final PendingTransactionsForSender remaining = transactionsBySender.get(sender);
+              if (remaining != null) {
+                remaining.updateCurrentNonce(nonce);
+              }
+            }
+          });
+
       manageBlockAdded(blockHeader);
     }
   }
@@ -236,7 +264,22 @@ public abstract class AbstractPendingTransactionsSorter implements PendingTransa
   protected abstract void manageBlockAdded(final BlockHeader blockHeader);
 
   public void transactionAddedToBlock(final Transaction transaction) {
-    removeTransaction(transaction, true);
+    synchronized (lock) {
+      removeTransaction(transaction, true);
+      final PendingTransactionsForSender senderTxs =
+          transactionsBySender.get(transaction.getSender());
+      if (senderTxs != null) {
+        senderTxs.advanceNoncePast(transaction.getNonce());
+      }
+    }
+  }
+
+  private void transactionReorged(final Transaction transaction) {
+    final PendingTransactionsForSender senderTxs =
+        transactionsBySender.get(transaction.getSender());
+    if (senderTxs != null) {
+      senderTxs.rewindNonceTo(transaction.getNonce());
+    }
   }
 
   private void incrementTransactionRemovedCounter(
@@ -354,7 +397,7 @@ public abstract class AbstractPendingTransactionsSorter implements PendingTransa
 
   private AccountTransactionOrder createSenderTransactionOrder(final Address address) {
     return new AccountTransactionOrder(
-        transactionsBySender.get(address).streamPendingTransactions());
+        transactionsBySender.get(address).streamPendingTransactionsBeforeGap());
   }
 
   private TransactionAddedResult addTransactionForSenderAndNonce(

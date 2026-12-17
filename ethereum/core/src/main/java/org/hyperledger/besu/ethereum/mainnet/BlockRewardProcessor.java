@@ -18,9 +18,12 @@ import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.ProcessableBlockHeader;
+import org.hyperledger.besu.ethereum.mainnet.block.access.list.AccessLocationTracker;
+import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList.BlockAccessListBuilder;
 import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
 
 import java.util.List;
+import java.util.Optional;
 
 /**
  * Pays a block's rewards: the reward to the block's mining beneficiary and to the coinbase of each
@@ -76,11 +79,23 @@ public interface BlockRewardProcessor {
    * @return {@code false} if an ommer is not one to six blocks older than the block, in which case
    *     the world state is left untouched
    */
+  default boolean rewardBeneficiaries(
+      final MutableWorldState worldState,
+      final ProcessableBlockHeader header,
+      final List<BlockHeader> ommers,
+      final Address miningBeneficiary) {
+    return rewardBeneficiaries(
+        worldState, header, ommers, miningBeneficiary, Optional.empty(), Optional.empty());
+  }
+
+  /** Credits rewards and records them in the shared post-execution access list when enabled. */
   boolean rewardBeneficiaries(
       MutableWorldState worldState,
       ProcessableBlockHeader header,
       List<BlockHeader> ommers,
-      Address miningBeneficiary);
+      Address miningBeneficiary,
+      Optional<AccessLocationTracker> tracker,
+      Optional<BlockAccessListBuilder> builder);
 
   /**
    * Returns the reward paid to the block's mining beneficiary when the block has no ommers.

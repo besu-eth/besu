@@ -23,17 +23,27 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import org.hyperledger.besu.plugin.data.EnodeURL;
 import org.hyperledger.besu.util.IllegalPortException;
 
+import java.net.Inet4Address;
+import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.UnknownHostException;
+import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
+import com.google.common.net.InetAddresses;
 import org.apache.tuweni.bytes.Bytes;
 import org.assertj.core.api.ThrowableAssert;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
 public class EnodeURLImplTest {
@@ -46,6 +56,203 @@ public class EnodeURLImplTest {
   private final int P2P_PORT = 30303;
   private final int DISCOVERY_PORT = 30301;
   private final String DISCOVERY_QUERY = "discport=" + DISCOVERY_PORT;
+  private static final String HOSTNAME = "peer.example.test";
+
+  @ParameterizedTest
+  @CsvSource({
+    "169.254.169.254, false, false",
+    "169.254.169.254, true, false",
+    "fe80::1, false, false",
+    "fe80::1, true, false",
+    "127.0.0.1, false, false",
+    "::1, false, false",
+    "0.0.0.0, false, false",
+    "127.0.0.1, true, true",
+    "10.0.0.5, false, true",
+    "172.16.0.1, false, true",
+    "192.168.0.1, false, true",
+    "fd00::1, false, true",
+    "8.8.8.8, false, true"
+  })
+  public void isAllowedReResolvedAddress(
+      final String address, final boolean localHostAtConstruction, final boolean allowed) {
+    assertThat(
+            EnodeURLImpl.isAllowedReResolvedAddress(
+                InetAddresses.forString(address), localHostAtConstruction))
+        .isEqualTo(allowed);
+  }
+
+  @Test
+  public void getIp_keepsLastAcceptedAddressWhenHostnameReResolvesToRejectedAddress()
+      throws UnknownHostException {
+    final InetAddress initial = InetAddresses.forString("10.0.0.5");
+    final InetAddress moved = InetAddresses.forString("10.0.0.7");
+    final List<InetAddress> rejected =
+        Stream.concat(
+                Stream.of("169.254.169.254", "fe80::1", "127.0.0.1").map(InetAddresses::forString),
+                Stream.of("169.254.169.254", "127.0.0.1", "0.0.0.0").map(EnodeURLImplTest::mapped))
+            .toList();
+    final AtomicReference<InetAddress> answer =
+        new AtomicReference<>(InetAddress.getByAddress(HOSTNAME, initial.getAddress()));
+    try (final MockedStatic<InetAddress> dns = stubDns(answer)) {
+      final EnodeURLImpl enode = fromHostname(true);
+      assertThat(enode.getIp()).isEqualTo(initial);
+
+      for (final InetAddress address : rejected) {
+        answer.set(address);
+        assertThat(enode.getIp()).isEqualTo(initial);
+      }
+
+      answer.set(mapped("10.0.0.7"));
+      assertThat(enode.getIp()).isEqualTo(moved).isInstanceOf(Inet4Address.class);
+    }
+  }
+
+  @Test
+  public void getIp_withoutDnsUpdateDoesNotReResolve() throws UnknownHostException {
+    final InetAddress initial = InetAddresses.forString("10.0.0.5");
+    final AtomicReference<InetAddress> answer =
+        new AtomicReference<>(InetAddress.getByAddress(HOSTNAME, initial.getAddress()));
+    try (final MockedStatic<InetAddress> dns = stubDns(answer)) {
+      final EnodeURLImpl enode = fromHostname(false);
+
+      answer.set(InetAddresses.forString("169.254.169.254"));
+      assertThat(enode.getIp()).isEqualTo(initial);
+    }
+  }
+
+  static Stream<InetAddress> neverAPeerAnswers() {
+    return Stream.of(
+        InetAddresses.forString("169.254.169.254"),
+        InetAddresses.forString("fe80::1"),
+        mapped("169.254.169.254"),
+        // metadata endpoints outside the link-local ranges
+        InetAddresses.forString("100.100.100.200"),
+        InetAddresses.forString("fd00:ec2::254"),
+        mapped("100.100.100.200"),
+        InetAddresses.forString("224.0.0.1"));
+  }
+
+  // a null answer is a hostname that doesn't resolve
+  static Stream<InetAddress> heldBackFirstAnswers() {
+    return Stream.concat(
+        neverAPeerAnswers(),
+        Stream.of(
+            InetAddresses.forString("0.0.0.0"),
+            InetAddresses.forString("::"),
+            mapped("0.0.0.0"),
+            null));
+  }
+
+  @ParameterizedTest
+  @MethodSource("heldBackFirstAnswers")
+  public void fromString_usesLoopbackUntilHeldBackFirstAnswerMovesWhenDnsUpdateEnabled(
+      final InetAddress firstAnswer) {
+    final AtomicReference<InetAddress> answer = new AtomicReference<>(firstAnswer);
+    try (final MockedStatic<InetAddress> dns = stubDns(answer)) {
+      final EnodeURLImpl enode = fromHostname(true);
+      assertThat(enode.getIp()).isEqualTo(InetAddresses.forString("127.0.0.1"));
+
+      answer.set(InetAddresses.forString("10.0.0.5"));
+      assertThat(enode.getIp()).isEqualTo(InetAddresses.forString("10.0.0.5"));
+    }
+  }
+
+  @ParameterizedTest
+  @MethodSource("neverAPeerAnswers")
+  public void fromString_rejectsNeverAPeerFirstAnswerWhenDnsUpdateDisabled(
+      final InetAddress firstAnswer) {
+    try (final MockedStatic<InetAddress> dns = stubDns(new AtomicReference<>(firstAnswer))) {
+      assertThatThrownBy(() -> fromHostname(false)).isInstanceOf(IllegalArgumentException.class);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  public void fromString_keepsLinkLocalAddressWrittenAsLiteral(final boolean updateEnabled) {
+    try (final MockedStatic<InetAddress> dns =
+        Mockito.mockStatic(InetAddress.class, Mockito.CALLS_REAL_METHODS)) {
+      final EnodeURLImpl enode =
+          EnodeURLImpl.fromString(
+              "enode://" + VALID_NODE_ID + "@169.254.169.254:" + P2P_PORT,
+              ImmutableEnodeDnsConfiguration.builder()
+                  .dnsEnabled(true)
+                  .updateEnabled(updateEnabled)
+                  .build());
+      assertThat(enode.getIp()).isEqualTo(InetAddresses.forString("169.254.169.254"));
+      // A literal is never looked up again, so getIp() can't reject it as a re-resolved address
+      dns.verify(() -> InetAddress.getByName("169.254.169.254"), Mockito.times(1));
+    }
+  }
+
+  static Stream<InetAddress> loopbackAnswers() {
+    return Stream.of(
+        InetAddresses.forString("127.0.0.1"), InetAddresses.forString("::1"), mapped("127.0.0.1"));
+  }
+
+  @ParameterizedTest
+  @MethodSource("loopbackAnswers")
+  public void fromString_replacesLoopbackFirstAnswerWithThisMachine(final InetAddress firstAnswer)
+      throws UnknownHostException {
+    final AtomicReference<InetAddress> answer = new AtomicReference<>(firstAnswer);
+    try (final MockedStatic<InetAddress> dns = stubDns(answer)) {
+      final EnodeURLImpl enode = fromHostname(true);
+      assertThat(enode.getHost()).isEqualTo(InetAddress.getLocalHost().getHostName());
+
+      // The enode now re-resolves this machine's name, not HOSTNAME, so moving HOSTNAME has no
+      // effect
+      answer.set(InetAddresses.forString("127.0.0.2"));
+      assertThat(enode.getIp()).isNotEqualTo(InetAddresses.forString("127.0.0.2"));
+    }
+  }
+
+  /**
+   * Stubs InetAddress.getByName(HOSTNAME) to return the answer's current value, or to throw
+   * UnknownHostException while it is null. The default answer serves the stub directly, so no real
+   * lookup of HOSTNAME happens, not even while stubbing.
+   */
+  private static MockedStatic<InetAddress> stubDns(final AtomicReference<InetAddress> answer) {
+    return Mockito.mockStatic(
+        InetAddress.class,
+        invocation -> {
+          if (!invocation.getMethod().getName().equals("getByName")
+              || !HOSTNAME.equals(invocation.getArgument(0))) {
+            return invocation.callRealMethod();
+          }
+          final InetAddress current = answer.get();
+          if (current == null) {
+            throw new UnknownHostException(HOSTNAME);
+          }
+          return current;
+        });
+  }
+
+  private EnodeURLImpl fromHostname(final boolean updateEnabled) {
+    return EnodeURLImpl.fromString(
+        "enode://" + VALID_NODE_ID + "@" + HOSTNAME + ":" + P2P_PORT,
+        ImmutableEnodeDnsConfiguration.builder()
+            .dnsEnabled(true)
+            .updateEnabled(updateEnabled)
+            .build());
+  }
+
+  /**
+   * The IPv4-mapped IPv6 form of an IPv4 address, as a resolver can return it. Guava's
+   * InetAddresses.forString would already convert it to an Inet4Address.
+   */
+  private static InetAddress mapped(final String ipv4) {
+    final byte[] address = new byte[16];
+    address[10] = (byte) 0xff;
+    address[11] = (byte) 0xff;
+    System.arraycopy(InetAddresses.forString(ipv4).getAddress(), 0, address, 12, 4);
+    try {
+      final InetAddress mapped = Inet6Address.getByAddress(null, address, -1);
+      assertThat(mapped).isInstanceOf(Inet6Address.class);
+      return mapped;
+    } catch (final UnknownHostException e) {
+      throw new IllegalStateException(e);
+    }
+  }
 
   @Test
   public void build_withMatchingDiscoveryAndListeningPorts() {
@@ -948,7 +1155,7 @@ public class EnodeURLImplTest {
   }
 
   @Test
-  public void toURIWithoutDiscoveryPortShouldUseLoopbackWhenDomainNotFound() {
+  public void toURIWithoutDiscoveryPortShouldKeepHostnameWhenDomainNotFound() {
     String enodeString =
         String.format("enode://%s@%s:%d", VALID_NODE_ID, "besu-is-awesome.example.com", 9999);
 
@@ -957,8 +1164,26 @@ public class EnodeURLImplTest {
             enodeString,
             ImmutableEnodeDnsConfiguration.builder().dnsEnabled(true).updateEnabled(true).build());
 
-    URI expected = URI.create(String.format("enode://%s@%s:%d", VALID_NODE_ID, "127.0.0.1", 9999));
+    URI expected =
+        URI.create(
+            String.format("enode://%s@%s:%d", VALID_NODE_ID, "besu-is-awesome.example.com", 9999));
     assertThat(enodeA.toURIWithoutDiscoveryPort()).isEqualTo(expected);
+  }
+
+  @Test
+  public void unresolvableDomainShouldNotBecomeLocalHostWhenParsedAgain()
+      throws UnknownHostException {
+    final String enodeString =
+        String.format("enode://%s@%s:%d", VALID_NODE_ID, "besu-is-awesome.example.com", 9999);
+    final EnodeDnsConfiguration dnsUpdate =
+        ImmutableEnodeDnsConfiguration.builder().dnsEnabled(true).updateEnabled(true).build();
+
+    // What a nodes allowlist does: render the entry, write it, read it back.
+    final EnodeURL first = EnodeURLImpl.fromString(enodeString, dnsUpdate);
+    final EnodeURL reparsed = EnodeURLImpl.fromString(first.toString(), dnsUpdate);
+
+    assertThat(reparsed.toString()).isEqualTo(enodeString);
+    assertThat(reparsed.getHost()).isNotEqualTo(InetAddress.getLocalHost().getHostName());
   }
 
   @Test
@@ -1115,13 +1340,13 @@ public class EnodeURLImplTest {
   }
 
   @Test
-  public void getHostShouldReturnLoopBackWhenDomainNotFound() {
+  public void getHostShouldReturnHostnameWhenDomainNotFound() {
     String site = "besu-is-awesome.example.com";
     String enodeString = String.format("enode://%s@%s:%d", VALID_NODE_ID, site, 9999);
     final EnodeURL enode =
         EnodeURLImpl.fromString(
             enodeString,
             ImmutableEnodeDnsConfiguration.builder().dnsEnabled(true).updateEnabled(true).build());
-    assertEquals("127.0.0.1", enode.getHost());
+    assertEquals(site, enode.getHost());
   }
 }

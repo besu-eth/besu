@@ -66,6 +66,7 @@ import org.hyperledger.besu.ethereum.mainnet.MainnetBlockHeaderFunctions;
 import org.hyperledger.besu.ethereum.mainnet.MainnetProtocolSchedule;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
+import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
 import org.hyperledger.besu.ethereum.referencetests.ForestReferenceTestWorldState;
 import org.hyperledger.besu.ethereum.trie.MerkleTrieException;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
@@ -323,7 +324,13 @@ public class BackwardSyncContextTest {
             key -> key.getBytes(StandardCharsets.UTF_8),
             BlocksHeadersConvertor.of(new MainnetBlockHeaderFunctions()),
             new InMemoryKeyValueStorage());
-    return new BackwardChain(headersStorage, blocksStorage, chainStorage, sessionDataStorage);
+    final GenericKeyValueStorageFacade<Hash, BlockAccessList> blockAccessListsStorage =
+        new GenericKeyValueStorageFacade<>(
+            hash -> hash.getBytes().toArrayUnsafe(),
+            new BlockAccessListConvertor(),
+            new InMemoryKeyValueStorage());
+    return new BackwardChain(
+        headersStorage, blocksStorage, chainStorage, sessionDataStorage, blockAccessListsStorage);
   }
 
   @Test

@@ -112,16 +112,26 @@ public class TomlConfigurationDefaultProvider implements IDefaultValueProvider {
     // NOTE: This temporary fix is necessary to make certain options be treated as a multi-value.
     // This can be done automatically by picocli if the object implements Collection.
     final boolean isArray = getKeyName(optionSpec).map(result::isArray).orElse(false);
+    final Class<?> type = valueType(optionSpec);
 
-    if (optionSpec.type().equals(Boolean.class) || optionSpec.type().equals(boolean.class)) {
+    if (type.equals(Boolean.class) || type.equals(boolean.class)) {
       return getBooleanEntryAsString(optionSpec);
     } else if (optionSpec.isMultiValue() || isArray) {
       return getListEntryAsString(optionSpec);
-    } else if (isNumericType(optionSpec.type())) {
+    } else if (isNumericType(type)) {
       return getNumericEntryAsString(optionSpec);
     } else { // else will be treated as String
       return getEntryAsString(optionSpec);
     }
+  }
+
+  // For an Optional<T> option picocli reports Optional as the type and T as the auxiliary type.
+  // The TOML value has to be read as T, e.g. an unquoted integer for Optional<Integer>.
+  private static Class<?> valueType(final OptionSpec optionSpec) {
+    final Class<?>[] auxiliaryTypes = optionSpec.auxiliaryTypes();
+    return optionSpec.typeInfo().isOptional() && auxiliaryTypes.length > 0
+        ? auxiliaryTypes[0]
+        : optionSpec.type();
   }
 
   private boolean isNumericType(final Class<?> type) {

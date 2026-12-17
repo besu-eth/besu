@@ -126,14 +126,22 @@ public final class SnapMessages {
     return new AccountRange(hashes, accounts, proof);
   }
 
-  /** Decodes a StorageRanges response. */
-  public static StorageRanges storageRanges(final MessageData message) {
+  /**
+   * Decodes a StorageRanges response, rejecting it before materialising any range when it holds
+   * more than {@code maxStorages} of them.
+   *
+   * @param message the response
+   * @param maxStorages the number of accounts whose storage was requested
+   * @return the decoded storage ranges
+   * @throws RLPException if the response is malformed or holds more than {@code maxStorages} ranges
+   */
+  public static StorageRanges storageRanges(final MessageData message, final int maxStorages) {
     checkCode(message, SnapV2.STORAGE_RANGE);
     final RLPInput in = enterResponse(message);
-    final List<List<Bytes32>> slotHashes = new ArrayList<>();
-    final List<List<Bytes>> slotValues = new ArrayList<>();
-    in.enterList();
-    while (!in.isEndOfCurrentList()) {
+    final int storages = in.enterList(maxStorages);
+    final List<List<Bytes32>> slotHashes = new ArrayList<>(storages);
+    final List<List<Bytes>> slotValues = new ArrayList<>(storages);
+    for (int i = 0; i < storages; i++) {
       final List<Bytes32> hashes = new ArrayList<>();
       final List<Bytes> values = new ArrayList<>();
       in.enterList();

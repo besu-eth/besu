@@ -163,14 +163,16 @@ public final class EngineForkchoiceUpdatedV4<
   }
 
   private ValidationResult<RpcErrorType> validatePayloadAttributesV4(final PA attrs) {
-    // Any uint64 is a legal slot number, so only absence is rejected here.
+    // A slotNumber that is absent or malformed leaves the attributes not matching the
+    // PayloadAttributesV4 structure, so both fail the structure check with -38003; every other
+    // uint64 is a legal slot number.
     if (attrs.getSlotNumber() == null) {
       return ValidationResult.invalid(
-          RpcErrorType.INVALID_SLOT_NUMBER_PARAMS, "Invalid slotNumber");
+          getInvalidPayloadAttributesError(), "Missing or malformed slotNumber");
     }
     if (attrs.getTargetGasLimit() == null) {
       return ValidationResult.invalid(
-          RpcErrorType.INVALID_TARGET_GAS_LIMIT_PARAMS, "Missing target gas limit field");
+          getInvalidPayloadAttributesError(), "Missing target gas limit field");
     }
     return ValidationResult.valid();
   }

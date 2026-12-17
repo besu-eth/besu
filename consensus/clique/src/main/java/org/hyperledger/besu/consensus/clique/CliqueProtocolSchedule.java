@@ -39,6 +39,7 @@ import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.plugin.services.MetricsSystem;
 
 import java.math.BigInteger;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -140,6 +141,9 @@ public class CliqueProtocolSchedule {
         .blockValidatorBuilder(MainnetBlockValidatorBuilder::frontier)
         .blockImporterBuilder(MainnetBlockImporter::new)
         .difficultyCalculator(new CliqueDifficultyCalculator(localNodeAddress))
+        // Clique is PoA: do not keep the Paris PoS slot duration (default 12s). Pending-block
+        // RPC advances timestamps by getSlotDuration(), so restore the Clique block period.
+        .slotDuration(Duration.ofSeconds(secondsBetweenBlocks))
         .blockRewardProcessor(BlockRewardProcessor.NO_REWARDS)
         .miningBeneficiaryCalculator(CliqueHelpers::getProposerOfBlock)
         .blockHeaderFunctions(new CliqueBlockHeaderFunctions());
