@@ -35,13 +35,17 @@ import org.hyperledger.besu.ethereum.mainnet.block.access.list.AccessLocationTra
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.PartialBlockAccessView;
 import org.hyperledger.besu.ethereum.processing.TransactionProcessingResult;
 import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
+import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
+import org.hyperledger.besu.evm.operation.Operation;
+import org.hyperledger.besu.evm.operation.SetSelfDelegateOperation;
 import org.hyperledger.besu.evm.tracing.OperationTracer;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
 
 import java.math.BigInteger;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.stream.Stream;
@@ -355,6 +359,130 @@ class Eip7851CodeControlledDelegationTest {
     assertThat(worldState.get(CALLER_CONTRACT).getStorageValue(UInt256.ZERO)).isEqualTo(stored);
   }
 
+  /** PUSH20 delegate SETSELFDELEGATE */
+  private static Bytes selfDelegate(final Address delegate) {
+    return Bytes.concatenate(Bytes.of(0x73), delegate.getBytes(), Bytes.of(0xa7));
+  }
+
+  /**
+   * Runs {@code FORWARDING_WALLET} at {@code AUTHORITY_WALLET} through DELEGATECALL with {@code
+   * delegate} as call data, then runs {@code tail}.
+   *
+   * <pre>
+   * PUSH20 delegate PUSH0 MSTORE
+   * PUSH0 PUSH0 PUSH1 0x20 PUSH0 PUSH20 AUTHORITY_WALLET GAS DELEGATECALL POP
+   * </pre>
+   */
+  private static Bytes selfDelegateThroughLibrary(final Address delegate, final Bytes tail) {
+    return Bytes.concatenate(
+        Bytes.of(0x73),
+        delegate.getBytes(),
+        Bytes.fromHexString("0x5f525f5f60205f73"),
+        AUTHORITY_WALLET.getBytes(),
+        Bytes.fromHexString("0x5af450"),
+        tail);
+  }
+
+  static Stream<Arguments> selfDelegatingInitcodes() {
+    return Stream.of(false, true)
+        .flatMap(
+            evmV2 ->
+                Stream.of(
+                    Arguments.of(evmV2, "in the initcode frame", selfDelegate(NEW_DELEGATE)),
+                    Arguments.of(
+                        evmV2,
+                        "in a library the initcode runs through DELEGATECALL",
+                        selfDelegateThroughLibrary(NEW_DELEGATE, STOP)),
+                    Arguments.of(
+                        evmV2,
+                        "twice, the second replacing the first",
+                        selfDelegateThroughLibrary(
+                            OTHER_DELEGATE, selfDelegateThroughLibrary(NEW_DELEGATE, STOP)))));
+  }
+
+  @ParameterizedTest(name = "evmV2={0}: {1}")
+  @MethodSource("selfDelegatingInitcodes")
+  void aCreationDepositsTheDelegationItsInitcodeRecords(
+      final boolean evmV2, final String name, final Bytes initcode) {
+    useEvm(evmV2);
+    deploy(AUTHORITY_WALLET, FORWARDING_WALLET);
+    final Address created = Address.contractAddress(sender, 0);
+    final List<Long> selfDelegateCosts = new ArrayList<>();
+
+    final TransactionProcessingResult result =
+        process(creationFromSender(0, initcode), selfDelegateCostTracer(selfDelegateCosts));
+
+    assertThat(result.isSuccessful()).isTrue();
+    // The 23-byte indicator is deposited although it starts with 0xef (EIP-3541).
+    assertThat(worldState.get(created).getCode()).isEqualTo(delegation("0xef0101", NEW_DELEGATE));
+    // An account that is being created pays no account write; its deposit is charged instead.
+    assertThat(selfDelegateCosts).isNotEmpty().containsOnly(100L);
+  }
+
+  @ParameterizedTest(name = "evmV2={0}")
+  @ValueSource(booleans = {false, true})
+  void aCreationThatReturnsDataWhileADelegationIsPendingFails(final boolean evmV2) {
+    useEvm(evmV2);
+    deploy(AUTHORITY_WALLET, FORWARDING_WALLET);
+    final Address created = Address.contractAddress(sender, 0);
+    // PUSH1 1 PUSH0 RETURN: returns one byte after the library recorded the delegation.
+    final Bytes initcode =
+        selfDelegateThroughLibrary(NEW_DELEGATE, Bytes.fromHexString("0x60015ff3"));
+
+    final TransactionProcessingResult result = process(creationFromSender(0, initcode));
+
+    assertThat(result.isFailed()).isTrue();
+    assertThat(worldState.get(created)).isNull();
+  }
+
+  /**
+   * Creates a contract from its call data, calls it, and stores its address in slot 0.
+   *
+   * <pre>
+   * CALLDATASIZE PUSH0 PUSH0 CALLDATACOPY CALLDATASIZE PUSH0 PUSH0 CREATE
+   * PUSH0 PUSH0 PUSH0 PUSH0 PUSH0 DUP6 GAS CALL POP PUSH0 SSTORE STOP
+   * </pre>
+   */
+  private static final Bytes CREATE_AND_CALL_FACTORY =
+      Bytes.fromHexString("0x365f5f37365f5ff05f5f5f5f5f855af1505f5500");
+
+  @ParameterizedTest(name = "evmV2={0}")
+  @ValueSource(booleans = {false, true})
+  void theCreatedAccountRunsItsDelegateOnceTheCreationCompletes(final boolean evmV2) {
+    useEvm(evmV2);
+    deploy(NEW_DELEGATE, STORE_ONE_CODE);
+    deploy(CALLER_CONTRACT, CREATE_AND_CALL_FACTORY);
+    final Transaction transaction =
+        eip1559Builder(0, CALLER_CONTRACT)
+            .payload(selfDelegate(NEW_DELEGATE))
+            .signAndBuild(senderKeys);
+
+    assertThat(process(transaction).isSuccessful()).isTrue();
+
+    final Address created =
+        Address.wrap(worldState.get(CALLER_CONTRACT).getStorageValue(UInt256.ZERO).slice(12));
+    assertThat(worldState.get(created).getCode()).isEqualTo(delegation("0xef0101", NEW_DELEGATE));
+    // The call in the same transaction already ran the delegate in the created account.
+    assertThat(worldState.get(created).getStorageValue(UInt256.ZERO)).isEqualTo(UInt256.ONE);
+  }
+
+  private Transaction creationFromSender(final long nonce, final Bytes initcode) {
+    return eip1559Builder(nonce, null).payload(initcode).signAndBuild(senderKeys);
+  }
+
+  /** Records the gas cost of every SETSELFDELEGATE that runs. */
+  private static OperationTracer selfDelegateCostTracer(final List<Long> costs) {
+    return new OperationTracer() {
+      @Override
+      public void tracePostExecution(
+          final MessageFrame frame, final Operation.OperationResult operationResult) {
+        if (frame.getCurrentOperation().getOpcode() == SetSelfDelegateOperation.OPCODE) {
+          costs.add(operationResult.getGasCost());
+        }
+      }
+    };
+  }
+
   private Transaction callFromSender(final long nonce, final Address to) {
     return eip1559Builder(nonce, to).signAndBuild(senderKeys);
   }
@@ -383,7 +511,19 @@ class Eip7851CodeControlledDelegationTest {
   }
 
   private TransactionProcessingResult process(
+      final Transaction transaction, final OperationTracer tracer) {
+    return process(transaction, tracer, Optional.empty());
+  }
+
+  private TransactionProcessingResult process(
       final Transaction transaction, final Optional<AccessLocationTracker> accessList) {
+    return process(transaction, OperationTracer.NO_TRACING, accessList);
+  }
+
+  private TransactionProcessingResult process(
+      final Transaction transaction,
+      final OperationTracer tracer,
+      final Optional<AccessLocationTracker> accessList) {
     // Stacked, as in block processing, where the block access list reads the changes.
     final WorldUpdater root = worldState.updater();
     final WorldUpdater updater = root.updater();
@@ -396,7 +536,7 @@ class Eip7851CodeControlledDelegationTest {
                 blockHeader,
                 transaction,
                 COINBASE,
-                OperationTracer.NO_TRACING,
+                tracer,
                 (frame, number) -> Hash.ZERO,
                 TransactionValidationParams.processingBlock(),
                 Wei.ZERO,

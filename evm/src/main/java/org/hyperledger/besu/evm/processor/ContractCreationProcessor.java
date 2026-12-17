@@ -24,6 +24,7 @@ import org.hyperledger.besu.evm.frame.Eip7928AccessList;
 import org.hyperledger.besu.evm.frame.ExceptionalHaltReason;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.log.TransferLogEmitter;
+import org.hyperledger.besu.evm.worldstate.CodeDelegationHelper;
 
 import java.util.Collections;
 import java.util.List;
@@ -178,16 +179,34 @@ public class ContractCreationProcessor extends AbstractMessageProcessor {
 
   @Override
   public void codeSuccess(final MessageFrame frame) {
-    final Bytes contractCode =
-        frame.getCreatedCode() == null ? frame.getOutputData() : frame.getCreatedCode().getBytes();
-
-    // Oversized contracts must fail without charging code deposit gas or state gas.
-    // We must check this first.
-    final Optional<ExceptionalHaltReason> firstValidationFailure =
-        contractValidationRules.stream()
-            .map(rule -> rule.validate(contractCode, frame, evm))
-            .flatMap(Optional::stream)
-            .findFirst();
+    // EIP-7851: initcode that ran SETSELFDELEGATE for the account it creates deposits the pending
+    // delegation instead of the returned data, which must be empty. The indicator is exempt from
+    // the validation rules, EIP-3541 included.
+    final Optional<Address> pendingDelegation = frame.takePendingDelegation();
+    final Bytes contractCode;
+    final Optional<ExceptionalHaltReason> firstValidationFailure;
+    if (pendingDelegation.isPresent()) {
+      contractCode =
+          Bytes.concatenate(
+              CodeDelegationHelper.ECDSA_DISABLED_CODE_DELEGATION_PREFIX,
+              pendingDelegation.get().getBytes());
+      firstValidationFailure =
+          frame.getOutputData().isEmpty()
+              ? Optional.empty()
+              : Optional.of(ExceptionalHaltReason.INVALID_CODE);
+    } else {
+      contractCode =
+          frame.getCreatedCode() == null
+              ? frame.getOutputData()
+              : frame.getCreatedCode().getBytes();
+      // Oversized contracts must fail without charging code deposit gas or state gas.
+      // We must check this first.
+      firstValidationFailure =
+          contractValidationRules.stream()
+              .map(rule -> rule.validate(contractCode, frame, evm))
+              .flatMap(Optional::stream)
+              .findFirst();
+    }
     if (firstValidationFailure.isPresent()) {
       // EIP-8037: on code deposit validation failure (e.g. oversized code), trigger an
       // exceptional halt. handleStateGasHalt refunds execution-time state gas to the reservoir;
