@@ -30,11 +30,15 @@ import static org.hyperledger.besu.plugin.data.TransactionSelectionResult.BLOCK_
 import static org.hyperledger.besu.plugin.data.TransactionSelectionResult.BLOCK_SELECTION_TIMEOUT_INVALID_TX;
 import static org.hyperledger.besu.plugin.data.TransactionSelectionResult.PRIORITY_FEE_PER_GAS_BELOW_CURRENT_MIN;
 import static org.hyperledger.besu.plugin.data.TransactionSelectionResult.SELECTED;
+import static org.hyperledger.besu.plugin.data.TransactionSelectionResult.SELECTED_ROLLBACK;
 import static org.hyperledger.besu.plugin.data.TransactionSelectionResult.TX_EVALUATION_TOO_LONG;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -70,6 +74,7 @@ import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.difficulty.fixed.FixedDifficultyProtocolSchedule;
 import org.hyperledger.besu.ethereum.eth.manager.EthContext;
 import org.hyperledger.besu.ethereum.eth.manager.EthScheduler;
+import org.hyperledger.besu.ethereum.eth.transactions.PendingTransaction.Local.Priority;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPool;
 import org.hyperledger.besu.ethereum.mainnet.BalConfiguration;
 import org.hyperledger.besu.ethereum.mainnet.MainnetBlockHeaderFunctions;
@@ -92,6 +97,7 @@ import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 import org.hyperledger.besu.plugin.data.TransactionSelectionResult;
 import org.hyperledger.besu.plugin.services.MetricsSystem;
 import org.hyperledger.besu.plugin.services.TransactionSelectionService;
+import org.hyperledger.besu.plugin.services.txselection.BlockTransactionSelectionService;
 import org.hyperledger.besu.plugin.services.txselection.PluginTransactionSelector;
 import org.hyperledger.besu.plugin.services.txselection.PluginTransactionSelectorFactory;
 import org.hyperledger.besu.plugin.services.txselection.SelectorsStateManager;
@@ -983,6 +989,55 @@ public abstract class AbstractBlockTransactionSelectorTest {
         .containsExactly(selected.getHash(), notSelected.getHash());
     assertThat(colletorPluginTransactionSelector.getSeenPostProcessing())
         .containsExactly(selected.getHash());
+  }
+
+  @Test
+  public void rollsBackEntireBundleWhenSecondSelectionCallbackThrows() {
+    final var first = createTransaction(0, Wei.of(7), 21_000);
+    final var second = createTransaction(1, Wei.of(7), 21_000);
+    final var poolTx = createTransaction(0, Wei.of(7), 21_000, SENDER2);
+    final var plugin = spy(new CollectorPluginTransactionSelector());
+    doNothing()
+        .doThrow(new IllegalStateException("Selection callback failed"))
+        .doNothing()
+        .when(plugin)
+        .onTransactionSelected(any(), any());
+    final var factory = mock(PluginTransactionSelectorFactory.class);
+    when(factory.create(any(), any())).thenReturn(plugin);
+    doAnswer(
+            invocation -> {
+              final BlockTransactionSelectionService service = invocation.getArgument(0);
+              service.evaluatePendingTransaction(new Priority(first));
+              service.evaluatePendingTransaction(new Priority(second));
+              service.commit();
+              return null;
+            })
+        .when(factory)
+        .selectPendingTransactions(any(), any(), any());
+    transactionSelectionService.registerPluginTransactionSelectorFactory(factory);
+
+    final var header = createBlock(42_000);
+    final var selector =
+        createBlockSelectorAndSetupTxPool(
+            defaultTestMiningConfiguration,
+            protocolSchedule.getByBlockHeader(header).getTransactionProcessor(),
+            header,
+            AddressHelpers.ofValue(1),
+            Wei.ZERO,
+            transactionSelectionService,
+            List.of());
+    transactionPool.addRemoteTransactions(List.of(poolTx));
+
+    final var results = selector.buildTransactionListForBlock();
+
+    assertThat(results.getNotSelectedTransactions())
+        .containsOnly(entry(first, SELECTED_ROLLBACK), entry(second, SELECTED_ROLLBACK));
+    assertThat(results.getSelectedTransactions()).containsExactly(poolTx);
+    assertThat(results.getReceipts()).hasSize(1);
+    assertThat(results.getCumulativeExecutionGasUsed()).isEqualTo(21_000);
+    assertThat(results.getCumulativeReceiptGasUsed()).isEqualTo(21_000);
+    assertThat(worldState.get(first.getSender()).getNonce()).isZero();
+    assertThat(worldState.get(poolTx.getSender()).getNonce()).isOne();
   }
 
   @Test

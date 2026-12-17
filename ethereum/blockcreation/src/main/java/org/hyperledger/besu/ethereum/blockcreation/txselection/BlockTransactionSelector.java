@@ -155,6 +155,11 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
   private WorldUpdater txWorldStateUpdater;
   private volatile @Nullable TransactionEvaluationContext currTxEvaluationContext;
   private final List<PendingAction> selectionPendingActions = new ArrayList<>(1);
+
+  @SuppressWarnings("UnnecessaryLambda") // Reuse the callback across commits.
+  private final Runnable notifySelectors =
+      () -> selectionPendingActions.forEach(PendingAction::notifySelected);
+
   private final AtomicInteger currentTxnLocation = new AtomicInteger(0);
   private volatile @Nullable TransactionSelectionResult validTxSelectionTimeoutResult;
   private volatile @Nullable TransactionSelectionResult invalidTxSelectionTimeoutResult;
@@ -879,13 +884,9 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
     synchronized (isTimeout) {
       isTooLate = isTimeout.get() || commitsStopped;
       if (!isTooLate) {
-        // commit the state manager before executing the pending actions
-        // so the onTransactionSelected method on selectors has access to
-        // the committed state
-        selectorsStateManager.commit();
-        for (final var pendingAction : selectionPendingActions) {
-          pendingAction.runOnCommit();
-        }
+        // All callbacks must succeed before publishing any part of a bundle.
+        selectorsStateManager.commit(notifySelectors);
+        selectionPendingActions.forEach(PendingAction::runOnCommit);
         txWorldStateUpdater.commit();
         blockWorldStateUpdater.commit();
         blockWorldStateUpdater.markTransactionBoundary();
@@ -1186,16 +1187,6 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
     return false;
   }
 
-  private void notifySelected(
-      final TransactionEvaluationContext evaluationContext,
-      final TransactionProcessingResult processingResult) {
-
-    for (var selector : transactionSelectors) {
-      selector.onTransactionSelected(evaluationContext, processingResult);
-    }
-    pluginTransactionSelector.onTransactionSelected(evaluationContext, processingResult);
-  }
-
   private void notifyNotSelected(
       final TransactionEvaluationContext evaluationContext,
       final TransactionSelectionResult selectionResult) {
@@ -1217,7 +1208,9 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
       this.evaluationContext = evaluationContext;
     }
 
-    abstract void runOnCommit();
+    void notifySelected() {}
+
+    void runOnCommit() {}
 
     abstract void runOnRollback();
   }
@@ -1245,6 +1238,14 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
     }
 
     @Override
+    void notifySelected() {
+      for (var selector : transactionSelectors) {
+        selector.onTransactionSelected(evaluationContext, processingResult);
+      }
+      pluginTransactionSelector.onTransactionSelected(evaluationContext, processingResult);
+    }
+
+    @Override
     void runOnCommit() {
       // EIP-7778: Use receipt gas (always post-refund) for receipt cumulativeGasUsed
       final long cumulativeReceiptGasUsed =
@@ -1268,7 +1269,6 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
           processingResult.getStateGasUsed(),
           evaluationTimeNanos);
 
-      notifySelected(evaluationContext, processingResult);
       LOG.atTrace()
           .setMessage("Selected and committed {} with location {} for block creation")
           .addArgument(transaction::toTraceLog)
@@ -1298,11 +1298,6 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
         final TransactionSelectionResult selectionResult) {
       super(evaluationContext);
       this.selectionResult = selectionResult;
-    }
-
-    @Override
-    void runOnCommit() {
-      // no-op
     }
 
     @Override

@@ -126,6 +126,22 @@ public class SelectorsStateManager {
   }
 
   /**
+   * Commit and restore the previous committed state if notification fails.
+   *
+   * @param notifySelectors callbacks that need to see the new committed state
+   */
+  public void commit(final Runnable notifySelectors) {
+    final var previous = committedState;
+    try {
+      commit();
+      notifySelectors.run();
+    } catch (Throwable t) {
+      committedState = previous;
+      throw t;
+    }
+  }
+
+  /**
    * Discards the current working state and prepare a new working state based on the just committed
    * state
    */
