@@ -22,6 +22,7 @@ compileJava {
   }
 }
 
+// Besides test, this module compiles referenceTest, referenceTestDevnet and referenceTestZkevm source sets, so NullAway is off for every compile task except compileJava rather than just compileTestJava.
 tasks.withType(JavaCompile).configureEach {
   if (name != 'compileJava') {
     options.errorprone {
