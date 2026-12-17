@@ -44,7 +44,7 @@ import org.hyperledger.besu.ethereum.core.ChainId;
 import org.hyperledger.besu.ethereum.core.MiningConfiguration;
 import org.hyperledger.besu.ethereum.eth.manager.EthPeers;
 import org.hyperledger.besu.ethereum.eth.manager.EthScheduler;
-import org.hyperledger.besu.ethereum.eth.sync.backwardsync.BackwardSyncContext;
+import org.hyperledger.besu.ethereum.eth.sync.backwardsync.BackwardSync;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPool;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
 import org.hyperledger.besu.ethereum.worldstate.WorldStateArchive;
@@ -65,10 +65,9 @@ import org.junit.jupiter.api.Test;
  *   <li>A bad block B is registered in {@link BadBlockManager} (simulating what {@link
  *       org.hyperledger.besu.ethereum.MainnetBlockValidator} does on a failed import).
  *   <li>{@link MergeCoordinator#onBadChain(Block, List, List)} is called with B and a descendant D
- *       simulating the backward-sync code path that fires on {@code
- *       BackwardSyncContext.emitBadChainEvent}. This should propagate B's "bad" marking to every
- *       descendant, and record each descendant's {@code latestValidHash} as B's (valid) parent
- *       hash.
+ *       simulating the bad chain event of the backward sync. This should propagate B's "bad"
+ *       marking to every descendant, and record each descendant's {@code latestValidHash} as B's
+ *       (valid) parent hash.
  *   <li>A JSON-RPC {@code engine_forkchoiceUpdated} call is invoked with {@code headBlockHash = D}.
  *       The bad-block short-circuit in {@link
  *       org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods.engine.EngineForkchoiceUpdatedV1}
@@ -121,7 +120,7 @@ public class EngineForkchoiceUpdatedBadAncestorIntegrationTest {
 
     final EthScheduler ethScheduler = mock(EthScheduler.class);
     final TransactionPool transactionPool = mock(TransactionPool.class);
-    final BackwardSyncContext backwardSyncContext = mock(BackwardSyncContext.class);
+    final BackwardSync backwardSync = mock(BackwardSync.class);
     final MiningConfiguration miningConfiguration = MiningConfiguration.newDefault();
 
     mergeCoordinator =
@@ -131,7 +130,7 @@ public class EngineForkchoiceUpdatedBadAncestorIntegrationTest {
             ethScheduler,
             transactionPool,
             miningConfiguration,
-            backwardSyncContext);
+            backwardSync);
 
     method =
         new EngineForkchoiceUpdatedV3<>(
@@ -170,7 +169,7 @@ public class EngineForkchoiceUpdatedBadAncestorIntegrationTest {
     // to the manager directly, without a latestValidHash for B itself.
     badBlockManager.addBadBlock(badBlock, BadBlockCause.fromValidationFailure("BAL mismatch"));
 
-    // Simulate BackwardSyncContext.emitBadChainEvent firing — MergeCoordinator is
+    // Simulate the bad chain event of the backward sync — MergeCoordinator is
     // registered as a BadChainListener in its constructor and receives the descendant list.
     mergeCoordinator.onBadChain(badBlock.getHeader(), emptyList(), List.of(descendantHeader));
 
