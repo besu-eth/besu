@@ -51,6 +51,8 @@ public class TransactionBroadcaster
   private final NewPooledTransactionHashesMessageSender newPooledTransactionHashesMessageSender;
   private final EthContext ethContext;
   private final Random random;
+  private final int fullBroadcastMaxPeers;
+  private final boolean relayRemoteAsHashes;
 
   public TransactionBroadcaster(
       final EthContext ethContext,
@@ -62,7 +64,25 @@ public class TransactionBroadcaster
         transactionTracker,
         transactionsMessageSender,
         newPooledTransactionHashesMessageSender,
-        null);
+        TransactionPoolConfiguration.Unstable.DEFAULT_FULL_BROADCAST_MAX_PEERS,
+        TransactionPoolConfiguration.Unstable.DEFAULT_RELAY_REMOTE_AS_HASHES);
+  }
+
+  public TransactionBroadcaster(
+      final EthContext ethContext,
+      final PeerTransactionTracker transactionTracker,
+      final TransactionsMessageSender transactionsMessageSender,
+      final NewPooledTransactionHashesMessageSender newPooledTransactionHashesMessageSender,
+      final int fullBroadcastMaxPeers,
+      final boolean relayRemoteAsHashes) {
+    this(
+        ethContext,
+        transactionTracker,
+        transactionsMessageSender,
+        newPooledTransactionHashesMessageSender,
+        null,
+        fullBroadcastMaxPeers,
+        relayRemoteAsHashes);
   }
 
   @VisibleForTesting
@@ -72,11 +92,32 @@ public class TransactionBroadcaster
       final TransactionsMessageSender transactionsMessageSender,
       final NewPooledTransactionHashesMessageSender newPooledTransactionHashesMessageSender,
       final Long seed) {
+    this(
+        ethContext,
+        transactionTracker,
+        transactionsMessageSender,
+        newPooledTransactionHashesMessageSender,
+        seed,
+        TransactionPoolConfiguration.Unstable.DEFAULT_FULL_BROADCAST_MAX_PEERS,
+        TransactionPoolConfiguration.Unstable.DEFAULT_RELAY_REMOTE_AS_HASHES);
+  }
+
+  @VisibleForTesting
+  protected TransactionBroadcaster(
+      final EthContext ethContext,
+      final PeerTransactionTracker transactionTracker,
+      final TransactionsMessageSender transactionsMessageSender,
+      final NewPooledTransactionHashesMessageSender newPooledTransactionHashesMessageSender,
+      final Long seed,
+      final int fullBroadcastMaxPeers,
+      final boolean relayRemoteAsHashes) {
     this.transactionTracker = transactionTracker;
     this.transactionsMessageSender = transactionsMessageSender;
     this.newPooledTransactionHashesMessageSender = newPooledTransactionHashesMessageSender;
     this.ethContext = ethContext;
     this.random = seed != null ? new Random(seed) : new Random();
+    this.fullBroadcastMaxPeers = fullBroadcastMaxPeers;
+    this.relayRemoteAsHashes = relayRemoteAsHashes;
   }
 
   public void relayTransactionPoolTo(
@@ -90,6 +131,30 @@ public class TransactionBroadcaster
     }
   }
 
+  /**
+   * Relay txs received from peers. With {@code relayRemoteAsHashes}, and while every peer gets full
+   * txs from their origin (at most {@code fullBroadcastMaxPeers} peers), only announce them.
+   *
+   * @param transactions the transactions received from peers and added to the pool
+   */
+  public void onRemoteTransactionsAdded(final Collection<Transaction> transactions) {
+    final int peerCount = ethContext.getEthPeers().peerCount();
+    if (relayRemoteAsHashes && peerCount <= fullBroadcastMaxPeers) {
+      if (peerCount == 0) {
+        return;
+      }
+      final List<EthPeer> peers =
+          ethContext
+              .getEthPeers()
+              .streamAvailablePeers()
+              .map(EthPeerImmutableAttributes::ethPeer)
+              .toList();
+      sendTransactionHashes(List.copyOf(transactions), peers);
+      return;
+    }
+    onTransactionsAdded(transactions);
+  }
+
   @Override
   public void onTransactionsAdded(final Collection<Transaction> transactions) {
     final int currPeerCount = ethContext.getEthPeers().peerCount();
@@ -97,7 +162,10 @@ public class TransactionBroadcaster
       return;
     }
 
-    final int numPeersToSendFullTransactions = (int) Math.round(Math.sqrt(currPeerCount));
+    final int numPeersToSendFullTransactions =
+        currPeerCount <= fullBroadcastMaxPeers
+            ? currPeerCount
+            : (int) Math.round(Math.sqrt(currPeerCount));
 
     final Map<Boolean, List<Transaction>> transactionByBroadcastMode =
         transactions.stream()

@@ -34,6 +34,7 @@ import org.hyperledger.besu.ethereum.eth.sync.snap2.net.RequestFailedException.R
 import org.hyperledger.besu.ethereum.eth.sync.snap2.net.SyncRequest.Priority;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.MessageData;
+import org.hyperledger.besu.ethereum.p2p.rlpx.wire.messages.DisconnectMessage.DisconnectReason;
 import org.hyperledger.besu.ethereum.rlp.RLPException;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 import org.hyperledger.besu.plugin.services.storage.DataStorageFormat;
@@ -272,6 +273,104 @@ class RequestSchedulerTest {
     assertThat(waiting.get(5, TimeUnit.SECONDS).value())
         .extracting(BlockHeader::getNumber)
         .containsExactly(3L);
+  }
+
+  @Test
+  void failsARequestForOnePeerOnceThatPeerLeaves() throws Exception {
+    // a clock that never reaches the queue timeout, and the timeouts held: the peer stays busy
+    newScheduler(TIMEOUT, 4, clock::get);
+    loop.hold();
+    final RespondingEthPeer other = newPeer();
+    final EthPeer only = peer.getEthPeer();
+    scheduler.submit(headers(1, 1), Set.of(other.getEthPeer()));
+    scheduler.submit(headers(2, 1), Set.of(other.getEthPeer()));
+    await().until(() -> peer.streamPendingOutgoingRequests().count() == 2);
+    final CountDownLatch queued = new CountDownLatch(1);
+    final CompletableFuture<RequestSender.Response<List<BlockHeader>>> waiting =
+        scheduler.submitTo(
+            new Forwarding<>(headers(3, 1)) {
+              @Override
+              public Protocol protocolFor(final EthPeer ethPeer) {
+                queued.countDown();
+                return super.protocolFor(ethPeer);
+              }
+
+              @Override
+              public boolean canServe(final EthPeer ethPeer) {
+                return ethPeer.equals(only);
+              }
+            },
+            only);
+    assertThat(queued.await(5, TimeUnit.SECONDS)).isTrue();
+    assertThat(waiting).isNotDone();
+
+    peer.disconnect(DisconnectReason.TOO_MANY_PEERS);
+
+    assertFailure(() -> waiting.get(5, TimeUnit.SECONDS), Reason.NO_PEER);
+    assertThat(other.hasOutstandingRequests()).isFalse();
+  }
+
+  @Test
+  void failsARequestForOnePeerThatCannotTakeItOnceTheQueueTimeoutPasses() {
+    // a clock that only moves when the test moves it
+    newScheduler(TIMEOUT, 4, clock::get);
+    final RespondingEthPeer other = newPeer();
+    final EthPeer only = peer.getEthPeer();
+    final CountDownLatch queued = new CountDownLatch(1);
+    // the other peer serves the request, but it is for the one peer alone
+    final CompletableFuture<RequestSender.Response<List<BlockHeader>>> waiting =
+        scheduler.submitTo(
+            new Forwarding<>(headers(1, 1)) {
+              @Override
+              public Protocol protocolFor(final EthPeer ethPeer) {
+                queued.countDown();
+                return super.protocolFor(ethPeer);
+              }
+
+              @Override
+              public boolean canServe(final EthPeer ethPeer) {
+                return !ethPeer.equals(only);
+              }
+            },
+            only);
+    await().until(() -> queued.getCount() == 0);
+
+    clock.addAndGet(TimeUnit.MINUTES.toNanos(1));
+
+    assertFailure(() -> waiting.get(5, TimeUnit.SECONDS), Reason.NO_PEER);
+    assertThat(other.hasOutstandingRequests()).isFalse();
+  }
+
+  @Test
+  void leavesOutTheExcludedPeersOfARetriedRequestWhileAnotherServesIt() throws Exception {
+    newScheduler(TIMEOUT, 4, clock::get);
+    final RespondingEthPeer other = newPeer();
+    // the peer answers in 100 ms, the other in a second: the peer is the one chosen
+    answer(peer, other, 100);
+    answer(other, peer, 1_000);
+
+    final CompletableFuture<RequestSender.Response<List<BlockHeader>>> response =
+        scheduler.submitWithRetries(headers(1, 2), Set.of(peer.getEthPeer()));
+    await().until(() -> peer.hasOutstandingRequests() || other.hasOutstandingRequests());
+    assertThat(peer.hasOutstandingRequests()).isFalse();
+
+    other.respondWhileOtherThreadsWork(
+        RespondingEthPeer.blockchainResponder(blockchain), () -> !response.isDone());
+    assertThat(response.get(5, TimeUnit.SECONDS).peer()).isEqualTo(other.getEthPeer());
+  }
+
+  @Test
+  void asksTheExcludedPeersOfARetriedRequestOnceNoOtherServesIt() throws Exception {
+    // the only peer is left out: after a pause it is asked anyway
+    final CompletableFuture<RequestSender.Response<List<BlockHeader>>> response =
+        scheduler.submitWithRetries(headers(1, 2), Set.of(peer.getEthPeer()));
+
+    peer.respondWhileOtherThreadsWork(
+        RespondingEthPeer.blockchainResponder(blockchain), () -> !response.isDone());
+
+    assertThat(response.get(5, TimeUnit.SECONDS).value())
+        .extracting(BlockHeader::getNumber)
+        .containsExactly(1L, 2L);
   }
 
   @Test

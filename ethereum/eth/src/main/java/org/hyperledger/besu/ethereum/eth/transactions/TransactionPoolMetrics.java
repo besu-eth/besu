@@ -41,6 +41,7 @@ public class TransactionPoolMetrics {
   public static final String REJECTED_COUNTER_NAME = "rejected_total";
   public static final String PENALIZED_COUNTER_NAME = "penalized_total";
   public static final String EXPIRED_MESSAGES_COUNTER_NAME = "messages_expired_total";
+  public static final String DROPPED_MESSAGES_COUNTER_NAME = "messages_dropped_total";
   private static final int SKIPPED_MESSAGES_LOGGING_THRESHOLD = 1000;
   private final MetricsSystem metricsSystem;
   private final LabelledMetric<Counter> addedCounter;
@@ -52,6 +53,7 @@ public class TransactionPoolMetrics {
   private final LabelledSuppliedMetric transactionCountByType;
   private final LabelledSuppliedMetric uniqueSenderCount;
   private final LabelledMetric<Counter> expiredMessagesCounter;
+  private final LabelledMetric<Counter> droppedMessagesCounter;
   private final Map<String, RunnableCounter> expiredMessagesRunnableCounters = new HashMap<>();
   private final LabelledMetric<Counter> alreadySeenTransactionsCounter;
   private final Map<String, ReplaceableDoubleSupplier> spaceUsedSuppliers = new HashMap<>();
@@ -136,6 +138,13 @@ public class TransactionPoolMetrics {
             BesuMetricCategory.TRANSACTION_POOL,
             EXPIRED_MESSAGES_COUNTER_NAME,
             "Total number of received transaction pool messages expired and not processed.",
+            "message");
+
+    droppedMessagesCounter =
+        metricsSystem.createLabelledCounter(
+            BesuMetricCategory.TRANSACTION_POOL,
+            DROPPED_MESSAGES_COUNTER_NAME,
+            "Total number of received transaction pool messages dropped and not processed because the sending peer was at its in-flight task limit or the tx worker queue was saturated.",
             "message");
 
     alreadySeenTransactionsCounter =
@@ -273,6 +282,15 @@ public class TransactionPoolMetrics {
 
   public void incrementExpiredMessages(final String message) {
     expiredMessagesCounter.labels(message).inc();
+  }
+
+  public void initDroppedMessagesCounter(final String message) {
+    // registers the labelled series at startup, so it reports 0 before the first drop
+    droppedMessagesCounter.labels(message);
+  }
+
+  public void incrementDroppedMessages(final String message) {
+    droppedMessagesCounter.labels(message).inc();
   }
 
   public void incrementAlreadySeenTransactions(final String message, final long count) {

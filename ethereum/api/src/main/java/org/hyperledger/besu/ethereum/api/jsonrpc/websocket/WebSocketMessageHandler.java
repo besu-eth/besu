@@ -17,6 +17,7 @@ package org.hyperledger.besu.ethereum.api.jsonrpc.websocket;
 import static org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType.INVALID_REQUEST;
 
 import org.hyperledger.besu.ethereum.api.handlers.IsAliveHandler;
+import org.hyperledger.besu.ethereum.api.jsonrpc.JsonRpcConfiguration;
 import org.hyperledger.besu.ethereum.api.jsonrpc.JsonRpcObjectMapperFactory;
 import org.hyperledger.besu.ethereum.api.jsonrpc.execution.JsonRpcExecutor;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcErrorResponse;
@@ -61,16 +62,42 @@ public class WebSocketMessageHandler {
   private final JsonRpcExecutor jsonRpcExecutor;
   final EthScheduler ethScheduler;
   private final long timeoutSec;
+  private final int maxBatchSize;
 
   public WebSocketMessageHandler(
       final Vertx vertx,
       final JsonRpcExecutor jsonRpcExecutor,
       final EthScheduler ethScheduler,
       final long timeoutSec) {
+    this(
+        vertx,
+        jsonRpcExecutor,
+        ethScheduler,
+        timeoutSec,
+        JsonRpcConfiguration.DEFAULT_MAX_BATCH_SIZE);
+  }
+
+  /**
+   * Creates a handler that rejects batches larger than {@code maxBatchSize}, as the HTTP transport
+   * does.
+   *
+   * @param vertx the vertx instance
+   * @param jsonRpcExecutor the executor for the requests
+   * @param ethScheduler the scheduler used to check that a request is still wanted
+   * @param timeoutSec the timeout of each request, in seconds
+   * @param maxBatchSize the maximum number of requests in a batch; zero or less means no limit
+   */
+  public WebSocketMessageHandler(
+      final Vertx vertx,
+      final JsonRpcExecutor jsonRpcExecutor,
+      final EthScheduler ethScheduler,
+      final long timeoutSec,
+      final int maxBatchSize) {
     this.vertx = vertx;
     this.jsonRpcExecutor = jsonRpcExecutor;
     this.ethScheduler = ethScheduler;
     this.timeoutSec = timeoutSec;
+    this.maxBatchSize = maxBatchSize;
   }
 
   public void handle(
@@ -148,6 +175,10 @@ public class WebSocketMessageHandler {
       } catch (DecodeException jsonObjectDecodeException) {
         try {
           final JsonArray batchJsonRpcRequest = buffer.toJsonArray();
+          if (JsonRpcConfiguration.exceedsMaxBatchSize(maxBatchSize, batchJsonRpcRequest.size())) {
+            replyToClient(websocket, errorResponse(null, RpcErrorType.EXCEEDS_RPC_MAX_BATCH_SIZE));
+            return;
+          }
           vertx
               .<List<JsonRpcResponse>>executeBlocking(
                   () -> {
