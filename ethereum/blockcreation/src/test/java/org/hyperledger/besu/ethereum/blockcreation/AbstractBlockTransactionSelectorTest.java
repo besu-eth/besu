@@ -2431,47 +2431,6 @@ public abstract class AbstractBlockTransactionSelectorTest {
     ensureTransactionIsValid(tx, 0, 0);
   }
 
-  /** Makes the transaction increment its sender nonce in the world state it is executed on. */
-  private void ensureTransactionIncrementsSenderNonce(final Transaction tx) {
-    when(transactionProcessor.processTransaction(
-            any(), any(), eq(tx), any(), any(), any(), any(), any(), any()))
-        .thenAnswer(
-            invocation -> {
-              final WorldUpdater updater = invocation.getArgument(0);
-              updater.getOrCreate(tx.getSender()).incrementNonce();
-              return TransactionProcessingResult.successful(
-                  new ArrayList<>(), 0, 0, Bytes.EMPTY, Optional.empty(), ValidationResult.valid());
-            });
-  }
-
-  /** Selects every transaction, but fails when notified that the given one is selected. */
-  private static PluginTransactionSelector pluginSelectorFailingOnSelectionOf(
-      final Transaction failingTransaction) {
-    return new PluginTransactionSelector() {
-      @Override
-      public TransactionSelectionResult evaluateTransactionPreProcessing(
-          final TransactionEvaluationContext evaluationContext) {
-        return SELECTED;
-      }
-
-      @Override
-      public TransactionSelectionResult evaluateTransactionPostProcessing(
-          final TransactionEvaluationContext evaluationContext,
-          final org.hyperledger.besu.plugin.data.TransactionProcessingResult processingResult) {
-        return SELECTED;
-      }
-
-      @Override
-      public void onTransactionSelected(
-          final TransactionEvaluationContext evaluationContext,
-          final org.hyperledger.besu.plugin.data.TransactionProcessingResult processingResult) {
-        if (evaluationContext.getPendingTransaction().getTransaction().equals(failingTransaction)) {
-          throw new IllegalStateException("plugin failure");
-        }
-      }
-    };
-  }
-
   protected void ensureTransactionIsValid(
       final Transaction tx, final long gasUsedByTransaction, final long gasRemaining) {
     ensureTransactionIsValid(tx, gasUsedByTransaction, gasRemaining, 0);
@@ -2522,6 +2481,47 @@ public abstract class AbstractBlockTransactionSelectorTest {
                   Optional.empty(),
                   ValidationResult.valid());
             });
+  }
+
+  /** Makes the transaction increment its sender nonce in the world state it is executed on. */
+  private void ensureTransactionIncrementsSenderNonce(final Transaction tx) {
+    when(transactionProcessor.processTransaction(
+            any(), any(), eq(tx), any(), any(), any(), any(), any(), any()))
+        .thenAnswer(
+            invocation -> {
+              final WorldUpdater updater = invocation.getArgument(0);
+              updater.getOrCreate(tx.getSender()).incrementNonce();
+              return TransactionProcessingResult.successful(
+                  new ArrayList<>(), 0, 0, Bytes.EMPTY, Optional.empty(), ValidationResult.valid());
+            });
+  }
+
+  /** Selects every transaction, but fails when notified that the given one is selected. */
+  private static PluginTransactionSelector pluginSelectorFailingOnSelectionOf(
+      final Transaction failingTransaction) {
+    return new PluginTransactionSelector() {
+      @Override
+      public TransactionSelectionResult evaluateTransactionPreProcessing(
+          final TransactionEvaluationContext evaluationContext) {
+        return SELECTED;
+      }
+
+      @Override
+      public TransactionSelectionResult evaluateTransactionPostProcessing(
+          final TransactionEvaluationContext evaluationContext,
+          final org.hyperledger.besu.plugin.data.TransactionProcessingResult processingResult) {
+        return SELECTED;
+      }
+
+      @Override
+      public void onTransactionSelected(
+          final TransactionEvaluationContext evaluationContext,
+          final org.hyperledger.besu.plugin.data.TransactionProcessingResult processingResult) {
+        if (evaluationContext.getPendingTransaction().getTransaction().equals(failingTransaction)) {
+          throw new IllegalStateException("plugin failure");
+        }
+      }
+    };
   }
 
   protected void ensureTransactionIsInvalid(
