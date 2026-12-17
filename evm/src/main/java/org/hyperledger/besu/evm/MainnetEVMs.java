@@ -87,6 +87,7 @@ import org.hyperledger.besu.evm.operation.JumpDestOperation;
 import org.hyperledger.besu.evm.operation.JumpOperation;
 import org.hyperledger.besu.evm.operation.JumpiOperation;
 import org.hyperledger.besu.evm.operation.Keccak256Operation;
+import org.hyperledger.besu.evm.operation.KeccakF1600Operation;
 import org.hyperledger.besu.evm.operation.LogOperation;
 import org.hyperledger.besu.evm.operation.LtOperation;
 import org.hyperledger.besu.evm.operation.MCopyOperation;
@@ -1287,6 +1288,9 @@ public class MainnetEVMs {
 
     // EIP-7851: SETSELFDELEGATE
     registry.put(new SetSelfDelegateOperation(gasCalculator));
+
+    // EIP-8563: KECCAKF1600
+    registry.put(new KeccakF1600Operation(gasCalculator));
   }
 
   // Opcodes that halt in the EIP-8141 pure context.

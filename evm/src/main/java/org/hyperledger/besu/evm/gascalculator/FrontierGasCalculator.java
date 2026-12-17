@@ -19,6 +19,7 @@ import static org.hyperledger.besu.evm.internal.Words.clampedMultiply;
 import static org.hyperledger.besu.evm.internal.Words.clampedToInt;
 import static org.hyperledger.besu.evm.internal.Words.numWords;
 
+import org.hyperledger.besu.crypto.KeccakF1600;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Transaction;
 import org.hyperledger.besu.datatypes.Wei;
@@ -107,6 +108,9 @@ public class FrontierGasCalculator implements GasCalculator {
   private static final long LOG_OPERATION_TOPIC_GAS_COST = 375L;
 
   private static final long KECCAK256_OPERATION_BASE_GAS_COST = 30L;
+
+  // EIP-8563 KECCAKF1600, provisional: the cost of KECCAK256 over 135 bytes, one permutation.
+  private static final long KECCAKF1600_OPERATION_GAS_COST = 60L;
 
   /** The constant KECCAK256_OPERATION_WORD_GAS_COST. */
   static final long KECCAK256_OPERATION_WORD_GAS_COST = 6L;
@@ -494,6 +498,13 @@ public class FrontierGasCalculator implements GasCalculator {
         KECCAK256_OPERATION_WORD_GAS_COST,
         offset,
         length);
+  }
+
+  @Override
+  public long keccakF1600OperationGasCost(final MessageFrame frame, final long offset) {
+    return clampedAdd(
+        KECCAKF1600_OPERATION_GAS_COST,
+        memoryExpansionGasCost(frame, offset, KeccakF1600.STATE_SIZE));
   }
 
   @Override
