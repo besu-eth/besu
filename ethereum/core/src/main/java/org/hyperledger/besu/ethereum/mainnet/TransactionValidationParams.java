@@ -204,9 +204,9 @@ public interface TransactionValidationParams {
   }
 
   /**
-   * Returns validation params for calls such as eth_call that may exceed the sender's balance:
-   * like {@link #transactionSimulatorAllowExceedingBalanceAndFutureNonce()}, but without the
-   * execution gas cap.
+   * Returns validation params for calls such as eth_call that may exceed the sender's balance: like
+   * {@link #transactionSimulatorAllowExceedingBalanceAndFutureNonce()}, but without the execution
+   * gas cap.
    */
   static TransactionValidationParams ethCallAllowExceedingBalance() {
     return ethCallAllowExceedingBalanceParams;
