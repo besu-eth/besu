@@ -25,9 +25,8 @@
     "jsonrpc": "2.0",
     "id": 1,
     "error": {
-      "code": -32603,
-      "message": "Internal error",
-      "data": "transfer value 0x1 exceeds transaction sender account balance 0x0 for sender 0x000000000000000000000000000000000000dead"
+      "code": -32004,
+      "message": "Insufficient funds for transfer (transfer value 0x1 exceeds transaction sender account balance 0x0 for sender 0x000000000000000000000000000000000000dead)"
     }
   },
   "statusCode": 200

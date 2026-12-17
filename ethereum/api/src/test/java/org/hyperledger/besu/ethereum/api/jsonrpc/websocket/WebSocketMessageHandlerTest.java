@@ -198,6 +198,77 @@ public class WebSocketMessageHandlerTest {
   }
 
   @Test
+  public void batchOverMaxBatchSizeIsRejectedWithoutExecutingAnyRequest()
+      throws InterruptedException {
+    final WebSocketMessageHandler limitedHandler = handlerWithMaxBatchSize(2);
+    final JsonObject requestJson = new JsonObject().put("id", 1).put("method", "eth_x");
+    final JsonArray arrayJson = new JsonArray(List.of(requestJson, requestJson, requestJson));
+    when(websocketMock.writeFrame(argThat(this::isFinalFrame)))
+        .then(completeOnLastFrame(testContext));
+
+    limitedHandler.handle(websocketMock, arrayJson.toBuffer(), Optional.empty());
+
+    testContext.awaitCompletion(
+        WebSocketMessageHandlerTest.VERTX_AWAIT_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+    // the same single error the HTTP transport returns for an oversized batch
+    verify(websocketMock)
+        .writeFrame(
+            argThat(
+                isFrameWithText(
+                    Json.encode(
+                        new JsonRpcErrorResponse(null, RpcErrorType.EXCEEDS_RPC_MAX_BATCH_SIZE)))));
+    verifyNoInteractions(jsonRpcMethodMock);
+  }
+
+  @Test
+  public void batchAtMaxBatchSizeIsExecuted() throws InterruptedException {
+    assertBatchOfThreeIsExecutedWithMaxBatchSize(3);
+  }
+
+  @Test
+  public void nonPositiveMaxBatchSizeMeansNoLimit() throws InterruptedException {
+    assertBatchOfThreeIsExecutedWithMaxBatchSize(-1);
+  }
+
+  private void assertBatchOfThreeIsExecutedWithMaxBatchSize(final int maxBatchSize)
+      throws InterruptedException {
+    final WebSocketMessageHandler limitedHandler = handlerWithMaxBatchSize(maxBatchSize);
+    final JsonObject requestJson = new JsonObject().put("id", 1).put("method", "eth_x");
+    final JsonArray arrayJson = new JsonArray(List.of(requestJson, requestJson, requestJson));
+    final JsonRpcRequestContext expectedRequest =
+        new JsonRpcRequestContext(requestJson.mapTo(WebSocketRpcRequest.class));
+    final JsonRpcSuccessResponse expectedSingleResponse = new JsonRpcSuccessResponse(1, null);
+    when(jsonRpcMethodMock.response(eq(expectedRequest))).thenReturn(expectedSingleResponse);
+    when(websocketMock.writeFrame(argThat(this::isFinalFrame)))
+        .then(completeOnLastFrame(testContext));
+
+    limitedHandler.handle(websocketMock, arrayJson.toBuffer(), Optional.empty());
+
+    testContext.awaitCompletion(
+        WebSocketMessageHandlerTest.VERTX_AWAIT_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+    verify(websocketMock)
+        .writeFrame(
+            argThat(
+                isFrameWithText(
+                    Json.encode(
+                        new JsonArray(
+                            List.of(
+                                expectedSingleResponse,
+                                expectedSingleResponse,
+                                expectedSingleResponse))))));
+    verify(jsonRpcMethodMock, Mockito.times(3)).response(eq(expectedRequest));
+  }
+
+  private WebSocketMessageHandler handlerWithMaxBatchSize(final int maxBatchSize) {
+    return new WebSocketMessageHandler(
+        vertx,
+        new JsonRpcExecutor(new BaseJsonRpcProcessor(), methods),
+        mock(EthScheduler.class),
+        TimeoutOptions.defaultOptions().getTimeoutSeconds(),
+        maxBatchSize);
+  }
+
+  @Test
   public void jsonDecodeFailureShouldRespondInvalidRequest() throws InterruptedException {
 
     final JsonRpcErrorResponse expectedResponse =
