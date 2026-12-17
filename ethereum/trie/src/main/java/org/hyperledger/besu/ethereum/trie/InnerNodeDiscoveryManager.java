@@ -57,6 +57,12 @@ public class InnerNodeDiscoveryManager<V> extends StoredNodeFactory<V> {
   }
 
   @Override
+  protected boolean decodesHashedBranchesDirectly() {
+    // decodeBranch below must see every branch
+    return false;
+  }
+
+  @Override
   protected Node<V> decodeExtension(
       final Bytes location,
       final Bytes path,

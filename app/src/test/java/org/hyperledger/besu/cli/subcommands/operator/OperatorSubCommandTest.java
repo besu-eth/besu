@@ -23,14 +23,19 @@ import static java.util.Collections.singletonList;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.contentOf;
 import static org.hyperledger.besu.cli.subcommands.operator.OperatorSubCommandTest.Cmd.cmd;
+import static org.hyperledger.besu.ethereum.api.query.cache.TransactionLogBloomCacher.BLOCKS_PER_BLOOM_CACHE;
+import static org.mockito.Mockito.when;
 
 import org.hyperledger.besu.cli.CommandTestAbstract;
+import org.hyperledger.besu.controller.BesuController;
 import org.hyperledger.besu.crypto.SECP256K1;
 import org.hyperledger.besu.crypto.SECP256R1;
 import org.hyperledger.besu.crypto.SECPPrivateKey;
 import org.hyperledger.besu.crypto.SECPPublicKey;
 import org.hyperledger.besu.crypto.SignatureAlgorithm;
 import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
+import org.hyperledger.besu.ethereum.core.BlockHeader;
+import org.hyperledger.besu.ethereum.core.BlockHeaderTestFixture;
 import org.hyperledger.besu.util.BesuVersionUtils;
 
 import java.io.File;
@@ -54,6 +59,9 @@ import org.apache.tuweni.bytes.Bytes32;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.junit.jupiter.MockitoExtension;
 import picocli.CommandLine.Model.CommandSpec;
 
@@ -131,6 +139,54 @@ public class OperatorSubCommandTest extends CommandTestAbstract {
     assertThat(commandOutput.toString(UTF_8))
         .isEqualToIgnoringWhitespace(BesuVersionUtils.version());
     assertThat(commandErrorOutput.toString(UTF_8)).isEmpty();
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {0, 1, 2})
+  public void shouldGenerateLogBloomCacheForChainHeadSegment(
+      final int segment, @TempDir final Path dataDir) {
+    final long chainHead = (long) segment * BLOCKS_PER_BLOOM_CACHE;
+    final BlockHeader headHeader = new BlockHeaderTestFixture().number(chainHead).buildHeader();
+    when(mockMutableBlockchain.getChainHeadBlockNumber()).thenReturn(chainHead);
+    when(mockMutableBlockchain.getBlockHeader(chainHead)).thenReturn(Optional.of(headHeader));
+
+    final TestBesuCommand command =
+        parseCommand(
+            "--data-path",
+            dataDir.toString(),
+            OperatorSubCommand.COMMAND_NAME,
+            "generate-log-bloom-cache",
+            "--start-block",
+            Long.toString(chainHead));
+
+    assertThat(command.getExitCode()).isZero();
+    final Path cacheDir = dataDir.resolve(BesuController.CACHE_PATH);
+    final String cacheFile = "logBloom-" + segment + ".cache";
+    assertThat(cacheDir.toFile().list()).containsExactly(cacheFile);
+    assertThat(cacheDir.resolve(cacheFile))
+        .hasBinaryContent(headHeader.getLogsBloom().getBytes().toArray());
+  }
+
+  @ParameterizedTest
+  @ValueSource(longs = {BLOCKS_PER_BLOOM_CACHE, BLOCKS_PER_BLOOM_CACHE + 1L})
+  public void shouldKeepExplicitLogBloomCacheEndBlockExclusive(
+      final long chainHead, @TempDir final Path dataDir) {
+    when(mockMutableBlockchain.getChainHeadBlockNumber()).thenReturn(chainHead);
+    final String segmentStart = Integer.toString(BLOCKS_PER_BLOOM_CACHE);
+
+    final TestBesuCommand command =
+        parseCommand(
+            "--data-path",
+            dataDir.toString(),
+            OperatorSubCommand.COMMAND_NAME,
+            "generate-log-bloom-cache",
+            "--start-block",
+            segmentStart,
+            "--end-block",
+            segmentStart);
+
+    assertThat(command.getExitCode()).isZero();
+    assertThat(dataDir.resolve(BesuController.CACHE_PATH).toFile().list()).isEmpty();
   }
 
   @Test

@@ -132,6 +132,61 @@ class JsonRpcIpcServiceTest {
   }
 
   @Test
+  void batchOverMaxBatchSizeIsRejectedWithoutExecutingAnyRequest() {
+    final Path socketPath = tempDir.resolve("besu-test.ipc");
+    final JsonRpcMethod testMethod = mock(JsonRpcMethod.class);
+    // without the limit the batch would run and answer three results instead of the error
+    when(testMethod.response(any())).thenReturn(new JsonRpcSuccessResponse(1, "OK"));
+    final JsonRpcIpcService service =
+        new JsonRpcIpcService(
+            vertx,
+            socketPath,
+            new JsonRpcExecutor(new BaseJsonRpcProcessor(), Map.of("test_method", testMethod)),
+            Optional.empty(),
+            2);
+    // the same single error the HTTP transport returns for an oversized batch
+    final String expectedResponse =
+        "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32005,\"message\":\"Number of requests exceeds max batch size\"}}\n";
+
+    assertSocketCall(service, socketPath, expectedResponse, batchOfThree());
+  }
+
+  @Test
+  void batchAtMaxBatchSizeIsExecuted() {
+    assertBatchOfThreeIsExecutedWithMaxBatchSize(3);
+  }
+
+  @Test
+  void nonPositiveMaxBatchSizeMeansNoLimit() {
+    assertBatchOfThreeIsExecutedWithMaxBatchSize(-1);
+  }
+
+  private void assertBatchOfThreeIsExecutedWithMaxBatchSize(final int maxBatchSize) {
+    final Path socketPath = tempDir.resolve("besu-test.ipc");
+    final JsonRpcMethod testMethod = mock(JsonRpcMethod.class);
+    when(testMethod.response(any())).thenReturn(new JsonRpcSuccessResponse(1, "OK"));
+    final JsonRpcIpcService service =
+        new JsonRpcIpcService(
+            vertx,
+            socketPath,
+            new JsonRpcExecutor(new BaseJsonRpcProcessor(), Map.of("test_method", testMethod)),
+            Optional.empty(),
+            maxBatchSize);
+    final String okResponse = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"OK\"}";
+
+    assertSocketCall(
+        service,
+        socketPath,
+        "[" + okResponse + "," + okResponse + "," + okResponse + "]\n",
+        batchOfThree());
+  }
+
+  private static Buffer batchOfThree() {
+    final JsonObject request = new JsonObject().put("id", 1).put("method", "test_method");
+    return new JsonArray(Arrays.asList(request, request, request)).toBuffer();
+  }
+
+  @Test
   void validJsonButNotRpcShouldReturnInvalidRequest() {
     final Path socketPath = tempDir.resolve("besu-test.ipc");
     final JsonRpcIpcService service =

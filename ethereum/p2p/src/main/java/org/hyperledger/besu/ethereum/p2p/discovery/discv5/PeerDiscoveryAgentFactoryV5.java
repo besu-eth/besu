@@ -35,6 +35,7 @@ import org.hyperledger.besu.ethereum.storage.StorageProvider;
 import org.hyperledger.besu.nat.NatService;
 import org.hyperledger.besu.plugin.services.MetricsSystem;
 
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.util.List;
 import java.util.Objects;
@@ -224,32 +225,74 @@ public final class PeerDiscoveryAgentFactoryV5 implements PeerDiscoveryAgentFact
    * provides the earliest possible filtering — raw UDP packets from disallowed IPs are dropped
    * before protocol processing.
    *
-   * <p>The {@code allow(NodeRecord)} method first checks the node record's addresses via the same
-   * IP-level permissions, then creates a {@link DiscoveryPeer} from the ENR and checks full {@link
+   * <p>The {@code allow(NodeRecord, InetSocketAddress)} method first rejects a record if any
+   * address it advertises is one the sending peer could not legitimately introduce, such as a
+   * loopback address sent by a peer on the public internet (see {@link
+   * DiscoveryConfiguration#isDiscoveredPeerAddressAllowed}). The library applies it, with the
+   * address the record was received from, both to records in NODES responses and to the record a
+   * peer presents for itself in a handshake (discovery 26.12.1 and later), so such records never
+   * reach lookup results or the table. The {@code allow(NodeRecord)} overload, for a record with no
+   * sender, measures it against the local node's own address instead; the library no longer calls
+   * it, so it is only a fallback. It then checks the record's addresses via the same IP-level
+   * permissions, then creates a {@link DiscoveryPeer} from the ENR and checks full {@link
    * PeerPermissions} including node ID-based and enode-based rules.
    *
    * @return the address access policy
    */
   AddressAccessPolicy createAddressAccessPolicy() {
-    if (peerPermissions == PeerPermissions.NOOP) {
-      return AddressAccessPolicy.ALLOW_ALL;
-    }
+    final DiscoveryConfiguration discoveryConfig = config.discoveryConfiguration();
+    final boolean noPermissions = peerPermissions == PeerPermissions.NOOP;
 
     return new AddressAccessPolicy() {
       @Override
       public boolean allow(final InetSocketAddress address) {
-        return peerPermissions.isPermitted(address);
+        return noPermissions || peerPermissions.isPermitted(address);
+      }
+
+      @Override
+      public boolean allow(final NodeRecord record, final InetSocketAddress learnedFrom) {
+        // A record from a NODES response, or one a peer presents for itself in a handshake: the
+        // peer it came from bounds the addresses it may introduce, so a node on the public
+        // internet cannot steer us at a private address
+        return allow(record, learnedFrom.getAddress());
       }
 
       @Override
       public boolean allow(final NodeRecord record) {
+        // A record with no sender. Discovery 26.12.1 passes the sender for every record it
+        // receives, so this is only a fallback; the local node's own address stands in as the
+        // reference scope.
+        return allow(record, (InetAddress) null);
+      }
+
+      private boolean allow(final NodeRecord record, final InetAddress learnedFrom) {
         // Check IP-level permissions on all available addresses (IPv4 and IPv6).
         // A dual-stack ENR carries separate ip/ip6, udp/udp6, tcp/tcp6 fields;
         // every advertised address must pass the subnet check.
-        final Optional<InetSocketAddress> udp = record.getUdpAddress();
-        final Optional<InetSocketAddress> udp6 = record.getUdp6Address();
-        final Optional<InetSocketAddress> tcp = record.getTcpAddress();
-        final Optional<InetSocketAddress> tcp6 = record.getTcp6Address();
+        final Optional<InetSocketAddress> udp;
+        final Optional<InetSocketAddress> udp6;
+        final Optional<InetSocketAddress> tcp;
+        final Optional<InetSocketAddress> tcp6;
+        try {
+          udp = record.getUdpAddress();
+          udp6 = record.getUdp6Address();
+          tcp = record.getTcpAddress();
+          tcp6 = record.getTcp6Address();
+        } catch (final RuntimeException e) {
+          // The address getters throw on an out-of-range port.
+          LOG.trace("DiscV5: Rejecting peer with malformed address in NodeRecord", e);
+          return false;
+        }
+
+        // Every advertised address must also be one this record could legitimately introduce,
+        // given where it came from. This keeps such records out of lookup results (and so out of
+        // the RLPx dial) and out of the table.
+        if (!hasAllowedAddressClasses(record, List.of(udp, udp6, tcp, tcp6), learnedFrom)) {
+          return false;
+        }
+        if (noPermissions) {
+          return true;
+        }
 
         if (!isAddressPermitted(udp)
             || !isAddressPermitted(udp6)
@@ -301,6 +344,26 @@ public final class PeerDiscoveryAgentFactoryV5 implements PeerDiscoveryAgentFact
 
       private boolean isAddressPermitted(final Optional<InetSocketAddress> address) {
         return address.isEmpty() || peerPermissions.isPermitted(address.get());
+      }
+
+      private boolean hasAllowedAddressClasses(
+          final NodeRecord record,
+          final List<Optional<InetSocketAddress>> addresses,
+          final InetAddress learnedFrom) {
+        final boolean allowed =
+            addresses.stream()
+                .flatMap(Optional::stream)
+                .map(InetSocketAddress::getAddress)
+                .filter(Objects::nonNull)
+                .allMatch(
+                    ip ->
+                        learnedFrom == null
+                            ? discoveryConfig.isDiscoveredPeerAddressAllowedForLocalNode(ip)
+                            : discoveryConfig.isDiscoveredPeerAddressAllowed(ip, learnedFrom));
+        if (!allowed) {
+          LOG.trace("DiscV5: Rejecting peer with a disallowed address: {}", record);
+        }
+        return allowed;
       }
     };
   }
