@@ -282,6 +282,60 @@ class TraceReplayTransactionTest {
   }
 
   @Test
+  void shouldReportStateDiffForTransactionHaltedBeforeTopFrameStarts() {
+    // Amsterdam charges the NEW_ACCOUNT state gas of an empty recipient before the top frame runs,
+    // so a 21,000 gas value transfer to it halts without running an opcode or recording a frame.
+    final BigInteger chainId = BigInteger.valueOf(3503995874084926L);
+    schedule =
+        MainnetProtocolSchedule.fromConfig(
+            getGenesisConfigOptions(
+                "/org/hyperledger/besu/ethereum/api/jsonrpc/trace/signed-transaction/genesis-amsterdam.json"),
+            MiningConfiguration.newDefault(),
+            new BadBlockManager(),
+            false,
+            BalConfiguration.DEFAULT,
+            new NoOpMetricsSystem());
+    queries =
+        new BlockchainQueries(schedule, blockchain, archive, MiningConfiguration.newDefault());
+    method = new TraceReplayTransaction(schedule, queries);
+    final Address emptyRecipient =
+        Address.fromHexString("0x00000000000000000000000000000000000dead0");
+    setBlock(
+        List.of(
+            new TransactionTestFixture()
+                .sender(sender)
+                .nonce(0)
+                .to(Optional.of(emptyRecipient))
+                .gasLimit(21_000)
+                .gasPrice(Wei.of(2))
+                .value(Wei.of(7))
+                .chainId(Optional.of(chainId))
+                .createTransaction(keys)));
+    final List<String> types = List.of("trace", "stateDiff");
+
+    final JsonNode single = replay(0, types);
+    assertThat(single.at("/trace/0/error").asText()).isEqualTo("Out of gas");
+    final JsonNode diff = single.get("stateDiff");
+    final JsonNode senderDiff = diff.get(sender.toHexString());
+    assertThat(senderDiff).as("sender in %s", diff).isNotNull();
+    assertThat(senderDiff.at("/nonce/*/from").asText()).isEqualTo("0x0");
+    assertThat(senderDiff.at("/nonce/*/to").asText()).isEqualTo("0x1");
+    // The whole gas limit is paid at the gas price, and the value is not transferred.
+    assertThat(senderDiff.at("/balance/*/from").asText()).isEqualTo(hex(1_000_000_000L));
+    assertThat(senderDiff.at("/balance/*/to").asText()).isEqualTo(hex(1_000_000_000L - 42_000L));
+    // The base fee of 1 wei per gas is burnt, so the coinbase receives the 1 wei per gas tip.
+    final JsonNode coinbaseDiff = diff.get(BENEFICIARY.toHexString());
+    assertThat(coinbaseDiff).as("coinbase in %s", diff).isNotNull();
+    assertThat(coinbaseDiff.at("/balance/+").asText()).isEqualTo(hex(21_000L));
+    assertThat(diff.has(emptyRecipient.toHexString())).isFalse();
+    assertThat(replayBlock(types).get(0)).isEqualTo(single);
+  }
+
+  private static String hex(final long value) {
+    return "0x" + Long.toHexString(value);
+  }
+
+  @Test
   void shouldRejectAnythingButTwoParams() {
     final Hash hash = block.getBody().getTransactions().get(0).getHash();
     for (final Object[] params :
