@@ -55,6 +55,19 @@ jobs:
       tag: ${{ steps.inputs.outputs.tag }}
       image: ${{ steps.inputs.outputs.image }}
     steps:
+      - name: Check JAVA_VERSION matches main
+        # Fails when main moves to a new JDK and this workflow's JAVA_VERSION and JDK_IMAGE
+        # weren't updated with it, instead of telling every branch to rebase.
+        env:
+          REPO: ${{ github.repository }}
+        run: |
+          PROPS=gradle/gradle-daemon-jvm.properties
+          MAIN_JDK=$(curl -fsSL "https://raw.githubusercontent.com/$REPO/$GITHUB_SHA/$PROPS" \
+            | sed -n 's/^toolchainVersion=\([0-9]*\).*/\1/p')
+          if [[ "$MAIN_JDK" != "$JAVA_VERSION" || "$JDK_IMAGE" != *"eclipse-temurin:$JAVA_VERSION."* ]]; then
+            echo "::error::$PROPS at $GITHUB_SHA asks for JDK '${MAIN_JDK:-nothing}', but this workflow has JAVA_VERSION=$JAVA_VERSION and JDK_IMAGE=$JDK_IMAGE. Update both to match."
+            exit 1
+          fi
       - name: Validate inputs
         id: inputs
         env:
