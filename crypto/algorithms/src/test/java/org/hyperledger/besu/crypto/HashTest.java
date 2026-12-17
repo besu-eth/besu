@@ -53,6 +53,23 @@ public class HashTest {
   private static final String outputBlake2bf =
       "bd45dd07a6eac13eec520b6aac885a1a89ea882978ae1a07472cc3e8cd358fd1a4d431c1a7d03f4a2bf746506779a970bfc5477026701076eda181e16acc24bc";
 
+  /** Validate SHAKE256 against FIPS 202 outputs, of any length. */
+  @Test
+  public void shake256Output() {
+    assertThat(Hash.shake256(Bytes.EMPTY, 40))
+        .isEqualTo(
+            Bytes.fromHexString(
+                "46b9dd2b0ba88d13233b3feb743eeb243fcd52ea62b81b82b50c27646ed5762fd75dc4ddd8c0f200"));
+    final Bytes abc = Bytes.wrap("abc".getBytes(UTF_8));
+    assertThat(Hash.shake256(abc, 40))
+        .isEqualTo(
+            Bytes.fromHexString(
+                "483366601360a8771c6863080cc4114d8db44530f8f1e1ee4f94ea37e78b5739d5a15bef186a5386"));
+    // A shorter output is a prefix of a longer one, and differs from keccak256 from the start.
+    assertThat(Hash.shake256(abc, 32)).isEqualTo(Hash.shake256(abc, 40).slice(0, 32));
+    assertThat(Hash.shake256(abc, 32)).isNotEqualTo(Hash.keccak256(abc));
+  }
+
   /** Validate keccak256 hash. */
   @Test
   public void keccak256Hash() {

@@ -40,6 +40,7 @@ import org.hyperledger.besu.ethereum.mainnet.ValidationResult;
 import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.fluent.SimpleAccount;
+import org.hyperledger.besu.evm.frame.ProofClaim;
 import org.hyperledger.besu.evm.gascalculator.AmsterdamGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
@@ -271,13 +272,13 @@ class FrameTransactionPoolPolicyTest {
             "a leanSPHINCS proof",
             List.of(
                 SENDER_PROOF,
-                proof(Address.LEANSPHINCS_VERIFIER, OTHER, 23_600L, 6_812),
+                proof(Address.LEANSPHINCS_VERIFIER, OTHER, 23_600L, 6_772),
                 SELF_VERIFY)),
         Arguments.of(
             "an expiry verifier after two proofs",
             List.of(
                 SENDER_PROOF,
-                proof(Address.LEANSPHINCS_VERIFIER, OTHER, 23_600L, 6_812),
+                proof(Address.LEANSPHINCS_VERIFIER, OTHER, 23_600L, 6_772),
                 EXPIRY_VERIFY,
                 SELF_VERIFY)));
   }
@@ -327,13 +328,13 @@ class FrameTransactionPoolPolicyTest {
                     0L,
                     Wei.ZERO,
                     Bytes.concatenate(
-                        Bytes32.leftPad(SENDER.getBytes()),
-                        Bytes32.leftPad(Bytes.of(1)),
+                        ProofClaim.encode(
+                            Bytes32.leftPad(SENDER.getBytes()), Bytes32.leftPad(Bytes.of(1))),
                         Bytes.wrap(new byte[65]))),
                 SELF_VERIFY)),
         Arguments.of(
             "a leanSPHINCS proof of the sender",
-            List.of(proof(Address.LEANSPHINCS_VERIFIER, SENDER, 23_600L, 6_812), SELF_VERIFY)),
+            List.of(proof(Address.LEANSPHINCS_VERIFIER, SENDER, 23_600L, 6_772), SELF_VERIFY)),
         Arguments.of(
             "self_verify with data",
             List.of(
@@ -613,7 +614,8 @@ class FrameTransactionPoolPolicyTest {
         0L,
         Wei.ZERO,
         Bytes.concatenate(
-            Bytes32.leftPad(key.getBytes()), Bytes32.ZERO, Bytes.wrap(new byte[size])));
+            ProofClaim.encode(Bytes32.leftPad(key.getBytes()), Bytes32.ZERO),
+            Bytes.wrap(new byte[size])));
   }
 
   private static Frame expiryVerify(final long executionGasLimit, final long deadline) {

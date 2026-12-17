@@ -17,18 +17,25 @@ package org.hyperledger.besu.evm.precompile;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 
-import org.hyperledger.besu.crypto.Hash;
 import org.hyperledger.besu.crypto.KeyPair;
 import org.hyperledger.besu.crypto.LeanSphincsVerifier;
+import org.hyperledger.besu.crypto.NativeLeanSphincsVerifier;
 import org.hyperledger.besu.crypto.SECPSignature;
 import org.hyperledger.besu.crypto.SignatureAlgorithm;
 import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.evm.frame.MessageFrame;
+import org.hyperledger.besu.evm.frame.ProofClaim;
 import org.hyperledger.besu.evm.gascalculator.AmsterdamGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 
+import java.io.IOException;
 import java.math.BigInteger;
+import java.net.URISyntaxException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.Map;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
@@ -44,8 +51,8 @@ class ProtocolVerifiersTest {
 
   private final MessageFrame messageFrame = mock(MessageFrame.class);
 
-  private static Bytes input(final Bytes key, final Bytes32 msg, final Bytes proof) {
-    return Bytes.concatenate(Bytes32.leftPad(key), msg, proof);
+  private static Bytes input(final Bytes key, final Bytes msg, final Bytes proof) {
+    return Bytes.concatenate(ProofClaim.encode(key, msg), proof);
   }
 
   // secp256k1
@@ -54,7 +61,8 @@ class ProtocolVerifiersTest {
   private static final BigInteger SECP256K1N = SECP256K1.getCurve().getN();
   private final KeyPair secp256k1Keys =
       SECP256K1.createKeyPair(SECP256K1.createPrivateKey(BigInteger.valueOf(0x8141)));
-  private final Address signer = Address.extract(secp256k1Keys.getPublicKey());
+  private final Bytes32 signer =
+      Bytes32.leftPad(Address.extract(secp256k1Keys.getPublicKey()).getBytes());
   private final Secp256k1ProtocolVerifier secp256k1Verifier =
       new Secp256k1ProtocolVerifier(GAS_CALCULATOR);
 
@@ -69,13 +77,16 @@ class ProtocolVerifiersTest {
 
   @Test
   void secp256k1SignatureOfTheSignerHolds() {
-    assertThat(secp256k1Verifier.verify(input(signer.getBytes(), MSG, secp256k1Proof()))).isTrue();
+    final Bytes input = input(signer, MSG, secp256k1Proof());
+
+    assertThat(input.size()).isEqualTo(131);
+    assertThat(secp256k1Verifier.verify(input)).isTrue();
     assertThat(secp256k1Verifier.gasCost()).isEqualTo(3_000L);
   }
 
   @Test
   void aMessageCallHaltsEvenWithAValidSignature() {
-    final Bytes input = input(signer.getBytes(), MSG, secp256k1Proof());
+    final Bytes input = input(signer, MSG, secp256k1Proof());
 
     assertThat(secp256k1Verifier.gasRequirement(input)).isZero();
     final PrecompiledContract.PrecompileContractResult result =
@@ -86,18 +97,32 @@ class ProtocolVerifiersTest {
   @Test
   void secp256k1ClaimFailsForAnotherKeyMessageOrLength() {
     final Bytes proof = secp256k1Proof();
-    final Address other =
-        Address.extract(
-            SECP256K1
-                .createKeyPair(SECP256K1.createPrivateKey(BigInteger.valueOf(0x8142)))
-                .getPublicKey());
+    final Bytes32 other =
+        Bytes32.leftPad(
+            Address.extract(
+                    SECP256K1
+                        .createKeyPair(SECP256K1.createPrivateKey(BigInteger.valueOf(0x8142)))
+                        .getPublicKey())
+                .getBytes());
 
-    assertThat(secp256k1Verifier.verify(input(other.getBytes(), MSG, proof))).isFalse();
-    assertThat(secp256k1Verifier.verify(input(signer.getBytes(), OTHER_MSG, proof))).isFalse();
-    assertThat(
-            secp256k1Verifier.verify(
-                input(signer.getBytes(), MSG, Bytes.concatenate(proof, Bytes.of(0)))))
+    assertThat(secp256k1Verifier.verify(input(other, MSG, proof))).isFalse();
+    assertThat(secp256k1Verifier.verify(input(signer, OTHER_MSG, proof))).isFalse();
+    assertThat(secp256k1Verifier.verify(input(signer, MSG, Bytes.concatenate(proof, Bytes.of(0)))))
         .isFalse();
+  }
+
+  // The verifier accepts only a 32-byte key and a 32-byte message, whatever their bytes.
+  @Test
+  void secp256k1ClaimFailsForOtherClaimLengths() {
+    final Bytes proof = secp256k1Proof();
+    final Bytes paddedSigner = Bytes.concatenate(Bytes.of(0), signer);
+
+    assertThat(secp256k1Verifier.verify(input(paddedSigner, MSG, proof))).isFalse();
+    assertThat(secp256k1Verifier.verify(input(signer, Bytes.concatenate(MSG, Bytes.of(0)), proof)))
+        .isFalse();
+    // The same bytes with the lengths swapped for a 33-byte key and a 31-byte message.
+    final Bytes swapped = Bytes.concatenate(Bytes.of(33, 31), input(signer, MSG, proof).slice(2));
+    assertThat(secp256k1Verifier.verify(swapped)).isFalse();
   }
 
   @Test
@@ -110,63 +135,95 @@ class ProtocolVerifiersTest {
     // The high-s twin recovers the same signer, with the other recovery id.
     assertThat(
             secp256k1Verifier.verify(
-                input(signer.getBytes(), MSG, secp256k1Proof(1 - v, r, SECP256K1N.subtract(s)))))
+                input(signer, MSG, secp256k1Proof(1 - v, r, SECP256K1N.subtract(s)))))
         .isFalse();
-    assertThat(secp256k1Verifier.verify(input(signer.getBytes(), MSG, secp256k1Proof(v + 2, r, s))))
-        .isFalse();
+    assertThat(secp256k1Verifier.verify(input(signer, MSG, secp256k1Proof(v + 2, r, s)))).isFalse();
   }
 
   // leanSPHINCS, through a verifier that accepts one public key, message and signature
 
   private static final Bytes PUBLIC_KEY = Bytes.repeat((byte) 0x0c, 40);
-  private static final Bytes PUBLIC_KEY_HASH = Hash.keccak256(PUBLIC_KEY);
+  private static final Bytes WIDE_MSG = Bytes.repeat((byte) 0x5e, 40);
   private static final Bytes SIGNATURE = Bytes.repeat((byte) 0x51, 6_772);
   private final LeanSphincsProtocolVerifier leanSphincsVerifier =
       new LeanSphincsProtocolVerifier(
           GAS_CALCULATOR,
           (publicKey, message, signature) ->
               publicKey.equals(PUBLIC_KEY)
-                  && message.equals(Bytes.concatenate(MSG, Bytes.wrap(new byte[8])))
+                  && message.equals(WIDE_MSG)
                   && signature.equals(SIGNATURE));
 
-  private static Bytes leanSphincsInput(final Bytes key, final Bytes32 msg, final Bytes signature) {
-    return input(key, msg, Bytes.concatenate(PUBLIC_KEY, signature));
-  }
-
   @Test
-  void leanSphincsVerifierGetsThePublicKeyPaddedMessageAndSignature() {
-    final Bytes input = leanSphincsInput(PUBLIC_KEY_HASH, MSG, SIGNATURE);
+  void leanSphincsVerifierGetsThePublicKeyMessageAndSignatureUnchanged() {
+    final Bytes input = input(PUBLIC_KEY, WIDE_MSG, SIGNATURE);
 
     assertThat(input.size())
-        .isEqualTo(64 + LeanSphincsVerifier.PUBLIC_KEY_SIZE + LeanSphincsVerifier.SIGNATURE_SIZE)
-        .isEqualTo(6_876);
+        .isEqualTo(
+            2
+                + LeanSphincsVerifier.PUBLIC_KEY_SIZE
+                + LeanSphincsVerifier.MESSAGE_SIZE
+                + LeanSphincsVerifier.SIGNATURE_SIZE)
+        .isEqualTo(6_854);
     assertThat(leanSphincsVerifier.gasCost()).isEqualTo(23_500L);
     assertThat(leanSphincsVerifier.verify(input)).isTrue();
-    assertThat(leanSphincsVerifier.verify(leanSphincsInput(PUBLIC_KEY_HASH, OTHER_MSG, SIGNATURE)))
+    assertThat(
+            leanSphincsVerifier.verify(input(PUBLIC_KEY, Bytes.repeat((byte) 0xa1, 40), SIGNATURE)))
         .isFalse();
   }
 
+  // A 32-byte message, zero-padded, must not prove the 40-byte claim.
   @Test
-  void leanSphincsClaimFailsForAKeyOtherThanThePublicKeyHash() {
-    final Bytes flippedHash =
-        Bytes.concatenate(
-            PUBLIC_KEY_HASH.slice(0, 31), Bytes.of((byte) (PUBLIC_KEY_HASH.get(31) ^ 1)));
-
-    assertThat(leanSphincsVerifier.verify(leanSphincsInput(flippedHash, MSG, SIGNATURE))).isFalse();
+  void leanSphincsClaimFailsForOtherClaimLengths() {
+    assertThat(leanSphincsVerifier.verify(input(PUBLIC_KEY, WIDE_MSG.slice(0, 32), SIGNATURE)))
+        .isFalse();
     assertThat(
-            leanSphincsVerifier.verify(leanSphincsInput(PUBLIC_KEY.slice(0, 32), MSG, SIGNATURE)))
+            leanSphincsVerifier.verify(
+                input(Bytes.concatenate(PUBLIC_KEY, Bytes.of(0)), WIDE_MSG, SIGNATURE)))
         .isFalse();
   }
 
   @Test
   void leanSphincsClaimFailsForAnotherInputLength() {
-    assertThat(
-            leanSphincsVerifier.verify(leanSphincsInput(PUBLIC_KEY_HASH, MSG, SIGNATURE.slice(1))))
+    assertThat(leanSphincsVerifier.verify(input(PUBLIC_KEY, WIDE_MSG, SIGNATURE.slice(1))))
         .isFalse();
     assertThat(
             leanSphincsVerifier.verify(
-                leanSphincsInput(
-                    PUBLIC_KEY_HASH, MSG, Bytes.concatenate(SIGNATURE, Bytes.of(0x51)))))
+                input(PUBLIC_KEY, WIDE_MSG, Bytes.concatenate(SIGNATURE, Bytes.of(0x51)))))
         .isFalse();
+  }
+
+  // The resolved claims and proofs of the two proof frames of assets/eip-8141/mixed-signatures.json
+  // in ethereum/EIPs#12932 at ee55b436: a secp256k1 signature over the 32-byte signature hash and a
+  // leanSPHINCS signature over the 40-byte one.
+  @Test
+  void mixedSignatureVectorHolds() throws IOException, URISyntaxException {
+    final Map<String, Bytes> inputs = readInputs("eip8141-mixed-signatures.txt");
+    final LeanSphincsProtocolVerifier nativeLeanSphincs =
+        new LeanSphincsProtocolVerifier(GAS_CALCULATOR, new NativeLeanSphincsVerifier());
+
+    assertThat(secp256k1Verifier.verify(inputs.get("secp256k1"))).isTrue();
+    assertThat(nativeLeanSphincs.verify(inputs.get("leanSphincs"))).isTrue();
+    assertThat(nativeLeanSphincs.verify(flipLastByte(inputs.get("leanSphincs")))).isFalse();
+  }
+
+  private static Bytes flipLastByte(final Bytes bytes) {
+    final byte[] flipped = bytes.toArray();
+    flipped[flipped.length - 1] ^= 0x01;
+    return Bytes.wrap(flipped);
+  }
+
+  // Each line is "name: 0x...".
+  private static Map<String, Bytes> readInputs(final String resource)
+      throws IOException, URISyntaxException {
+    final Path file = Path.of(ProtocolVerifiersTest.class.getResource(resource).toURI());
+    final Map<String, Bytes> inputs = new HashMap<>();
+    for (final String line : Files.readAllLines(file)) {
+      final int colon = line.indexOf(':');
+      if (colon > 0) {
+        inputs.put(
+            line.substring(0, colon).trim(), Bytes.fromHexString(line.substring(colon + 1).trim()));
+      }
+    }
+    return inputs;
   }
 }

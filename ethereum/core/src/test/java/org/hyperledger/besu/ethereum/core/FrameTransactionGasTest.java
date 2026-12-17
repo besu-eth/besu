@@ -106,19 +106,19 @@ class FrameTransactionGasTest {
 
   /**
    * Worked out by hand from the EIP-8141 formulas, since no fixture exists for an EIP-8141-only
-   * fork. Intrinsic: 12,000 + 4 x 475 = 13,900; the proof frame's claim is 44 zero and 20 non-zero
-   * bytes, 124 tokens, and its 65-byte proof is priced by length, 260 tokens; the expiry data
-   * 0x000000006ad1479e is 20 tokens and the VERIFY data 0x00 one: 13,900 + 405 x 4 = 15,520. Floor:
-   * the frames encode to 162, 39, 11 and 31 bytes, so 12,000 + 64 x 243 = 27,552. max_gas adds the
+   * fork. Intrinsic: 12,000 + 4 x 475 = 13,900; the proof frame's claim is 44 zero and 22 non-zero
+   * bytes, 132 tokens, and its 65-byte proof is priced by length, 260 tokens; the expiry data
+   * 0x000000006ad1479e is 20 tokens and the VERIFY data 0x00 one: 13,900 + 413 x 4 = 15,552. Floor:
+   * the frames encode to 164, 39, 11 and 31 bytes, so 12,000 + 64 x 245 = 27,680. max_gas adds the
    * 43,100 frame execution gas to the intrinsic gas.
    */
   @Test
   void expiryTransferTransactionGas() {
     final Transaction transaction = expiryTransferTransaction();
 
-    assertThat(FrameTransactionGas.intrinsicGas(transaction)).isEqualTo(15_520L);
-    assertThat(FrameTransactionGas.calldataFloorGas(transaction)).isEqualTo(27_552L);
-    assertThat(transaction.getGasLimit()).isEqualTo(58_620L);
+    assertThat(FrameTransactionGas.intrinsicGas(transaction)).isEqualTo(15_552L);
+    assertThat(FrameTransactionGas.calldataFloorGas(transaction)).isEqualTo(27_680L);
+    assertThat(transaction.getGasLimit()).isEqualTo(58_652L);
   }
 
   /** Two empty frames encode to 9 bytes each: the floor is 12,000 + 64 x 18, with no frame cost. */
