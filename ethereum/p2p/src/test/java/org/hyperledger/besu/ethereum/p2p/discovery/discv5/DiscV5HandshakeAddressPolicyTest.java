@@ -18,6 +18,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.hyperledger.besu.ethereum.p2p.discovery.discv5.DiscV5LookupAddressPolicyTest.freeUdpPort;
 import static org.hyperledger.besu.ethereum.p2p.discovery.discv5.DiscV5LookupAddressPolicyTest.randomSigner;
+import static org.hyperledger.besu.ethereum.p2p.discovery.discv5.DiscV5LookupAddressPolicyTest.withEthEntry;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -149,10 +150,12 @@ class DiscV5HandshakeAddressPolicyTest {
 
     final Signer signer = randomSigner();
     final NodeRecord record =
-        new NodeRecordBuilder()
-            .signer(signer)
-            .address(advertisedIp, port, Optional.of(TCP_PORT), Optional.empty())
-            .build();
+        withEthEntry(
+            new NodeRecordBuilder()
+                .signer(signer)
+                .address(advertisedIp, port, Optional.of(TCP_PORT), Optional.empty())
+                .build(),
+            signer);
     final MutableDiscoverySystem remote =
         new DiscoverySystemBuilder()
             .signer(signer)
