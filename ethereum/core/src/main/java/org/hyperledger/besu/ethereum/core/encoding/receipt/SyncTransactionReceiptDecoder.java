@@ -14,7 +14,6 @@
  */
 package org.hyperledger.besu.ethereum.core.encoding.receipt;
 
-import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.LogsBloomFilter;
 import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.ethereum.core.SyncTransactionReceipt;
@@ -22,7 +21,6 @@ import org.hyperledger.besu.ethereum.rlp.BytesValueRLPInput;
 import org.hyperledger.besu.ethereum.rlp.RLP;
 import org.hyperledger.besu.ethereum.rlp.RLPException;
 import org.hyperledger.besu.ethereum.rlp.RLPInput;
-import org.hyperledger.besu.ethereum.rlp.SimpleNoCopyRlpEncoder;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -30,8 +28,6 @@ import java.util.List;
 import org.apache.tuweni.bytes.Bytes;
 
 public class SyncTransactionReceiptDecoder {
-
-  private static final SimpleNoCopyRlpEncoder RLP_ENCODER = new SimpleNoCopyRlpEncoder();
 
   public SyncTransactionReceipt decode(final Bytes rawRlp) {
     RLPInput rlpInput = RLP.input(rawRlp);
@@ -49,13 +45,18 @@ public class SyncTransactionReceiptDecoder {
     RLPInput receiptInput = rlpInput;
     Bytes transactionTypeCode = receiptInput.readBytes();
     if (transactionTypeCode.size() > 1) {
+      // An EIP-8141 frame receipt's payload is SSZ, which must not be read as RLP.
+      if (isFrameTransactionType(transactionTypeCode.slice(0, 1))) {
+        requireFullyConsumed(rlpInput);
+        return decodeTypedFrameReceipt(transactionTypeCode);
+      }
       receiptInput = new BytesValueRLPInput(transactionTypeCode.slice(1), false);
       transactionTypeCode = transactionTypeCode.slice(0, 1);
     }
     requireDefinedTransactionType(transactionTypeCode);
 
     if (isFrameTransactionType(transactionTypeCode)) {
-      return decodeTypedFrameReceipt(rawRlp, receiptInput);
+      return decodeTypedFrameReceipt(rawRlp);
     }
 
     receiptInput.enterList();
@@ -91,84 +92,35 @@ public class SyncTransactionReceiptDecoder {
   }
 
   /**
-   * Decodes an EIP-8141 frame receipt in the typed form, {@code 0x06 || rlp([cumulative_gas_used,
-   * payer, frame_receipts])}. This is its consensus encoding, so it is kept as is for the receipts
-   * root. eth/68 carries typed receipts this way, and some eth/69 peers (reth) send frame receipts
-   * this way too rather than in the form of {@link #decodeEth69FrameReceipt}; either way the bytes
-   * are checked against the receipts root of the block header.
+   * Decodes an EIP-8141 frame receipt in its EIP-2718 encoding, {@code 0x06 || serialize(receipt)},
+   * the form eth/68 carries, which is accepted on eth/69 and later too.
    *
-   * @param rawRlp the typed receipt
-   * @param payloadInput the RLP input positioned at the payload list
-   * @return the receipt, in its consensus encoding
+   * <p>The receipts root covers {@code 0x06 || hash_tree_root(receipt)}, which derives from the
+   * receipt's fields, not from these bytes. Decoding the payload strictly is what makes the stored
+   * bytes the only serialization of what the root covers, so that they can be decoded later.
+   *
+   * @param typedReceipt the receipt, {@code 0x06 || serialize(receipt)}
+   * @return the receipt, with its receipts trie value
    */
-  private SyncTransactionReceipt decodeTypedFrameReceipt(
-      final Bytes rawRlp, final RLPInput payloadInput) {
-    payloadInput.enterList();
-    readFrameReceiptFields(payloadInput);
-    payloadInput.leaveList();
-    return new SyncTransactionReceipt(rawRlp);
+  private SyncTransactionReceipt decodeTypedFrameReceipt(final Bytes typedReceipt) {
+    return new SyncTransactionReceipt(
+        typedReceipt, FrameTransactionReceiptSsz.decodeTrieValue(typedReceipt.slice(1)));
   }
 
   /**
    * Decodes an EIP-8141 frame receipt in the eth/69 form of the EIP-8141 Networking section, {@code
-   * [0x06, cumulative_gas_used, payer, frame_receipts]}, which geth and ethrex send. Moving the
-   * fields after the type into a list of their own gives the consensus encoding, {@code 0x06 ||
-   * rlp([cumulative_gas_used, payer, frame_receipts])}, which is what the receipts root is computed
-   * over and what is stored, as for a typed frame receipt.
+   * [0x06, serialize(receipt)]}. It is stored in its EIP-2718 encoding, as a typed frame receipt
+   * is.
    *
    * @param input the RLP input positioned after the type
    * @param transactionTypeCode the type field
-   * @return the receipt, in its consensus encoding
+   * @return the receipt, with its receipts trie value
    */
   private SyncTransactionReceipt decodeEth69FrameReceipt(
       final RLPInput input, final Bytes transactionTypeCode) {
-    final List<Bytes> payloadFields = readFrameReceiptFields(input);
+    final Bytes payload = input.readBytes();
     input.leaveList();
-    return new SyncTransactionReceipt(
-        Bytes.wrap(transactionTypeCode, RLP_ENCODER.encodeList(payloadFields)));
-  }
-
-  /**
-   * Reads the fields of an EIP-8141 frame receipt payload, {@code cumulative_gas_used, payer,
-   * [[status, [execution, state], logs], ...]}, from the current list, rejecting a receipt whose
-   * fields do not have that shape so that what is stored can be decoded later.
-   *
-   * @param input the RLP input positioned at the cumulative gas used
-   * @return the RLP encoding of each field
-   */
-  private List<Bytes> readFrameReceiptFields(final RLPInput input) {
-    final RLPInput cumulativeGasUsed = readFrameReceiptField(input);
-    cumulativeGasUsed.readLongScalar();
-    final RLPInput payer = readFrameReceiptField(input);
-    if (payer.readBytes().size() != Address.SIZE) {
-      throw new RLPException("Frame receipt payer is not " + Address.SIZE + " bytes long");
-    }
-    final RLPInput frameReceipts = readFrameReceiptField(input);
-    frameReceipts.enterList();
-    while (!frameReceipts.isEndOfCurrentList()) {
-      frameReceipts.enterList();
-      frameReceipts.readIntScalar(); // status
-      frameReceipts.enterList();
-      frameReceipts.readLongScalar(); // execution gas used
-      frameReceipts.readLongScalar(); // state gas used
-      frameReceipts.leaveList();
-      parseLogs(frameReceipts);
-      frameReceipts.leaveList();
-    }
-    frameReceipts.leaveList();
-    return List.of(cumulativeGasUsed.raw(), payer.raw(), frameReceipts.raw());
-  }
-
-  /**
-   * Reads the next field of a frame receipt payload. {@link RLPInput#readAsRlp()} only bounds the
-   * read by the end of the whole input, so a payload list that is short a field would otherwise
-   * read whatever follows it.
-   */
-  private static RLPInput readFrameReceiptField(final RLPInput input) {
-    if (input.isEndOfCurrentList()) {
-      throw new RLPException("Frame receipt payload is missing fields");
-    }
-    return input.readAsRlp();
+    return decodeTypedFrameReceipt(Bytes.wrap(transactionTypeCode, payload));
   }
 
   /**
@@ -213,7 +165,7 @@ public class SyncTransactionReceiptDecoder {
     // used. This is because compacted legacy receipts also lack a bloom filter.
     // The first element can be either the transaction type (eth/69) or stateRootOrStatus (eth/68)
     final Bytes firstElement = rlpInput.readBytes();
-    // An eth/69 frame receipt continues with the fields of the frame receipt payload.
+    // An eth/69 frame receipt continues with the frame receipt payload, as a byte string.
     if (isFrameTransactionType(firstElement)) {
       return decodeEth69FrameReceipt(rlpInput, firstElement);
     }

@@ -1568,8 +1568,8 @@ public abstract class MainnetProtocolSpecs {
   }
 
   /**
-   * Bogota: EIP-8141 frame transactions have their own receipt payload {@code [cumulative_gas_used,
-   * payer, [frame_receipt, ...]]}; every other type keeps the Berlin typed status receipt.
+   * Bogota: EIP-8141 frame transactions have their own SSZ receipt, with the cumulative gas used,
+   * the payer and a receipt per frame; every other type keeps the Berlin typed status receipt.
    */
   static class BogotaTransactionReceiptFactory extends BerlinTransactionReceiptFactory {
 

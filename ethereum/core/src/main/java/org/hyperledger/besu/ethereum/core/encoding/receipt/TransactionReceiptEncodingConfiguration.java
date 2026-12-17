@@ -36,6 +36,12 @@ public class TransactionReceiptEncodingConfiguration {
   public static final TransactionReceiptEncodingConfiguration STORAGE_WITHOUT_COMPACTION =
       new Builder().withRevertReason(true).withCompactedLogs(false).withBloomFilter(true).build();
 
+  /**
+   * A receipt's EIP-2718 encoding, not wrapped in an RLP string. That is its receipts trie value
+   * for every type but an EIP-8141 frame transaction receipt, whose trie value is {@code 0x06 ||
+   * hash_tree_root(receipt)}: {@link TransactionReceiptEncoder#encodeTrieValue} gives the trie
+   * value of any receipt.
+   */
   public static final TransactionReceiptEncodingConfiguration TRIE_ROOT =
       new Builder().withOpaqueBytes(false).build();
 

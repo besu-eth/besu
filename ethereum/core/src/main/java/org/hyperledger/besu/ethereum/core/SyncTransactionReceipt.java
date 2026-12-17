@@ -17,6 +17,7 @@ package org.hyperledger.besu.ethereum.core;
 import org.hyperledger.besu.datatypes.LogsBloomFilter;
 
 import java.util.List;
+import java.util.Optional;
 
 import org.apache.tuweni.bytes.Bytes;
 
@@ -24,6 +25,7 @@ public class SyncTransactionReceipt {
 
   private final Bytes rlpBytes;
   private final boolean isFormattedForRootCalculation;
+  private final Optional<Bytes> frameTrieValue;
   private Bytes transactionTypeCode;
   private Bytes statusOrStateRoot;
   private Bytes cumulativeGasUsed;
@@ -33,6 +35,19 @@ public class SyncTransactionReceipt {
   public SyncTransactionReceipt(final Bytes rlpBytes) {
     this.rlpBytes = rlpBytes;
     isFormattedForRootCalculation = true;
+    frameTrieValue = Optional.empty();
+  }
+
+  /**
+   * An EIP-8141 frame transaction receipt, whose receipts trie value is not its encoding.
+   *
+   * @param rlpBytes the receipt's EIP-2718 encoding, {@code 0x06 || serialize(receipt)}
+   * @param frameTrieValue its receipts trie value, {@code 0x06 || hash_tree_root(receipt)}
+   */
+  public SyncTransactionReceipt(final Bytes rlpBytes, final Bytes frameTrieValue) {
+    this.rlpBytes = rlpBytes;
+    isFormattedForRootCalculation = false;
+    this.frameTrieValue = Optional.of(frameTrieValue);
   }
 
   public SyncTransactionReceipt(
@@ -44,6 +59,7 @@ public class SyncTransactionReceipt {
       final List<List<Bytes>> logs) {
     this.rlpBytes = rlpBytes;
     isFormattedForRootCalculation = false;
+    frameTrieValue = Optional.empty();
     this.transactionTypeCode = transactionTypeCode;
     this.statusOrStateRoot = statusOrStateRoot;
     this.cumulativeGasUsed = cumulativeGasUsed;
@@ -57,6 +73,15 @@ public class SyncTransactionReceipt {
 
   public boolean isFormattedForRootCalculation() {
     return isFormattedForRootCalculation;
+  }
+
+  /**
+   * The receipts trie value of an EIP-8141 frame transaction receipt.
+   *
+   * @return the trie value of a frame transaction receipt, or empty for any other receipt
+   */
+  public Optional<Bytes> getFrameTrieValue() {
+    return frameTrieValue;
   }
 
   public Bytes getTransactionTypeCode() {
@@ -80,8 +105,8 @@ public class SyncTransactionReceipt {
   }
 
   /**
-   * Clears all variables except rlpBytes to allow garbage collection immediately instead of after
-   * the receipt has been fully processed
+   * Clears all variables except rlpBytes and a frame receipt's trie value to allow garbage
+   * collection immediately instead of after the receipt has been fully processed
    */
   public void clearSubVariables() {
     transactionTypeCode = null;

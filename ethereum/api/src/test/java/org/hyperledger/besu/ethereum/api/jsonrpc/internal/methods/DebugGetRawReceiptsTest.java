@@ -28,6 +28,7 @@ import org.hyperledger.besu.ethereum.chain.Blockchain;
 import org.hyperledger.besu.ethereum.core.BlockDataGenerator;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.TransactionReceipt;
+import org.hyperledger.besu.ethereum.core.encoding.receipt.FrameTransactionReceiptVector;
 
 import java.util.Collections;
 import java.util.List;
@@ -130,6 +131,28 @@ public class DebugGetRawReceiptsTest {
     assertThat(results).hasSize(1);
     final Bytes raw = Bytes.fromHexString(results[0]);
     assertThat(raw.get(0)).isEqualTo(TransactionType.EIP1559.getSerializedType());
+  }
+
+  /** An EIP-8141 frame transaction receipt is returned in its EIP-2718 encoding. */
+  @Test
+  public void frameTransactionReceiptRawIsItsEip2718Encoding() {
+    final long blockNumber = 42L;
+    final Hash blockHash = Hash.fromHexStringLenient("0x1234");
+    when(blockchainQueries.headBlockNumber()).thenReturn(blockNumber);
+    when(blockchainQueries.getBlockHashByNumber(blockNumber)).thenReturn(Optional.of(blockHash));
+    when(blockchain.getTxReceipts(blockHash))
+        .thenReturn(Optional.of(List.of(FrameTransactionReceiptVector.RECEIPT)));
+
+    final JsonRpcRequestContext request =
+        new JsonRpcRequestContext(
+            new JsonRpcRequest(
+                "2.0",
+                "debug_getRawReceipts",
+                new Object[] {"0x" + Long.toHexString(blockNumber)}));
+
+    final JsonRpcSuccessResponse response = (JsonRpcSuccessResponse) method.response(request);
+    assertThat((String[]) response.getResult())
+        .containsExactly(FrameTransactionReceiptVector.TYPED.toHexString());
   }
 
   @Test

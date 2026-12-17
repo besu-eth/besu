@@ -28,7 +28,8 @@ import org.apache.tuweni.bytes.Bytes32;
  * @param mode the execution mode ({@link #MODE_DEFAULT}, {@link #MODE_VERIFY}, {@link #MODE_SENDER}
  *     or {@link #MODE_PROOF})
  * @param flags the frame flags (bits 0-1 approval scope, bit 2 atomic batch)
- * @param target the destination address, or empty to target the transaction sender
+ * @param target the destination address, or empty to target the transaction sender. EIP-8141
+ *     encodes an absent target as the zero address, so the zero address is no target either.
  * @param executionGasLimit the maximum execution gas for the frame
  * @param stateGasLimit the maximum EIP-8037 state gas for the frame
  * @param value the wei transferred from the sender (SENDER mode only)
@@ -42,6 +43,12 @@ public record Frame(
     long stateGasLimit,
     Wei value,
     Bytes data) {
+
+  /** Maps the zero address to no target, as EIP-8141 defines it. */
+  @SuppressWarnings("MethodInputParametersMustBeFinal") // none is final in a compact constructor
+  public Frame {
+    target = target.filter(address -> !Address.ZERO.equals(address));
+  }
 
   /** Execute the frame with ENTRY_POINT as the caller. */
   public static final int MODE_DEFAULT = 0;
@@ -69,6 +76,15 @@ public record Frame(
 
   /** Size of a proof frame's claim, {@code key (32 bytes) || msg (32 bytes)}. */
   public static final int CLAIM_SIZE = 64;
+
+  /**
+   * Size of a proof frame's data: its claim followed by the length of its proof, a 4-byte
+   * big-endian integer. The proof itself is the transaction's proof at the frame's index.
+   */
+  public static final int PROOF_DATA_SIZE = CLAIM_SIZE + Integer.BYTES;
+
+  /** The most frames an EIP-8141 transaction holds, {@code MAX_FRAMES}. */
+  public static final int MAX_FRAMES = 64;
 
   /**
    * The approval scope allowed by this frame's flags.
@@ -107,26 +123,28 @@ public record Frame(
   }
 
   /**
-   * The proof of a proof frame, the data after its claim.
+   * The length a proof frame declares for its proof, the unsigned big-endian integer after its
+   * claim. A statically valid transaction's proof at the frame's index has this length, and the
+   * canonical signature hash commits to it, while the proof itself is elided.
    *
-   * @return the proof
+   * @return the declared proof length, or 0 when the data is not {@link #PROOF_DATA_SIZE} bytes
    */
-  public Bytes proof() {
-    return data.size() <= CLAIM_SIZE ? Bytes.EMPTY : data.slice(CLAIM_SIZE);
+  public long proofLength() {
+    return data.size() == PROOF_DATA_SIZE ? Integer.toUnsignedLong(data.getInt(CLAIM_SIZE)) : 0L;
   }
 
   /**
-   * The calldata a proof frame's verifier receives: its data, with the canonical signature hash in
-   * place of a zero msg.
+   * The input a proof frame's verifier receives, {@code key || msg || proof}, with the canonical
+   * signature hash in place of a zero msg.
    *
    * @param signatureHash the canonical signature hash
-   * @return the verifier input {@code key || msg || proof}
+   * @param proof the frame's proof, the transaction's proof at the frame's index
+   * @return the verifier input
    */
-  public Bytes verifierInput(final Bytes32 signatureHash) {
-    if (data.size() < CLAIM_SIZE || !data.slice(Bytes32.SIZE, Bytes32.SIZE).isZero()) {
-      return data;
-    }
-    return Bytes.concatenate(data.slice(0, Bytes32.SIZE), signatureHash, proof());
+  public Bytes verifierInput(final Bytes32 signatureHash, final Bytes proof) {
+    final Bytes msg = data.slice(Bytes32.SIZE, Bytes32.SIZE);
+    return Bytes.concatenate(
+        data.slice(0, Bytes32.SIZE), msg.isZero() ? signatureHash : msg, proof);
   }
 
   /**

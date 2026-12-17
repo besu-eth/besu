@@ -68,6 +68,13 @@ def isInvokedByEncloserProject = project.hasProperty('invokeByEncloserProject') 
 allprojects {
   repositories {
     mavenLocal()
+    // Besu provides Teku's SSZ library, which is published only to Teku's repository.
+    exclusiveContent {
+      forRepository {
+        maven { url = 'https://artifacts.consensys.net/public/teku/maven/' }
+      }
+      filter { includeGroup('tech.pegasys.teku.internal') }
+    }
   }
   tasks.withType(JavaCompile).configureEach {
     if (!isInvokedByEncloserProject) {

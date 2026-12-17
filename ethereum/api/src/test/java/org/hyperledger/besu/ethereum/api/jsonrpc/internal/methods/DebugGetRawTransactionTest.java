@@ -30,6 +30,8 @@ import org.hyperledger.besu.ethereum.api.query.BlockchainQueries;
 import org.hyperledger.besu.ethereum.api.query.TransactionWithMetadata;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.TransactionTestFixture;
+import org.hyperledger.besu.ethereum.core.encoding.EncodingContext;
+import org.hyperledger.besu.ethereum.core.encoding.TransactionDecoder;
 
 import java.util.List;
 import java.util.Optional;
@@ -43,6 +45,18 @@ import org.junit.jupiter.params.provider.EnumSource;
 public class DebugGetRawTransactionTest {
 
   private static final KeyPair KEY_PAIR = SignatureAlgorithmFactory.getInstance().generateKeyPair();
+
+  // The "no-proofs" vector of EIP-8141 (ethereum/EIPs#12845 at f3d69cfa,
+  // assets/eip-8141/transaction-hash-vectors.json): 0x06 || serialize(tx).
+  private static final String FRAME_TRANSACTION =
+      "0x06080000003601000001010000000000000000000000000000000000000000000000000000000000"
+          + "00008800000007000000000000001111111111111111111111111111111111111111880000000000"
+          + "64a7b3b6e00d00000000000000000000000000000000000000000000000000ca9a3b000000000000"
+          + "000000000000000000000000000000000000000000002d0100000800000057000000010103000000"
+          + "00000000000000000000000000000000008038010000000000000000000000000000000000000000"
+          + "000000000000000000000000000000000000000000000000004a0000001234567801020033333333"
+          + "33333333333333333333333333333333307500000000000000000000000000000000000000000000"
+          + "0000000000000000000000000000000000000000000000004a0000000080ff";
 
   private BlockchainQueries blockchainQueries;
   private DebugGetRawTransaction method;
@@ -116,6 +130,22 @@ public class DebugGetRawTransactionTest {
     assertThat(raw.get(0))
         .as("first byte must be the EIP-2718 type byte (0x03) for BLOB")
         .isEqualTo(TransactionType.BLOB.getSerializedType());
+  }
+
+  @Test
+  public void frameTransactionRawIsItsSszPayloadNotItsTrieValue() {
+    final Transaction tx =
+        TransactionDecoder.decodeOpaqueBytes(
+            Bytes.fromHexString(FRAME_TRANSACTION), EncodingContext.BLOCK_BODY);
+    mockTransaction(tx);
+
+    final JsonRpcRequestContext request = requestFor(tx.getHash().getBytes().toHexString());
+    final JsonRpcSuccessResponse response = (JsonRpcSuccessResponse) method.response(request);
+
+    assertThat(response.getResult()).isEqualTo(FRAME_TRANSACTION);
+    // Unlike the other types, EIP-8141 hashes the trie value 0x06 || hash_tree_root(tx), so the
+    // raw bytes do not hash to the transaction hash.
+    assertThat(Hash.hash(Bytes.fromHexString(FRAME_TRANSACTION))).isNotEqualTo(tx.getHash());
   }
 
   private void mockTransaction(final Transaction tx) {

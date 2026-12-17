@@ -42,6 +42,7 @@ import org.hyperledger.besu.datatypes.CodeDelegation;
 import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.core.ChainId;
+import org.hyperledger.besu.ethereum.core.ProofFrames;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.TransactionTestFixture;
 import org.hyperledger.besu.ethereum.core.encoding.EncodingContext;
@@ -587,6 +588,24 @@ public class PendingTransactionEstimatedMemorySizeTest extends BaseTransactionPo
     System.out.println("CodeDelegation container size: " + cdSize);
 
     assertThat(cdSize).isEqualTo(CODE_DELEGATION_ENTRY_SIZE);
+  }
+
+  @Test
+  public void frameTransactionMemorySizeFollowsItsEncodedSize() {
+    final Transaction tx = createFrameTransaction(0, Wei.of(5_000), Wei.of(500), KEYS1);
+    final int encodedSize =
+        TransactionEncoder.encodeOpaqueBytes(tx, EncodingContext.POOLED_TRANSACTION).size();
+    final long memorySize = new PendingTransaction.Remote(tx).memorySize();
+    assertThat(memorySize)
+        .isEqualTo(
+            EIP1559_AND_EIP4844_SHALLOW_SIZE + encodedSize + PENDING_TRANSACTION_SHALLOW_SIZE);
+
+    // EIP-8141 serializes a proof as-is, so a byte more of proof is a byte more of memory
+    final Bytes proof = tx.getProofs().orElseThrow().getFirst();
+    final Transaction withLongerProof =
+        ProofFrames.withProof(tx, 0, Bytes.concatenate(proof, Bytes.of(0)));
+    assertThat(new PendingTransaction.Remote(withLongerProof).memorySize())
+        .isEqualTo(memorySize + 1);
   }
 
   @Test

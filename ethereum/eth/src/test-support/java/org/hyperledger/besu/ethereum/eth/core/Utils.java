@@ -51,8 +51,8 @@ public class Utils {
     final BytesValueRLPInput rlpInput = new BytesValueRLPInput(rlpOutput.encoded(), false);
     final Bytes rawBytes =
         rlpInput.nextIsList() ? rlpInput.currentListAsBytes() : rlpInput.readBytes();
-    // A frame receipt's eth/69 form is not its consensus encoding; the decoder converts it, so do
-    // the same here rather than store bytes the receipts root is not computed over.
+    // The receipts trie value of a frame receipt is none of its encodings: the decoder computes it,
+    // as it does for a receipt from a peer.
     if (receipt.getTransactionType().supportsFrames()) {
       return SYNC_RECEIPT_DECODER.decode(rawBytes);
     }

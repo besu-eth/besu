@@ -17,6 +17,7 @@ package org.hyperledger.besu.ethereum.core;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkState;
 import static org.hyperledger.besu.crypto.Hash.keccak256;
+import static org.hyperledger.besu.crypto.Hash.sha256;
 import static org.hyperledger.besu.ethereum.core.kzg.CKZG4844Helper.CELL_PROOFS_PER_BLOB;
 
 import org.hyperledger.besu.crypto.KeyPair;
@@ -139,6 +140,8 @@ public class Transaction
   private volatile Hash hash;
   // Caches the EIP-8141 canonical signature hash of a frame transaction.
   private volatile Hash frameSignatureHash;
+  // Caches the EIP-8141 hash_tree_root of a frame transaction.
+  private volatile Bytes32 frameTransactionRoot;
   // The precompiles under which every EIP-8141 proof frame's claim was verified to hold.
   private volatile PrecompileContractRegistry proofsVerifiedUnder;
   // Caches the size in bytes of the encoded transaction.
@@ -155,6 +158,10 @@ public class Transaction
 
   private final Optional<List<Frame>> maybeFrames;
 
+  private final Optional<List<Bytes>> maybeProofs;
+
+  // The bytes a decoded transaction came from, after its type byte: RLP, or for an EIP-8141 frame
+  // transaction its SSZ TransactionPayload.
   private final Optional<Bytes> rawRlp;
 
   public static Builder builder() {
@@ -236,6 +243,7 @@ public class Transaction
       final Optional<BlobsWithCommitments> blobsWithCommitments,
       final Optional<List<CodeDelegation>> maybeCodeDelegationList,
       final Optional<List<Frame>> maybeFrames,
+      final Optional<List<Bytes>> maybeProofs,
       final Optional<Bytes> rawRlp,
       final Optional<Hash> hash,
       final int sizeForAnnouncement,
@@ -291,6 +299,7 @@ public class Transaction
         checkArgument(
             maybeFrames.isPresent() && !maybeFrames.get().isEmpty(),
             "Frame transaction must have at least one frame");
+        checkArgument(maybeProofs.isPresent(), "Must specify the proofs of a frame transaction");
         // EIP-8141 caps the total fee, not the price per gas.
         checkArgument(maxFee.isPresent(), "Must specify the max fee of a frame transaction");
         checkArgument(
@@ -299,6 +308,8 @@ public class Transaction
       } else {
         checkArgument(
             maybeFrames.isEmpty(), "Must not specify frames for transaction not supporting them");
+        checkArgument(
+            maybeProofs.isEmpty(), "Must not specify proofs for transaction not supporting frames");
         checkArgument(
             maxFee.isEmpty(), "Must not specify a max fee for transaction not supporting frames");
       }
@@ -323,6 +334,7 @@ public class Transaction
     this.blobsWithCommitments = blobsWithCommitments;
     this.maybeCodeDelegationList = maybeCodeDelegationList;
     this.maybeFrames = maybeFrames;
+    this.maybeProofs = maybeProofs;
     this.rawRlp = rawRlp;
     hash.ifPresent(h -> this.hash = h);
     this.sizeForAnnouncement = sizeForAnnouncement;
@@ -796,19 +808,7 @@ public class Transaction
   }
 
   private Hash frameTransactionHash() {
-    final Bytes proofDigests =
-        Bytes.concatenate(
-            getFrames().orElseThrow().stream()
-                .filter(Frame::isProof)
-                .map(frame -> Hash.hash(frame.proof()).getBytes())
-                .toArray(Bytes[]::new));
-    final BytesValueRLPOutput out = new BytesValueRLPOutput();
-    out.startList();
-    out.writeBytes(getFrameSignatureHash().getBytes());
-    out.writeBytes(Hash.hash(proofDigests).getBytes());
-    out.endList();
-    return Hash.hash(
-        Bytes.concatenate(Bytes.of(transactionType.getSerializedType()), out.encoded()));
+    return Hash.hash(TransactionEncoder.encodeTrieValue(this));
   }
 
   @Override
@@ -958,7 +958,17 @@ public class Transaction
   }
 
   /**
-   * Computes the EIP-8141 canonical signature hash, which elides the proofs.
+   * Returns the proofs of an EIP-8141 frame transaction, one per proof frame in frame order.
+   *
+   * @return the proofs, or empty for other transaction types
+   */
+  public Optional<List<Bytes>> getProofs() {
+    return maybeProofs;
+  }
+
+  /**
+   * Computes the EIP-8141 canonical signature hash, the SHA-256 hash of the EIP-6493 signing data
+   * of the payload. The payload holds the length of each proof, not the proof.
    *
    * @return the canonical frame transaction signature hash
    */
@@ -966,9 +976,24 @@ public class Transaction
     checkState(
         transactionType.supportsFrames(), "Signature hash only defined for frame transactions");
     if (frameSignatureHash == null) {
-      frameSignatureHash = Hash.hash(encodedPreimage());
+      frameSignatureHash = Hash.wrap(sha256(encodedPreimage()));
     }
     return frameSignatureHash;
+  }
+
+  /**
+   * Computes the EIP-8141 hash_tree_root of a frame transaction, which binds its signature hash to
+   * its proofs. The transactions trie holds it after the type byte.
+   *
+   * @return the hash_tree_root of the frame transaction
+   */
+  public Bytes32 getFrameTransactionRoot() {
+    checkState(
+        transactionType.supportsFrames(), "hash_tree_root only defined for frame transactions");
+    if (frameTransactionRoot == null) {
+      frameTransactionRoot = FrameTransactionEncoder.hashTreeRoot(this);
+    }
+    return frameTransactionRoot;
   }
 
   /**
@@ -984,9 +1009,10 @@ public class Transaction
     }
     final Bytes32 signatureHash = Bytes32.wrap(getFrameSignatureHash().getBytes());
     final List<Frame> frames = getFrames().orElseThrow();
+    final List<Bytes> proofs = getProofs().orElseThrow();
     for (int i = 0; i < frames.size(); i++) {
       final Frame frame = frames.get(i);
-      if (frame.isProof() && !claimHolds(frame, precompiles, signatureHash)) {
+      if (frame.isProof() && !claimHolds(frame, proofs.get(i), precompiles, signatureHash)) {
         return OptionalInt.of(i);
       }
     }
@@ -995,11 +1021,13 @@ public class Transaction
   }
 
   private boolean claimHolds(
-      final Frame proof,
+      final Frame proofFrame,
+      final Bytes proof,
       final PrecompileContractRegistry precompiles,
       final Bytes32 signatureHash) {
-    return precompiles.get(proof.resolvedTarget(getSender())) instanceof ProtocolVerifier verifier
-        && verifier.verify(proof.verifierInput(signatureHash));
+    return precompiles.get(proofFrame.resolvedTarget(getSender()))
+            instanceof ProtocolVerifier verifier
+        && verifier.verify(proofFrame.verifierInput(signatureHash, proof));
   }
 
   /**
@@ -1063,10 +1091,8 @@ public class Transaction
   @Override
   public Bytes encodedPreimage() {
     if (transactionType.supportsFrames()) {
-      // EIP-8141: the signing payload elides each proof to its length.
-      return Bytes.concatenate(
-          Bytes.of(transactionType.getSerializedType()),
-          RLP.encode(rlpOutput -> FrameTransactionEncoder.encodeForSigning(this, rlpOutput)));
+      // EIP-8141: the EIP-6493 signing data, hashed with SHA-256 rather than Keccak-256.
+      return FrameTransactionEncoder.signingData(this);
     }
     return getPreimage(
         transactionType,
@@ -1537,6 +1563,8 @@ public class Transaction
                 codeDelegations.stream().map(this::codeDelegationDetachedCopy).toList());
     final Optional<List<Frame>> detachedFrames =
         maybeFrames.map(frames -> frames.stream().map(this::frameDetachedCopy).toList());
+    final Optional<List<Bytes>> detachedProofs =
+        maybeProofs.map(proofs -> proofs.stream().map(Bytes::copy).toList());
 
     final var copiedTx =
         new Transaction(
@@ -1560,6 +1588,7 @@ public class Transaction
             detachedBlobsWithCommitments,
             detachedCodeDelegationList,
             detachedFrames,
+            detachedProofs,
             Optional.empty(),
             Optional.ofNullable(hash),
             sizeForAnnouncement,
@@ -1569,6 +1598,8 @@ public class Transaction
     // copy also the computed fields, to avoid to recompute them
     copiedTx.sender = this.sender;
     copiedTx.hashNoSignature = this.hashNoSignature;
+    copiedTx.frameSignatureHash = this.frameSignatureHash;
+    copiedTx.frameTransactionRoot = this.frameTransactionRoot;
 
     return copiedTx;
   }
@@ -1637,8 +1668,11 @@ public class Transaction
     private BlobsWithCommitments blobsWithCommitments;
     protected Optional<List<CodeDelegation>> codeDelegationAuthorizations = Optional.empty();
     protected Optional<List<Frame>> frames = Optional.empty();
+    protected List<Bytes> proofs = null;
     protected Bytes rawRlp = null;
     private Optional<Hash> hash = Optional.empty();
+    private Hash frameSignatureHash = null;
+    private Bytes32 frameTransactionRoot = null;
     private int sizeForAnnouncement = -1;
     private int sizeForEth72Announcement = -1;
     private int sizeForBlockInclusion = -1;
@@ -1663,6 +1697,7 @@ public class Transaction
       this.blobsWithCommitments = toCopy.blobsWithCommitments.orElse(null);
       this.codeDelegationAuthorizations = toCopy.maybeCodeDelegationList;
       this.frames = toCopy.maybeFrames;
+      this.proofs = toCopy.maybeProofs.orElse(null);
       return this;
     }
 
@@ -1764,8 +1799,44 @@ public class Transaction
       return this;
     }
 
+    /**
+     * Sets the proofs of an EIP-8141 frame transaction, one per proof frame in frame order. A frame
+     * transaction built without them has none.
+     *
+     * @param proofs the proofs
+     * @return this builder
+     */
+    public Builder proofs(final List<Bytes> proofs) {
+      this.proofs = proofs;
+      return this;
+    }
+
     public Builder rawRlp(final Bytes rawRlp) {
       this.rawRlp = rawRlp;
+      return this;
+    }
+
+    /**
+     * Sets the EIP-8141 canonical signature hash, for a decoder that computed it from the same
+     * payload.
+     *
+     * @param frameSignatureHash the canonical signature hash
+     * @return this builder
+     */
+    public Builder frameSignatureHash(final Hash frameSignatureHash) {
+      this.frameSignatureHash = frameSignatureHash;
+      return this;
+    }
+
+    /**
+     * Sets the EIP-8141 hash_tree_root of a frame transaction, for a decoder that computed it from
+     * the same payload.
+     *
+     * @param frameTransactionRoot the hash_tree_root of the frame transaction
+     * @return this builder
+     */
+    public Builder frameTransactionRoot(final Bytes32 frameTransactionRoot) {
+      this.frameTransactionRoot = frameTransactionRoot;
       return this;
     }
 
@@ -1822,33 +1893,41 @@ public class Transaction
         if (payload == null) {
           payload = new Payload(Bytes.EMPTY);
         }
+        if (proofs == null) {
+          proofs = List.of();
+        }
       }
-      return new Transaction(
-          false,
-          transactionType,
-          nonce,
-          Optional.ofNullable(gasPrice),
-          Optional.ofNullable(maxPriorityFeePerGas),
-          Optional.ofNullable(maxFeePerGas),
-          Optional.ofNullable(maxFeePerBlobGas),
-          Optional.ofNullable(maxFee),
-          gasLimit,
-          to,
-          value,
-          signature,
-          payload,
-          accessList,
-          sender,
-          chainId,
-          Optional.ofNullable(versionedHashes),
-          Optional.ofNullable(blobsWithCommitments),
-          codeDelegationAuthorizations,
-          frames,
-          Optional.ofNullable(rawRlp),
-          hash,
-          sizeForAnnouncement,
-          sizeForEth72Announcement,
-          sizeForBlockInclusion);
+      final Transaction transaction =
+          new Transaction(
+              false,
+              transactionType,
+              nonce,
+              Optional.ofNullable(gasPrice),
+              Optional.ofNullable(maxPriorityFeePerGas),
+              Optional.ofNullable(maxFeePerGas),
+              Optional.ofNullable(maxFeePerBlobGas),
+              Optional.ofNullable(maxFee),
+              gasLimit,
+              to,
+              value,
+              signature,
+              payload,
+              accessList,
+              sender,
+              chainId,
+              Optional.ofNullable(versionedHashes),
+              Optional.ofNullable(blobsWithCommitments),
+              codeDelegationAuthorizations,
+              frames,
+              Optional.ofNullable(proofs),
+              Optional.ofNullable(rawRlp),
+              hash,
+              sizeForAnnouncement,
+              sizeForEth72Announcement,
+              sizeForBlockInclusion);
+      transaction.frameSignatureHash = frameSignatureHash;
+      transaction.frameTransactionRoot = frameTransactionRoot;
+      return transaction;
     }
 
     public Transaction signAndBuild(final KeyPair keys) {

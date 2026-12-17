@@ -15,7 +15,7 @@
 package org.hyperledger.besu.ethereum.core.encoding;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.hyperledger.besu.ethereum.core.encoding.FrameTransactionHashVectors.MIXED;
 
 import org.hyperledger.besu.crypto.Hash;
 import org.hyperledger.besu.crypto.KeyPair;
@@ -31,14 +31,12 @@ import org.hyperledger.besu.ethereum.core.FrameReceipt;
 import org.hyperledger.besu.ethereum.core.ProofFrames;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.TransactionReceipt;
+import org.hyperledger.besu.ethereum.core.encoding.FrameTransactionHashVectors.Vector;
 import org.hyperledger.besu.ethereum.core.encoding.receipt.TransactionReceiptDecoder;
 import org.hyperledger.besu.ethereum.core.encoding.receipt.TransactionReceiptEncoder;
 import org.hyperledger.besu.ethereum.core.encoding.receipt.TransactionReceiptEncodingConfiguration;
 import org.hyperledger.besu.ethereum.rlp.BytesValueRLPOutput;
 import org.hyperledger.besu.ethereum.rlp.RLP;
-import org.hyperledger.besu.ethereum.rlp.RLPException;
-import org.hyperledger.besu.ethereum.rlp.RLPInput;
-import org.hyperledger.besu.ethereum.rlp.RLPOutput;
 import org.hyperledger.besu.evm.gascalculator.AmsterdamGasCalculator;
 import org.hyperledger.besu.evm.precompile.Secp256k1ProtocolVerifier;
 
@@ -46,15 +44,21 @@ import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
-import java.util.function.Consumer;
+import java.util.Set;
+import java.util.stream.Stream;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
-import org.apache.tuweni.units.bigints.UInt256;
+import org.apache.tuweni.bytes.MutableBytes;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
+/**
+ * EIP-8141 frame transactions in their SSZ form. The vectors are those of the specification, see
+ * {@link FrameTransactionHashVectors}.
+ */
 class FrameTransactionCodecTest {
 
   private static final Address SENDER =
@@ -65,24 +69,46 @@ class FrameTransactionCodecTest {
   private static final Address APP_VERIFIER =
       Address.fromHexString("0x3333333333333333333333333333333333333333");
 
-  /** A proof frame with flags, a key, an explicit msg (zero for the signature hash) and a proof. */
-  private static Frame proofFrame(
-      final Address verifier, final int flags, final Bytes msg, final Bytes proof) {
+  // The scenarios of vectors.py: VERIFIER_ADDRESS, RECIPIENT_ADDRESS and BLOB_VERSIONED_HASH.
+  private static final Address VECTOR_VERIFIER =
+      Address.fromHexString("0x2222222222222222222222222222222222222222");
+  private static final Address VECTOR_RECIPIENT =
+      Address.fromHexString("0x3333333333333333333333333333333333333333");
+  private static final VersionedHash VECTOR_BLOB_VERSIONED_HASH =
+      new VersionedHash(
+          Bytes32.fromHexString(
+              "0x010657f37554c781402a22917dee2f75def7ab966d7b770905398eba3c444014"));
+
+  /**
+   * The scenarios of vectors.py without blob versioned hashes. The network form of the others
+   * carries a blob sidecar, which the vectors don't have.
+   */
+  private static final Set<String> WITHOUT_BLOBS = Set.of("no-proofs", "empty-proof");
+
+  /** The claim of a proof frame and its proof, a {@code (key, msg, proof)} of vectors.py. */
+  private record Claim(int key, int msg, Bytes proof) {}
+
+  private static final Claim SIGHASH_PROOF = new Claim(1, 0, Bytes.fromHexString("0x0001"));
+  private static final Claim EXPLICIT_PROOF = new Claim(2, 3, Bytes.fromHexString("0x0002"));
+
+  /** A proof frame with a key, an explicit msg (zero for the signature hash) and a proof length. */
+  private static Frame proofFrame(final Address verifier, final Bytes msg, final int proofLength) {
     return new Frame(
         Frame.MODE_PROOF,
-        flags,
+        0,
         Optional.of(verifier),
         20_000L,
         0L,
         Wei.ZERO,
-        Bytes.concatenate(Bytes32.leftPad(SENDER.getBytes()), Bytes32.leftPad(msg), proof));
+        ProofFrames.proofData(
+            Bytes32.leftPad(SENDER.getBytes()), Bytes32.leftPad(msg), proofLength));
   }
 
   private Transaction sampleTransaction() {
     return frameTransaction(
         List.of(
-            proofFrame(Address.SECP256K1_VERIFIER, 0, Bytes.EMPTY, Bytes.repeat((byte) 7, 65)),
-            proofFrame(APP_VERIFIER, 0, Bytes.of(9), Bytes.fromHexString("0x0102030405")),
+            proofFrame(Address.SECP256K1_VERIFIER, Bytes.EMPTY, 65),
+            proofFrame(APP_VERIFIER, Bytes.of(9), 5),
             new Frame(
                 Frame.MODE_VERIFY,
                 Frame.APPROVE_SCOPE_MASK,
@@ -98,16 +124,18 @@ class FrameTransactionCodecTest {
                 75_000L,
                 0L,
                 Wei.of(42),
-                Bytes.fromHexString("0xdeadbeef"))));
+                Bytes.fromHexString("0xdeadbeef"))),
+        List.of(Bytes.repeat((byte) 7, 65), Bytes.fromHexString("0x0102030405")));
   }
 
-  private static Transaction frameTransaction(final List<Frame> frames) {
+  private static Transaction frameTransaction(final List<Frame> frames, final List<Bytes> proofs) {
     return Transaction.builder()
         .type(TransactionType.FRAME)
         .chainId(BigInteger.ONE)
         .nonce(3)
         .sender(SENDER)
         .frames(frames)
+        .proofs(proofs)
         .maxPriorityFeePerGas(Wei.of(2))
         .maxFee(Wei.of(1_000_000))
         .build();
@@ -115,9 +143,10 @@ class FrameTransactionCodecTest {
 
   /** The sample transaction with frame {@code index} replaced. */
   private Transaction withFrame(final int index, final Frame frame) {
-    final List<Frame> frames = new ArrayList<>(sampleTransaction().getFrames().orElseThrow());
+    final Transaction sample = sampleTransaction();
+    final List<Frame> frames = new ArrayList<>(sample.getFrames().orElseThrow());
     frames.set(index, frame);
-    return frameTransaction(frames);
+    return frameTransaction(frames, sample.getProofs().orElseThrow());
   }
 
   @Test
@@ -125,7 +154,8 @@ class FrameTransactionCodecTest {
     final Transaction transaction = sampleTransaction();
     final Bytes encoded =
         TransactionEncoder.encodeOpaqueBytes(transaction, EncodingContext.BLOCK_BODY);
-    assertThat(encoded.get(0)).isEqualTo((byte) 0x06);
+    // The type, then the offset of the payload: the fixed part of a transaction is two offsets.
+    assertThat(encoded.slice(0, 5)).isEqualTo(Bytes.fromHexString("0x0608000000"));
 
     final Transaction decoded =
         TransactionDecoder.decodeOpaqueBytes(encoded, EncodingContext.BLOCK_BODY);
@@ -134,6 +164,7 @@ class FrameTransactionCodecTest {
     assertThat(decoded.getNonce()).isEqualTo(3);
     assertThat(decoded.getChainId()).contains(BigInteger.ONE);
     assertThat(decoded.getFrames().orElseThrow()).isEqualTo(transaction.getFrames().orElseThrow());
+    assertThat(decoded.getProofs().orElseThrow()).isEqualTo(transaction.getProofs().orElseThrow());
     assertThat(decoded.getMaxFee()).contains(Wei.of(1_000_000));
     assertThat(decoded.getMaxPriorityFeePerGas()).contains(Wei.of(2));
 
@@ -142,18 +173,6 @@ class FrameTransactionCodecTest {
         TransactionEncoder.encodeOpaqueBytes(decoded, EncodingContext.BLOCK_BODY);
     assertThat(reEncoded).isEqualTo(encoded);
     assertThat(decoded.getHash()).isEqualTo(transaction.getHash());
-  }
-
-  @Test
-  void encodesEmptyNonceKeysAfterTheChainId() {
-    final RLPInput payload =
-        RLP.input(
-            TransactionEncoder.encodeOpaqueBytes(sampleTransaction(), EncodingContext.BLOCK_BODY)
-                .slice(1));
-    payload.enterList();
-
-    assertThat(payload.readBigIntegerScalar()).isEqualTo(BigInteger.ONE);
-    assertThat(payload.enterList()).isZero();
   }
 
   @Test
@@ -166,134 +185,39 @@ class FrameTransactionCodecTest {
 
   @Test
   void signatureHashElidesEveryProofToItsLength() {
-    final Bytes signatureHash = sampleTransaction().getFrameSignatureHash().getBytes();
+    final Transaction sample = sampleTransaction();
+    final Bytes signatureHash = sample.getFrameSignatureHash().getBytes();
 
     // Another proof of the same length over the signature hash: same hash.
     assertThat(
-            withFrame(
-                    0,
-                    proofFrame(
-                        Address.SECP256K1_VERIFIER, 0, Bytes.EMPTY, Bytes.repeat((byte) 1, 65)))
+            ProofFrames.withProof(sample, 0, Bytes.repeat((byte) 1, 65))
                 .getFrameSignatureHash()
                 .getBytes())
         .isEqualTo(signatureHash);
-    // A proof of another length: another hash.
+    // A proof of another length, which its frame declares: another hash.
     assertThat(
-            withFrame(
-                    0,
-                    proofFrame(
-                        Address.SECP256K1_VERIFIER, 0, Bytes.EMPTY, Bytes.repeat((byte) 7, 66)))
+            ProofFrames.withProof(sample, 0, Bytes.repeat((byte) 7, 66))
                 .getFrameSignatureHash()
                 .getBytes())
         .isNotEqualTo(signatureHash);
     // Other bytes for a proof over an explicit msg: same hash.
     assertThat(
-            withFrame(
-                    1,
-                    proofFrame(APP_VERIFIER, 0, Bytes.of(9), Bytes.fromHexString("0x0102030499")))
+            ProofFrames.withProof(sample, 1, Bytes.fromHexString("0x0102030499"))
                 .getFrameSignatureHash()
                 .getBytes())
         .isEqualTo(signatureHash);
     // Another msg: another hash, since the claim is signed.
     assertThat(
-            withFrame(
-                    1,
-                    proofFrame(APP_VERIFIER, 0, Bytes.of(8), Bytes.fromHexString("0x0102030405")))
+            withFrame(1, proofFrame(APP_VERIFIER, Bytes.of(8), 5))
                 .getFrameSignatureHash()
                 .getBytes())
         .isNotEqualTo(signatureHash);
   }
 
-  /**
-   * The signing payload carries {@code [claim, len(proof)]} in place of a proof frame's data, the
-   * length as an RLP scalar. The expected preimage is written out here field by field.
-   */
-  @ParameterizedTest(name = "{0}")
-  @CsvSource({"empty, 0", "one_byte_length, 65", "two_byte_length, 256"})
-  void signingPayloadReplacesTheProofWithItsLength(final String name, final int length) {
-    final Frame proof = proofFrame(APP_VERIFIER, 0, Bytes.of(9), Bytes.repeat((byte) 0x54, length));
-    final Transaction transaction = frameTransaction(List.of(proof));
-
-    final BytesValueRLPOutput out = new BytesValueRLPOutput();
-    out.startList();
-    out.writeBigIntegerScalar(BigInteger.ONE);
-    out.writeEmptyList();
-    out.writeLongScalar(3L);
-    out.writeBytes(SENDER.getBytes());
-    out.startList();
-    out.startList();
-    out.writeIntScalar(Frame.MODE_PROOF);
-    out.writeIntScalar(0);
-    out.writeBytes(APP_VERIFIER.getBytes());
-    out.startList();
-    out.writeLongScalar(20_000L);
-    out.writeLongScalar(0L);
-    out.endList();
-    out.writeUInt256Scalar(Wei.ZERO);
-    out.startList();
-    out.writeBytes(proof.claim());
-    out.writeLongScalar(length);
-    out.endList();
-    out.endList();
-    out.endList();
-    out.startList();
-    out.writeUInt256Scalar(Wei.of(1_000_000));
-    out.writeUInt256Scalar(Wei.of(2));
-    out.endList();
-    out.writeEmptyList();
-    out.endList();
-
-    assertThat(transaction.getFrameSignatureHash().getBytes())
-        .isEqualTo(Hash.keccak256(Bytes.concatenate(Bytes.of(0x06), out.encoded())));
-  }
-
-  /** {@code keccak(0x06 || rlp([sig_hash, witness_hash]))}, written out from the proofs. */
-  private static Bytes expectedTransactionHash(
-      final Transaction transaction, final Bytes... proofs) {
-    final List<Bytes> digests = new ArrayList<>();
-    for (final Bytes proof : proofs) {
-      digests.add(Hash.keccak256(proof));
-    }
-    final BytesValueRLPOutput out = new BytesValueRLPOutput();
-    out.startList();
-    out.writeBytes(transaction.getFrameSignatureHash().getBytes());
-    out.writeBytes(Hash.keccak256(Bytes.concatenate(digests)));
-    out.endList();
-    return Hash.keccak256(Bytes.concatenate(Bytes.of(0x06), out.encoded()));
-  }
-
-  @Test
-  void transactionHashBindsTheSignatureHashAndEachProofDigest() {
-    final Transaction transaction = sampleTransaction();
-    final List<Frame> frames = transaction.getFrames().orElseThrow();
-    final Bytes encoded =
-        TransactionEncoder.encodeOpaqueBytes(transaction, EncodingContext.BLOCK_BODY);
-
-    assertThat(transaction.getHash().getBytes())
-        .isEqualTo(
-            expectedTransactionHash(transaction, frames.get(0).proof(), frames.get(1).proof()))
-        .isNotEqualTo(Hash.keccak256(encoded));
-    assertThat(
-            TransactionDecoder.decodeOpaqueBytes(encoded, EncodingContext.BLOCK_BODY)
-                .getHash()
-                .getBytes())
-        .isEqualTo(transaction.getHash().getBytes());
-  }
-
-  @Test
-  void withoutProofFramesTheWitnessHashIsTheEmptyKeccak() {
-    final Transaction transaction =
-        frameTransaction(List.of(sampleTransaction().getFrames().orElseThrow().get(3)));
-
-    assertThat(transaction.getHash().getBytes()).isEqualTo(expectedTransactionHash(transaction));
-  }
-
   @Test
   void replacingAProofChangesOnlyTheTransactionHash() {
     final Transaction transaction = sampleTransaction();
-    final Transaction replaced =
-        withFrame(
-            0, proofFrame(Address.SECP256K1_VERIFIER, 0, Bytes.EMPTY, Bytes.repeat((byte) 1, 65)));
+    final Transaction replaced = ProofFrames.withProof(transaction, 0, Bytes.repeat((byte) 1, 65));
 
     assertThat(replaced.getFrameSignatureHash()).isEqualTo(transaction.getFrameSignatureHash());
     assertThat(replaced.getHash()).isNotEqualTo(transaction.getHash());
@@ -343,25 +267,6 @@ class FrameTransactionCodecTest {
     assertThat(decoded.getMaxFeePerBlobGas()).isEmpty();
   }
 
-  /** The fees list is {@code [max_fee, max_priority_fee_per_gas]}, here [0x04a3e8, 5]. */
-  @Test
-  void decodesTheFeesListAsMaxFeeThenPriorityFee() {
-    final Bytes encoded =
-        frameTransactionWithFees(
-            out -> {
-              out.writeUInt256Scalar(UInt256.valueOf(0x04a3e8));
-              out.writeUInt256Scalar(UInt256.valueOf(5));
-            });
-    final Transaction decoded =
-        TransactionDecoder.decodeOpaqueBytes(encoded, EncodingContext.BLOCK_BODY);
-
-    assertThat(decoded.getMaxFee()).contains(Wei.of(0x04a3e8));
-    assertThat(decoded.getMaxPriorityFeePerGas()).contains(Wei.of(5));
-    assertThat(decoded.getMaxFeePerGas()).isEmpty();
-    assertThat(TransactionEncoder.encodeOpaqueBytes(decoded, EncodingContext.BLOCK_BODY))
-        .isEqualTo(encoded);
-  }
-
   /** A proof signed over the signature hash holds at the secp256k1 verifier, and only that one. */
   @Test
   void signedSecp256k1ProofHoldsAtTheVerifierOverTheSignatureHash() {
@@ -369,11 +274,13 @@ class FrameTransactionCodecTest {
     final KeyPair keys =
         algorithm.createKeyPair(algorithm.createPrivateKey(BigInteger.valueOf(0x8141)));
     final Address signer = Address.extract(keys.getPublicKey());
+    final List<Frame> frames = List.of(ProofFrames.secp256k1(signer));
     final Transaction unsigned =
         Transaction.builder()
             .copiedFrom(sampleTransaction())
             .sender(signer)
-            .frames(List.of(ProofFrames.secp256k1(signer)))
+            .frames(frames)
+            .proofs(ProofFrames.placeholderProofs(frames))
             .build();
     final Transaction signed = ProofFrames.sign(unsigned, 0, keys);
     final Bytes32 signatureHash = Bytes32.wrap(signed.getFrameSignatureHash().getBytes());
@@ -383,113 +290,169 @@ class FrameTransactionCodecTest {
 
     assertThat(signatureHash.toArrayUnsafe())
         .isEqualTo(unsigned.getFrameSignatureHash().getBytes().toArrayUnsafe());
-    assertThat(verifier.verify(proof.verifierInput(signatureHash))).isTrue();
-    assertThat(verifier.verify(proof.verifierInput(Bytes32.ZERO))).isFalse();
+    final Bytes signature = signed.getProofs().orElseThrow().getFirst();
+    assertThat(verifier.verify(proof.verifierInput(signatureHash, signature))).isTrue();
+    assertThat(verifier.verify(proof.verifierInput(Bytes32.ZERO, signature))).isFalse();
+  }
+
+  static Stream<Vector> vectors() {
+    return FrameTransactionHashVectors.all().stream();
+  }
+
+  static Stream<Arguments> vectorsInTheirContexts() {
+    return vectors()
+        .flatMap(
+            vector ->
+                WITHOUT_BLOBS.contains(vector.name())
+                    ? Stream.of(
+                        Arguments.of(vector, EncodingContext.BLOCK_BODY),
+                        Arguments.of(vector, EncodingContext.POOLED_TRANSACTION))
+                    : Stream.of(Arguments.of(vector, EncodingContext.BLOCK_BODY)));
+  }
+
+  @ParameterizedTest(name = "{0} in {1}")
+  @MethodSource("vectorsInTheirContexts")
+  void decodesToTheValuesOfTheVector(final Vector vector, final EncodingContext context) {
+    final Bytes encoded = vector.rawTransaction();
+    final Transaction decoded = TransactionDecoder.decodeOpaqueBytes(encoded, context);
+
+    assertDerivesTheValuesOf(decoded, vector);
+    assertThat(TransactionEncoder.encodeOpaqueBytes(decoded, context)).isEqualTo(encoded);
+    assertThat(FrameTransactionEncoder.encode(decoded)).isEqualTo(encoded.slice(1));
+    assertThat(decoded.getSizeForBlockInclusion()).isEqualTo(encoded.size());
+    assertThat(decoded.getSizeForAnnouncement()).isEqualTo(encoded.size());
+
+    // A copy has neither the decoded bytes nor the hashes the decoder derived from them.
+    final Transaction copy = Transaction.builder().copiedFrom(decoded).build();
+    assertThat(copy.getRawRlp()).isEmpty();
+    assertThat(TransactionEncoder.encodeOpaqueBytes(copy, context)).isEqualTo(encoded);
+    assertDerivesTheValuesOf(copy, vector);
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("vectors")
+  void theScenarioOfTheVectorEncodesToIt(final Vector vector) {
+    final Transaction scenario = scenario(vector.name());
+
+    assertThat(TransactionEncoder.encodeOpaqueBytes(scenario, EncodingContext.BLOCK_BODY))
+        .isEqualTo(vector.rawTransaction());
+    assertDerivesTheValuesOf(scenario, vector);
+
+    final Transaction decoded =
+        TransactionDecoder.decodeOpaqueBytes(vector.rawTransaction(), EncodingContext.BLOCK_BODY);
+    assertThat(decoded.getChainId()).isEqualTo(scenario.getChainId());
+    assertThat(decoded.getNonce()).isEqualTo(scenario.getNonce());
+    assertThat(decoded.getSender()).isEqualTo(scenario.getSender());
+    assertThat(decoded.getFrames()).isEqualTo(scenario.getFrames());
+    assertThat(decoded.getProofs()).isEqualTo(scenario.getProofs());
+    assertThat(decoded.getMaxFee()).isEqualTo(scenario.getMaxFee());
+    assertThat(decoded.getMaxPriorityFeePerGas()).isEqualTo(scenario.getMaxPriorityFeePerGas());
+    assertThat(decoded.getVersionedHashes()).isEqualTo(scenario.getVersionedHashes());
   }
 
   @Test
-  void rejectsAMaxFeeAbove256Bits() {
-    final Bytes encoded =
-        frameTransactionWithFees(
-            out -> {
-              out.writeBytes(Bytes.concatenate(Bytes.of(1), Bytes.wrap(new byte[32])));
-              out.writeUInt256Scalar(UInt256.ONE);
-            });
+  void theSigningDataOfTheMixedVectorIsItsSigningPreimage() {
+    final Vector mixed = FrameTransactionHashVectors.named(MIXED);
 
-    assertThatThrownBy(
-            () -> TransactionDecoder.decodeOpaqueBytes(encoded, EncodingContext.BLOCK_BODY))
-        .isInstanceOf(RLPException.class)
-        .hasMessage("max fee exceeds 2^256-1");
+    assertThat(
+            TransactionDecoder.decodeOpaqueBytes(mixed.rawTransaction(), EncodingContext.BLOCK_BODY)
+                .encodedPreimage())
+        .isEqualTo(mixed.signingPreimage().orElseThrow());
   }
 
   @Test
-  void rejectsNonEmptyNonceKeys() {
-    final Bytes encoded =
-        encodedFrameTransaction(
-            nonceKeys -> {
-              nonceKeys.startList();
-              nonceKeys.writeLongScalar(1L);
-              nonceKeys.endList();
-            },
-            FrameTransactionCodecTest::writeFees);
+  void aDetachedCopySharesNoBytesWithTheInput() {
+    final Vector mixed = FrameTransactionHashVectors.named(MIXED);
+    final MutableBytes input = mixed.rawTransaction().mutableCopy();
+    final Transaction detached =
+        TransactionDecoder.decodeOpaqueBytes(input, EncodingContext.BLOCK_BODY).detachedCopy();
 
-    assertThatThrownBy(
-            () -> TransactionDecoder.decodeOpaqueBytes(encoded, EncodingContext.BLOCK_BODY))
-        .isInstanceOf(RLPException.class)
-        .hasMessage("nonce keys must be empty");
+    input.fill((byte) 0);
+
+    assertThat(detached.getRawRlp()).isEmpty();
+    assertThat(TransactionEncoder.encodeOpaqueBytes(detached, EncodingContext.BLOCK_BODY))
+        .isEqualTo(mixed.rawTransaction());
+    assertDerivesTheValuesOf(detached, mixed);
   }
 
-  @Test
-  void rejectsThePayloadWithoutNonceKeys() {
-    final Bytes encoded =
-        encodedFrameTransaction(nonceKeys -> {}, FrameTransactionCodecTest::writeFees);
-
-    assertThatThrownBy(
-            () -> TransactionDecoder.decodeOpaqueBytes(encoded, EncodingContext.BLOCK_BODY))
-        .isInstanceOf(RLPException.class)
-        .hasMessageContaining("Expected current item to be a list");
+  /** Asserts the roots and hashes the specification derives from the transaction of a vector. */
+  private static void assertDerivesTheValuesOf(final Transaction transaction, final Vector vector) {
+    // The signing data is hash_tree_root(tx.payload) || DOMAIN_FRAME_TX.
+    final Bytes payloadRoot = transaction.encodedPreimage().slice(0, Bytes32.SIZE);
+    assertThat(payloadRoot).isEqualTo(vector.payloadRoot());
+    assertThat(transaction.getFrameSignatureHash().getBytes()).isEqualTo(vector.sigHash());
+    assertThat(transaction.getFrameTransactionRoot())
+        .isEqualTo(vector.txRoot())
+        .isEqualTo(Hash.sha256(Bytes.concatenate(payloadRoot, vector.proofsRoot())));
+    assertThat(TransactionEncoder.encodeTrieValue(transaction))
+        .isEqualTo(Bytes.concatenate(Bytes.of(0x06), vector.txRoot()));
+    assertThat(transaction.getHash().getBytes()).isEqualTo(vector.txHash());
   }
 
-  @Test
-  void rejectsTheDevnet1ThreeFieldFeesList() {
-    final Bytes encoded =
-        frameTransactionWithFees(
-            out -> {
-              out.writeUInt256Scalar(UInt256.ONE);
-              out.writeUInt256Scalar(UInt256.valueOf(100));
-              out.writeUInt256Scalar(UInt256.ZERO);
-            });
-
-    assertThatThrownBy(
-            () -> TransactionDecoder.decodeOpaqueBytes(encoded, EncodingContext.BLOCK_BODY))
-        .isInstanceOf(RLPException.class);
+  /** The transaction of a scenario of vectors.py. */
+  private static Transaction scenario(final String name) {
+    final List<VersionedHash> blob = List.of(VECTOR_BLOB_VERSIONED_HASH);
+    return switch (name) {
+      case "no-proofs" -> vectorTransaction(List.of(), List.of());
+      case "empty-proof" -> vectorTransaction(List.of(new Claim(1, 0, Bytes.EMPTY)), List.of());
+      case MIXED -> vectorTransaction(List.of(SIGHASH_PROOF, EXPLICIT_PROOF), blob);
+      case "replace-sighash-proof" ->
+          vectorTransaction(
+              List.of(new Claim(1, 0, Bytes.fromHexString("0x0002")), EXPLICIT_PROOF), blob);
+      case "replace-explicit-proof" ->
+          vectorTransaction(
+              List.of(SIGHASH_PROOF, new Claim(2, 3, Bytes.fromHexString("0x0001"))), blob);
+      default -> throw new IllegalArgumentException("No scenario " + name);
+    };
   }
 
-  /** A frame transaction payload with one empty DEFAULT frame and the given fees list items. */
-  private static Bytes frameTransactionWithFees(final Consumer<RLPOutput> fees) {
-    return encodedFrameTransaction(
-        RLPOutput::writeEmptyList,
-        out -> {
-          out.startList();
-          fees.accept(out);
-          out.endList();
-        });
-  }
-
-  /** Writes a valid fees list. */
-  private static void writeFees(final RLPOutput out) {
-    out.startList();
-    out.writeUInt256Scalar(UInt256.valueOf(1_000_000));
-    out.writeUInt256Scalar(UInt256.valueOf(2));
-    out.endList();
-  }
-
-  /** A frame transaction payload with one empty DEFAULT frame, the given nonce keys and fees. */
-  private static Bytes encodedFrameTransaction(
-      final Consumer<RLPOutput> nonceKeys, final Consumer<RLPOutput> fees) {
-    final BytesValueRLPOutput out = new BytesValueRLPOutput();
-    out.startList();
-    out.writeBigIntegerScalar(BigInteger.ONE);
-    nonceKeys.accept(out);
-    out.writeLongScalar(0L);
-    out.writeBytes(SENDER.getBytes());
-    out.startList();
-    out.startList();
-    out.writeIntScalar(Frame.MODE_DEFAULT);
-    out.writeIntScalar(0);
-    out.writeBytes(Bytes.EMPTY);
-    out.startList();
-    out.writeLongScalar(0L);
-    out.writeLongScalar(0L);
-    out.endList();
-    out.writeUInt256Scalar(Wei.ZERO);
-    out.writeBytes(Bytes.EMPTY);
-    out.endList();
-    out.endList();
-    fees.accept(out);
-    out.writeEmptyList();
-    out.endList();
-    return Bytes.concatenate(Bytes.of(TransactionType.FRAME.getSerializedType()), out.encoded());
+  /** {@code frame_transaction} of vectors.py: a proof frame per claim, then VERIFY and SENDER. */
+  private static Transaction vectorTransaction(
+      final List<Claim> claims, final List<VersionedHash> versionedHashes) {
+    final List<Frame> frames = new ArrayList<>();
+    for (final Claim claim : claims) {
+      frames.add(
+          new Frame(
+              Frame.MODE_PROOF,
+              0,
+              Optional.of(VECTOR_VERIFIER),
+              8_000L,
+              0L,
+              Wei.ZERO,
+              ProofFrames.proofData(
+                  Bytes32.leftPad(Bytes.ofUnsignedInt(claim.key())),
+                  Bytes32.leftPad(Bytes.ofUnsignedInt(claim.msg())),
+                  claim.proof().size())));
+    }
+    frames.add(
+        new Frame(
+            Frame.MODE_VERIFY,
+            Frame.APPROVE_SCOPE_MASK,
+            Optional.empty(),
+            80_000L,
+            0L,
+            Wei.ZERO,
+            Bytes.fromHexString("0x12345678")));
+    frames.add(
+        new Frame(
+            Frame.MODE_SENDER,
+            0,
+            Optional.of(VECTOR_RECIPIENT),
+            30_000L,
+            0L,
+            Wei.ZERO,
+            Bytes.fromHexString("0x0080ff")));
+    return Transaction.builder()
+        .type(TransactionType.FRAME)
+        .chainId(BigInteger.ONE)
+        .nonce(7)
+        .sender(SENDER)
+        .frames(frames)
+        .proofs(claims.stream().map(Claim::proof).toList())
+        .maxFee(Wei.fromEth(1))
+        .maxPriorityFeePerGas(Wei.of(1_000_000_000L))
+        .versionedHashes(versionedHashes)
+        .build();
   }
 
   @Test
@@ -527,8 +490,8 @@ class FrameTransactionCodecTest {
       assertThat(decoded).isEqualTo(receipt);
     }
 
-    // The trie-root form (used only for hashing, like other typed receipts) is the typed
-    // envelope: type byte followed by the frame receipt payload.
+    // The TRIE_ROOT form is the EIP-2718 encoding: the type byte followed by the SSZ receipt
+    // payload. The receipts trie holds 0x06 || hash_tree_root(receipt) instead.
     final BytesValueRLPOutput trieRootOut = new BytesValueRLPOutput();
     TransactionReceiptEncoder.writeTo(
         receipt, trieRootOut, TransactionReceiptEncodingConfiguration.TRIE_ROOT);
