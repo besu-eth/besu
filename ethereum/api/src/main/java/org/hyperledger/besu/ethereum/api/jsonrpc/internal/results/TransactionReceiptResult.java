@@ -19,6 +19,7 @@ import org.hyperledger.besu.datatypes.BytesHolder;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.Log;
 import org.hyperledger.besu.datatypes.TransactionType;
+import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.api.query.TransactionReceiptWithMetadata;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.TransactionReceipt;
@@ -85,7 +86,11 @@ public abstract class TransactionReceiptResult {
     this.blobGasUsed = receiptWithMetadata.getBlobGasUsed().map(Quantity::create).orElse(null);
     this.blobGasPrice = receiptWithMetadata.getBlobGasPrice().map(Quantity::create).orElse(null);
     this.effectiveGasPrice =
-        Quantity.create(txn.getEffectiveGasPrice(receiptWithMetadata.getBaseFee()));
+        Quantity.create(
+            txn.getEffectiveGasPrice(
+                receiptWithMetadata.getBaseFee(),
+                receiptWithMetadata.getBlobGasUsed().orElse(0L),
+                receiptWithMetadata.getBlobGasPrice().orElse(Wei.ZERO)));
 
     this.logs =
         logReceipts(
