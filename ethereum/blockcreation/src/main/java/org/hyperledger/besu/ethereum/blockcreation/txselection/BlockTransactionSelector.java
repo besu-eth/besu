@@ -883,6 +883,10 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
         // so the onTransactionSelected method on selectors has access to
         // the committed state
         selectorsStateManager.commit();
+        // notify first: a selector that throws leaves the results untouched for rollback()
+        for (final var pendingAction : selectionPendingActions) {
+          pendingAction.notifyOnCommit();
+        }
         for (final var pendingAction : selectionPendingActions) {
           pendingAction.runOnCommit();
         }
@@ -1217,6 +1221,8 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
       this.evaluationContext = evaluationContext;
     }
 
+    abstract void notifyOnCommit();
+
     abstract void runOnCommit();
 
     abstract void runOnRollback();
@@ -1245,6 +1251,11 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
     }
 
     @Override
+    void notifyOnCommit() {
+      notifySelected(evaluationContext, processingResult);
+    }
+
+    @Override
     void runOnCommit() {
       // EIP-7778: Use receipt gas (always post-refund) for receipt cumulativeGasUsed
       final long cumulativeReceiptGasUsed =
@@ -1268,7 +1279,6 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
           processingResult.getStateGasUsed(),
           evaluationTimeNanos);
 
-      notifySelected(evaluationContext, processingResult);
       LOG.atTrace()
           .setMessage("Selected and committed {} with location {} for block creation")
           .addArgument(transaction::toTraceLog)
@@ -1298,6 +1308,11 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
         final TransactionSelectionResult selectionResult) {
       super(evaluationContext);
       this.selectionResult = selectionResult;
+    }
+
+    @Override
+    void notifyOnCommit() {
+      // no-op
     }
 
     @Override
