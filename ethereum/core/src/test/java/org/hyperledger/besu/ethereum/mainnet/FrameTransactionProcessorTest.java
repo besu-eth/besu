@@ -1342,9 +1342,9 @@ class FrameTransactionProcessorTest {
   }
 
   /**
-   * HASCLAIM compares a claim in memory with the resolved claim of a proof frame by its verifier:
-   * the claim over the canonical signature hash holds, and a zero msg in memory does not stand for
-   * that hash. No later frame reads a proof frame's data.
+   * HASCLAIM tests a claim in memory against the proof frames by their verifier: a zero msg stands
+   * for the canonical signature hash, as it does in the proof frame, and another msg is another
+   * claim. No later frame reads a proof frame's data.
    */
   @Test
   void laterFramesTestTheClaimsButReadNoProof() {
@@ -1353,14 +1353,14 @@ class FrameTransactionProcessorTest {
     deploy(
         secondContractAddress,
         Bytes.concatenate(
-            // MSTORE8(0, 0x20); MSTORE8(1, 0x20); MSTORE(2, CLAIM_KEY); MSTORE(34, TXPARAM(0x08))
-            Bytes.fromHexString("0x60205f53" + "6020600153" + "600c600252" + "6008b0602252"),
+            // MSTORE8(0, 0x20); MSTORE8(1, 0x20); MSTORE(2, CLAIM_KEY), leaving a zero msg
+            Bytes.fromHexString("0x60205f53" + "6020600153" + "600c600252"),
             // SSTORE(0, HASCLAIM(verifier, 0, 66))
             Bytes.fromHexString("0x60425f"),
             pushVerifier,
             Bytes.fromHexString("0xb45f55"),
-            // MSTORE(34, 0); SSTORE(1, HASCLAIM(verifier, 0, 66)); STOP
-            Bytes.fromHexString("0x5f602252" + "60425f"),
+            // MSTORE(34, 1); SSTORE(1, HASCLAIM(verifier, 0, 66)); STOP
+            Bytes.fromHexString("0x6001602252" + "60425f"),
             pushVerifier,
             Bytes.fromHexString("0xb4600155" + "00")));
     // PUSH0 PUSH1 1 FRAMEDATALOAD STOP

@@ -37,8 +37,8 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 /**
- * EIP-8141 HASCLAIM over a claim in memory, and TXPARAM's two views of the 40-byte signature hash,
- * on the v1 interpreter and on EVM v2.
+ * EIP-8141 HASCLAIM over a claim in memory, on the v1 interpreter and on EVM v2, and TXPARAM, which
+ * no longer reads the signature hash.
  */
 class HasClaimOperationTest {
 
@@ -146,11 +146,26 @@ class HasClaimOperationTest {
 
   @ParameterizedTest(name = "{0}")
   @MethodSource("evms")
-  void aZeroMessageInMemoryIsLiteral(final String evmName, final EvmConfiguration evm) {
-    final Bytes literal = ProofClaim.encode(KEY, Bytes.wrap(new byte[40]));
+  void aZeroMessageInMemoryStandsForTheSignatureHash(
+      final String evmName, final EvmConfiguration evm) {
+    final Bytes zeroMessage = ProofClaim.encode(KEY, Bytes.wrap(new byte[40]));
     final Result result =
         hasClaim(
-            evm, Bytes.concatenate(store(literal), operands(VERIFIER_WORD, 0, literal.size())));
+            evm,
+            Bytes.concatenate(store(zeroMessage), operands(VERIFIER_WORD, 0, zeroMessage.size())));
+
+    assertThat(result.stack()).containsExactly(word(1));
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("evms")
+  void aSliceLongerThanItsClaimDoesNotProveIt(final String evmName, final EvmConfiguration evm) {
+    // The claim's lengths say 82 bytes, and the slice has 83.
+    final Result result =
+        hasClaim(
+            evm,
+            Bytes.concatenate(
+                store(RESOLVED_CLAIM), operands(VERIFIER_WORD, 0, RESOLVED_CLAIM.size() + 1)));
 
     assertThat(result.stack()).containsExactly(word(0));
   }
@@ -203,12 +218,12 @@ class HasClaimOperationTest {
 
   @ParameterizedTest(name = "{0}")
   @MethodSource("evms")
-  void txParamReadsBothEndsOfTheWideSignatureHash(
+  void txParamHaltsOnTheRemovedSignatureHashParameters(
       final String evmName, final EvmConfiguration evm) {
-    assertThat(run(evm, Bytes.of(0x60, 0x08, 0xb0, 0x00)).stack())
-        .containsExactly(SIGNATURE_HASH.slice(0, 32).toUnprefixedHexString());
-    assertThat(run(evm, Bytes.of(0x60, 0x10, 0xb0, 0x00)).stack())
-        .containsExactly(SIGNATURE_HASH.slice(8).toUnprefixedHexString());
+    assertThat(run(evm, Bytes.of(0x60, 0x08, 0xb0, 0x00)).haltReason())
+        .isEqualTo("INVALID_OPERATION");
+    assertThat(run(evm, Bytes.of(0x60, 0x10, 0xb0, 0x00)).haltReason())
+        .isEqualTo("INVALID_OPERATION");
   }
 
   private static String word(final int value) {

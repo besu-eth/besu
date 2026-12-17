@@ -29,7 +29,8 @@ import org.apache.tuweni.bytes.Bytes32;
 /**
  * The EIP-8141 HASCLAIM operation (0xb4): {@code HASCLAIM(verifier, offset, length)} pushes 1 when
  * a proof frame of the transaction proves the claim in the memory slice {@code [offset, offset +
- * length)} under the verifier, and 0 otherwise.
+ * length)} under the verifier, and 0 otherwise. The slice must be exactly one claim, and a message
+ * of 32 or 40 zero bytes in it stands for the signature hash of that length.
  *
  * <p>A length outside the claim sizes costs {@link #MISS_GAS_COST} and pushes 0 without touching
  * memory. Otherwise the operation costs what {@code CALLDATACOPY} of the slice costs.
