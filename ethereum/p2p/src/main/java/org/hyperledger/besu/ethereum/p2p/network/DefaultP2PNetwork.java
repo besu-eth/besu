@@ -19,6 +19,7 @@ import static com.google.common.base.Preconditions.checkState;
 
 import org.hyperledger.besu.cryptoservices.NodeKey;
 import org.hyperledger.besu.ethereum.core.Util;
+import org.hyperledger.besu.ethereum.p2p.config.DiscoveryConfiguration;
 import org.hyperledger.besu.ethereum.p2p.config.NetworkingConfiguration;
 import org.hyperledger.besu.ethereum.p2p.discovery.DiscoveryPeer;
 import org.hyperledger.besu.ethereum.p2p.discovery.DiscoveryPeerFactory;
@@ -33,6 +34,7 @@ import org.hyperledger.besu.ethereum.p2p.peers.EnodeURLImpl;
 import org.hyperledger.besu.ethereum.p2p.peers.MaintainedPeers;
 import org.hyperledger.besu.ethereum.p2p.peers.MutableLocalNode;
 import org.hyperledger.besu.ethereum.p2p.peers.Peer;
+import org.hyperledger.besu.ethereum.p2p.peers.PeerAddressPolicy;
 import org.hyperledger.besu.ethereum.p2p.peers.PeerPrivileges;
 import org.hyperledger.besu.ethereum.p2p.permissions.PeerPermissions;
 import org.hyperledger.besu.ethereum.p2p.permissions.PeerPermissionsDenylist;
@@ -407,6 +409,12 @@ public class DefaultP2PNetwork implements P2PNetwork {
   DNSDaemonListener createDaemonListener() {
     return (seq, records) -> {
       for (final EthereumNodeRecord record : records) {
+        if (!isDnsRecordAddressAllowed(record)) {
+          LOG.trace(
+              "Ignoring ENR from DNS discovery for {}: its address is not allowed",
+              record.publicKey());
+          continue;
+        }
         try {
           peerDiscoveryAgent.addPeer(
               DiscoveryPeerFactory.fromEthereumNodeRecord(
@@ -419,6 +427,15 @@ public class DefaultP2PNetwork implements P2PNetwork {
         }
       }
     };
+  }
+
+  private boolean isDnsRecordAddressAllowed(final EthereumNodeRecord record) {
+    // A DNS tree is published, not sent by a peer, so there is no address to measure it against:
+    // the local node's own stands in
+    final DiscoveryConfiguration discoveryConfiguration = config.discoveryConfiguration();
+    return Stream.of(record.getIpV4Address(), record.getIpV6Address())
+        .flatMap(Optional::stream)
+        .allMatch(discoveryConfiguration::isDiscoveredPeerAddressAllowedForLocalNode);
   }
 
   @VisibleForTesting
@@ -448,11 +465,27 @@ public class DefaultP2PNetwork implements P2PNetwork {
     final int openSlots = rlpxAgent.getMaxPeers() - rlpxAgent.getConnectionCount();
     streamDiscoveredPeers()
         .filter(DiscoveryPeer::isReadyForConnections)
+        .filter(this::isDiscoveredPeerAddressAllowed)
         .filter(this::isForkIdCompatible)
         .filter(p -> !rlpxAgent.isConnectingOrConnected(p.getId()))
         .sorted(Comparator.comparing(DiscoveryPeer::getLastAttemptedConnection))
         .limit((long) openSlots * CANDIDATE_OVERPROVISION_FACTOR)
         .forEach(p -> rlpxAgent.connect(p, ConnectSource.MAINTAIN));
+  }
+
+  private boolean isDiscoveredPeerAddressAllowed(final DiscoveryPeer peer) {
+    // Dialed with MAINTAIN, which RlpxAgent doesn't check, so the address is checked here. The
+    // record was measured against where it came from when it was learned; this is the backstop
+    // for addresses that are never a peer, whatever they were learned from.
+    final boolean allowed = PeerAddressPolicy.isAllowedPeerAddress(peer.getEnodeURL().getIp());
+    if (!allowed) {
+      LOG.atTrace()
+          .setMessage("Skipping discovered peer {}: its address {} is not allowed")
+          .addArgument(peer::getLoggableId)
+          .addArgument(() -> peer.getEnodeURL().getIpAsString())
+          .log();
+    }
+    return allowed;
   }
 
   private boolean isForkIdCompatible(final DiscoveryPeer peer) {
