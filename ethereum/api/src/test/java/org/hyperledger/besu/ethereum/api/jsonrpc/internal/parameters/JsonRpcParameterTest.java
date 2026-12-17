@@ -66,6 +66,15 @@ class JsonRpcParameterTest {
   }
 
   @Test
+  void optional_throws_whenRawValueCoercesToNullForOtherWrapperType() {
+    // Not specific to Boolean: Jackson coerces an empty string to a null Long as well.
+    assertThatExceptionOfType(JsonRpcParameterException.class)
+        .isThrownBy(() -> parameterAccessor.optional(new Object[] {""}, 0, Long.class, DEFAULT))
+        .withMessage(
+            "Invalid json rpc parameter at index 0. Supplied value was: '' of type: 'java.lang.String' - expected type: 'java.lang.Long'");
+  }
+
+  @Test
   void optional_castsDirectly_whenRawParamIsAlreadyExpectedType() throws Exception {
     final KnownOnly direct = new KnownOnly("hello");
     final Optional<KnownOnly> result =

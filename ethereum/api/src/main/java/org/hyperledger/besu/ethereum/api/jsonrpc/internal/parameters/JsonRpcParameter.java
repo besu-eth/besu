@@ -111,20 +111,13 @@ public class JsonRpcParameter {
       try {
         param = configuration.mapper.convertValue(rawParam, paramClass);
       } catch (final Exception e) {
-        throw new JsonRpcParameterException(
-            String.format(
-                "Invalid json rpc parameter at index %d. Supplied value was: '%s' of type: '%s' - expected type: '%s'",
-                index, rawParam, rawParam.getClass().getName(), paramClass.getName()),
-            e);
+        throw invalidParameter(index, rawParam, expectedType(paramClass), e);
       }
       if (param == null) {
         // Jackson coerces some non-null values (for example an empty string to a Boolean) to null
         // instead of failing. Reject that as an invalid parameter rather than letting the
         // Optional.of below throw a NullPointerException.
-        throw new JsonRpcParameterException(
-            String.format(
-                "Invalid json rpc parameter at index %d. Supplied value was: '%s' of type: '%s' - expected type: '%s'",
-                index, rawParam, rawParam.getClass().getName(), paramClass.getName()));
+        throw invalidParameter(index, rawParam, expectedType(paramClass), null);
       }
     }
 
@@ -153,11 +146,7 @@ public class JsonRpcParameter {
     }
 
     if (params != null && params.length > index && params[index] != null) {
-      final Object rawParam = params[index];
-      throw new JsonRpcParameterException(
-          String.format(
-              "Invalid json rpc parameter at index %d. Supplied value was: '%s' of type: '%s' - expected a list of '%s'",
-              index, rawParam, rawParam.getClass().getName(), listClass.getName()));
+      throw invalidParameter(index, params[index], "a list of '" + listClass.getName() + "'", null);
     }
     throw new JsonRpcMissingParameterException(
         "Missing required json rpc parameter at index " + index);
@@ -200,11 +189,7 @@ public class JsonRpcParameter {
                     .constructCollectionType(List.class, listClass));
         return Optional.of(returnedList);
       } catch (Exception e) {
-        throw new JsonRpcParameterException(
-            String.format(
-                "Invalid json rpc parameter at index %d. Supplied value was: '%s' of type: '%s' - expected type: '%s'",
-                index, rawParam, rawParam.getClass().getName(), listClass.getName()),
-            e);
+        throw invalidParameter(index, rawParam, expectedType(listClass), e);
       }
     }
     return Optional.empty();
@@ -214,6 +199,29 @@ public class JsonRpcParameter {
       final Object[] params, final int index, final Class<T> listClass)
       throws JsonRpcParameterException {
     return optionalList(params, index, listClass, Configuration.DEFAULT);
+  }
+
+  private static String expectedType(final Class<?> expectedClass) {
+    return "type: '" + expectedClass.getName() + "'";
+  }
+
+  /**
+   * Builds the exception reported when the value supplied at {@code index} cannot be read as the
+   * expected type.
+   *
+   * @param index the index of the parameter in the params array
+   * @param rawParam the non-null value supplied at that index
+   * @param expected a description of what was expected, e.g. {@code type: 'java.lang.Boolean'}
+   * @param cause the deserialization failure, or {@code null} if there was none
+   * @return the exception to throw
+   */
+  private static JsonRpcParameterException invalidParameter(
+      final int index, final Object rawParam, final String expected, final Throwable cause) {
+    return new JsonRpcParameterException(
+        String.format(
+            "Invalid json rpc parameter at index %d. Supplied value was: '%s' of type: '%s' - expected %s",
+            index, rawParam, rawParam.getClass().getName(), expected),
+        cause);
   }
 
   public static class JsonRpcParameterException extends Exception {
