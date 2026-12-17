@@ -29,6 +29,7 @@
 - `eth_estimateGas`, `eth_createAccessList` and `debug_traceCall` accept an EIP-1898 `{"blockNumber": ...}` object as the block parameter, as `eth_call` does. They returned `Invalid block param` (`-32602`) for it. [#12185](https://github.com/besu-eth/besu/issues/12185)
 - `GetBlockHeaders` requests with a limit of 0 now get an empty response, and a limit or `skip` from 2^31 to 2^32 - 1 is no longer read as a negative number, which made Besu return only the start header, repeat it, or return headers in the wrong direction. [#12125](https://github.com/besu-eth/besu/pull/12125)
 - An eth/70 `GetReceipts` request with a `firstBlockReceiptIndex` from 2^31 to 2^32 - 1 now disconnects the peer, as any other index past the end of the block's receipts does. The index was read as a negative number, and Besu served the block's receipts from index 0. [#12125](https://github.com/besu-eth/besu/pull/12125)
+- `eth_createAccessList` now includes accounts accessed via `BALANCE`, `EXTCODESIZE`, `EXTCODECOPY`, `EXTCODEHASH`, `SELFDESTRUCT` and call targets, matching other clients; previously accounts without storage accesses were omitted. [#11134](https://github.com/besu-eth/besu/issues/11134)
 - `eth_simulateV1` runs a precompile moved with `movePrecompileToAddress` onto another precompile's address at that address. The precompile that was there previously kept the address, and the moved one was reachable at neither address. [#12131](https://github.com/besu-eth/besu/issues/12131)
 
 ### Additions and Improvements
