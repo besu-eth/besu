@@ -47,7 +47,7 @@ import org.hyperledger.besu.ethereum.core.Difficulty;
 import org.hyperledger.besu.ethereum.core.ImmutableMiningConfiguration;
 import org.hyperledger.besu.ethereum.core.ImmutableMiningConfiguration.MutableInitValues;
 import org.hyperledger.besu.ethereum.eth.manager.EthScheduler;
-import org.hyperledger.besu.ethereum.eth.sync.backwardsync.BackwardSyncContext;
+import org.hyperledger.besu.ethereum.eth.sync.backwardsync.BackwardSync;
 import org.hyperledger.besu.ethereum.eth.sync.state.SyncState;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPool;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
@@ -160,7 +160,7 @@ public class MergeCoordinatorBatchedHeadRollTest implements MergeGenesisConfigHe
             ImmutableMiningConfiguration.builder()
                 .mutableInitValues(MutableInitValues.builder().coinbase(coinbase).build())
                 .build(),
-            mock(BackwardSyncContext.class));
+            mock(BackwardSync.class));
     coordinator.setMaxChainMoveInForkChoice(BLOCKS_PER_FORK_CHOICE);
 
     // a common chain, then a one block branch that becomes the head and a four block branch that

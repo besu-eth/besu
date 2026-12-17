@@ -98,6 +98,8 @@
 - `eth_simulateV1` runs a precompile moved with `movePrecompileToAddress` onto another precompile's address at that address. The precompile that was there previously kept the address, and the moved one was reachable at neither address. [#12131](https://github.com/besu-eth/besu/issues/12131)
 
 ### Additions and Improvements
+- Backward sync is rewritten on the Besu pipelines and replaces the previous one. It downloads the headers of a head from several peers, and the bodies and block access lists of the next blocks while it imports the current ones. It keeps only the headers on disk: a backward sync stopped by a restart starts again from the next head the consensus client sends. [#12032](https://github.com/besu-eth/besu/pull/12032)
+- Backward sync imports a finalized block from its block access list instead of executing it, and checks the state root it reaches. [#12033](https://github.com/besu-eth/besu/pull/12033)
 - Improve block-building and transaction-pool throughput: skip transactions behind a nonce gap or an already-skipped sender during block selection, shorten transaction pool lock holds, add experimental small-network gossip options (`--Xtx-pool-full-broadcast-max-peers`, `--Xtx-pool-relay-remote-as-hashes`), and log QBFT block import timings on non-proposer validators. [#12049](https://github.com/besu-eth/besu/pull/12049)
 - Load trie nodes faster: decode a branch of hashes and empty children directly from its bytes, and key the trie node cache by the hash as four longs. [#12265](https://github.com/besu-eth/besu/pull/12265)
 - Persist the Bonsai world state of the head through RocksDB write batches instead of an optimistic transaction, which cuts the time of `engine_forkchoiceUpdated`. [#12264](https://github.com/besu-eth/besu/pull/12264)
