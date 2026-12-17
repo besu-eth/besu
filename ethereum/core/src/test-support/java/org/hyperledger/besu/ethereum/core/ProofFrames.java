@@ -131,7 +131,7 @@ public final class ProofFrames {
   }
 
   /**
-   * Signs the canonical signature hash, followed by four zero bytes, with a leanSPHINCS key and
+   * Signs the canonical signature hash, followed by eight zero bytes, with a leanSPHINCS key and
    * puts the public key and the signature in a proof frame.
    *
    * @param transaction the frame transaction

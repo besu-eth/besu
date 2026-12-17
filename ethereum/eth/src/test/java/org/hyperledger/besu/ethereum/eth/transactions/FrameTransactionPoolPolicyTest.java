@@ -271,13 +271,13 @@ class FrameTransactionPoolPolicyTest {
             "a leanSPHINCS proof",
             List.of(
                 SENDER_PROOF,
-                proof(Address.LEANSPHINCS_VERIFIER, OTHER, 21_300L, 5_682),
+                proof(Address.LEANSPHINCS_VERIFIER, OTHER, 23_600L, 6_812),
                 SELF_VERIFY)),
         Arguments.of(
             "an expiry verifier after two proofs",
             List.of(
                 SENDER_PROOF,
-                proof(Address.LEANSPHINCS_VERIFIER, OTHER, 21_300L, 5_682),
+                proof(Address.LEANSPHINCS_VERIFIER, OTHER, 23_600L, 6_812),
                 EXPIRY_VERIFY,
                 SELF_VERIFY)));
   }
@@ -333,7 +333,7 @@ class FrameTransactionPoolPolicyTest {
                 SELF_VERIFY)),
         Arguments.of(
             "a leanSPHINCS proof of the sender",
-            List.of(proof(Address.LEANSPHINCS_VERIFIER, SENDER, 21_300L, 5_682), SELF_VERIFY)),
+            List.of(proof(Address.LEANSPHINCS_VERIFIER, SENDER, 23_600L, 6_812), SELF_VERIFY)),
         Arguments.of(
             "self_verify with data",
             List.of(
