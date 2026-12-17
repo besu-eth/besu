@@ -618,9 +618,6 @@ public record UInt256(long u3, long u2, long u1, long u0) {
   public UInt256 mul(final UInt256 other) {
     if ((u3 | u2 | u1) == 0) return mul64(other);
 
-    // The product wraps mod 2^256, so only the partial products that land in the four low limbs
-    // are computed. The method stays under C2's inlining size limit and has no early return of an
-    // operand or a constant, so that a MUL's operands stay off the heap.
     final long a0 = u0, a1 = u1, a2 = u2;
     final long b0 = other.u0, b1 = other.u1, b2 = other.u2;
 
@@ -639,22 +636,20 @@ public record UInt256(long u3, long u2, long u1, long u0) {
     long z3 = u3 * b0 + carry;
 
     p = a0 * b1;
-    long sum = z1 + p;
-    carry = Math.unsignedMultiplyHigh(a0, b1) + carryOf(sum, p);
-    z1 = sum;
+    z1 += p;
+    carry = Math.unsignedMultiplyHigh(a0, b1) + carryOf(z1, p);
 
     p = a1 * b1;
-    sum = z2 + p;
-    final long overflow = carryOf(sum, p);
-    z2 = sum + carry;
-    carry = Math.unsignedMultiplyHigh(a1, b1) + overflow + carryOf(z2, sum);
+    z2 += p;
+    final long overflow = carryOf(z2, p);
+    z2 += carry;
+    carry = Math.unsignedMultiplyHigh(a1, b1) + overflow + carryOf(z2, carry);
 
     z3 += a2 * b1 + carry;
 
     p = a0 * b2;
-    sum = z2 + p;
-    carry = Math.unsignedMultiplyHigh(a0, b2) + carryOf(sum, p);
-    z2 = sum;
+    z2 += p;
+    carry = Math.unsignedMultiplyHigh(a0, b2) + carryOf(z2, p);
 
     z3 += a1 * b2 + carry + a0 * other.u3;
 
