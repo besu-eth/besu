@@ -18,8 +18,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -27,8 +25,10 @@ import org.hyperledger.besu.datatypes.Transaction;
 import org.hyperledger.besu.ethereum.eth.transactions.PendingTransactionAddedListener;
 import org.hyperledger.besu.ethereum.eth.transactions.PendingTransactionDroppedListener;
 import org.hyperledger.besu.ethereum.eth.transactions.RemovalReason;
+import org.hyperledger.besu.ethereum.eth.transactions.TransactionEventNotifier.ListenerSubscription;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPool;
-import org.hyperledger.besu.plugin.services.Subscription;
+import org.hyperledger.besu.plugin.services.AsyncSubscription;
+import org.hyperledger.besu.plugin.services.OrderingGroup;
 import org.hyperledger.besu.plugin.services.transactionpool.spi.TransactionAddedListener;
 
 import java.util.concurrent.atomic.AtomicReference;
@@ -44,6 +44,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 class TransactionPoolServiceImplTest {
 
   @Mock private TransactionPool transactionPool;
+  @Mock private OrderingGroup orderingGroup;
   private TransactionPoolServiceImpl service;
 
   @BeforeEach
@@ -52,13 +53,17 @@ class TransactionPoolServiceImplTest {
   }
 
   @Test
-  void transactionAddedIsDeliveredAndClosedOnce() {
-    when(transactionPool.subscribePendingTransactionsAsync(any(), any())).thenReturn(7L);
+  void transactionAddedListenerIsSubscribedThroughTheTransactionPool() {
     final AtomicReference<Transaction> received = new AtomicReference<>();
-
     final TransactionAddedListener listener = received::set;
-    final Subscription subscription = service.subscribeTransactionAdded(listener);
+    final ListenerSubscription poolSubscription =
+        new ListenerSubscription(7L, orderingGroup, () -> {});
+    when(transactionPool.subscribePendingTransactionsAsync(any(), any()))
+        .thenReturn(poolSubscription);
 
+    final AsyncSubscription subscription = service.subscribeTransactionAdded(listener);
+
+    assertThat(subscription).isSameAs(poolSubscription);
     final ArgumentCaptor<PendingTransactionAddedListener> captor =
         ArgumentCaptor.forClass(PendingTransactionAddedListener.class);
     verify(transactionPool)
@@ -67,26 +72,25 @@ class TransactionPoolServiceImplTest {
         mock(org.hyperledger.besu.ethereum.core.Transaction.class);
     captor.getValue().onTransactionAdded(tx);
     assertThat(received.get()).isSameAs(tx);
-
-    verify(transactionPool, never()).unsubscribePendingTransactions(7L);
-    subscription.close();
-    subscription.close();
-    verify(transactionPool, times(1)).unsubscribePendingTransactions(7L);
   }
 
   @Test
-  void transactionDroppedIsDeliveredWithReasonLabelAndClosedOnce() {
-    when(transactionPool.subscribeDroppedTransactionsAsync(any(), any())).thenReturn(3L);
+  void transactionDroppedListenerIsSubscribedThroughTheTransactionPoolWithTheReasonLabel() {
     final AtomicReference<Transaction> received = new AtomicReference<>();
     final AtomicReference<String> reason = new AtomicReference<>();
+    final ListenerSubscription poolSubscription =
+        new ListenerSubscription(3L, orderingGroup, () -> {});
+    when(transactionPool.subscribeDroppedTransactionsAsync(any(), any()))
+        .thenReturn(poolSubscription);
 
-    final Subscription subscription =
+    final AsyncSubscription subscription =
         service.subscribeTransactionDropped(
             (tx, why) -> {
               received.set(tx);
               reason.set(why);
             });
 
+    assertThat(subscription).isSameAs(poolSubscription);
     final ArgumentCaptor<PendingTransactionDroppedListener> captor =
         ArgumentCaptor.forClass(PendingTransactionDroppedListener.class);
     verify(transactionPool).subscribeDroppedTransactionsAsync(captor.capture(), any());
@@ -97,9 +101,19 @@ class TransactionPoolServiceImplTest {
     captor.getValue().onTransactionDropped(tx, removalReason);
     assertThat(received.get()).isSameAs(tx);
     assertThat(reason.get()).isEqualTo("replaced");
+  }
 
-    subscription.close();
-    subscription.close();
-    verify(transactionPool, times(1)).unsubscribeDroppedTransactions(3L);
+  @Test
+  void listenersJoiningAnOrderingGroupAreSubscribedToThatGroup() {
+    final ListenerSubscription added = new ListenerSubscription(1L, orderingGroup, () -> {});
+    final ListenerSubscription dropped = new ListenerSubscription(2L, orderingGroup, () -> {});
+    when(transactionPool.subscribePendingTransactionsAsync(any(), any(), eq(orderingGroup)))
+        .thenReturn(added);
+    when(transactionPool.subscribeDroppedTransactionsAsync(any(), any(), eq(orderingGroup)))
+        .thenReturn(dropped);
+
+    assertThat(service.subscribeTransactionAdded(tx -> {}, orderingGroup)).isSameAs(added);
+    assertThat(service.subscribeTransactionDropped((tx, why) -> {}, orderingGroup))
+        .isSameAs(dropped);
   }
 }

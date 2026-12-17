@@ -14,11 +14,11 @@
  */
 package org.hyperledger.besu.ethereum.eth.transactions.pluginadapter;
 
-import static org.hyperledger.besu.ethereum.core.plugins.Subscriptions.unsubscribeOnClose;
-
 import org.hyperledger.besu.datatypes.PendingTransaction;
+import org.hyperledger.besu.ethereum.eth.transactions.PendingTransactionDroppedListener;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPool;
-import org.hyperledger.besu.plugin.services.Subscription;
+import org.hyperledger.besu.plugin.services.AsyncSubscription;
+import org.hyperledger.besu.plugin.services.OrderingGroup;
 import org.hyperledger.besu.plugin.services.transactionpool.TransactionPoolService;
 import org.hyperledger.besu.plugin.services.transactionpool.spi.TransactionAddedListener;
 import org.hyperledger.besu.plugin.services.transactionpool.spi.TransactionDroppedListener;
@@ -60,19 +60,33 @@ public class TransactionPoolServiceImpl implements TransactionPoolService {
   }
 
   @Override
-  public Subscription subscribeTransactionAdded(final TransactionAddedListener listener) {
-    final long id =
-        transactionPool.subscribePendingTransactionsAsync(
-            listener::onTransactionAdded, listener.getClass().getName());
-    return unsubscribeOnClose(() -> transactionPool.unsubscribePendingTransactions(id));
+  public AsyncSubscription subscribeTransactionAdded(final TransactionAddedListener listener) {
+    return transactionPool.subscribePendingTransactionsAsync(
+        listener::onTransactionAdded, listener.getClass().getName());
   }
 
   @Override
-  public Subscription subscribeTransactionDropped(final TransactionDroppedListener listener) {
-    final long id =
-        transactionPool.subscribeDroppedTransactionsAsync(
-            (transaction, reason) -> listener.onTransactionDropped(transaction, reason.label()),
-            listener.getClass().getName());
-    return unsubscribeOnClose(() -> transactionPool.unsubscribeDroppedTransactions(id));
+  public AsyncSubscription subscribeTransactionAdded(
+      final TransactionAddedListener listener, final OrderingGroup orderingGroup) {
+    return transactionPool.subscribePendingTransactionsAsync(
+        listener::onTransactionAdded, listener.getClass().getName(), orderingGroup);
+  }
+
+  @Override
+  public AsyncSubscription subscribeTransactionDropped(final TransactionDroppedListener listener) {
+    return transactionPool.subscribeDroppedTransactionsAsync(
+        droppedListener(listener), listener.getClass().getName());
+  }
+
+  @Override
+  public AsyncSubscription subscribeTransactionDropped(
+      final TransactionDroppedListener listener, final OrderingGroup orderingGroup) {
+    return transactionPool.subscribeDroppedTransactionsAsync(
+        droppedListener(listener), listener.getClass().getName(), orderingGroup);
+  }
+
+  private static PendingTransactionDroppedListener droppedListener(
+      final TransactionDroppedListener listener) {
+    return (transaction, reason) -> listener.onTransactionDropped(transaction, reason.label());
   }
 }

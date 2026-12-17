@@ -76,7 +76,7 @@ public class TransactionPoolFactory {
             transactionTracker, ethProtocolConfiguration.getMaxAnnouncementsPerMessage());
 
     final TransactionEventNotifier transactionEventNotifier =
-        new TransactionEventNotifier(ethContext.getScheduler());
+        new TransactionEventNotifier(ethContext.getScheduler(), metrics);
 
     return createTransactionPool(
         protocolSchedule,

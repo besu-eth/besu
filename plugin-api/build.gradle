@@ -126,7 +126,13 @@ tasks.register('checkAPICompatibility', me.champeau.gradle.japicmp.JapicmpTask) 
   //   methodExcludes = ['org.hyperledger.besu.plugin.services.metrics.Counter#inc(long)']
   // Exclusions are cleared by the release PR that bumps apiBaselineVersion.
   fieldExcludes = []
-  methodExcludes = []
+  methodExcludes = [
+    // each subscription returns its ordering group, and listeners can join an ordering group
+    'org.hyperledger.besu.plugin.services.transactionpool.TransactionPoolService#subscribeTransactionAdded(org.hyperledger.besu.plugin.services.transactionpool.spi.TransactionAddedListener)',
+    'org.hyperledger.besu.plugin.services.transactionpool.TransactionPoolService#subscribeTransactionDropped(org.hyperledger.besu.plugin.services.transactionpool.spi.TransactionDroppedListener)',
+    'org.hyperledger.besu.plugin.services.transactionpool.TransactionPoolService#subscribeTransactionAdded(org.hyperledger.besu.plugin.services.transactionpool.spi.TransactionAddedListener,org.hyperledger.besu.plugin.services.OrderingGroup)',
+    'org.hyperledger.besu.plugin.services.transactionpool.TransactionPoolService#subscribeTransactionDropped(org.hyperledger.besu.plugin.services.transactionpool.spi.TransactionDroppedListener,org.hyperledger.besu.plugin.services.OrderingGroup)'
+  ]
 
   txtOutputFile = layout.buildDirectory.file('reports/japicmp/plugin-api-compatibility.txt')
   htmlOutputFile = layout.buildDirectory.file('reports/japicmp/plugin-api-compatibility.html')
