@@ -38,6 +38,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicReferenceArray;
@@ -221,12 +222,31 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
 
     sets.blockProcessingReached(transactionLocation);
     final ReadWriteSet latest = sets.latest(transactionLocation);
+    final CompletableFuture<ParallelizedTransactionContext> takenRun =
+        takeOverRuns(transactionLocation);
+    final CompletableFuture<ParallelizedTransactionContext> independent =
+        takeOverIndependentRun(transactionLocation);
+    final IndependentTake before =
+        takeIndependentBeforeRun(
+            worldState,
+            miningBeneficiary,
+            transaction,
+            transactionLocation,
+            takenRun,
+            independent,
+            confirmedParallelizedTransactionCounter);
     final ParallelizedTransactionContext runResult =
-        finishedRun(transaction, transactionLocation, takeOverRuns(transactionLocation));
+        before.result().isPresent()
+            ? null
+            : finishedRun(transaction, transactionLocation, takenRun);
     // Taken out so that the block doesn't hold every run's accumulators until it ends. A run
     // stores its set before its future completes, so the set of a finished run is there.
     final AtomicReferenceArray<ReadWriteSet> runs = runReadWriteSets;
     final ReadWriteSet storedRun = runs == null ? null : runs.getAndSet(transactionLocation, null);
+    if (before.result().isPresent()) {
+      sets.reportTaken(transactionLocation, ReadWriteSet.of(independent.resultNow(), null));
+      return before.result();
+    }
     if (latest != null && latest.refreshed) {
       final Optional<TransactionProcessingResult> refreshed =
           takeOrRejectRefresh(
@@ -247,23 +267,38 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
       // have made the write the refresh started from, which leaves the value the run read.
     }
 
-    if (runResult == null) {
+    if (runResult != null) {
+      final Optional<TransactionProcessingResult> result =
+          takeOrReject(
+              worldState,
+              miningBeneficiary,
+              transaction,
+              runResult,
+              confirmedParallelizedTransactionCounter,
+              conflictingButCachedTransactionCounter);
+      if (result.isPresent()) {
+        sets.reportTaken(transactionLocation, runReadWriteSet(storedRun, runResult));
+        return result;
+      }
+    }
+
+    if (independent == null || before.tried()) {
       return Optional.empty();
     }
 
-    final Optional<TransactionProcessingResult> result =
-        takeOrReject(
+    final Optional<TransactionProcessingResult> independentResult =
+        takeIndependentAfterRun(
             worldState,
             miningBeneficiary,
             transaction,
-            runResult,
-            confirmedParallelizedTransactionCounter,
-            conflictingButCachedTransactionCounter);
-    if (result.isPresent()) {
-      sets.reportTaken(transactionLocation, runReadWriteSet(storedRun, runResult));
+            transactionLocation,
+            independent,
+            confirmedParallelizedTransactionCounter);
+    if (independentResult.isPresent()) {
+      sets.reportTaken(transactionLocation, ReadWriteSet.of(independent.resultNow(), null));
     }
 
-    return result;
+    return independentResult;
   }
 
   // the read/write set the run stored, which a refresh may have replaced among the latest ones
