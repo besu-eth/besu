@@ -41,6 +41,12 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.Logger;
+import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.apache.logging.log4j.core.config.Property;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -696,6 +702,82 @@ public class TransactionEventNotifierTest {
             metricsSystem.getCounterValue(
                 TransactionPoolMetrics.ASYNC_LISTENER_DELAYED_COUNTER_NAME, "other"))
         .isZero();
+  }
+
+  @Test
+  public void stuckListenerIsReportedWhileItsNotificationsAreQueued() throws InterruptedException {
+    realEthScheduler = new EthScheduler(1, 1, 1, new NoOpMetricsSystem());
+    final StubMetricsSystem metricsSystem = new StubMetricsSystem();
+    final Duration delayThreshold = Duration.ofMillis(200);
+    final var notifier =
+        new TransactionEventNotifier(
+            realEthScheduler, new TransactionPoolMetrics(metricsSystem), delayThreshold);
+    final var emitter = notifier.newEmitter();
+    final CountDownLatch stuckListenerStarted = new CountDownLatch(1);
+    final CountDownLatch releaseStuckListener = new CountDownLatch(1);
+    notifier.subscribePendingTransactionAddedAsync(
+        tx -> {
+          stuckListenerStarted.countDown();
+          awaitLatch(releaseStuckListener);
+        },
+        "stuck");
+    final PendingTransaction pendingTx2 = createPendingTransaction(2);
+
+    final List<LogEvent> warnings;
+    try {
+      emitter.notifyPendingTransactionAdded(pendingTx0);
+      stuckListenerStarted.await();
+      Thread.sleep(delayThreshold.multipliedBy(2).toMillis());
+
+      warnings =
+          captureWarnings(
+              () -> {
+                emitter.notifyPendingTransactionAdded(pendingTx1);
+                emitter.notifyPendingTransactionAdded(pendingTx2);
+              });
+      // none of the queued notifications has been delivered, so none has been found delayed yet
+      assertThat(
+              metricsSystem.getCounterValue(
+                  TransactionPoolMetrics.ASYNC_LISTENER_DELAYED_COUNTER_NAME, "stuck"))
+          .isZero();
+    } finally {
+      releaseStuckListener.countDown();
+    }
+
+    // reported once, while the delivery of the first notification was stuck
+    assertThat(warnings)
+        .singleElement()
+        .satisfies(
+            warning ->
+                assertThat(warning.getMessage().getFormattedMessage())
+                    .contains("ordering group", "(stuck)", "2 notifications are queued"));
+    await()
+        .atMost(AWAIT_TIMEOUT)
+        .untilAsserted(() -> assertThat(notifier.asyncQueueSize("stuck")).isZero());
+  }
+
+  @SuppressWarnings("BannedMethod")
+  private static List<LogEvent> captureWarnings(final Runnable action) {
+    final Logger logger = (Logger) LogManager.getLogger(TransactionEventNotifier.class);
+    final List<LogEvent> events = new CopyOnWriteArrayList<>();
+    final AbstractAppender appender =
+        new AbstractAppender("test-capture", null, null, false, Property.EMPTY_ARRAY) {
+          @Override
+          public void append(final LogEvent event) {
+            if (Level.WARN.equals(event.getLevel())) {
+              events.add(event.toImmutable());
+            }
+          }
+        };
+    appender.start();
+    logger.addAppender(appender);
+    try {
+      action.run();
+    } finally {
+      logger.removeAppender(appender);
+      appender.stop();
+    }
+    return events;
   }
 
   @Test
