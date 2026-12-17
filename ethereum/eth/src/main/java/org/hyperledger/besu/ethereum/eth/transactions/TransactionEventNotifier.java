@@ -63,6 +63,7 @@ public class TransactionEventNotifier {
   public static final Duration DELAYED_NOTIFICATION_THRESHOLD = Duration.ofSeconds(1);
 
   private static final long DELAYED_WARNING_INTERVAL_NANOS = TimeUnit.MINUTES.toNanos(1);
+  private static final long NO_DELIVERY = Long.MIN_VALUE;
 
   private final Subscribers<AddedDispatcher> onAddedListeners = Subscribers.create(true);
   private final Subscribers<DroppedDispatcher> onDroppedListeners = Subscribers.create(true);
@@ -432,6 +433,11 @@ public class TransactionEventNotifier {
     private long delayedSinceLastWarning;
     private long maxDelayNanosSinceLastWarning;
     private long lastWarningNanos = System.nanoTime() - DELAYED_WARNING_INTERVAL_NANOS;
+    // when the delivery in progress started, read by the submitters to report a stuck listener,
+    // whose queued notifications never reach the delay check of the deliveries
+    private volatile long deliveryStartedNanos = NO_DELIVERY;
+    private final AtomicLong lastStuckWarningNanos =
+        new AtomicLong(System.nanoTime() - DELAYED_WARNING_INTERVAL_NANOS);
 
     private AsyncQueue(final long id, final String name, final Counter delayedCounter) {
       this.id = id;
@@ -459,23 +465,42 @@ public class TransactionEventNotifier {
         final Transaction transaction,
         final Runnable notification) {
       final long queuedAt = System.nanoTime();
-      size.incrementAndGet();
+      final int queued = size.incrementAndGet();
+      checkStuckDelivery(queuedAt, queued);
       processor.submit(
           () -> {
             try {
+              final long startedAt = System.nanoTime();
               // the notifications of invalidated emitters are discarded, not delayed
               if (generation == currentGeneration.get()) {
-                checkDelay(queuedAt);
+                checkDelay(queuedAt, startedAt);
               }
+              deliveryStartedNanos = startedAt;
               deliver(generation, listenerName, transaction, notification);
             } finally {
+              deliveryStartedNanos = NO_DELIVERY;
               size.decrementAndGet();
             }
           });
     }
 
-    private void checkDelay(final long queuedAt) {
-      final long now = System.nanoTime();
+    private void checkStuckDelivery(final long now, final int queued) {
+      final long startedAt = deliveryStartedNanos;
+      if (startedAt != NO_DELIVERY && now - startedAt > delayedNotificationThresholdNanos) {
+        final long lastWarning = lastStuckWarningNanos.get();
+        if (now - lastWarning >= DELAYED_WARNING_INTERVAL_NANOS
+            && lastStuckWarningNanos.compareAndSet(lastWarning, now)) {
+          LOG.warn(
+              "A listener of the async transaction listener ordering group {} ({}) has been processing one notification for {} ms, and {} notifications are queued. It is stuck or not keeping up with the transaction pool events.",
+              id,
+              name,
+              TimeUnit.NANOSECONDS.toMillis(now - startedAt),
+              queued);
+        }
+      }
+    }
+
+    private void checkDelay(final long queuedAt, final long now) {
       final long delay = now - queuedAt;
       if (delay > delayedNotificationThresholdNanos) {
         delayedCounter.inc();
