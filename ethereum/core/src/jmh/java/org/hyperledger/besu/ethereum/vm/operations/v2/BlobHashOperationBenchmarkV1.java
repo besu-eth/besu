@@ -15,6 +15,7 @@
 package org.hyperledger.besu.ethereum.vm.operations.v2;
 
 import org.hyperledger.besu.datatypes.VersionedHash;
+import org.hyperledger.besu.ethereum.vm.operations.BenchmarkHelper;
 import org.hyperledger.besu.ethereum.vm.operations.GasCostBenchmark;
 import org.hyperledger.besu.ethereum.vm.operations.UnaryOperationBenchmark;
 import org.hyperledger.besu.evm.frame.MessageFrame;
@@ -49,7 +50,7 @@ public class BlobHashOperationBenchmarkV1 extends UnaryOperationBenchmark
             : Optional.of(BlobHashOperationBenchmarkV2.VERSIONED_HASHES);
     frame =
         BenchmarkHelperV2.messageCallFrameBuilder()
-            .enableEvmV2(false)
+            .evmConfiguration(BenchmarkHelper.EVM_V1)
             .versionedHashes(versionedHashes)
             .build();
     aPool =

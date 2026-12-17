@@ -24,6 +24,7 @@ import org.hyperledger.besu.evm.Code;
 import org.hyperledger.besu.evm.UInt256;
 import org.hyperledger.besu.evm.frame.BlockValues;
 import org.hyperledger.besu.evm.frame.MessageFrame;
+import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 
 import java.util.Random;
@@ -36,6 +37,14 @@ import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
 
 public class BenchmarkHelper {
+  /** Runs a frame on EVM v1, whatever the default EVM is. */
+  public static final EvmConfiguration EVM_V1 =
+      new EvmConfiguration(
+          EvmConfiguration.DEFAULT.jumpDestCacheWeightKB(),
+          EvmConfiguration.DEFAULT.worldUpdaterMode(),
+          EvmConfiguration.DEFAULT.enableOptimizedOpcodes(),
+          false);
+
   /**
    * Creates a minimal {@link MessageFrame} suitable for opcode benchmarks.
    *

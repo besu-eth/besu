@@ -14,8 +14,6 @@
  */
 package org.hyperledger.besu.ethereum.core;
 
-import static org.hyperledger.besu.evm.frame.MessageFrame.DEFAULT_MAX_STACK_SIZE;
-
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.chain.Blockchain;
@@ -23,6 +21,7 @@ import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
 import org.hyperledger.besu.evm.Code;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
 import org.hyperledger.besu.evm.frame.MessageFrame;
+import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.evm.tracing.OperationTracer;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
@@ -37,7 +36,6 @@ import org.apache.tuweni.units.bigints.UInt256;
 public class MessageFrameTestFixture {
 
   public static final Address DEFAULT_ADDRESS = AddressHelpers.ofValue(244259721);
-  private static final int maxStackSize = DEFAULT_MAX_STACK_SIZE;
 
   private MessageFrame parentFrame;
   private MessageFrame.Type type = MessageFrame.Type.MESSAGE_CALL;
@@ -170,8 +168,7 @@ public class MessageFrameTestFixture {
             .getByBlockHeader(localBlockHeader);
     final MessageFrame frame =
         MessageFrame.builder()
-            // the stack items are pushed onto the EVM v1 stack
-            .enableEvmV2(false)
+            .evmConfiguration(EvmConfiguration.DEFAULT)
             .parentMessageFrame(parentFrame)
             .type(type)
             .worldUpdater(worldUpdater.orElseGet(this::createDefaultWorldUpdater))
@@ -195,7 +192,6 @@ public class MessageFrameTestFixture {
                         protocolSpec
                             .getPreExecutionProcessor()
                             .createBlockHashLookup(localBlockchain, localBlockHeader)))
-            .maxStackSize(maxStackSize)
             .operationTracer(operationTracer)
             .build();
     stackItems.forEach(frame::pushStackItem);

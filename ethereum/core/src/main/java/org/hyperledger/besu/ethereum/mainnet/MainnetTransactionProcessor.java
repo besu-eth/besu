@@ -41,6 +41,7 @@ import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 import org.hyperledger.besu.evm.gascalculator.StateGasCostCalculator;
 import org.hyperledger.besu.evm.internal.AddressStorageSlotKey;
+import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.evm.internal.EvmInterruptedException;
 import org.hyperledger.besu.evm.log.TransferLogEmitter;
 import org.hyperledger.besu.evm.processor.AbstractMessageProcessor;
@@ -76,7 +77,7 @@ public class MainnetTransactionProcessor {
 
   private final MessageCallProcessor messageCallProcessor;
 
-  private final int maxStackSize;
+  private final EvmConfiguration evmConfiguration;
 
   private final boolean clearEmptyAccounts;
 
@@ -96,9 +97,9 @@ public class MainnetTransactionProcessor {
       final TransactionValidatorFactory transactionValidatorFactory,
       final ContractCreationProcessor contractCreationProcessor,
       final MessageCallProcessor messageCallProcessor,
+      final EvmConfiguration evmConfiguration,
       final boolean clearEmptyAccounts,
       final boolean warmCoinbase,
-      final int maxStackSize,
       final FeeMarket feeMarket,
       final CoinbaseFeePriceCalculator coinbaseFeePriceCalculator,
       final CodeDelegationProcessor maybeCodeDelegationProcessor,
@@ -107,9 +108,9 @@ public class MainnetTransactionProcessor {
     this.transactionValidatorFactory = transactionValidatorFactory;
     this.contractCreationProcessor = contractCreationProcessor;
     this.messageCallProcessor = messageCallProcessor;
+    this.evmConfiguration = evmConfiguration;
     this.clearEmptyAccounts = clearEmptyAccounts;
     this.warmCoinbase = warmCoinbase;
-    this.maxStackSize = maxStackSize;
     this.feeMarket = feeMarket;
     this.coinbaseFeePriceCalculator = coinbaseFeePriceCalculator;
     this.maybeCodeDelegationProcessor = Optional.ofNullable(maybeCodeDelegationProcessor);
@@ -385,7 +386,7 @@ public class MainnetTransactionProcessor {
       // EVM v2 frames share one journal, unless the tracer accesses the world state
       final WorldUpdater worldUpdater;
       final Set<AddressStorageSlotKey> frameWarmStorage;
-      if (messageCallProcessor.runsOnEvmV2() && operationTracer.allowsJournal()) {
+      if (evmConfiguration.enableEvmV2() && operationTracer.allowsJournal()) {
         final JournaledWorldUpdaterV2 journal = new JournaledWorldUpdaterV2(frameWorldState);
         // the journal keeps the warm slots, starting with the access list's
         filteredEip2930StorageList.forEach(key -> journal.warmUpStorage(key.address(), key.slot()));
@@ -400,7 +401,7 @@ public class MainnetTransactionProcessor {
 
       final MessageFrame.Builder commonMessageFrameBuilder =
           MessageFrame.builder()
-              .maxStackSize(maxStackSize)
+              .evmConfiguration(evmConfiguration)
               .worldUpdater(worldUpdater.updater())
               .initialGas(initialGas)
               .initialStateGasReservoir(initialStateGasReservoir)
@@ -415,7 +416,6 @@ public class MainnetTransactionProcessor {
               .miningBeneficiary(miningBeneficiary)
               .blockHashLookup(blockHashLookup)
               .eip2930AccessListWarmStorage(frameWarmStorage)
-              .enableEvmV2(messageCallProcessor.runsOnEvmV2())
               .operationTracer(operationTracer);
 
       accessLocationTracker.ifPresent(commonMessageFrameBuilder::eip7928AccessList);
@@ -1011,9 +1011,9 @@ public class MainnetTransactionProcessor {
     private TransactionValidatorFactory transactionValidatorFactory;
     private ContractCreationProcessor contractCreationProcessor;
     private MessageCallProcessor messageCallProcessor;
+    private EvmConfiguration evmConfiguration = EvmConfiguration.DEFAULT;
     private boolean clearEmptyAccounts;
     private boolean warmCoinbase;
-    private int maxStackSize;
     private FeeMarket feeMarket;
     private CoinbaseFeePriceCalculator coinbaseFeePriceCalculator;
     private CodeDelegationProcessor codeDelegationProcessor;
@@ -1041,6 +1041,11 @@ public class MainnetTransactionProcessor {
       return this;
     }
 
+    public Builder evmConfiguration(final EvmConfiguration evmConfiguration) {
+      this.evmConfiguration = evmConfiguration;
+      return this;
+    }
+
     public Builder clearEmptyAccounts(final boolean clearEmptyAccounts) {
       this.clearEmptyAccounts = clearEmptyAccounts;
       return this;
@@ -1048,11 +1053,6 @@ public class MainnetTransactionProcessor {
 
     public Builder warmCoinbase(final boolean warmCoinbase) {
       this.warmCoinbase = warmCoinbase;
-      return this;
-    }
-
-    public Builder maxStackSize(final int maxStackSize) {
-      this.maxStackSize = maxStackSize;
       return this;
     }
 
@@ -1083,9 +1083,9 @@ public class MainnetTransactionProcessor {
       this.transactionValidatorFactory = processor.transactionValidatorFactory;
       this.contractCreationProcessor = processor.contractCreationProcessor;
       this.messageCallProcessor = processor.messageCallProcessor;
+      this.evmConfiguration = processor.evmConfiguration;
       this.clearEmptyAccounts = processor.clearEmptyAccounts;
       this.warmCoinbase = processor.warmCoinbase;
-      this.maxStackSize = processor.maxStackSize;
       this.feeMarket = processor.feeMarket;
       this.coinbaseFeePriceCalculator = processor.coinbaseFeePriceCalculator;
       this.codeDelegationProcessor = processor.maybeCodeDelegationProcessor.orElse(null);
@@ -1099,9 +1099,9 @@ public class MainnetTransactionProcessor {
           transactionValidatorFactory,
           contractCreationProcessor,
           messageCallProcessor,
+          evmConfiguration,
           clearEmptyAccounts,
           warmCoinbase,
-          maxStackSize,
           feeMarket,
           coinbaseFeePriceCalculator,
           codeDelegationProcessor,

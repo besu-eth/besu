@@ -23,6 +23,7 @@ import org.hyperledger.besu.evm.Code;
 import org.hyperledger.besu.evm.UInt256;
 import org.hyperledger.besu.evm.frame.BlockValues;
 import org.hyperledger.besu.evm.frame.MessageFrame;
+import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 
 import java.util.Random;
@@ -32,6 +33,14 @@ import org.apache.tuweni.bytes.Bytes32;
 public class BenchmarkHelperV2 {
   /** Number of pre-generated inputs a benchmark cycles through. */
   static final int SAMPLE_SIZE = 30_000;
+
+  /** Runs a frame on EVM v2, whatever the default EVM is. */
+  public static final EvmConfiguration EVM_V2 =
+      new EvmConfiguration(
+          EvmConfiguration.DEFAULT.jumpDestCacheWeightKB(),
+          EvmConfiguration.DEFAULT.worldUpdaterMode(),
+          EvmConfiguration.DEFAULT.enableOptimizedOpcodes(),
+          true);
 
   /** Seed for input pools, so the V1 and V2 benchmarks of an opcode see the same inputs. */
   static final long SEED = 42L;
@@ -56,7 +65,7 @@ public class BenchmarkHelperV2 {
    */
   static MessageFrame.Builder messageCallFrameBuilder() {
     return MessageFrame.builder()
-        .enableEvmV2(true)
+        .evmConfiguration(EVM_V2)
         .worldUpdater(mock(WorldUpdater.class))
         .originator(Address.ZERO)
         .gasPrice(Wei.ONE)

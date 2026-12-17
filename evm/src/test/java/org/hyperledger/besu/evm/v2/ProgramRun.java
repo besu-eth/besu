@@ -313,7 +313,7 @@ final class ProgramRun {
     final List<String> finalStack = new ArrayList<>();
     final MessageFrame frame =
         MessageFrame.builder()
-            .enableEvmV2(evm.getEvmConfiguration().enableEvmV2())
+            .evmConfiguration(evm.getEvmConfiguration())
             .type(MessageFrame.Type.MESSAGE_CALL)
             .worldUpdater(updater)
             .initialGas(gas)

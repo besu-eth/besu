@@ -67,6 +67,16 @@ dependencies {
   testImplementation 'org.mockito:mockito-junit-jupiter'
 }
 
+configurations { testArtifacts }
+task testJar(type: Jar) {
+  archiveBaseName = rootProject.calculateArtifactId(project) + '-test'
+  from sourceSets.test.output
+}
+
+artifacts {
+  testArtifacts testJar
+}
+
 publishing {
   publications {
     mavenJava(MavenPublication) {
