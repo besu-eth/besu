@@ -35,6 +35,7 @@ import static org.mockito.Mockito.when;
 
 import org.hyperledger.besu.config.GenesisAccount;
 import org.hyperledger.besu.config.GenesisConfig;
+import org.hyperledger.besu.config.JsonUtil;
 import org.hyperledger.besu.crypto.KeyPair;
 import org.hyperledger.besu.crypto.SECPPrivateKey;
 import org.hyperledger.besu.crypto.SignatureAlgorithm;
@@ -48,6 +49,7 @@ import org.hyperledger.besu.datatypes.Log;
 import org.hyperledger.besu.datatypes.LogTopic;
 import org.hyperledger.besu.datatypes.RequestType;
 import org.hyperledger.besu.datatypes.TransactionType;
+import org.hyperledger.besu.datatypes.VersionedHash;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.ProtocolContext;
 import org.hyperledger.besu.ethereum.blockcreation.BlockCreator.BlockCreationResult;
@@ -61,9 +63,11 @@ import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.BlockHeaderBuilder;
 import org.hyperledger.besu.ethereum.core.Difficulty;
 import org.hyperledger.besu.ethereum.core.ExecutionContextTestFixture;
+import org.hyperledger.besu.ethereum.core.Frame;
 import org.hyperledger.besu.ethereum.core.ImmutableMiningConfiguration;
 import org.hyperledger.besu.ethereum.core.ImmutableMiningConfiguration.MutableInitValues;
 import org.hyperledger.besu.ethereum.core.MiningConfiguration;
+import org.hyperledger.besu.ethereum.core.ProofFrames;
 import org.hyperledger.besu.ethereum.core.Request;
 import org.hyperledger.besu.ethereum.core.SealableBlockHeader;
 import org.hyperledger.besu.ethereum.core.Transaction;
@@ -71,14 +75,17 @@ import org.hyperledger.besu.ethereum.core.TransactionReceipt;
 import org.hyperledger.besu.ethereum.core.TransactionTestFixture;
 import org.hyperledger.besu.ethereum.core.Withdrawal;
 import org.hyperledger.besu.ethereum.core.kzg.BlobsWithCommitments;
+import org.hyperledger.besu.ethereum.eth.EthProtocolConfiguration;
 import org.hyperledger.besu.ethereum.eth.manager.EthContext;
 import org.hyperledger.besu.ethereum.eth.manager.EthScheduler;
+import org.hyperledger.besu.ethereum.eth.sync.state.SyncState;
 import org.hyperledger.besu.ethereum.eth.transactions.BlobCache;
 import org.hyperledger.besu.ethereum.eth.transactions.ImmutableTransactionPoolConfiguration;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionBroadcaster;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionEventNotifier;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPool;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPoolConfiguration;
+import org.hyperledger.besu.ethereum.eth.transactions.TransactionPoolFactory;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPoolMetrics;
 import org.hyperledger.besu.ethereum.eth.transactions.sorter.AbstractPendingTransactionsSorter;
 import org.hyperledger.besu.ethereum.eth.transactions.sorter.GasPricePendingTransactionsSorter;
@@ -100,7 +107,10 @@ import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList.AccountChanges;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessListFactory;
 import org.hyperledger.besu.ethereum.mainnet.requests.DepositRequestProcessor;
+import org.hyperledger.besu.ethereum.mainnet.requests.RequestContractAddresses;
 import org.hyperledger.besu.ethereum.mainnet.requests.RequestProcessingContext;
+import org.hyperledger.besu.ethereum.mainnet.requests.RequestProcessorCoordinator;
+import org.hyperledger.besu.ethereum.mainnet.requests.SystemCallRequestProcessor;
 import org.hyperledger.besu.ethereum.mainnet.systemcall.BlockProcessingContext;
 import org.hyperledger.besu.ethereum.rlp.BytesValueRLPOutput;
 import org.hyperledger.besu.ethereum.rlp.RLP;
@@ -127,20 +137,24 @@ import org.hyperledger.besu.util.number.PositiveNumber;
 
 import java.math.BigInteger;
 import java.time.Clock;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiFunction;
 import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
 
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.google.common.base.Suppliers;
 import com.google.common.util.concurrent.Uninterruptibles;
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
 import org.apache.tuweni.units.bigints.UInt64;
+import org.ethereum.leanpq.SphincsSecretKey;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -332,6 +346,222 @@ class AbstractBlockCreatorTest extends TrustedSetupClassLoaderExtension {
     assertThat(blobGasUsage).isNotZero();
     BlobGas excessBlobGas = blockCreationResult.getBlock().getHeader().getExcessBlobGas().get();
     assertThat(excessBlobGas).isNotNull();
+  }
+
+  @Test
+  public void blobGasUsedCountsTheBlobsOfFrameTransactions() {
+    // The genesis deploys no request contracts, so the block skips EIP-7685 request processing.
+    final CreateOn miningOn =
+        createBlockCreator(
+            GenesisConfig.fromResource("/block-creation-bogota-genesis.json"),
+            ProtocolSpecAdapters.create(
+                0, specBuilder -> specBuilder.requestProcessorCoordinator(null)));
+    final Transaction frameTransaction =
+        signedFrameTransaction(
+            KEYS1,
+            List.of(selfVerifyFrame(100_000L)),
+            new BlobTestFixture().createBlobsWithCommitments(2).getVersionedHashes());
+
+    final BlockCreationResult blockCreationResult =
+        miningOn.blockCreator.createBlock(
+            Optional.of(List.of(frameTransaction)), Optional.empty(), 1L, miningOn.parentHeader);
+
+    assertThat(blockCreationResult.getBlock().getBody().getTransactions())
+        .containsExactly(frameTransaction);
+    // EIP-4844: each blob uses 2^17 blob gas
+    assertThat(blockCreationResult.getBlock().getHeader().getBlobGasUsed()).contains(2 * 131_072L);
+  }
+
+  @Test
+  public void selectsPooledDirectlyEvaluableFrameTransaction() {
+    final CreateOn miningOn =
+        createBlockCreator(
+            GenesisConfig.fromResource("/block-creation-bogota-genesis.json"),
+            ProtocolSpecAdapters.create(
+                0, specBuilder -> specBuilder.requestProcessorCoordinator(null)),
+            AbstractBlockCreatorTest::layeredTransactionPool);
+    final Transaction frameTransaction =
+        signedFrameTransaction(
+            KEYS1,
+            List.of(
+                selfVerifyFrame(5_000L),
+                new Frame(
+                    Frame.MODE_SENDER,
+                    0,
+                    Optional.of(
+                        Address.fromHexString("0x2000000000000000000000000000000000000002")),
+                    50_000L,
+                    0L,
+                    Wei.ZERO,
+                    Bytes.EMPTY)),
+            List.of());
+    assertThat(miningOn.transactionPool.addTransactionViaApi(frameTransaction))
+        .isEqualTo(ValidationResult.valid());
+
+    final BlockCreationResult blockCreationResult =
+        miningOn.blockCreator.createBlock(
+            Optional.empty(), Optional.empty(), 1L, miningOn.parentHeader);
+
+    assertThat(blockCreationResult.getBlock().getBody().getTransactions())
+        .containsExactly(frameTransaction);
+    assertThat(blockCreationResult.getTransactionSelectionResults().getSelectedTransactions())
+        .containsExactly(frameTransaction);
+  }
+
+  /**
+   * A leanSPHINCS account, whose code approves a leanSPHINCS proof by its key over the signature
+   * hash: the pool simulates its validation prefix, and the block executes the transaction.
+   */
+  @Test
+  public void selectsPooledFrameTransactionOfALeanSphincsAccount() {
+    try (SphincsSecretKey key = ProofFrames.leanSphincsKey()) {
+      final Bytes publicKey = Bytes.wrap(key.publicKey());
+      final CreateOn miningOn =
+          createBlockCreator(
+              bogotaGenesisWith(LEANSPHINCS_ACCOUNT, ProofFrames.leanSphincsAccountCode(publicKey)),
+              ProtocolSpecAdapters.create(
+                  0, specBuilder -> specBuilder.requestProcessorCoordinator(null)),
+              AbstractBlockCreatorTest::layeredTransactionPool);
+      final Transaction unsigned =
+          Transaction.builder()
+              .type(TransactionType.FRAME)
+              .chainId(BigInteger.valueOf(42))
+              .nonce(0)
+              .sender(LEANSPHINCS_ACCOUNT)
+              .frames(
+                  List.of(
+                      ProofFrames.leanSphincs(publicKey),
+                      selfVerifyFrame(5_000L),
+                      new Frame(
+                          Frame.MODE_SENDER,
+                          0,
+                          Optional.of(
+                              Address.fromHexString("0x2000000000000000000000000000000000000002")),
+                          50_000L,
+                          0L,
+                          Wei.ONE,
+                          Bytes.EMPTY)))
+              .maxPriorityFeePerGas(Wei.ONE)
+              .maxFee(Wei.fromEth(1))
+              .build();
+      final Transaction frameTransaction = ProofFrames.signLeanSphincs(unsigned, 0, key);
+
+      assertThat(miningOn.transactionPool.addTransactionViaApi(frameTransaction))
+          .isEqualTo(ValidationResult.valid());
+      final BlockCreationResult blockCreationResult =
+          miningOn.blockCreator.createBlock(
+              Optional.empty(), Optional.empty(), 1L, miningOn.parentHeader);
+
+      assertThat(blockCreationResult.getBlock().getBody().getTransactions())
+          .containsExactly(frameTransaction);
+    }
+  }
+
+  /**
+   * EIP-8483: the system calls to the sys-asm registration contracts dequeue the registration
+   * queued in each one's genesis storage as a validator (0x05) and a builder (0x06) request.
+   */
+  @Test
+  public void collectsTheQueuedPqRegistrationsAsRequests() {
+    // Only the two EIP-8483 predeploys are deployed, so the other request contracts are left out.
+    final RequestProcessorCoordinator pqRegistrations =
+        new RequestProcessorCoordinator.Builder()
+            .addProcessor(
+                RequestType.PQ_VALIDATOR_REGISTRATION,
+                new SystemCallRequestProcessor(
+                    "VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS",
+                    RequestContractAddresses
+                        .DEFAULT_PQ_VALIDATOR_REGISTRATION_REQUEST_CONTRACT_ADDRESS,
+                    RequestType.PQ_VALIDATOR_REGISTRATION))
+            .addProcessor(
+                RequestType.PQ_BUILDER_REGISTRATION,
+                new SystemCallRequestProcessor(
+                    "BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS",
+                    RequestContractAddresses
+                        .DEFAULT_PQ_BUILDER_REGISTRATION_REQUEST_CONTRACT_ADDRESS,
+                    RequestType.PQ_BUILDER_REGISTRATION))
+            .build();
+    final CreateOn miningOn =
+        createBlockCreator(
+            GenesisConfig.fromResource("/block-creation-bogota-pq-registrations-genesis.json"),
+            ProtocolSpecAdapters.create(
+                0, specBuilder -> specBuilder.requestProcessorCoordinator(pqRegistrations)));
+
+    final BlockCreationResult blockCreationResult =
+        miningOn.blockCreator.createBlock(
+            Optional.of(List.of()), Optional.empty(), 1L, miningOn.parentHeader);
+
+    // source_address ++ validator_pubkey ++ pq_data, and source_address ++ builder_pubkey ++
+    // pq_data, as queued in the genesis storage
+    assertThat(blockCreationResult.getRequests())
+        .contains(
+            List.of(
+                new Request(
+                    RequestType.PQ_VALIDATOR_REGISTRATION,
+                    Bytes.fromHexString(
+                        "0x8483000000000000000000000000000000000a11"
+                            + "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
+                            + "2122232425262728292a2b2c2d2e2f30"
+                            + "3132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f50"
+                            + "5152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f70"
+                            + "7172737475767778")),
+                new Request(
+                    RequestType.PQ_BUILDER_REGISTRATION,
+                    Bytes.fromHexString(
+                        "0x8483000000000000000000000000000000000b11"
+                            + "8182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0"
+                            + "a1a2a3a4a5a6a7a8a9aaabacadaeafb0"
+                            + "b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0"
+                            + "d1d2d3d4"))));
+  }
+
+  private static final Address LEANSPHINCS_ACCOUNT =
+      Address.fromHexString("0x8141000000000000000000000000000000000014");
+
+  /** The Bogota genesis with a funded account holding the given code. */
+  private static GenesisConfig bogotaGenesisWith(final Address account, final Bytes code) {
+    final ObjectNode genesis =
+        JsonUtil.objectNodeFromURL(
+            AbstractBlockCreatorTest.class.getResource("/block-creation-bogota-genesis.json"),
+            false);
+    final ObjectNode allocation = ((ObjectNode) genesis.get("alloc")).putObject(account.toString());
+    allocation.put("balance", "0xad78ebc5ac6200000");
+    allocation.put("code", code.toHexString());
+    return GenesisConfig.fromConfig(genesis);
+  }
+
+  private static Frame selfVerifyFrame(final long executionGasLimit) {
+    return new Frame(
+        Frame.MODE_VERIFY,
+        Frame.APPROVE_SCOPE_MASK,
+        Optional.empty(),
+        executionGasLimit,
+        0L,
+        Wei.ZERO,
+        Bytes.EMPTY);
+  }
+
+  /**
+   * Builds a frame transaction whose first frame proves the secp256k1 signature of {@code keys}.
+   */
+  private static Transaction signedFrameTransaction(
+      final KeyPair keys, final List<Frame> frames, final List<VersionedHash> versionedHashes) {
+    final Address sender = Address.extract(keys.getPublicKey());
+    final List<Frame> withProof = new ArrayList<>();
+    withProof.add(ProofFrames.secp256k1(sender));
+    withProof.addAll(frames);
+    final Transaction unsigned =
+        Transaction.builder()
+            .type(TransactionType.FRAME)
+            .chainId(BigInteger.valueOf(42))
+            .nonce(0)
+            .sender(sender)
+            .frames(withProof)
+            .maxPriorityFeePerGas(Wei.ONE)
+            .maxFee(Wei.fromEth(1))
+            .versionedHashes(versionedHashes)
+            .build();
+    return ProofFrames.sign(unsigned, 0, keys);
   }
 
   private CreateOn blockCreatorWithBlobGasSupport() {
@@ -702,6 +932,7 @@ class AbstractBlockCreatorTest extends TrustedSetupClassLoaderExtension {
     try {
       final CreateOn miningOn =
           createBlockCreator(
+              genesisConfig,
               ProtocolSpecAdapters.create(0, specBuilder -> specBuilder),
               miningConfiguration,
               asyncEthScheduler,
@@ -787,9 +1018,35 @@ class AbstractBlockCreatorTest extends TrustedSetupClassLoaderExtension {
   }
 
   private CreateOn createBlockCreator(
+      final GenesisConfig genesis, final ProtocolSpecAdapters protocolSpecAdapters) {
+    return createBlockCreator(genesis, protocolSpecAdapters, false);
+  }
+
+  private CreateOn createBlockCreator(
       final GenesisConfig genesis,
       final ProtocolSpecAdapters protocolSpecAdapters,
       final boolean saveTrieLog) {
+    return createBlockCreator(
+        genesis,
+        protocolSpecAdapters,
+        saveTrieLog,
+        AbstractBlockCreatorTest::sequencedTransactionPool);
+  }
+
+  private CreateOn createBlockCreator(
+      final GenesisConfig genesis,
+      final ProtocolSpecAdapters protocolSpecAdapters,
+      final BiFunction<ExecutionContextTestFixture, EthScheduler, TransactionPool>
+          transactionPoolFactory) {
+    return createBlockCreator(genesis, protocolSpecAdapters, false, transactionPoolFactory);
+  }
+
+  private CreateOn createBlockCreator(
+      final GenesisConfig genesis,
+      final ProtocolSpecAdapters protocolSpecAdapters,
+      final boolean saveTrieLog,
+      final BiFunction<ExecutionContextTestFixture, EthScheduler, TransactionPool>
+          transactionPoolFactory) {
     final MiningConfiguration miningConfiguration =
         ImmutableMiningConfiguration.builder()
             .mutableInitValues(
@@ -805,22 +1062,8 @@ class AbstractBlockCreatorTest extends TrustedSetupClassLoaderExtension {
         miningConfiguration,
         ethScheduler,
         UnaryOperator.identity(),
-        saveTrieLog);
-  }
-
-  private CreateOn createBlockCreator(
-      final ProtocolSpecAdapters protocolSpecAdapters,
-      final MiningConfiguration miningConfiguration,
-      final EthScheduler ethScheduler,
-      final UnaryOperator<ProtocolContext> protocolContextDecorator,
-      final boolean saveTrieLog) {
-    return createBlockCreator(
-        genesisConfig,
-        protocolSpecAdapters,
-        miningConfiguration,
-        ethScheduler,
-        protocolContextDecorator,
-        saveTrieLog);
+        saveTrieLog,
+        transactionPoolFactory);
   }
 
   private CreateOn createBlockCreator(
@@ -830,6 +1073,25 @@ class AbstractBlockCreatorTest extends TrustedSetupClassLoaderExtension {
       final EthScheduler ethScheduler,
       final UnaryOperator<ProtocolContext> protocolContextDecorator,
       final boolean saveTrieLog) {
+    return createBlockCreator(
+        genesis,
+        protocolSpecAdapters,
+        miningConfiguration,
+        ethScheduler,
+        protocolContextDecorator,
+        saveTrieLog,
+        AbstractBlockCreatorTest::sequencedTransactionPool);
+  }
+
+  private CreateOn createBlockCreator(
+      final GenesisConfig genesis,
+      final ProtocolSpecAdapters protocolSpecAdapters,
+      final MiningConfiguration miningConfiguration,
+      final EthScheduler ethScheduler,
+      final UnaryOperator<ProtocolContext> protocolContextDecorator,
+      final boolean saveTrieLog,
+      final BiFunction<ExecutionContextTestFixture, EthScheduler, TransactionPool>
+          transactionPoolFactory) {
 
     final ExecutionContextTestFixture executionContextTestFixture =
         ExecutionContextTestFixture.builder(genesis)
@@ -849,6 +1111,28 @@ class AbstractBlockCreatorTest extends TrustedSetupClassLoaderExtension {
             .dataStorageFormat(DataStorageFormat.BONSAI)
             .build();
 
+    final BlockHeader parentHeader =
+        executionContextTestFixture.getBlockchain().getChainHeadHeader();
+    final TransactionPool transactionPool =
+        transactionPoolFactory.apply(executionContextTestFixture, ethScheduler);
+
+    return new CreateOn(
+        new TestBlockCreator(
+            miningConfiguration,
+            (__, ___) -> Address.ZERO,
+            __ -> Bytes.fromHexString("deadbeef"),
+            transactionPool,
+            protocolContextDecorator.apply(executionContextTestFixture.getProtocolContext()),
+            executionContextTestFixture.getProtocolSchedule(),
+            ethScheduler,
+            saveTrieLog),
+        parentHeader,
+        transactionPool);
+  }
+
+  private static TransactionPool sequencedTransactionPool(
+      final ExecutionContextTestFixture executionContextTestFixture,
+      final EthScheduler ethScheduler) {
     final MutableBlockchain blockchain = executionContextTestFixture.getBlockchain();
     BlockHeader parentHeader = blockchain.getChainHeadHeader();
     final TransactionPoolConfiguration poolConf =
@@ -879,19 +1163,29 @@ class AbstractBlockCreatorTest extends TrustedSetupClassLoaderExtension {
             new BlobCache(),
             transactionEventNotifier);
     transactionPool.setEnabled();
+    return transactionPool;
+  }
 
-    return new CreateOn(
-        new TestBlockCreator(
-            miningConfiguration,
-            (__, ___) -> Address.ZERO,
-            __ -> Bytes.fromHexString("deadbeef"),
-            transactionPool,
-            protocolContextDecorator.apply(executionContextTestFixture.getProtocolContext()),
+  /** The layered pool as the node wires it, which is the only pool that admits frame txs. */
+  private static TransactionPool layeredTransactionPool(
+      final ExecutionContextTestFixture executionContextTestFixture,
+      final EthScheduler ethScheduler) {
+    final EthContext ethContext = mock(EthContext.class, RETURNS_DEEP_STUBS);
+    when(ethContext.getScheduler()).thenReturn(ethScheduler);
+    final TransactionPool transactionPool =
+        TransactionPoolFactory.createTransactionPool(
             executionContextTestFixture.getProtocolSchedule(),
-            ethScheduler,
-            saveTrieLog),
-        parentHeader,
-        transactionPool);
+            executionContextTestFixture.getProtocolContext(),
+            ethContext,
+            Clock.systemUTC(),
+            new NoOpMetricsSystem(),
+            mock(SyncState.class),
+            ImmutableTransactionPoolConfiguration.builder().build(),
+            EthProtocolConfiguration.DEFAULT,
+            new BlobCache(),
+            MiningConfiguration.newDefault());
+    transactionPool.setEnabled();
+    return transactionPool;
   }
 
   static class TestBlockCreator extends AbstractBlockCreator {

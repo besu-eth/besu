@@ -39,6 +39,12 @@ public class CodeDelegationHelper {
   /** The prefix that is used to identify delegated code */
   public static final Bytes CODE_DELEGATION_PREFIX = Bytes.fromHexString("ef0100");
 
+  /**
+   * The EIP-7851 prefix of a delegation whose ECDSA key no longer authorizes transactions or
+   * EIP-7702 authorizations. It executes like {@link #CODE_DELEGATION_PREFIX}.
+   */
+  public static final Bytes ECDSA_DISABLED_CODE_DELEGATION_PREFIX = Bytes.fromHexString("ef0101");
+
   /** The size of the delegated code */
   public static final int DELEGATED_CODE_SIZE = CODE_DELEGATION_PREFIX.size() + Address.SIZE;
 
@@ -48,15 +54,35 @@ public class CodeDelegationHelper {
   }
 
   /**
-   * Returns if the provided code is delegated code.
+   * Returns if the provided code is delegated code, with either prefix.
+   *
+   * <p>Only Bogota (EIP-7851) follows the {@code 0xef0101} prefix. Code that decides whether a call
+   * runs the delegation target uses {@link
+   * org.hyperledger.besu.evm.EVM#isDelegationIndicator(Bytes)} instead.
    *
    * @param code the code to check.
    * @return {@code true} if the code is delegated code, {@code false} otherwise.
    */
   public static boolean hasCodeDelegation(final Bytes code) {
+    return hasPrefixedDelegation(code, CODE_DELEGATION_PREFIX)
+        || hasPrefixedDelegation(code, ECDSA_DISABLED_CODE_DELEGATION_PREFIX);
+  }
+
+  /**
+   * Returns if the provided code is an EIP-7702 delegation whose ECDSA key still authorizes
+   * transactions and EIP-7702 authorizations, that is, one with the {@code 0xef0100} prefix.
+   *
+   * @param code the code to check.
+   * @return {@code true} if the code is an ECDSA-enabled delegation, {@code false} otherwise.
+   */
+  public static boolean hasEcdsaEnabledCodeDelegation(final Bytes code) {
+    return hasPrefixedDelegation(code, CODE_DELEGATION_PREFIX);
+  }
+
+  private static boolean hasPrefixedDelegation(final Bytes code, final Bytes prefix) {
     return code != null
         && code.size() == DELEGATED_CODE_SIZE
-        && code.slice(0, CODE_DELEGATION_PREFIX.size()).equals(CODE_DELEGATION_PREFIX);
+        && code.slice(0, prefix.size()).equals(prefix);
   }
 
   /**
@@ -74,7 +100,8 @@ public class CodeDelegationHelper {
    * Returns the target account of the delegated code.
    *
    * @param worldUpdater the world updater.
-   * @param isPrecompile function to check if an address belongs to a precompile account.
+   * @param isCodelessTarget tells whether a delegation to an address runs no code, as for a
+   *     precompile.
    * @param account the account which has a code delegation.
    * @param eip7928AccessList data structure to record account and storage accesses.
    * @return the target address and its code. Throws an exception if the account does not have a
@@ -82,7 +109,7 @@ public class CodeDelegationHelper {
    */
   public static Target getTarget(
       final WorldUpdater worldUpdater,
-      final Predicate<Address> isPrecompile,
+      final Predicate<Address> isCodelessTarget,
       final Account account,
       final Optional<? extends Eip7928AccessList> eip7928AccessList)
       throws IllegalArgumentException {
@@ -99,12 +126,12 @@ public class CodeDelegationHelper {
 
     return new Target(
         targetAddress,
-        processTargetCode(worldUpdater, isPrecompile, targetAddress, eip7928AccessList));
+        processTargetCode(worldUpdater, isCodelessTarget, targetAddress, eip7928AccessList));
   }
 
   private static Code processTargetCode(
       final WorldUpdater worldUpdater,
-      final Predicate<Address> isPrecompile,
+      final Predicate<Address> isCodelessTarget,
       final Address targetAddress,
       final Optional<? extends Eip7928AccessList> eip7928AccessList) {
     if (targetAddress == null) {
@@ -116,7 +143,7 @@ public class CodeDelegationHelper {
       eip7928AccessList.get().addTouchedAccount(targetAddress);
     }
 
-    if (targetAccount == null || isPrecompile.test(targetAddress)) {
+    if (targetAccount == null || isCodelessTarget.test(targetAddress)) {
       return EMPTY_CODE;
     }
 

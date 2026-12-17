@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Additions and Improvements
+- Implement [EIP-8141: Frame Transactions](https://eips.ethereum.org/EIPS/eip-8141) in the Bogota milestone (`bogotaTime` genesis option), which only devnets schedule. Transaction type `0x06` carries frames with their own execution and state gas limits and a `max_fee` fee budget, and its senders and paymasters approve execution and payment with `APPROVE`. Proof frames verify signatures with the secp256k1, P256 and leanSPHINCS protocol verifiers. Bogota adds the `APPROVE`, `TXPARAM`, `FRAMEDATALOAD`, `FRAMEDATACOPY`, `FRAMEPARAM` and `HASCLAIM` opcodes. The transaction pool admits and gossips frame transactions whose validation it can evaluate, and JSON-RPC renders them and reports their rejections.
+- Implement [EIP-7851: Code-Controlled EOA Delegation](https://eips.ethereum.org/EIPS/eip-7851) in the Bogota milestone (`bogotaTime` genesis option), which only devnets schedule. A delegated account's code can run `SETSELFDELEGATE` (`0xA7`) to set its own delegate and permanently disable its ECDSA key, through the `0xef0101` delegation prefix. An account with that prefix can't send ECDSA-signed transactions or sign EIP-7702 authorizations, and the transaction pool rejects its transactions. [#12220](https://github.com/besu-eth/besu/pull/12220)
+
+## 26.12.0
+
 ### Breaking Changes
 - `debug_traceCall` answers a call that fails transaction validation with the error code for the validation reason, as `eth_call` and `trace_call` do, and the reason is now in `message` instead of `data`. For example, a sender that cannot pay the up-front cost gets `-32004` with message `Upfront gas cost exceeds account balance (...)`. Previously it answered `Internal error` (`-32603`) with the reason in `data`. Callers that matched on `-32603` or read `data` should read `code` and `message` instead. [#12189](https://github.com/besu-eth/besu/pull/12189)
 

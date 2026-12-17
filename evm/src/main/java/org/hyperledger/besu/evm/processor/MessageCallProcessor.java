@@ -31,6 +31,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.UnaryOperator;
 
 import com.google.common.annotations.VisibleForTesting;
 import org.apache.tuweni.bytes.Bytes;
@@ -107,6 +108,17 @@ public class MessageCallProcessor extends AbstractMessageProcessor {
         precompileContractRegistryAdapter.apply(precompiles),
         forceDeleteAccountsWhenEmpty,
         transferLogEmitter);
+  }
+
+  /**
+   * Returns a message call processor that differs from this one only in its EVM.
+   *
+   * @param evmAdapter maps this processor's EVM to the one the returned processor uses
+   * @return the message call processor
+   */
+  public MessageCallProcessor withEvm(final UnaryOperator<EVM> evmAdapter) {
+    return new MessageCallProcessor(
+        evmAdapter.apply(evm), precompiles, forceDeleteAccountsWhenEmpty, transferLogEmitter);
   }
 
   @Override
@@ -196,6 +208,7 @@ public class MessageCallProcessor extends AbstractMessageProcessor {
    */
   private void executePrecompile(final PrecompiledContract contract, final MessageFrame frame) {
     final long gasRequirement = contract.gasRequirement(frame.getInputData());
+    long gasUsed = gasRequirement;
     final Bytes output;
     if (frame.getRemainingGas() < gasRequirement) {
       frame.setExceptionalHaltReason(Optional.of(ExceptionalHaltReason.INSUFFICIENT_GAS));
@@ -203,11 +216,15 @@ public class MessageCallProcessor extends AbstractMessageProcessor {
       output = null;
     } else {
       frame.decrementRemainingGas(gasRequirement);
+      final long remainingGasBeforeCompute = frame.getRemainingGas();
       final PrecompiledContract.PrecompileContractResult result =
           contract.computePrecompile(frame.getInputData(), frame);
+      // EIP-8151 ecrecover charges for the recovered account while it executes.
+      gasUsed += remainingGasBeforeCompute - frame.getRemainingGas();
       output = result.output();
       if (result.isRefundGas()) {
         frame.incrementRemainingGas(gasRequirement);
+        gasUsed -= gasRequirement;
       }
       if (frame.getState() == MessageFrame.State.REVERT) {
         frame.setRevertReason(output);
@@ -218,7 +235,7 @@ public class MessageCallProcessor extends AbstractMessageProcessor {
       frame.setExceptionalHaltReason(result.haltReason());
     }
     if (frame.isTracingEnabled()) {
-      frame.getOperationTracer().tracePrecompileCall(frame, gasRequirement, output);
+      frame.getOperationTracer().tracePrecompileCall(frame, gasUsed, output);
     }
   }
 
@@ -237,7 +254,6 @@ public class MessageCallProcessor extends AbstractMessageProcessor {
    *
    * @return the precompile contract registry
    */
-  @VisibleForTesting
   public PrecompileContractRegistry getPrecompiles() {
     return precompiles;
   }

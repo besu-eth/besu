@@ -23,7 +23,6 @@ import static org.hyperledger.besu.evm.v2.operation.StackUtil.readWeiAt;
 import static org.hyperledger.besu.evm.v2.operation.StackUtil.setLong;
 import static org.hyperledger.besu.evm.worldstate.CodeDelegationHelper.getTarget;
 import static org.hyperledger.besu.evm.worldstate.CodeDelegationHelper.getTargetAddress;
-import static org.hyperledger.besu.evm.worldstate.CodeDelegationHelper.hasCodeDelegation;
 
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
@@ -232,8 +231,13 @@ public abstract class AbstractCallOperationV2 extends AbstractOperationV2 {
       return new OperationResult(cost, ExceptionalHaltReason.INSUFFICIENT_GAS);
     }
 
-    final Account contract = getAccount(to, frame);
-    cost = clampedAdd(cost, gasCalculator().calculateCodeDelegationResolutionGas(frame, contract));
+    final Account callee = getAccount(to, frame);
+    // EIP-8141: no code resolves at a protocol verifier.
+    final Account contract = gasCalculator().isProtocolVerifier(to) ? null : callee;
+    if (contract != null && evm.isDelegationIndicator(contract.getCode())) {
+      cost =
+          clampedAdd(cost, gasCalculator().calculateCodeDelegationResolutionGas(frame, contract));
+    }
 
     if (frame.getRemainingGas() < cost) {
       return new OperationResult(cost, ExceptionalHaltReason.INSUFFICIENT_GAS);
@@ -253,7 +257,7 @@ public abstract class AbstractCallOperationV2 extends AbstractOperationV2 {
     // checks ensures OOG calls don't add the delegation target to the BAL.
     if (contract != null) {
       final Bytes contractCode = contract.getCode();
-      if (hasCodeDelegation(contractCode) && evm.followsCodeDelegation()) {
+      if (evm.isDelegationIndicator(contractCode) && evm.followsCodeDelegation()) {
         final Optional<Eip7928AccessList> accessList = frame.getEip7928AccessList();
         if (accessList.isPresent()) {
           accessList.get().addTouchedAccount(getTargetAddress(contractCode));
@@ -424,14 +428,14 @@ public abstract class AbstractCallOperationV2 extends AbstractOperationV2 {
       code = evm.getOrCreateCachedJumpDest(codeHash, account.getCode());
     }
 
-    if (!hasCodeDelegation(code.getBytes()) || !evm.followsCodeDelegation()) {
+    if (!evm.isDelegationIndicator(code.getBytes()) || !evm.followsCodeDelegation()) {
       return code;
     }
 
     final CodeDelegationHelper.Target target =
         getTarget(
             frame.getWorldUpdater(),
-            evm.getGasCalculator()::isPrecompile,
+            evm.getGasCalculator()::isCodelessDelegationTarget,
             account,
             frame.getEip7928AccessList());
 

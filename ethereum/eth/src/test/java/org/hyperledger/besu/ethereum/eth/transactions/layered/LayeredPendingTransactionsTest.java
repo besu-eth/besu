@@ -43,6 +43,7 @@ import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.ProtocolContext;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
+import org.hyperledger.besu.ethereum.core.Frame;
 import org.hyperledger.besu.ethereum.core.MiningConfiguration;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.eth.transactions.BlobCache;
@@ -57,6 +58,7 @@ import org.hyperledger.besu.ethereum.eth.transactions.TransactionEventNotifier;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPoolConfiguration;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPoolMetrics;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPoolReplacementHandler;
+import org.hyperledger.besu.ethereum.mainnet.MainnetTransactionValidator;
 import org.hyperledger.besu.ethereum.mainnet.feemarket.FeeMarket;
 import org.hyperledger.besu.ethereum.worldstate.WorldStateArchive;
 import org.hyperledger.besu.evm.account.Account;
@@ -74,8 +76,11 @@ import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
+import org.apache.tuweni.bytes.Bytes;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.InOrder;
 
 public class LayeredPendingTransactionsTest extends BaseTransactionPoolTest {
@@ -766,6 +771,47 @@ public class LayeredPendingTransactionsTest extends BaseTransactionPoolTest {
     assertThat(layers.prioritizedTransactions.getByScore())
         .map(PendingTransaction::getTransaction)
         .containsExactly(tx1);
+  }
+
+  @ParameterizedTest
+  @CsvSource({"999, true", "1000, true", "1001, false"})
+  public void newHeadDropsFrameTransactionPastItsExpiryDeadline(
+      final long blockTimestamp, final boolean kept) {
+    // No block is built: the sweep runs on every new head.
+    final Transaction expiryTx =
+        createFrameTransaction(
+            0,
+            Wei.of(5000L),
+            Wei.of(500L),
+            KEYS1,
+            List.of(
+                new Frame(
+                    Frame.MODE_VERIFY,
+                    0,
+                    Optional.of(MainnetTransactionValidator.EXPIRY_VERIFIER),
+                    3_051L,
+                    0L,
+                    Wei.ZERO,
+                    Bytes.ofUnsignedLong(1_000L))));
+    final Transaction followingTx = createEIP1559Transaction(1, KEYS1, 1);
+    final Transaction otherSenderTx = createEIP1559Transaction(0, KEYS2, 1);
+    for (final Transaction tx : List.of(expiryTx, followingTx, otherSenderTx)) {
+      assertThat(
+              pendingTransactions.addTransaction(
+                  createRemotePendingTransaction(tx), Optional.empty()))
+          .isEqualTo(ADDED);
+    }
+
+    final BlockHeader blockHeader = mockBlockHeader();
+    when(blockHeader.getTimestamp()).thenReturn(blockTimestamp);
+    pendingTransactions.manageBlockAdded(blockHeader, List.of(), List.of(), FeeMarket.london(0L));
+
+    assertThat(pendingTransactions.getPendingTransactions())
+        .map(PendingTransaction::getTransaction)
+        .containsExactlyInAnyOrderElementsOf(
+            kept
+                ? List.of(expiryTx, followingTx, otherSenderTx)
+                : List.of(followingTx, otherSenderTx));
   }
 
   @Test

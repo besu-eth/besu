@@ -48,6 +48,16 @@ public interface PrecompiledContract {
   long gasRequirement(Bytes input);
 
   /**
+   * Does the result depend on world state? An EIP-8141 proof frame may call only precompiles that
+   * read none.
+   *
+   * @return true if the precompile reads world state
+   */
+  default boolean readsState() {
+    return false;
+  }
+
+  /**
    * Executes the pre-compiled contract.
    *
    * @param input the input for the pre-compiled contract.

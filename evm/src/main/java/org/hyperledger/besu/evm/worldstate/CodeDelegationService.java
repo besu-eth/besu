@@ -15,7 +15,7 @@
 package org.hyperledger.besu.evm.worldstate;
 
 import static org.hyperledger.besu.evm.worldstate.CodeDelegationHelper.CODE_DELEGATION_PREFIX;
-import static org.hyperledger.besu.evm.worldstate.CodeDelegationHelper.hasCodeDelegation;
+import static org.hyperledger.besu.evm.worldstate.CodeDelegationHelper.hasEcdsaEnabledCodeDelegation;
 
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.evm.account.Account;
@@ -49,12 +49,14 @@ public class CodeDelegationService {
   }
 
   /**
-   * Returns true if the provided account has either no code set or has already delegated code.
+   * Returns true if the provided account has either no code set or has already delegated code. An
+   * EIP-7851 ECDSA-disabled delegation authorizes nothing, so its account cannot.
    *
    * @param account the account to check.
    * @return {@code true} if the account can set delegated code, {@code false} otherwise.
    */
   public boolean canSetCodeDelegation(final Account account) {
-    return account != null && (account.getCode().isEmpty() || hasCodeDelegation(account.getCode()));
+    return account != null
+        && (account.getCode().isEmpty() || hasEcdsaEnabledCodeDelegation(account.getCode()));
   }
 }

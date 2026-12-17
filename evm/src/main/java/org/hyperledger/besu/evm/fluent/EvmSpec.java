@@ -501,7 +501,7 @@ public final class EvmSpec {
   public static EvmSpec bogota(final BigInteger chainId, final EvmConfiguration evmConfiguration) {
     final EvmSpec evmSpec = new EvmSpec(MainnetEVMs.bogota(chainId, evmConfiguration));
     evmSpec.precompileContractRegistry =
-        MainnetPrecompiledContracts.prague(evmSpec.evm.getGasCalculator());
+        MainnetPrecompiledContracts.bogota(evmSpec.evm.getGasCalculator());
     return evmSpec;
   }
 

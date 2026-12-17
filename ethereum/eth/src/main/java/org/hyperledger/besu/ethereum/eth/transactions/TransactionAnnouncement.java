@@ -29,18 +29,17 @@ public record TransactionAnnouncement(
     Hash hash, TransactionType type, Long size, CellMask cellMask) {
 
   /**
-   * The cell mask a transaction is announced with: for a blob transaction the availability of its
-   * blobs, and nothing at all for any other type. Every place that has to work this out goes
-   * through here, so that the mask a message is batched by and the one it is encoded with cannot
-   * disagree.
+   * The cell mask a transaction is announced with: for a transaction with blobs the availability of
+   * its blobs, and nothing at all for any other. Every place that has to work this out goes through
+   * here, so that the mask a message is batched by and the one it is encoded with cannot disagree.
    *
    * @param transaction the transaction being announced
-   * @return the mask, or empty for a transaction type that carries no blobs
-   * @throws IllegalArgumentException if a blob transaction has no sidecar, and so nothing to
+   * @return the mask, or empty for a transaction without blobs
+   * @throws IllegalArgumentException if a transaction with blobs has no sidecar, and so nothing to
    *     announce the availability of
    */
   public static Optional<CellMask> announcedCellMask(final Transaction transaction) {
-    if (!transaction.getType().supportsBlob()) {
+    if (transaction.getBlobCount() == 0) {
       return Optional.empty();
     }
     return Optional.of(

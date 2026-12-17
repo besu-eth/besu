@@ -23,6 +23,8 @@ import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
 import org.hyperledger.besu.evm.internal.AddressStorageSlotKey;
 import org.hyperledger.besu.evm.tracing.OperationTracer;
+import org.hyperledger.besu.evm.worldstate.CodeDelegationHelper;
+import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 
 import java.util.ArrayDeque;
 import java.util.Deque;
@@ -31,6 +33,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 
+import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
 
 /**
@@ -46,7 +49,8 @@ public class TxContext {
   private final int maxStackSize;
   private final UndoSet<Address> warmedUpAddresses;
   private final UndoSet<AddressStorageSlotKey> warmedUpStorage;
-  private final Address originator;
+  // Mutable only for EIP-8141 frame transactions, where each frame rebinds ORIGIN to its caller.
+  private Address originator;
   private final Wei gasPrice;
   private final Wei blobGasPrice;
   private final BlockValues blockValues;
@@ -63,6 +67,10 @@ public class TxContext {
   private final boolean isTracingEnabled;
   private final boolean isExtendedTracingEnabled;
   private final boolean traceOperations;
+  // Present only while processing an EIP-8141 frame transaction.
+  private Optional<FrameTransactionContext> frameTransactionContext = Optional.empty();
+  // EIP-7851: the delegate each account set through SETSELFDELEGATE, not yet written.
+  private final UndoMap<Address, Address> pendingDelegations = new UndoMap<>(new HashMap<>());
 
   TxContext(
       final BlockHashLookup blockHashLookup,
@@ -172,6 +180,81 @@ public class TxContext {
     gasRefunds.undo(mark);
     stateGasUsed.undo(mark);
     stateGasReservoir.undo(mark);
+    pendingDelegations.undo(mark);
+    frameTransactionContext.ifPresent(context -> context.undoChanges(mark));
+  }
+
+  /**
+   * Records an EIP-7851 SETSELFDELEGATE: the account is to hold an ECDSA-disabled delegation to the
+   * delegate. It replaces any delegate the account set earlier, and is rolled back with the frame.
+   *
+   * @param authority the account that executed SETSELFDELEGATE
+   * @param delegate the new delegation target
+   */
+  public void setPendingDelegation(final Address authority, final Address delegate) {
+    pendingDelegations.put(authority, delegate);
+  }
+
+  /**
+   * Returns the delegate that an EIP-7851 SETSELFDELEGATE recorded for the account and that is not
+   * yet written.
+   *
+   * @param authority the account
+   * @return the pending delegate, or empty if none is pending
+   */
+  public Optional<Address> getPendingDelegation(final Address authority) {
+    return Optional.ofNullable(pendingDelegations.get(authority));
+  }
+
+  /**
+   * Writes every pending EIP-7851 delegation as {@code 0xef0101 || delegate} and clears them, as
+   * EIP-7851 does when a top-level frame, or a frame of an EIP-8141 frame transaction, ends without
+   * reverting or halting.
+   *
+   * @param updater the top-level frame's updater, not yet committed
+   */
+  public void writePendingDelegations(final WorldUpdater updater) {
+    if (pendingDelegations.isEmpty()) {
+      return;
+    }
+    pendingDelegations.forEach(
+        (authority, delegate) ->
+            updater
+                .getOrCreate(authority)
+                .setCode(
+                    Bytes.concatenate(
+                        CodeDelegationHelper.ECDSA_DISABLED_CODE_DELEGATION_PREFIX,
+                        delegate.getBytes())));
+    pendingDelegations.clear();
+  }
+
+  /**
+   * The EIP-8141 frame transaction context, present only while processing a frame transaction.
+   *
+   * @return the frame transaction context
+   */
+  public Optional<FrameTransactionContext> frameTransactionContext() {
+    return frameTransactionContext;
+  }
+
+  /**
+   * Attaches the EIP-8141 frame transaction context. Set once by the frame transaction processor
+   * before the first frame executes.
+   *
+   * @param context the frame transaction context
+   */
+  public void setFrameTransactionContext(final FrameTransactionContext context) {
+    this.frameTransactionContext = Optional.of(context);
+  }
+
+  /**
+   * Rebinds the transaction originator. Used only by the EIP-8141 frame transaction processor,
+   * which sets ORIGIN to each frame's caller between frames.
+   *
+   * @param originator the new originator
+   */
+  public void setOriginator(final Address originator) {
+    this.originator = originator;
   }
 
   /**

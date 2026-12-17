@@ -366,12 +366,19 @@ public class EngineNewPayloadV1Test extends AbstractScheduledApiTest {
     verify(engineCallListener, times(1)).executionEngineCalled();
   }
 
-  @Test
-  public void shouldReturnInvalidOnMalformedTransactions() {
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "0xDEAD",
+        // An EIP-8141 frame transaction in its network wrapper, 0x06 || rlp([tx_payload_body,
+        // wrapper_version, blobs, commitments, cell_proofs]), which a block body must not carry.
+        "0x06c5c001c0c0c0"
+      })
+  public void shouldReturnInvalidOnMalformedTransactions(final String transaction) {
     BlockHeader mockHeader =
         setupPayloadV1(getMinSupportedTimestamp(), null, fixture -> fixture.gasLimit(30_000_000L));
 
-    var executionPayload = mockEnginePayloadParam(mockHeader, List.of("0xDEAD", "0xBEEF"));
+    var executionPayload = mockEnginePayloadParam(mockHeader, List.of(transaction, "0xBEEF"));
 
     var resp = resp(requestParams(executionPayload));
 

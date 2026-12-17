@@ -15,15 +15,20 @@
 package org.hyperledger.besu.ethereum.blockcreation.pluginadapter;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Log;
 import org.hyperledger.besu.datatypes.Transaction;
+import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.worldstate.WorldView;
 import org.hyperledger.besu.plugin.data.ProcessableBlockHeader;
 import org.hyperledger.besu.plugin.services.tracer.BlockAwareOperationTracer;
 import org.hyperledger.besu.plugin.services.txselection.PluginTransactionSelector;
+import org.hyperledger.besu.plugin.services.txselection.PluginTransactionSelectorFactory;
 import org.hyperledger.besu.plugin.services.txselection.SelectorsStateManager;
 
 import java.util.List;
@@ -120,9 +125,9 @@ class TransactionSelectionServiceImplTest {
     assertThat(tracer.isEnabled()).isTrue();
   }
 
-  private static org.hyperledger.besu.plugin.services.txselection.PluginTransactionSelectorFactory
-      factory(final PluginTransactionSelector selector) {
-    return new org.hyperledger.besu.plugin.services.txselection.PluginTransactionSelectorFactory() {
+  private static PluginTransactionSelectorFactory factory(
+      final PluginTransactionSelector selector) {
+    return new PluginTransactionSelectorFactory() {
       @Override
       public PluginTransactionSelector create(
           final ProcessableBlockHeader pendingBlockHeader,
@@ -177,5 +182,36 @@ class TransactionSelectionServiceImplTest {
         return org.hyperledger.besu.plugin.data.TransactionSelectionResult.SELECTED;
       }
     };
+  }
+
+  /** Every plugin's tracer learns of an account a precompile reads, such as an EIP-8151 signer. */
+  @Test
+  void theAggregatedTracerForwardsAPrecompileAccountReadToEveryPluginTracer() {
+    final TransactionSelectionServiceImpl service = new TransactionSelectionServiceImpl();
+    final BlockAwareOperationTracer first = registerSelectorWithTracer(service);
+    final BlockAwareOperationTracer second = registerSelectorWithTracer(service);
+    final MessageFrame frame = mock(MessageFrame.class);
+    final Address signer = Address.fromHexString("0x8151");
+
+    service
+        .createPluginTransactionSelector(
+            mock(ProcessableBlockHeader.class), mock(SelectorsStateManager.class))
+        .getOperationTracer()
+        .tracePrecompileAccountRead(frame, signer);
+
+    verify(first).tracePrecompileAccountRead(frame, signer);
+    verify(second).tracePrecompileAccountRead(frame, signer);
+  }
+
+  private static BlockAwareOperationTracer registerSelectorWithTracer(
+      final TransactionSelectionServiceImpl service) {
+    final BlockAwareOperationTracer tracer = mock(BlockAwareOperationTracer.class);
+    final PluginTransactionSelector selector = mock(PluginTransactionSelector.class);
+    when(selector.getOperationTracer()).thenReturn(tracer);
+    final PluginTransactionSelectorFactory factory = mock(PluginTransactionSelectorFactory.class);
+    when(factory.create(any(ProcessableBlockHeader.class), any(SelectorsStateManager.class)))
+        .thenReturn(selector);
+    service.registerPluginTransactionSelectorFactory(factory);
+    return tracer;
   }
 }

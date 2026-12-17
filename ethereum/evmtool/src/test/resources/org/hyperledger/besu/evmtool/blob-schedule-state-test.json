@@ -1,0 +1,162 @@
+{
+  "blobbasefee_with_excess_blob_gas[fork_Bogota-state_test]": {
+    "env": {
+      "currentCoinbase": "0x2adc25665018aa1fe0e6bc666dac8fc2697ff9ba",
+      "currentGasLimit": "0x07270e00",
+      "currentNumber": "0x01",
+      "currentTimestamp": "0x03e8",
+      "currentRandom": "0x0000000000000000000000000000000000000000000000000000000000000000",
+      "currentDifficulty": "0x00",
+      "currentBaseFee": "0x07",
+      "currentExcessBlobGas": "0x019c0000",
+      "slotNumber": "0x00"
+    },
+    "pre": {
+      "0x81413f0cf12e9b6a49b1d0439e081c577d57ffff": {
+        "nonce": "0x01",
+        "balance": "0x00",
+        "code": "0x60083614600a575f5ffd5b5f3560c01c4211601657005b5f5ffd",
+        "storage": {}
+      },
+      "0x4e59b44847b379578588920ca78fbf26c0b4956c": {
+        "nonce": "0x01",
+        "balance": "0x00",
+        "code": "0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe03601600081602082378035828234f58015156039578182fd5b8082525050506014600cf3",
+        "storage": {}
+      },
+      "0x0159ac355215d130a4ba66c7b7245087558e6c0c": {
+        "nonce": "0x01",
+        "balance": "0x00",
+        "code": "0x4a60005500",
+        "storage": {}
+      },
+      "0xf6c3a9edc1afa0ad5b720e4d42e1437c43d3b3ff": {
+        "nonce": "0x00",
+        "balance": "0x033b2e3c9fd0803ce8000000",
+        "code": "0x",
+        "storage": {}
+      }
+    },
+    "transaction": {
+      "chainId": "0x01",
+      "nonce": "0x00",
+      "gasPrice": "0x0a",
+      "gasLimit": [
+        "0x07a120"
+      ],
+      "to": "0x0159ac355215d130a4ba66c7b7245087558e6c0c",
+      "value": [
+        "0x00"
+      ],
+      "data": [
+        "0x"
+      ],
+      "sender": "0xf6c3a9edc1afa0ad5b720e4d42e1437c43d3b3ff",
+      "secretKey": "0x1ad604b3d94e06ec50b27732ec677f3d857c4d588f082f0016317697dd3a2d92"
+    },
+    "post": {
+      "Bogota": [
+        {
+          "hash": "0xdcfd67e71b0fa5fab57cb5bf9343125619ff171bcb878efff3b36f73d5e232ca",
+          "logs": "0x1dcc4de8dec75d7aab85b567b6ccd41ad312451b948a7413f0a142fd40d49347",
+          "receipt": {
+            "transactionHash": "0xca9e64876584caed81c3b0b80e0bafe60e93461c6b606ec979703884756a5d36",
+            "type": "0x00",
+            "cumulativeGasUsed": "0x01e861",
+            "bloom": "0x00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "logs": [],
+            "status": true,
+            "rlp": "0xf90109018301e861b9010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000c0"
+          },
+          "txbytes": "0xf860800a8307a120940159ac355215d130a4ba66c7b7245087558e6c0c808025a00932919d2e12c9a57d0399a4e08c7afaaaf1ab2fbc46cda4684ed2ec07142e17a042e2ebaa2339d04715307d5493878cf334c0a3404d6d5062224aea25c567f351",
+          "indexes": {
+            "data": 0,
+            "gas": 0,
+            "value": 0
+          },
+          "state": {
+            "0x81413f0cf12e9b6a49b1d0439e081c577d57ffff": {
+              "nonce": "0x01",
+              "balance": "0x00",
+              "code": "0x60083614600a575f5ffd5b5f3560c01c4211601657005b5f5ffd",
+              "storage": {}
+            },
+            "0x4e59b44847b379578588920ca78fbf26c0b4956c": {
+              "nonce": "0x01",
+              "balance": "0x00",
+              "code": "0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe03601600081602082378035828234f58015156039578182fd5b8082525050506014600cf3",
+              "storage": {}
+            },
+            "0x0159ac355215d130a4ba66c7b7245087558e6c0c": {
+              "nonce": "0x01",
+              "balance": "0x00",
+              "code": "0x4a60005500",
+              "storage": {
+                "0x00": "0x0a"
+              }
+            },
+            "0xf6c3a9edc1afa0ad5b720e4d42e1437c43d3b3ff": {
+              "nonce": "0x01",
+              "balance": "0x033b2e3c9fd0803ce7ecec36",
+              "code": "0x",
+              "storage": {}
+            },
+            "0x2adc25665018aa1fe0e6bc666dac8fc2697ff9ba": {
+              "nonce": "0x00",
+              "balance": "0x05b923",
+              "code": "0x",
+              "storage": {}
+            }
+          }
+        }
+      ]
+    },
+    "config": {
+      "blobSchedule": {
+        "Cancun": {
+          "target": "0x03",
+          "max": "0x06",
+          "baseFeeUpdateFraction": "0x32f0ed"
+        },
+        "Prague": {
+          "target": "0x06",
+          "max": "0x09",
+          "baseFeeUpdateFraction": "0x4c6964"
+        },
+        "Osaka": {
+          "target": "0x06",
+          "max": "0x09",
+          "baseFeeUpdateFraction": "0x4c6964"
+        },
+        "BPO1": {
+          "target": "0x0a",
+          "max": "0x0f",
+          "baseFeeUpdateFraction": "0x7f5a51"
+        },
+        "BPO2": {
+          "target": "0x0e",
+          "max": "0x15",
+          "baseFeeUpdateFraction": "0xb24b3f"
+        },
+        "Amsterdam": {
+          "target": "0x0e",
+          "max": "0x15",
+          "baseFeeUpdateFraction": "0xb24b3f"
+        },
+        "Bogota": {
+          "target": "0x0e",
+          "max": "0x15",
+          "baseFeeUpdateFraction": "0xb24b3f"
+        }
+      },
+      "chainid": "0x01"
+    },
+    "_info": {
+      "hash": "0x647b51aa6787cd1d64f665a191b3dcf369770a377666e80f5f2d07a8daa488e1",
+      "fixture-format": "state_test",
+      "comment": "`execution-specs` d62ed50e generated test, filled from a one-off test outside the repository",
+      "filling-transition-tool": "2.19.0",
+      "description": "SSTORE(0, BLOBBASEFEE) under an excess blob gas of 0x019c0000. Bogota's update fraction, 11684671, gives 10."
+    }
+  }
+}

@@ -564,6 +564,17 @@ public final class MainnetOperationsV2 {
       final GasCalculator gasCalculator,
       final BigInteger chainId) {
     registerAmsterdamOperations(registry, gasCalculator, chainId);
+
+    // EIP-8141: frame transaction approval and introspection operations
+    registry.put(new ApproveOperationV2(gasCalculator));
+    registry.put(new TxParamOperationV2(gasCalculator));
+    registry.put(new FrameDataLoadOperationV2(gasCalculator));
+    registry.put(new FrameDataCopyOperationV2(gasCalculator));
+    registry.put(new FrameParamOperationV2(gasCalculator));
+    registry.put(new HasClaimOperationV2(gasCalculator));
+
+    // EIP-7851: SETSELFDELEGATE
+    registry.put(new SetSelfDelegateOperationV2(gasCalculator));
   }
 
   /**

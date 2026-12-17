@@ -530,8 +530,8 @@ public interface GasCalculator {
 
   /**
    * Returns the execution gas charged for the first write to an account leaf (EIP-2780
-   * ACCOUNT_WRITE), used for the top-frame EIP-7702 authorization charge. Zero for forks without
-   * state-gas metering.
+   * ACCOUNT_WRITE), used for the top-frame EIP-7702 authorization charge and for an EIP-7851
+   * SETSELFDELEGATE that records a new indicator. Zero for forks without state-gas metering.
    *
    * @return the ACCOUNT_WRITE execution gas cost
    */
@@ -558,6 +558,26 @@ public interface GasCalculator {
    */
   default boolean isPrecompile(final Address address) {
     return false;
+  }
+
+  /**
+   * Is this address an EIP-8141 protocol verifier, a claim-only address?
+   *
+   * @param address the address to test
+   * @return true if it is a protocol verifier of this fork
+   */
+  default boolean isProtocolVerifier(final Address address) {
+    return false;
+  }
+
+  /**
+   * Does an EIP-7702 delegation to this address run no code?
+   *
+   * @param address the delegation target
+   * @return true if a delegation to it runs no code
+   */
+  default boolean isCodelessDelegationTarget(final Address address) {
+    return isPrecompile(address) || isProtocolVerifier(address);
   }
 
   /**
@@ -737,6 +757,9 @@ public interface GasCalculator {
 
   /**
    * Compute the gas cost for delegated code resolution.
+   *
+   * <p>The caller charges it only for an account whose code is a delegation indicator on this fork,
+   * as {@link org.hyperledger.besu.evm.EVM#isDelegationIndicator(Bytes)} decides.
    *
    * @param frame the message frame
    * @param targetAccount the account

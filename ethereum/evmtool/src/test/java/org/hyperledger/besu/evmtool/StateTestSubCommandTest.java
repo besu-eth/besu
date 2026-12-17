@@ -453,6 +453,25 @@ class StateTestSubCommandTest {
   }
 
   @Test
+  void blobGasIsPricedWithTheFixtureBlobSchedule(@TempDir final Path dir) throws IOException {
+    // The fixture's blob schedule sets the BLOBBASEFEE its post state stores.
+    final String withSchedule = resourcePath("blob-schedule-state-test.json");
+    assertThat(run("--summary-only", withSchedule).out()).contains("1 passed, 0 failed");
+
+    final Map<String, Map<String, Object>> fixture =
+        JsonUtils.createObjectMapper().readValue(new File(withSchedule), new TypeReference<>() {});
+    final Map<String, Object> withoutSchedule = new LinkedHashMap<>();
+    fixture.forEach(
+        (name, testCase) -> {
+          final Map<String, Object> stripped = mutableMap(testCase);
+          stripped.remove("config");
+          withoutSchedule.put(name, stripped);
+        });
+    assertThat(run("--summary-only", writeFixture(dir, withoutSchedule).toString()).out())
+        .contains("0 passed, 1 failed");
+  }
+
+  @Test
   void variantsOverTheBlockGasLimitAreListedAsSkipped(@TempDir final Path dir) throws IOException {
     final Map<String, Object> oversized = accessListCase();
     final Map<String, Object> transaction = mutableMap(oversized.get("transaction"));

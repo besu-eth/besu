@@ -44,6 +44,7 @@ import static org.hyperledger.besu.datatypes.HardforkId.MainnetHardforkId.SHANGH
 import static org.hyperledger.besu.datatypes.HardforkId.MainnetHardforkId.SPURIOUS_DRAGON;
 import static org.hyperledger.besu.datatypes.HardforkId.MainnetHardforkId.TANGERINE_WHISTLE;
 import static org.hyperledger.besu.ethereum.mainnet.requests.MainnetRequestsProcessor.amsterdamRequestsProcessors;
+import static org.hyperledger.besu.ethereum.mainnet.requests.MainnetRequestsProcessor.bogotaRequestsProcessors;
 import static org.hyperledger.besu.ethereum.mainnet.requests.MainnetRequestsProcessor.pragueRequestsProcessors;
 
 import org.hyperledger.besu.config.BlobSchedule;
@@ -84,6 +85,7 @@ import org.hyperledger.besu.evm.contractvalidation.MaxCodeSizeRule;
 import org.hyperledger.besu.evm.contractvalidation.PrefixCodeRule;
 import org.hyperledger.besu.evm.gascalculator.AmsterdamGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.BerlinGasCalculator;
+import org.hyperledger.besu.evm.gascalculator.BogotaGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.ByzantiumGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.CancunGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.ConstantinopleGasCalculator;
@@ -1326,10 +1328,95 @@ public abstract class MainnetProtocolSpecs {
             isParallelTxProcessingEnabled,
             balConfiguration,
             metricsSystem)
+        // EIP-8141: protocol verifiers
+        .gasCalculator(BogotaGasCalculator::new)
+        // EIP-8141: frame transaction opcodes (APPROVE and introspection)
         .evmBuilder(
             (gasCalculator, __) ->
                 MainnetEVMs.bogota(gasCalculator, evmChainId(chainId), evmConfiguration))
+        // EIP-8141: accept the frame transaction type
+        .transactionValidatorFactoryBuilder(
+            (evm, gasLimitCalculator, feeMarket) ->
+                new TransactionValidatorFactory(
+                    evm.getGasCalculator(),
+                    gasLimitCalculator,
+                    feeMarket,
+                    true,
+                    chainId,
+                    Set.of(
+                        TransactionType.FRONTIER,
+                        TransactionType.ACCESS_LIST,
+                        TransactionType.EIP1559,
+                        TransactionType.BLOB,
+                        TransactionType.DELEGATE_CODE,
+                        TransactionType.FRAME),
+                    Set.of(BlobType.KZG_CELL_PROOFS),
+                    evm.getMaxInitcodeSize()))
+        // EIP-8141: frame transaction execution
+        .transactionProcessorBuilder(
+            (gasCalculator,
+                feeMarket,
+                transactionValidator,
+                contractCreationProcessor,
+                messageCallProcessor) ->
+                MainnetTransactionProcessor.builder()
+                    .gasCalculator(gasCalculator)
+                    .transactionValidatorFactory(transactionValidator)
+                    .contractCreationProcessor(contractCreationProcessor)
+                    .messageCallProcessor(messageCallProcessor)
+                    .clearEmptyAccounts(true)
+                    .warmCoinbase(true)
+                    .maxStackSize(evmConfiguration.evmStackSize())
+                    .feeMarket(feeMarket)
+                    .coinbaseFeePriceCalculator(CoinbaseFeePriceCalculator.eip1559())
+                    .codeDelegationProcessor(
+                        new CodeDelegationProcessor(
+                            chainId,
+                            SIGNATURE_ALGORITHM.getHalfCurveOrder(),
+                            new CodeDelegationService()))
+                    .transferLogEmitter(EIP7708TransferLogEmitter.INSTANCE)
+                    .supportsFrameTransactions(true)
+                    .build())
+        // EIP-8141: frame transaction receipts
+        .transactionReceiptFactory(new BogotaTransactionReceiptFactory(enableRevertReason))
+        // EIP-8151: account code restricted ecrecover; EIP-8141: protocol verifiers
+        .precompileContractRegistryBuilder(MainnetPrecompiledContractRegistries::bogota)
+        // EIP-8483: PQ registration requests
+        .requestProcessorCoordinator(bogotaRequestProcessorCoordinator(genesisConfigOptions))
         .hardforkId(BOGOTA);
+  }
+
+  /**
+   * The Bogota request processors, or the no-op coordinator that Prague and Amsterdam leave on PoA
+   * chains without system contract addresses.
+   */
+  private static RequestProcessorCoordinator bogotaRequestProcessorCoordinator(
+      final GenesisConfigOptions genesisConfigOptions) {
+    if (isPoAConsensus(genesisConfigOptions) && !hasSystemContractAddresses(genesisConfigOptions)) {
+      return RequestProcessorCoordinator.noOp();
+    }
+    if (isPoAConsensus(genesisConfigOptions)
+        && RequestContractAddresses.usesDefaultPqRegistrationAddresses(genesisConfigOptions)) {
+      // As for the EIP-8282 builder contracts in Amsterdam: a PoA chain that opted in to system
+      // calls must have the contracts deployed, and a missing deployment would otherwise only
+      // surface as invalid blocks once Bogota activates. The defaults are provisional, so a
+      // deployment from an older sys-asm init code sits at a different address.
+      LOG.warn(
+          "Bogota on a PoA chain without pqValidatorRegistrationRequestContractAddress and/or "
+              + "pqBuilderRegistrationRequestContractAddress in the genesis: using the provisional "
+              + "EIP-8483 defaults {} (validator PQ registration) and {} (builder PQ "
+              + "registration), which change whenever the sys-asm init code does. Every Bogota "
+              + "block is invalid unless contracts are deployed at these addresses before the "
+              + "fork, for example in the genesis alloc.",
+          RequestContractAddresses.DEFAULT_PQ_VALIDATOR_REGISTRATION_REQUEST_CONTRACT_ADDRESS,
+          RequestContractAddresses.DEFAULT_PQ_BUILDER_REGISTRATION_REQUEST_CONTRACT_ADDRESS);
+    }
+    try {
+      return bogotaRequestsProcessors(RequestContractAddresses.fromGenesis(genesisConfigOptions));
+    } catch (NoSuchElementException nsee) {
+      LOG.warn("Bogota definitions require depositContractAddress in genesis");
+      throw nsee;
+    }
   }
 
   private static ProtocolSpecBuilder applyBlobSchedule(
@@ -1477,6 +1564,35 @@ public abstract class MainnetProtocolSpecs {
           result.getLogs(),
           result.getLogsBloom(),
           revertReasonEnabled ? result.getRevertReason() : Optional.empty());
+    }
+  }
+
+  /**
+   * Bogota: EIP-8141 frame transactions have their own receipt payload {@code [cumulative_gas_used,
+   * payer, [frame_receipt, ...]]}; every other type keeps the Berlin typed status receipt.
+   */
+  static class BogotaTransactionReceiptFactory extends BerlinTransactionReceiptFactory {
+
+    public BogotaTransactionReceiptFactory(final boolean revertReasonEnabled) {
+      super(revertReasonEnabled);
+    }
+
+    @Override
+    public TransactionReceipt create(
+        final TransactionType transactionType,
+        final TransactionProcessingResult result,
+        final long gasUsed) {
+      if (transactionType.supportsFrames()) {
+        final var outcome =
+            result
+                .getFrameTransactionOutcome()
+                .orElseThrow(
+                    () ->
+                        new IllegalStateException(
+                            "Frame transaction result is missing its frame outcome"));
+        return new TransactionReceipt(outcome.payer(), gasUsed, outcome.frameReceipts());
+      }
+      return super.create(transactionType, result, gasUsed);
     }
   }
 

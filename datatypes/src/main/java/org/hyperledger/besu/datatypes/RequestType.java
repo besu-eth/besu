@@ -25,7 +25,11 @@ public enum RequestType {
   /** BUILDER DEPOSIT (EIP-8282) */
   BUILDER_DEPOSIT(0x03),
   /** BUILDER EXIT (EIP-8282) */
-  BUILDER_EXIT(0x04);
+  BUILDER_EXIT(0x04),
+  /** VALIDATOR PQ REGISTRATION (EIP-8483) */
+  PQ_VALIDATOR_REGISTRATION(0x05),
+  /** BUILDER PQ REGISTRATION (EIP-8483) */
+  PQ_BUILDER_REGISTRATION(0x06);
 
   private final int typeValue;
 
@@ -57,6 +61,8 @@ public enum RequestType {
       case 0x02 -> CONSOLIDATION;
       case 0x03 -> BUILDER_DEPOSIT;
       case 0x04 -> BUILDER_EXIT;
+      case 0x05 -> PQ_VALIDATOR_REGISTRATION;
+      case 0x06 -> PQ_BUILDER_REGISTRATION;
       default ->
           throw new InvalidRequestTypeException(
               String.format("Unsupported request type: 0x%02X", (byte) serializedTypeValue));

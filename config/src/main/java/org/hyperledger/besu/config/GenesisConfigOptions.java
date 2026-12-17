@@ -477,6 +477,26 @@ public interface GenesisConfigOptions {
   }
 
   /**
+   * The EIP-8483 validator PQ registration request contract address. Defaults to the provisional
+   * address when not configured.
+   *
+   * @return the validator PQ registration request contract address
+   */
+  default Optional<Address> getPqValidatorRegistrationRequestContractAddress() {
+    return Optional.empty();
+  }
+
+  /**
+   * The EIP-8483 builder PQ registration request contract address. Defaults to the provisional
+   * address when not configured.
+   *
+   * @return the builder PQ registration request contract address
+   */
+  default Optional<Address> getPqBuilderRegistrationRequestContractAddress() {
+    return Optional.empty();
+  }
+
+  /**
    * The blob schedule is a list of hardfork names and their associated target and max blob values.
    *
    * @return the blob schedule

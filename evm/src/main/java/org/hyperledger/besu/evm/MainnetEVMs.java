@@ -14,7 +14,9 @@
  */
 package org.hyperledger.besu.evm;
 
+import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.evm.gascalculator.BerlinGasCalculator;
+import org.hyperledger.besu.evm.gascalculator.BogotaGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.ByzantiumGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.CancunGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.ConstantinopleGasCalculator;
@@ -38,6 +40,7 @@ import org.hyperledger.besu.evm.operation.AddOperationOptimized;
 import org.hyperledger.besu.evm.operation.AddressOperation;
 import org.hyperledger.besu.evm.operation.AndOperation;
 import org.hyperledger.besu.evm.operation.AndOperationOptimized;
+import org.hyperledger.besu.evm.operation.ApproveOperation;
 import org.hyperledger.besu.evm.operation.BalanceOperation;
 import org.hyperledger.besu.evm.operation.BaseFeeOperation;
 import org.hyperledger.besu.evm.operation.BlobBaseFeeOperation;
@@ -70,10 +73,14 @@ import org.hyperledger.besu.evm.operation.ExpOperation;
 import org.hyperledger.besu.evm.operation.ExtCodeCopyOperation;
 import org.hyperledger.besu.evm.operation.ExtCodeHashOperation;
 import org.hyperledger.besu.evm.operation.ExtCodeSizeOperation;
+import org.hyperledger.besu.evm.operation.FrameDataCopyOperation;
+import org.hyperledger.besu.evm.operation.FrameDataLoadOperation;
+import org.hyperledger.besu.evm.operation.FrameParamOperation;
 import org.hyperledger.besu.evm.operation.GasLimitOperation;
 import org.hyperledger.besu.evm.operation.GasOperation;
 import org.hyperledger.besu.evm.operation.GasPriceOperation;
 import org.hyperledger.besu.evm.operation.GtOperation;
+import org.hyperledger.besu.evm.operation.HasClaimOperation;
 import org.hyperledger.besu.evm.operation.InvalidOperation;
 import org.hyperledger.besu.evm.operation.IsZeroOperation;
 import org.hyperledger.besu.evm.operation.JumpDestOperation;
@@ -103,6 +110,7 @@ import org.hyperledger.besu.evm.operation.PCOperation;
 import org.hyperledger.besu.evm.operation.PayOperation;
 import org.hyperledger.besu.evm.operation.PopOperation;
 import org.hyperledger.besu.evm.operation.PrevRanDaoOperation;
+import org.hyperledger.besu.evm.operation.PureStaticCallOperation;
 import org.hyperledger.besu.evm.operation.Push0Operation;
 import org.hyperledger.besu.evm.operation.PushOperation;
 import org.hyperledger.besu.evm.operation.ReturnDataCopyOperation;
@@ -121,6 +129,7 @@ import org.hyperledger.besu.evm.operation.SarOperation;
 import org.hyperledger.besu.evm.operation.SarOperationOptimized;
 import org.hyperledger.besu.evm.operation.SelfBalanceOperation;
 import org.hyperledger.besu.evm.operation.SelfDestructOperation;
+import org.hyperledger.besu.evm.operation.SetSelfDelegateOperation;
 import org.hyperledger.besu.evm.operation.ShlOperation;
 import org.hyperledger.besu.evm.operation.ShlOperationOptimized;
 import org.hyperledger.besu.evm.operation.ShrOperation;
@@ -135,11 +144,17 @@ import org.hyperledger.besu.evm.operation.SwapOperation;
 import org.hyperledger.besu.evm.operation.TLoadOperation;
 import org.hyperledger.besu.evm.operation.TStoreOperation;
 import org.hyperledger.besu.evm.operation.TimestampOperation;
+import org.hyperledger.besu.evm.operation.TxParamOperation;
 import org.hyperledger.besu.evm.operation.XorOperation;
 import org.hyperledger.besu.evm.operation.XorOperationOptimized;
+import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
 import org.hyperledger.besu.evm.v2.operation.MainnetOperationsV2;
 
 import java.math.BigInteger;
+import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
@@ -1208,7 +1223,7 @@ public class MainnetEVMs {
    * @return the evm
    */
   public static EVM bogota(final BigInteger chainId, final EvmConfiguration evmConfiguration) {
-    return bogota(new PragueGasCalculator(), chainId, evmConfiguration);
+    return bogota(new BogotaGasCalculator(), chainId, evmConfiguration);
   }
 
   /**
@@ -1261,6 +1276,62 @@ public class MainnetEVMs {
       final BigInteger chainID,
       final EvmConfiguration evmConfiguration) {
     registerAmsterdamOperations(registry, gasCalculator, chainID, evmConfiguration);
+
+    // EIP-8141: frame transaction approval and introspection operations
+    registry.put(new ApproveOperation(gasCalculator));
+    registry.put(new TxParamOperation(gasCalculator));
+    registry.put(new FrameDataLoadOperation(gasCalculator));
+    registry.put(new FrameDataCopyOperation(gasCalculator));
+    registry.put(new FrameParamOperation(gasCalculator));
+    registry.put(new HasClaimOperation(gasCalculator));
+
+    // EIP-7851: SETSELFDELEGATE
+    registry.put(new SetSelfDelegateOperation(gasCalculator));
+  }
+
+  // Opcodes that halt in the EIP-8141 pure context.
+  private static final int[] PURE_CONTEXT_HALTING_OPCODES =
+      Stream.of(
+              IntStream.rangeClosed(0x30, 0x33), // ADDRESS to CALLER
+              IntStream.rangeClosed(0x3A, 0x3C), // GASPRICE to EXTCODECOPY
+              IntStream.of(0x3F), // EXTCODEHASH
+              IntStream.rangeClosed(0x40, 0x4B), // BLOCKHASH to SLOTNUM
+              IntStream.of(0x54, 0x5C), // SLOAD, TLOAD
+              IntStream.of(0xF1, 0xF2, 0xF4)) // CALL, CALLCODE, DELEGATECALL
+          .flatMapToInt(range -> range)
+          .toArray();
+
+  /**
+   * The EVM of the EIP-8141 pure context, in which a proof frame's verifier computes a function of
+   * its input and gas limit only. It runs on EVM v1 only.
+   *
+   * @param evm the EVM of the fork the proof frame runs in
+   * @param precompiles the precompiles of that fork
+   * @return the pure context EVM
+   */
+  public static EVM pureContext(final EVM evm, final PrecompileContractRegistry precompiles) {
+    final GasCalculator gasCalculator = evm.getGasCalculator();
+    final EvmConfiguration fork = evm.getEvmConfiguration();
+    final EvmConfiguration v1Only =
+        new EvmConfiguration(
+            fork.jumpDestCacheWeightKB(),
+            fork.worldUpdaterMode(),
+            fork.enableOptimizedOpcodes(),
+            false,
+            fork.evmStackSize(),
+            fork.maxCodeSizeOverride(),
+            fork.maxInitcodeSizeOverride());
+    // CHAINID halts in the pure context, so the chain id is never read.
+    final OperationRegistry registry = amsterdamOperations(gasCalculator, DEV_NET_CHAIN_ID, v1Only);
+    for (final int opcode : PURE_CONTEXT_HALTING_OPCODES) {
+      registry.put(new InvalidOperation(opcode, gasCalculator));
+    }
+    final Set<Address> statefulPrecompiles =
+        precompiles.getPrecompileAddresses().stream()
+            .filter(a -> precompiles.get(a).readsState())
+            .collect(Collectors.toUnmodifiableSet());
+    registry.put(new PureStaticCallOperation(gasCalculator, statefulPrecompiles));
+    return new EVM(registry, gasCalculator, v1Only, evm.getEvmVersion());
   }
 
   /**
