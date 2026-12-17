@@ -46,6 +46,7 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Represents an engine test fixture (blockchain_test_engine format) containing engine API payloads
@@ -283,7 +284,7 @@ public class EngineTestCaseSpec {
     }
 
     /** Returns the versioned hashes from params[1] (V3+), or null. */
-    public List<String> getVersionedHashes() {
+    public @Nullable List<String> getVersionedHashes() {
       if (params != null && params.length > 1 && params[1].isArray()) {
         var result = new java.util.ArrayList<String>();
         params[1].forEach(node -> result.add(node.asText()));
@@ -293,7 +294,7 @@ public class EngineTestCaseSpec {
     }
 
     /** Returns the parent beacon block root from params[2] (V3+), or null. */
-    public String getBeaconRoot() {
+    public @Nullable String getBeaconRoot() {
       if (params != null && params.length > 2 && params[2].isTextual()) {
         return params[2].asText();
       }
@@ -301,7 +302,7 @@ public class EngineTestCaseSpec {
     }
 
     /** Returns the execution requests from params[3] (V4+), or null. */
-    public List<String> getExecutionRequests() {
+    public @Nullable List<String> getExecutionRequests() {
       if (params != null && params.length > 3 && params[3].isArray()) {
         var result = new java.util.ArrayList<String>();
         params[3].forEach(node -> result.add(node.asText()));

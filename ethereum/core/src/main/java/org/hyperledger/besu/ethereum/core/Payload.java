@@ -31,6 +31,18 @@ public class Payload {
     return payloadBytes;
   }
 
+  /**
+   * Creates a copy of this payload whose bytes do not share the underlying byte array, so a payload
+   * decoded as a slice of a larger message does not keep the whole message in memory.
+   *
+   * @return a copy of this payload with its own bytes
+   */
+  public Payload detachedCopy() {
+    final Payload copy = new Payload(payloadBytes == null ? null : payloadBytes.copy());
+    copy.zeroBytes = zeroBytes;
+    return copy;
+  }
+
   public long getZeroBytesCount() {
     if (payloadBytes == null) {
       return 0L;

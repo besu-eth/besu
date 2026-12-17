@@ -14,8 +14,11 @@
  */
 package org.hyperledger.besu.ethereum.eth.transactions;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -43,6 +46,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 class NewPooledTransactionHashesMessageHandlerTest {
 
   @Mock private NewPooledTransactionHashesMessageProcessor processor;
+  @Mock private TransactionPoolMetrics metrics;
   @Mock private EthPeer peer;
   @Mock private PeerConnection peerConnection;
 
@@ -57,6 +61,7 @@ class NewPooledTransactionHashesMessageHandlerTest {
         new NewPooledTransactionHashesMessageHandler(
             scheduler,
             processor,
+            metrics,
             300,
             ethProtocolConfiguration.getMaxNewPooledTransactionHashesMessageSize());
     handler.setEnabled();
@@ -90,6 +95,31 @@ class NewPooledTransactionHashesMessageHandlerTest {
   }
 
   @Test
+  void dropsMessagesBeyondThePeerInFlightTaskLimit() {
+    final int maxMessageSize = 16;
+    final DeterministicEthScheduler scheduler = new DeterministicEthScheduler();
+    scheduler.disableAutoRun();
+    final NewPooledTransactionHashesMessageHandler cappedHandler =
+        new NewPooledTransactionHashesMessageHandler(
+            scheduler, processor, metrics, 300, maxMessageSize);
+    cappedHandler.setEnabled();
+
+    for (int i = 0; i < DeterministicEthScheduler.MAX_IN_FLIGHT_TX_TASKS_PER_PEER + 2; i++) {
+      cappedHandler.exec(new EthMessage(peer, announcementMessageOfSize(maxMessageSize)));
+    }
+
+    assertThat(scheduler.getPendingFuturesCount())
+        .isEqualTo(DeterministicEthScheduler.MAX_IN_FLIGHT_TX_TASKS_PER_PEER);
+    verify(metrics, times(2))
+        .incrementDroppedMessages(NewPooledTransactionHashesMessageProcessor.METRIC_LABEL);
+    scheduler.runPendingFutures();
+    verify(processor, times(DeterministicEthScheduler.MAX_IN_FLIGHT_TX_TASKS_PER_PEER))
+        .processNewPooledTransactionHashesMessage(
+            eq(peer), any(NewPooledTransactionHashesMessage.class), any(), any());
+    verify(peer, never()).disconnect(any());
+  }
+
+  @Test
   void processesMessageAtMaxMessageSize() {
     final int maxMessageSize = 16;
     final NewPooledTransactionHashesMessageHandler strictHandler =
@@ -107,7 +137,7 @@ class NewPooledTransactionHashesMessageHandlerTest {
       final int maxMessageSize) {
     final NewPooledTransactionHashesMessageHandler strictHandler =
         new NewPooledTransactionHashesMessageHandler(
-            new DeterministicEthScheduler(), processor, 300, maxMessageSize);
+            new DeterministicEthScheduler(), processor, metrics, 300, maxMessageSize);
     strictHandler.setEnabled();
     return strictHandler;
   }

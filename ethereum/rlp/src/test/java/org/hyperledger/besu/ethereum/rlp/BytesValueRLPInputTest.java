@@ -19,6 +19,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.function.Consumer;
 import java.util.function.Function;
 
 import org.apache.tuweni.bytes.Bytes;
@@ -731,5 +732,47 @@ public class BytesValueRLPInputTest {
   public void decodeValueWithLeadingZerosAsBytes() {
     RLPInput in = RLP.input(h("0x8800000000000000D0"));
     assertThat(in.readBytes().getLong(0)).isEqualTo(208);
+  }
+
+  @Test
+  public void skipNextRejectsItemEndingAfterItsList() {
+    assertReadInMiddleListRejected(RLPInput::skipNext);
+  }
+
+  @Test
+  public void readAsRlpRejectsItemEndingAfterItsList() {
+    assertReadInMiddleListRejected(RLPInput::readAsRlp);
+  }
+
+  @Test
+  public void currentListAsBytesRejectsItemEndingAfterItsList() {
+    assertReadInMiddleListRejected(RLPInput::currentListAsBytes);
+  }
+
+  @Test
+  public void currentListAsBytesNoCopyRejectsItemEndingAfterItsList() {
+    assertReadInMiddleListRejected(in -> in.currentListAsBytesNoCopy(true));
+  }
+
+  @Test
+  public void currentListAsBytesNoCopyRejectsItemAfterTheEndOfItsList() {
+    // [[[]], []]: the second read is past the end of the inner list.
+    final RLPInput in = RLP.input(h("0xc3c1c0c0"));
+    in.enterList();
+    in.enterList();
+    in.currentListAsBytesNoCopy(true);
+    assertThatThrownBy(() -> in.currentListAsBytesNoCopy(true))
+        .isInstanceOf(RLPException.class)
+        .hasMessageContaining("too large for enclosing list");
+  }
+
+  private static void assertReadInMiddleListRejected(final Consumer<RLPInput> read) {
+    // [[[0x01, 0x02]]] where the middle list declares 2 bytes but its item takes 3.
+    final RLPInput in = RLP.input(h("0xc4c2c20102"));
+    in.enterList();
+    in.enterList();
+    assertThatThrownBy(() -> read.accept(in))
+        .isInstanceOf(RLPException.class)
+        .hasMessageContaining("too large for enclosing list");
   }
 }

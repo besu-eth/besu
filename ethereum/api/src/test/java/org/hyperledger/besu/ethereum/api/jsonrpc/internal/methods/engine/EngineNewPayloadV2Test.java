@@ -48,6 +48,8 @@ import java.util.function.UnaryOperator;
 import org.apache.tuweni.units.bigints.UInt64;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
@@ -132,15 +134,22 @@ public class EngineNewPayloadV2Test extends EngineNewPayloadV1Test {
     verify(engineCallListener, times(1)).executionEngineCalled();
   }
 
-  @Test
-  public void shouldReturnInvalidIfWithdrawalsIsNull_WhenWithdrawalsAllowed() {
+  @ParameterizedTest(name = "{0} transactions over the bound")
+  @ValueSource(ints = {0, 1})
+  public void shouldReturnInvalidIfWithdrawalsIsNull_WhenWithdrawalsAllowed(
+      final int overTheBound) {
     final List<Withdrawal> withdrawals = null;
     BlockHeader mockHeader =
         setupPayloadV2(
             getMinSupportedTimestamp(),
             new BlockProcessingResult(Optional.of(new BlockProcessingOutputs(null, List.of()))),
-            withdrawals);
-    var resp = resp(requestParams(mockEnginePayloadParam(mockHeader, emptyList(), withdrawals)));
+            withdrawals,
+            fixture -> fixture.gasLimit(minimumGasPerTransaction()));
+    var resp =
+        resp(
+            requestParams(
+                mockEnginePayloadParam(
+                    mockHeader, junkTransactions(2 * overTheBound), withdrawals)));
 
     assertThat(fromErrorResp(resp).getCode()).isEqualTo(INVALID_PARAMS.getCode());
     verify(engineCallListener, times(1)).executionEngineCalled();
