@@ -131,7 +131,8 @@ public class CallParameterUtil {
    * Returns the validation parameters eth_call uses for a call. When {@link
    * #isAllowExceedingBalance} holds, the call runs with a zero gas price and base fee and without
    * execution gas fees; otherwise it is validated against the block's base fee and the sender's
-   * balance and pays for its gas.
+   * balance and pays for its gas. Unless the call is {@code strict}, it may use its whole gas as
+   * execution gas, as the execution gas cap only applies to transactions that go into a block.
    *
    * @param header the header of the block the call runs on
    * @param callParams the call parameters
@@ -139,8 +140,12 @@ public class CallParameterUtil {
    */
   public static TransactionValidationParams getTransactionValidationParams(
       final BlockHeader header, final CallParameter callParams) {
+    // `strict: true` validates the call like a transaction, so the execution gas cap stays
+    if (callParams.getStrict().orElse(false)) {
+      return TransactionValidationParams.transactionSimulatorAllowFutureNonce();
+    }
     return isAllowExceedingBalance(header, callParams)
-        ? TransactionValidationParams.transactionSimulatorAllowExceedingBalanceAndFutureNonce()
-        : TransactionValidationParams.transactionSimulatorAllowFutureNonce();
+        ? TransactionValidationParams.ethCallAllowExceedingBalance()
+        : TransactionValidationParams.ethCall();
   }
 }

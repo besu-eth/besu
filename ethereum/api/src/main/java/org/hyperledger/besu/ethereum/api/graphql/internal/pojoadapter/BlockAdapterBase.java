@@ -357,7 +357,7 @@ public class BlockAdapterBase extends AdapterBase {
 
     return transactionSimulator.process(
         callParameters,
-        TransactionValidationParams.transactionSimulatorAllowExceedingBalance(),
+        TransactionValidationParams.ethCallAllowExceedingBalance(),
         OperationTracer.NO_TRACING,
         (mutableWorldState, transactionSimulatorResult) ->
             transactionSimulatorResult.map(
