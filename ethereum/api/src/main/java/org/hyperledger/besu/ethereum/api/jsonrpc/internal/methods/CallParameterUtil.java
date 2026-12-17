@@ -21,7 +21,6 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.internal.exception.RejectedPara
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.JsonRpcParameter.JsonRpcParameterException;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
-import org.hyperledger.besu.ethereum.mainnet.ImmutableTransactionValidationParams;
 import org.hyperledger.besu.ethereum.mainnet.TransactionValidationParams;
 import org.hyperledger.besu.ethereum.transaction.CallParameter;
 
@@ -132,8 +131,8 @@ public class CallParameterUtil {
    * Returns the validation parameters eth_call uses for a call. When {@link
    * #isAllowExceedingBalance} holds, the call runs with a zero gas price and base fee and without
    * execution gas fees; otherwise it is validated against the block's base fee and the sender's
-   * balance and pays for its gas. Either way the call may use its whole gas as execution gas, as
-   * the EIP-7825 transaction gas limit cap only applies to transactions that go into a block.
+   * balance and pays for its gas. Unless the call is {@code strict}, it may use its whole gas as
+   * execution gas, as the execution gas cap only applies to transactions that go into a block.
    *
    * @param header the header of the block the call runs on
    * @param callParams the call parameters
@@ -141,15 +140,12 @@ public class CallParameterUtil {
    */
   public static TransactionValidationParams getTransactionValidationParams(
       final BlockHeader header, final CallParameter callParams) {
-    final TransactionValidationParams params =
-        isAllowExceedingBalance(header, callParams)
-            ? TransactionValidationParams.transactionSimulatorAllowExceedingBalanceAndFutureNonce()
-            : TransactionValidationParams.transactionSimulatorAllowFutureNonce();
-    // A call is not a transaction that will be included in a block, so the execution gas cap
-    // (EIP-7825 / EIP-8037) does not apply: all gas after the intrinsic gas is execution gas.
-    return ImmutableTransactionValidationParams.builder()
-        .from(params)
-        .isAllowExceedingExecutionGasLimit(true)
-        .build();
+    // `strict: true` validates the call like a transaction, so the execution gas cap stays
+    if (callParams.getStrict().orElse(false)) {
+      return TransactionValidationParams.transactionSimulatorAllowFutureNonce();
+    }
+    return isAllowExceedingBalance(header, callParams)
+        ? TransactionValidationParams.ethCallAllowExceedingBalance()
+        : TransactionValidationParams.ethCall();
   }
 }

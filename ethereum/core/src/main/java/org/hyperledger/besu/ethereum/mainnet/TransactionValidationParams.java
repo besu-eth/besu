@@ -58,6 +58,16 @@ public interface TransactionValidationParams {
 
   // eth_simulateV1 non-strict: allows exceeding balance and future nonces, and preserves
   // caller-provided gas pricing so that gas fees are actually charged during simulation.
+  // eth_call, the trace call methods and GraphQL calls: a call is not a transaction bound for a
+  // block, so the whole gas is available as execution gas (no EIP-8037 execution gas cap).
+  TransactionValidationParams ethCallParams =
+      ImmutableTransactionValidationParams.of(
+          true, false, false, false, false, true, true, false, false, false, true, true);
+
+  TransactionValidationParams ethCallAllowExceedingBalanceParams =
+      ImmutableTransactionValidationParams.of(
+          true, true, false, false, false, true, true, false, false, false, true, true);
+
   TransactionValidationParams blockSimulatorNonStrictParams =
       ImmutableTransactionValidationParams.of(
           true, true, false, false, false, true, true, true, false, true, true, true);
@@ -182,6 +192,24 @@ public interface TransactionValidationParams {
 
   static TransactionValidationParams transactionSimulatorAllowExceedingBalance() {
     return transactionSimulatorAllowExceedingBalanceParams;
+  }
+
+  /**
+   * Returns validation params for calls such as eth_call: like {@link
+   * #transactionSimulatorAllowFutureNonce()}, but without the execution gas cap, as a call is not a
+   * transaction that will be included in a block. Gas fees are charged.
+   */
+  static TransactionValidationParams ethCall() {
+    return ethCallParams;
+  }
+
+  /**
+   * Returns validation params for calls such as eth_call that may exceed the sender's balance:
+   * like {@link #transactionSimulatorAllowExceedingBalanceAndFutureNonce()}, but without the
+   * execution gas cap.
+   */
+  static TransactionValidationParams ethCallAllowExceedingBalance() {
+    return ethCallAllowExceedingBalanceParams;
   }
 
   static TransactionValidationParams transactionSimulatorAllowExceedingBalanceAndFutureNonce() {

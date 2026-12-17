@@ -231,6 +231,13 @@ class CallParameterUtilTest {
     assertThat(params.isAllowExceedingExecutionGasLimit()).isTrue();
   }
 
+  @Test
+  void strictCallValidationParamsKeepExecutionGasLimit() {
+    final TransactionValidationParams params = validationParams(builder -> builder.strict(true));
+    assertThat(params.isAllowExceedingBalance()).isFalse();
+    assertThat(params.isAllowExceedingExecutionGasLimit()).isFalse();
+  }
+
   private TransactionValidationParams validationParams(
       final UnaryOperator<ImmutableCallParameter.Builder> customise) {
     final BlockHeader header = mock(BlockHeader.class);
