@@ -32,6 +32,7 @@ import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.datatypes.VersionedHash;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.core.Frame;
+import org.hyperledger.besu.ethereum.core.FrameTransactionGas;
 import org.hyperledger.besu.ethereum.core.ProofFrames;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPoolConfiguration.Implementation;
@@ -40,6 +41,7 @@ import org.hyperledger.besu.ethereum.mainnet.ValidationResult;
 import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.fluent.SimpleAccount;
+import org.hyperledger.besu.evm.frame.ProofClaim;
 import org.hyperledger.besu.evm.gascalculator.AmsterdamGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
@@ -58,6 +60,7 @@ import org.apache.tuweni.bytes.Bytes32;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
 class FrameTransactionPoolPolicyTest {
@@ -264,6 +267,33 @@ class FrameTransactionPoolPolicyTest {
     assertAdmitted(checkStatic(frameTxWithSenderProof(frames)), admitted);
   }
 
+  /**
+   * Only the prefix's execution limits count against MAX_VERIFY_GAS: 3,100 for the secp256k1 proof
+   * and 23,600 for each leanSPHINCS proof. The data cost of the three leanSPHINCS signatures, the
+   * intrinsic gas and the calldata floor, each far above MAX_VERIFY_GAS, does not (EIP-8141
+   * structural rule 6).
+   */
+  @ParameterizedTest(name = "self_verify {0}: admitted {1}")
+  @CsvSource({"26100, true", "26101, false"})
+  void staticCheckLeavesDataCostOutOfMaxVerifyGas(
+      final long selfVerifyExecutionGas, final boolean admitted) {
+    final Frame leanSphincs = proof(Address.LEANSPHINCS_VERIFIER, OTHER, 23_600L, 6_772);
+    final Transaction tx =
+        frameTx(
+            List.of(
+                SENDER_PROOF,
+                leanSphincs,
+                leanSphincs,
+                leanSphincs,
+                selfVerify(Optional.empty(), selfVerifyExecutionGas, 0L)));
+
+    assertThat(FrameTransactionGas.intrinsicGas(tx))
+        .isGreaterThan(FrameTransactionPoolPolicy.MAX_VERIFY_GAS);
+    assertThat(FrameTransactionGas.calldataFloorGas(tx))
+        .isGreaterThan(FrameTransactionPoolPolicy.MAX_VERIFY_GAS);
+    assertAdmitted(checkStatic(tx), admitted);
+  }
+
   /** Every proof frame's verifier is a protocol verifier, whose claim needs no state. */
   static Stream<Arguments> admittedProofs() {
     return Stream.of(
@@ -271,13 +301,13 @@ class FrameTransactionPoolPolicyTest {
             "a leanSPHINCS proof",
             List.of(
                 SENDER_PROOF,
-                proof(Address.LEANSPHINCS_VERIFIER, OTHER, 21_300L, 5_682),
+                proof(Address.LEANSPHINCS_VERIFIER, OTHER, 23_600L, 6_772),
                 SELF_VERIFY)),
         Arguments.of(
             "an expiry verifier after two proofs",
             List.of(
                 SENDER_PROOF,
-                proof(Address.LEANSPHINCS_VERIFIER, OTHER, 21_300L, 5_682),
+                proof(Address.LEANSPHINCS_VERIFIER, OTHER, 23_600L, 6_772),
                 EXPIRY_VERIFY,
                 SELF_VERIFY)));
   }
@@ -327,13 +357,13 @@ class FrameTransactionPoolPolicyTest {
                     0L,
                     Wei.ZERO,
                     Bytes.concatenate(
-                        Bytes32.leftPad(SENDER.getBytes()),
-                        Bytes32.leftPad(Bytes.of(1)),
+                        ProofClaim.encode(
+                            Bytes32.leftPad(SENDER.getBytes()), Bytes32.leftPad(Bytes.of(1))),
                         Bytes.wrap(new byte[65]))),
                 SELF_VERIFY)),
         Arguments.of(
             "a leanSPHINCS proof of the sender",
-            List.of(proof(Address.LEANSPHINCS_VERIFIER, SENDER, 21_300L, 5_682), SELF_VERIFY)),
+            List.of(proof(Address.LEANSPHINCS_VERIFIER, SENDER, 23_600L, 6_772), SELF_VERIFY)),
         Arguments.of(
             "self_verify with data",
             List.of(
@@ -613,7 +643,8 @@ class FrameTransactionPoolPolicyTest {
         0L,
         Wei.ZERO,
         Bytes.concatenate(
-            Bytes32.leftPad(key.getBytes()), Bytes32.ZERO, Bytes.wrap(new byte[size])));
+            ProofClaim.encode(Bytes32.leftPad(key.getBytes()), Bytes32.ZERO),
+            Bytes.wrap(new byte[size])));
   }
 
   private static Frame expiryVerify(final long executionGasLimit, final long deadline) {

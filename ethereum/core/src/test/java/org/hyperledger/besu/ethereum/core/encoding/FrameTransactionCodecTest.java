@@ -39,6 +39,7 @@ import org.hyperledger.besu.ethereum.rlp.RLP;
 import org.hyperledger.besu.ethereum.rlp.RLPException;
 import org.hyperledger.besu.ethereum.rlp.RLPInput;
 import org.hyperledger.besu.ethereum.rlp.RLPOutput;
+import org.hyperledger.besu.evm.frame.ProofClaim;
 import org.hyperledger.besu.evm.gascalculator.AmsterdamGasCalculator;
 import org.hyperledger.besu.evm.precompile.Secp256k1ProtocolVerifier;
 
@@ -53,6 +54,7 @@ import org.apache.tuweni.bytes.Bytes32;
 import org.apache.tuweni.units.bigints.UInt256;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvFileSource;
 import org.junit.jupiter.params.provider.CsvSource;
 
 class FrameTransactionCodecTest {
@@ -75,7 +77,8 @@ class FrameTransactionCodecTest {
         20_000L,
         0L,
         Wei.ZERO,
-        Bytes.concatenate(Bytes32.leftPad(SENDER.getBytes()), Bytes32.leftPad(msg), proof));
+        Bytes.concatenate(
+            ProofClaim.encode(Bytes32.leftPad(SENDER.getBytes()), Bytes32.leftPad(msg)), proof));
   }
 
   private Transaction sampleTransaction() {
@@ -243,8 +246,43 @@ class FrameTransactionCodecTest {
     out.writeEmptyList();
     out.endList();
 
+    final Bytes expected =
+        Hash.shake256(
+            Bytes.concatenate(Bytes.of(0x06), out.encoded()), ProofClaim.SIGNATURE_HASH_SIZE);
+    assertThat(transaction.getFrameWideSignatureHash()).isEqualTo(expected);
+    assertThat(transaction.getFrameSignatureHash().getBytes()).isEqualTo(expected.slice(0, 32));
+  }
+
+  /**
+   * The EIP's vectors: the 40-byte signature hash, its 32-byte prefix, the transaction hash and,
+   * where given, the resolved claim of the single proof frame.
+   */
+  @ParameterizedTest(name = "{0}")
+  @CsvFileSource(
+      resources = "/org/hyperledger/besu/ethereum/core/encoding/eip8141-signature-hashes.csv",
+      numLinesToSkip = 1)
+  void matchesTheEipTransactionHashVectors(
+      final String name,
+      final String rawTransaction,
+      final String sigHash,
+      final String wideSigHash,
+      final String txHash,
+      final String resolvedClaim) {
+    final Transaction transaction =
+        TransactionDecoder.decodeOpaqueBytes(
+            Bytes.fromHexString(rawTransaction), EncodingContext.BLOCK_BODY);
+
+    assertThat(transaction.getFrameWideSignatureHash()).isEqualTo(Bytes.fromHexString(wideSigHash));
     assertThat(transaction.getFrameSignatureHash().getBytes())
-        .isEqualTo(Hash.keccak256(Bytes.concatenate(Bytes.of(0x06), out.encoded())));
+        .isEqualTo(Bytes.fromHexString(sigHash));
+    assertThat(transaction.getHash().getBytes()).isEqualTo(Bytes.fromHexString(txHash));
+    if (resolvedClaim != null) {
+      assertThat(
+              ProofClaim.resolve(
+                  transaction.getFrames().orElseThrow().getFirst().data(),
+                  transaction.getFrameWideSignatureHash()))
+          .isEqualTo(Bytes.fromHexString(resolvedClaim));
+    }
   }
 
   /** {@code keccak(0x06 || rlp([sig_hash, witness_hash]))}, written out from the proofs. */
@@ -376,15 +414,14 @@ class FrameTransactionCodecTest {
             .frames(List.of(ProofFrames.secp256k1(signer)))
             .build();
     final Transaction signed = ProofFrames.sign(unsigned, 0, keys);
-    final Bytes32 signatureHash = Bytes32.wrap(signed.getFrameSignatureHash().getBytes());
+    final Bytes signatureHash = signed.getFrameWideSignatureHash();
     final Frame proof = signed.getFrames().orElseThrow().getFirst();
     final Secp256k1ProtocolVerifier verifier =
         new Secp256k1ProtocolVerifier(new AmsterdamGasCalculator());
 
-    assertThat(signatureHash.toArrayUnsafe())
-        .isEqualTo(unsigned.getFrameSignatureHash().getBytes().toArrayUnsafe());
+    assertThat(signatureHash).isEqualTo(unsigned.getFrameWideSignatureHash());
     assertThat(verifier.verify(proof.verifierInput(signatureHash))).isTrue();
-    assertThat(verifier.verify(proof.verifierInput(Bytes32.ZERO))).isFalse();
+    assertThat(verifier.verify(proof.verifierInput(Bytes.wrap(new byte[40])))).isFalse();
   }
 
   @Test

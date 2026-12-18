@@ -29,15 +29,18 @@ import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
 
 /**
- * The EIP-8141 {@code SECP256K1_VERIFIER} protocol verifier: the key is the signer address and the
- * proof is {@code v (1 byte) || r (32 bytes) || s (32 bytes)}, with a canonical, low-s signature.
+ * The EIP-8141 {@code SECP256K1_VERIFIER} protocol verifier: the key is the signer address,
+ * left-padded to 32 bytes, the message has 32 bytes, and the proof is {@code v (1 byte) || r (32
+ * bytes) || s (32 bytes)}, with a canonical, low-s signature.
  */
 public class Secp256k1ProtocolVerifier extends ProtocolVerifier {
 
   /** Gas a proof frame must cover. */
   public static final long GAS_COST = 3_000L;
 
-  private static final int INPUT_SIZE = KEY_SIZE + MSG_SIZE + 65;
+  private static final int MSG_OFFSET = KEY_OFFSET + Bytes32.SIZE;
+  private static final int PROOF_OFFSET = MSG_OFFSET + Bytes32.SIZE;
+  private static final int INPUT_SIZE = PROOF_OFFSET + 65;
   private static final BigInteger SECP256K1N =
       new BigInteger("fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141", 16);
   private static final BigInteger SECP256K1N_HALF = SECP256K1N.shiftRight(1);
@@ -55,14 +58,14 @@ public class Secp256k1ProtocolVerifier extends ProtocolVerifier {
 
   @Override
   public boolean verify(final Bytes input) {
-    if (input.size() != INPUT_SIZE) {
+    if (input.size() != INPUT_SIZE || !hasClaimSizes(input, Bytes32.SIZE, Bytes32.SIZE)) {
       return false;
     }
-    final Bytes32 key = Bytes32.wrap(input.slice(0, KEY_SIZE));
-    final Bytes32 msg = Bytes32.wrap(input.slice(KEY_SIZE, MSG_SIZE));
-    final int v = Byte.toUnsignedInt(input.get(KEY_SIZE + MSG_SIZE));
-    final BigInteger r = input.slice(KEY_SIZE + MSG_SIZE + 1, 32).toUnsignedBigInteger();
-    final BigInteger s = input.slice(KEY_SIZE + MSG_SIZE + 33, 32).toUnsignedBigInteger();
+    final Bytes32 key = Bytes32.wrap(input.slice(KEY_OFFSET, Bytes32.SIZE));
+    final Bytes32 msg = Bytes32.wrap(input.slice(MSG_OFFSET, Bytes32.SIZE));
+    final int v = Byte.toUnsignedInt(input.get(PROOF_OFFSET));
+    final BigInteger r = input.slice(PROOF_OFFSET + 1, 32).toUnsignedBigInteger();
+    final BigInteger s = input.slice(PROOF_OFFSET + 33, 32).toUnsignedBigInteger();
     // v is the recovery id; r and s must be canonical, with low-s, so a signature has one encoding.
     if (v > 1
         || r.signum() <= 0

@@ -37,6 +37,7 @@ import org.hyperledger.besu.evm.account.MutableAccount;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
 import org.hyperledger.besu.evm.frame.FrameTransactionContext;
 import org.hyperledger.besu.evm.frame.MessageFrame;
+import org.hyperledger.besu.evm.frame.ProofClaim;
 import org.hyperledger.besu.evm.frame.TxContext;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 import org.hyperledger.besu.evm.gascalculator.StateGasCostCalculator;
@@ -235,7 +236,7 @@ public class FrameTransactionProcessor {
     }
 
     final List<Frame> frames = transaction.getFrames().orElseThrow();
-    final Bytes32 signatureHash = Bytes32.wrap(transaction.getFrameSignatureHash().getBytes());
+    final Bytes signatureHash = transaction.getFrameWideSignatureHash();
 
     // Gas anchors.
     final long intrinsicGas = FrameTransactionGas.intrinsicGas(frames, senderAddress);
@@ -711,10 +712,10 @@ public class FrameTransactionProcessor {
   /** Whether the transaction proves the account's secp256k1 claim over the signature hash. */
   private static boolean provesSecp256k1Claim(
       final FrameTransactionContext context, final Address account) {
+    // A zero msg stands for the 32-byte signature hash.
     return context.hasClaim(
         Bytes32.leftPad(Address.SECP256K1_VERIFIER.getBytes()),
-        Bytes32.leftPad(account.getBytes()),
-        context.signatureHash());
+        ProofClaim.encode(Bytes32.leftPad(account.getBytes()), Bytes32.ZERO));
   }
 
   private static boolean hasSetDelegateSelector(final Bytes data) {

@@ -106,27 +106,28 @@ class FrameTransactionGasTest {
 
   /**
    * Worked out by hand from the EIP-8141 formulas, since no fixture exists for an EIP-8141-only
-   * fork. Intrinsic: 12,000 + 4 x 475 = 13,900; the proof frame's claim is 44 zero and 20 non-zero
-   * bytes, 124 tokens, and its 65-byte proof is priced by length, 260 tokens; the expiry data
-   * 0x000000006ad1479e is 20 tokens and the VERIFY data 0x00 one: 13,900 + 405 x 4 = 15,520. Floor:
-   * the frames encode to 162, 39, 11 and 31 bytes, so 12,000 + 64 x 243 = 27,552. max_gas adds the
-   * 43,100 frame execution gas to the intrinsic gas.
+   * fork. Intrinsic: 9,000 + 4 x 475 = 10,900; the proof frame's claim is 44 zero and 22 non-zero
+   * bytes, 132 tokens, and its 65-byte proof is priced by length, 260 tokens; the expiry data
+   * 0x000000006ad1479e is 20 tokens and the VERIFY data 0x00 one: 10,900 + 413 x 4 = 12,552. Floor:
+   * the frames encode to 164, 39, 11 and 31 bytes, of which the secp256k1 proof's 65 are priced at
+   * the signature floor, so 9,000 + 64 x 180 + 48 x 65 = 23,640. max_gas adds the 43,100 frame
+   * execution gas to the intrinsic gas.
    */
   @Test
   void expiryTransferTransactionGas() {
     final Transaction transaction = expiryTransferTransaction();
 
-    assertThat(FrameTransactionGas.intrinsicGas(transaction)).isEqualTo(15_520L);
-    assertThat(FrameTransactionGas.calldataFloorGas(transaction)).isEqualTo(27_552L);
-    assertThat(transaction.getGasLimit()).isEqualTo(58_620L);
+    assertThat(FrameTransactionGas.intrinsicGas(transaction)).isEqualTo(12_552L);
+    assertThat(FrameTransactionGas.calldataFloorGas(transaction)).isEqualTo(23_640L);
+    assertThat(transaction.getGasLimit()).isEqualTo(55_652L);
   }
 
-  /** Two empty frames encode to 9 bytes each: the floor is 12,000 + 64 x 18, with no frame cost. */
+  /** Two empty frames encode to 9 bytes each: the floor is 9,000 + 64 x 18, with no frame cost. */
   @Test
   void floorHasNoPerFrameCost() {
     final Frame empty =
         new Frame(Frame.MODE_DEFAULT, 0, Optional.empty(), 0L, 0L, Wei.ZERO, Bytes.EMPTY);
-    assertThat(FrameTransactionGas.calldataFloorGas(List.of(empty, empty))).isEqualTo(13_152L);
+    assertThat(FrameTransactionGas.calldataFloorGas(List.of(empty, empty))).isEqualTo(10_152L);
   }
 
   /** The floor prices the target, limits and value bytes too, at 64 gas per byte. */
@@ -165,7 +166,10 @@ class FrameTransactionGasTest {
         .isEqualTo(FrameTransactionGas.calldataFloorGas(List.of(noValue)));
   }
 
-  /** A proof costs 16 gas per byte, zero or not, and the floor 64 gas per encoded byte. */
+  /**
+   * A proof costs 16 gas per byte, zero or not. The floor prices a protocol verifier's proof at the
+   * 48-gas signature floor.
+   */
   @ParameterizedTest(name = "{0}")
   @CsvSource({"zero_bytes, 0x00", "nonzero_bytes, 0xab"})
   void proofBytesArePricedByLength(final String name, final String fill) {
@@ -182,7 +186,51 @@ class FrameTransactionGasTest {
     assertThat(
             FrameTransactionGas.calldataFloorGas(withProof)
                 - FrameTransactionGas.calldataFloorGas(claimOnly))
-        .isEqualTo(2_048L);
+        .isEqualTo(1_536L);
+  }
+
+  /**
+   * Only the proof of a protocol verifier takes the signature floor: a contract verifier's proof,
+   * and the claim of every proof frame, stay at 64 gas per byte.
+   */
+  @ParameterizedTest(name = "{0}")
+  @CsvSource({
+    "secp256k1_verifier, 0x00000000000000000000000000000000000081a1, 48",
+    "leansphincs_verifier, 0x00000000000000000000000000000000000081a3, 48",
+    "contract_verifier, 0x2222222222222222222222222222222222222222, 64"
+  })
+  void onlyProtocolVerifierProofsTakeTheSignatureFloor(
+      final String name, final String verifier, final long proofGasPerByte) {
+    final Address sender = Address.fromHexString("0x1111111111111111111111111111111111111111");
+    final Frame template = ProofFrames.secp256k1(sender);
+    final Frame claimOnly =
+        new Frame(
+            template.mode(),
+            template.flags(),
+            Optional.of(Address.fromHexString(verifier)),
+            template.executionGasLimit(),
+            template.stateGasLimit(),
+            template.value(),
+            template.claim());
+    final Frame withProof =
+        withData(claimOnly, Bytes.concatenate(template.claim(), Bytes.repeat((byte) 0xab, 32)));
+    final Frame withLongerClaim =
+        withData(
+            claimOnly,
+            Bytes.concatenate(
+                Bytes.of(0x21, 0x20),
+                template.claim().slice(2, 32),
+                Bytes.of(0),
+                template.claim().slice(34)));
+
+    assertThat(
+            FrameTransactionGas.calldataFloorGas(List.of(withProof))
+                - FrameTransactionGas.calldataFloorGas(List.of(claimOnly)))
+        .isEqualTo(32L * proofGasPerByte);
+    assertThat(
+            FrameTransactionGas.calldataFloorGas(List.of(withLongerClaim))
+                - FrameTransactionGas.calldataFloorGas(List.of(claimOnly)))
+        .isEqualTo(64L);
   }
 
   /** Outside a proof frame, frame data is priced by value: a zero byte costs 4 gas. */
@@ -214,8 +262,8 @@ class FrameTransactionGasTest {
         Arguments.of("at_cap-standard", FrameGasCapVectors.atCapStandard(), 16_777_216L, false),
         Arguments.of(
             "above_cap-standard", FrameGasCapVectors.aboveCapStandard(), 16_777_217L, false),
-        Arguments.of("at_cap-floor", FrameGasCapVectors.atCapFloor(), 16_777_184L, true),
-        Arguments.of("above_cap-floor", FrameGasCapVectors.aboveCapFloor(), 16_777_248L, true));
+        Arguments.of("at_cap-floor", FrameGasCapVectors.atCapFloor(), 16_777_192L, true),
+        Arguments.of("above_cap-floor", FrameGasCapVectors.aboveCapFloor(), 16_777_256L, true));
   }
 
   /**
