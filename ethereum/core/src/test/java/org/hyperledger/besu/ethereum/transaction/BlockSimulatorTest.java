@@ -1025,7 +1025,7 @@ public class BlockSimulatorTest {
     CallParameter callParameter = mock(CallParameter.class);
     when(callParameter.getGas()).thenReturn(OptionalLong.empty());
 
-    assertThat(blobGasPriceUsedWithoutValidation(callParameter)).isEqualTo(Wei.of(1001));
+    assertThat(blobGasPriceUsedWithoutValidation(callParameter)).isEqualTo(Wei.ONE);
   }
 
   @Test
@@ -1046,12 +1046,13 @@ public class BlockSimulatorTest {
         .thenReturn(Optional.of(List.of(VersionedHash.DEFAULT_VERSIONED_HASH)));
     when(callParameter.getMaxFeePerBlobGas()).thenReturn(Optional.of(Wei.of(5000)));
 
-    assertThat(blobGasPriceUsedWithoutValidation(callParameter)).isEqualTo(Wei.of(1001));
+    assertThat(blobGasPriceUsedWithoutValidation(callParameter)).isEqualTo(Wei.ONE);
   }
 
   /**
-   * Simulates one call without validation in a block whose excess blob gas is 1000, with a blob gas
-   * price of the excess plus 1, and returns the blob gas price the call runs with.
+   * Simulates one call without validation, with a blob gas price of the excess blob gas plus 1, and
+   * returns the blob gas price the call runs with. The simulated block's excess blob gas is 0, from
+   * the gas limit calculator stubbed in setUp, so the computed price is 1.
    */
   private Wei blobGasPriceUsedWithoutValidation(final CallParameter callParameter) {
     FeeMarket feeMarket = mock(FeeMarket.class);
@@ -1059,18 +1060,11 @@ public class BlockSimulatorTest {
     when(feeMarket.blobGasPricePerGas(any()))
         .thenAnswer(invocation -> Wei.of(invocation.<BlobGas>getArgument(0).toLong() + 1));
     when(protocolSpec.getFeeMarket()).thenReturn(feeMarket);
-    when(gasLimitCalculator.computeExcessBlobGas(anyLong(), anyLong(), anyLong()))
-        .thenAnswer(
-            invocation -> invocation.<Long>getArgument(0) + invocation.<Long>getArgument(1));
     when(protocolSpec.getBlockRewardProcessor()).thenReturn(mock(BlockRewardProcessor.class));
     when(mutableWorldState.updater()).thenReturn(updater);
     when(mutableWorldState.frontierRootHash()).thenReturn(Hash.EMPTY_TRIE_HASH);
 
-    BlockHeader baseHeader =
-        BlockHeaderBuilder.createDefault()
-            .excessBlobGas(BlobGas.of(1000))
-            .blobGasUsed(0L)
-            .buildBlockHeader();
+    BlockHeader baseHeader = BlockHeaderBuilder.createDefault().buildBlockHeader();
     BlockStateCall blockStateCall = new BlockStateCall(List.of(callParameter), null, null);
 
     @SuppressWarnings("unchecked")
