@@ -54,10 +54,12 @@ import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.function.BiFunction;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Suppliers;
@@ -547,12 +549,10 @@ public class TransactionSimulator {
     } else {
       blockHeaderToProcess = processableHeader;
     }
-    if (maybeStateOverrides.isPresent()) {
-      for (Address accountToOverride : maybeStateOverrides.get().keySet()) {
-        final StateOverride overrides = maybeStateOverrides.get().get(accountToOverride);
-        applyOverrides(updater.getOrCreate(accountToOverride), overrides);
-      }
-    }
+    maybeStateOverrides.ifPresent(
+        stateOverrides ->
+            applyStateOverrides(
+                updater, stateOverrides, transactionProcessor.getClearEmptyAccounts()));
 
     final long nonce =
         callParams
@@ -595,6 +595,51 @@ public class TransactionSimulator {
             accessLocationTracker);
 
     return Optional.of(new TransactionSimulatorResult(transaction, result));
+  }
+
+  /**
+   * Applies the state overrides to the world updater.
+   *
+   * <p>Only an override that sets the nonce, balance, code, state or a non-empty stateDiff writes
+   * the account; one that only moves a precompile leaves it untouched. Where EIP-161 is active, an
+   * account that an override writes and leaves empty is deleted together with its storage, unless
+   * the override sets a non-zero storage slot.
+   *
+   * @param updater the world updater to apply the overrides to
+   * @param stateOverrides the state overrides, keyed by account address
+   * @param clearEmptyAccounts whether EIP-161 is active at the simulated block
+   */
+  static void applyStateOverrides(
+      final WorldUpdater updater,
+      final StateOverrideMap stateOverrides,
+      final boolean clearEmptyAccounts) {
+    for (final Map.Entry<Address, StateOverride> entry : stateOverrides.entrySet()) {
+      final Address address = entry.getKey();
+      final StateOverride override = entry.getValue();
+      if (!writesAccount(override)) {
+        continue;
+      }
+      final MutableAccount account = updater.getOrCreate(address);
+      applyOverrides(account, override);
+      if (clearEmptyAccounts && account.isEmpty() && !setsNonZeroSlot(override)) {
+        updater.deleteAccount(address);
+      }
+    }
+  }
+
+  private static boolean writesAccount(final StateOverride override) {
+    return override.getNonce().isPresent()
+        || override.getBalance().isPresent()
+        || override.getCode().isPresent()
+        || override.getState().isPresent()
+        || override.getStateDiff().map(diff -> !diff.isEmpty()).orElse(false);
+  }
+
+  private static boolean setsNonZeroSlot(final StateOverride override) {
+    return Stream.concat(
+            override.getState().stream().flatMap(state -> state.values().stream()),
+            override.getStateDiff().stream().flatMap(diff -> diff.values().stream()))
+        .anyMatch(value -> !UInt256.fromHexString(value).isZero());
   }
 
   @VisibleForTesting

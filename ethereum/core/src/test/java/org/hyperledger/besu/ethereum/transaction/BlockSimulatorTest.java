@@ -313,7 +313,7 @@ public class BlockSimulatorTest {
     when(mutableAccount.getAddress()).thenReturn(address);
     when(worldUpdater.getOrCreate(address)).thenReturn(mutableAccount);
 
-    blockSimulator.applyStateOverrides(stateOverrideMap, mutableWorldState);
+    blockSimulator.applyStateOverrides(stateOverrideMap, mutableWorldState, true);
 
     verify(mutableAccount).setNonce(anyLong());
     verify(mutableAccount).setBalance(any(Wei.class));
