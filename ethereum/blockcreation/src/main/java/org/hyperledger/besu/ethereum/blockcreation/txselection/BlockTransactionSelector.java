@@ -515,11 +515,14 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
                         final TransactionSelectionResult selectionResult;
                         try {
                           selectionResult = evaluateTransaction(candidateTx);
-                        } catch (final Throwable t) {
+                        } catch (final RuntimeException e) {
                           // the commit or rollback of this tx failed, for example a selector
                           // threw when notified: report it like a failed evaluation, so the txpool
                           // drops the tx instead of stopping the selection on it in every block
                           futureResult.complete(selectionFailureResult());
+                          throw e;
+                        } catch (final Throwable t) {
+                          futureResult.completeExceptionally(t);
                           throw t;
                         }
                         futureResult.complete(selectionResult);
