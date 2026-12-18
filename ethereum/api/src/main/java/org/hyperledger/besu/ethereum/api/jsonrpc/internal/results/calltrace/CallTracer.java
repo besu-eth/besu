@@ -282,7 +282,7 @@ public class CallTracer implements OperationTracer {
       rootBuilder = callBuilder;
     }
     pendingBuilder = null;
-    callStack.push(new Node(callBuilder, frame.getRemainingGas(), frame.getRecipientAddress()));
+    callStack.push(new Node(callBuilder, frame));
   }
 
   @Override
@@ -307,6 +307,12 @@ public class CallTracer implements OperationTracer {
       rootBuilder = node.builder;
       rootLogsAtExit = frame.getLogs().size();
     } else {
+      if (stateGasActive) {
+        final long gasUsed = node.builder.getGasUsed().longValueExact();
+        node.builder
+            .regularGasUsed(gasUsed - frame.getStateGasSpilled())
+            .stateGasUsed(frame.getStateGasUsed() - node.entryStateGasUsed);
+      }
       callStack.peek().builder.addCall(node.builder.build());
     }
   }
@@ -514,7 +520,7 @@ public class CallTracer implements OperationTracer {
             .orElse(Math.max(0L, gasAfterSoft - gasAfterSoft / GAS_CALL_STIPEND_DIVISOR)));
     cb.gasUsed(0L);
     if (stateGasActive) {
-      cb.stateGasReservoir(frame.getStateGasReservoir());
+      cb.stateGasReservoir(frame.getStateGasReservoir()).regularGasUsed(0L).stateGasUsed(0L);
     }
     cb.error(soft.get().getDescription());
     if (!callStack.isEmpty()) {
@@ -539,7 +545,7 @@ public class CallTracer implements OperationTracer {
         .value(value.toShortHexString())
         .input("0x");
     if (stateGasActive) {
-      pendingBuilder.stateGasReservoir(0L);
+      pendingBuilder.stateGasReservoir(0L).regularGasUsed(0L).stateGasUsed(0L);
     }
     callStack.peek().builder.addCall(pendingBuilder.build());
     pendingBuilder = null;
@@ -607,15 +613,16 @@ public class CallTracer implements OperationTracer {
   private static final class Node {
     private final CallTracerResult.Builder builder;
     private final long entryGas;
+    private final long entryStateGasUsed;
     private final Address ownAddress;
     private boolean isPrecompile;
     private int logsSeen;
 
-    private Node(
-        final CallTracerResult.Builder builder, final long entryGas, final Address ownAddress) {
+    private Node(final CallTracerResult.Builder builder, final MessageFrame frame) {
       this.builder = builder;
-      this.entryGas = entryGas;
-      this.ownAddress = ownAddress;
+      this.entryGas = frame.getRemainingGas();
+      this.entryStateGasUsed = frame.getStateGasUsed();
+      this.ownAddress = frame.getRecipientAddress();
     }
   }
 }

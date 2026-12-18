@@ -99,10 +99,10 @@ public class CallTracerResult {
   /** The amount of gas actually used by the call */
   private BigInteger gasUsed;
 
-  /** EIP-8037 execution gas the transaction adds to the block, root call only */
+  /** EIP-8037 execution gas used by this frame */
   private BigInteger regularGasUsed;
 
-  /** EIP-8037 state gas the transaction adds to the block, root call only */
+  /** EIP-8037 net state gas used by this frame */
   private BigInteger stateGasUsed;
 
   /** EIP-8037 refund of the transaction before the calldata floor, root call only */
@@ -219,7 +219,7 @@ public class CallTracerResult {
   }
 
   /**
-   * Gets the EIP-8037 execution gas the transaction adds to the block.
+   * Gets the EIP-8037 execution gas used by this frame.
    *
    * @return the gas as a hex string, or null on a nested call and before EIP-8037
    */
@@ -229,7 +229,7 @@ public class CallTracerResult {
   }
 
   /**
-   * Gets the EIP-8037 state gas the transaction adds to the block.
+   * Gets the EIP-8037 net state gas used by this frame.
    *
    * @return the gas as a hex string, or null on a nested call and before EIP-8037
    */
@@ -330,7 +330,7 @@ public class CallTracerResult {
     if (value == null) {
       return null;
     }
-    return "0x" + value.toString(16);
+    return value.signum() < 0 ? "-0x" + value.negate().toString(16) : "0x" + value.toString(16);
   }
 
   @Override
@@ -466,7 +466,7 @@ public class CallTracerResult {
     }
 
     /**
-     * Sets the EIP-8037 execution gas the transaction adds to the block.
+     * Sets the EIP-8037 execution gas used by this frame.
      *
      * @param regularGasUsed the gas as a long value
      * @return this builder instance for method chaining
@@ -477,7 +477,7 @@ public class CallTracerResult {
     }
 
     /**
-     * Sets the EIP-8037 state gas the transaction adds to the block.
+     * Sets the EIP-8037 net state gas used by this frame.
      *
      * @param stateGasUsed the gas as a long value
      * @return this builder instance for method chaining
