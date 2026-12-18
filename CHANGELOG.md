@@ -78,7 +78,6 @@
 
 ### Bug fixes
 - `eth_simulateV1` uses the configured block period for automatic timestamps on QBFT, IBFT 2.0 and Clique, including generated gap blocks. [#12299](https://github.com/besu-eth/besu/issues/12299)
-- `besu operator generate-log-bloom-cache` now writes the cache segment containing the chain head when the head is the first block in that segment. This includes chains containing only the genesis block. [#12274](https://github.com/besu-eth/besu/pull/12274)
 - DiscV5 no longer stops dialing discovered peers when one of its node records has no IP address. Such records are skipped instead of failing the whole peer connection sweep or DiscV5 discovery round.
 - DiscV5 now removes peers from its table when they stop being permitted (for example, a node added to the denylist). The removal used the peer's public key where the table is keyed by node ID, so it had no effect.
 - The Engine API port limits the total size of request bodies it processes at once (`--Xengine-rpc-max-active-request-bytes`), answering requests over the limit with HTTP 429, and rejects requests with a missing or invalid JWT earlier. A new `rejected_engine_request_count` metric counts the rejections.
