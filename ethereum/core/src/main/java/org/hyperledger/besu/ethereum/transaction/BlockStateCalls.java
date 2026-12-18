@@ -21,6 +21,7 @@ import org.hyperledger.besu.plugin.data.BlockOverrides;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.ToLongBiFunction;
 
 /**
  * A class that manages a chain of BlockStateCalls. It fills gaps between blocks and sets the
@@ -42,6 +43,15 @@ public class BlockStateCalls {
    */
   public static List<BlockStateCall> fillBlockStateCalls(
       final List<? extends BlockStateCall> blockStateCalls, final BlockHeader header) {
+    return fillBlockStateCalls(
+        blockStateCalls, header, (blockNumber, timestamp) -> SLOT_DURATION_SECONDS);
+  }
+
+  /** Normalizes calls using a timestamp step selected for each generated block. */
+  public static List<BlockStateCall> fillBlockStateCalls(
+      final List<? extends BlockStateCall> blockStateCalls,
+      final BlockHeader header,
+      final ToLongBiFunction<Long, Long> timestampStepSeconds) {
     checkBlockNumbersWithinLimit(blockStateCalls, header);
     List<BlockStateCall> filledCalls = new ArrayList<>();
     long currentBlock = header.getNumber();
@@ -50,7 +60,8 @@ public class BlockStateCalls {
       long nextBlockNumber =
           blockStateCall.getBlockOverrides().getBlockNumber().orElse(currentBlock + 1);
       List<BlockStateCall> intermediateBlocks =
-          generateIntermediateBlocks(nextBlockNumber, currentBlock, currentTimestamp);
+          generateIntermediateBlocks(
+              nextBlockNumber, currentBlock, currentTimestamp, timestampStepSeconds);
       // Add intermediate blocks
       for (BlockStateCall intermediateBlock : intermediateBlocks) {
         add(filledCalls, intermediateBlock, currentBlock, currentTimestamp);
@@ -62,7 +73,11 @@ public class BlockStateCalls {
         blockStateCall.getBlockOverrides().setBlockNumber(currentBlock + 1);
       }
       if (blockStateCall.getBlockOverrides().getTimestamp().isEmpty()) {
-        blockStateCall.getBlockOverrides().setTimestamp(currentTimestamp + SLOT_DURATION_SECONDS);
+        blockStateCall
+            .getBlockOverrides()
+            .setTimestamp(
+                currentTimestamp
+                    + timestampStepSeconds.applyAsLong(currentBlock + 1, currentTimestamp));
       }
       // Add the current block
       add(filledCalls, blockStateCall, currentBlock, currentTimestamp);
@@ -97,18 +112,23 @@ public class BlockStateCalls {
   }
 
   private static List<BlockStateCall> generateIntermediateBlocks(
-      final long targetBlockNumber, final long startBlockNumber, final long startTimestamp) {
+      final long targetBlockNumber,
+      final long startBlockNumber,
+      final long startTimestamp,
+      final ToLongBiFunction<Long, Long> timestampStepSeconds) {
     List<BlockStateCall> intermediateBlocks = new ArrayList<>();
+    long currentTimestamp = startTimestamp;
     // counts up to the target rather than subtracting from it, which could overflow: a target
     // below the start generates nothing, and the ascending check rejects it
     for (long nextBlockNumber = startBlockNumber + 1;
         nextBlockNumber < targetBlockNumber;
         nextBlockNumber++) {
       long nextTimestamp =
-          startTimestamp + SLOT_DURATION_SECONDS * (nextBlockNumber - startBlockNumber);
+          currentTimestamp + timestampStepSeconds.applyAsLong(nextBlockNumber, currentTimestamp);
       var nextBlockOverrides =
           BlockOverrides.builder().blockNumber(nextBlockNumber).timestamp(nextTimestamp).build();
       intermediateBlocks.add(new BlockStateCall(nextBlockOverrides));
+      currentTimestamp = nextTimestamp;
     }
     return intermediateBlocks;
   }

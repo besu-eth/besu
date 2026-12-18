@@ -129,6 +129,25 @@ public class BlockSimulator {
     this.rpcGasCap = rpcGasCap;
   }
 
+  private long timestampStepSeconds(
+      final BlockHeader baseHeader, final long number, final long parentTimestamp) {
+    final long period = blockPeriodSeconds(baseHeader, number, parentTimestamp);
+    // Like the BFT timer, retain the longer period when crossing a timestamp transition.
+    return Math.max(period, blockPeriodSeconds(baseHeader, number, parentTimestamp + period));
+  }
+
+  private long blockPeriodSeconds(
+      final BlockHeader baseHeader, final long number, final long timestamp) {
+    final BlockHeader lookupHeader =
+        BlockHeaderBuilder.fromHeader(baseHeader)
+            .number(number)
+            .timestamp(timestamp)
+            .blockHeaderFunctions(new MainnetBlockHeaderFunctions())
+            .buildBlockHeader();
+    final var duration = protocolSchedule.getByBlockHeader(lookupHeader).getSlotDuration();
+    return Math.max(1L, duration.toSeconds());
+  }
+
   /**
    * Processes a list of BlockStateCalls sequentially, collecting the results.
    *
@@ -196,7 +215,10 @@ public class BlockSimulator {
 
     // Fill gaps between blocks and set the correct block number and timestamp
     List<BlockStateCall> blockStateCalls =
-        fillBlockStateCalls(simulationParameter.getBlockStateCalls(), blockHeader);
+        fillBlockStateCalls(
+            simulationParameter.getBlockStateCalls(),
+            blockHeader,
+            (number, timestamp) -> timestampStepSeconds(blockHeader, number, timestamp));
 
     BlockHeader currentBlockHeader = blockHeader;
     HashMap<Long, Hash> blockHashCache = HashMap.newHashMap(countStateCalls + 1);
