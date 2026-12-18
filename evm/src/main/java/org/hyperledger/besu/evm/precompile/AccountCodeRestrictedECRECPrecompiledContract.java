@@ -35,15 +35,17 @@ import org.apache.tuweni.bytes.MutableBytes;
  * <p>A successful recovery is charged an account access to the recovered address plus a warm code
  * read, warms the address, records it in the EIP-7928 block access list and reads its code. If the
  * account holds code other than an EIP-7702 delegation designation, the call succeeds with empty
- * output, unless the account vouches for this input: it holds a non-zero value in its own transient
- * storage at a slot derived from the input. A failed recovery costs only the base fee and touches
- * no state.
+ * output, unless the account vouches for this input: it holds a non-zero value in its EIP-8565
+ * vouch storage at a key derived from the input. A failed recovery costs only the base fee and
+ * touches no state.
  */
 public class AccountCodeRestrictedECRECPrecompiledContract extends ECRECPrecompiledContract {
 
-  /** The domain prefix of a vouch slot: keccak256("EIP-8151 vouch"). */
-  static final Bytes32 VOUCH_PREFIX =
-      Bytes32.fromHexString("0x0a49df071b52ad385cf3b868cfb9a22dcb15cf05316eb181a1c94a3b7ef68e19");
+  /**
+   * The base cost, charged before recovery: 3000 minus two warm accesses, so that a call to a warm
+   * signer costs the 3000 gas that ecrecover has always charged.
+   */
+  static final long BASE_GAS_COST = 2_800L;
 
   private static final int INPUT_LENGTH = 128;
 
@@ -54,6 +56,11 @@ public class AccountCodeRestrictedECRECPrecompiledContract extends ECRECPrecompi
    */
   public AccountCodeRestrictedECRECPrecompiledContract(final GasCalculator gasCalculator) {
     super(gasCalculator);
+  }
+
+  @Override
+  public long gasRequirement(final Bytes input) {
+    return BASE_GAS_COST;
   }
 
   @NotNull
@@ -96,24 +103,22 @@ public class AccountCodeRestrictedECRECPrecompiledContract extends ECRECPrecompi
   }
 
   /**
-   * The transient storage slot at which an account vouches for an input: keccak256(VOUCH_PREFIX ||
-   * hash || v || r || s), over the four 32-byte words that recovery used. A short input is
-   * zero-padded and a long one is cut, as recovery does.
+   * The EIP-8565 vouch key of an input: keccak256(hash || v || r || s), over the four 32-byte words
+   * that recovery used. A short input is zero-padded and a long one is cut, as recovery does.
    *
    * @param input the input of the call
-   * @return the vouch slot
+   * @return the vouch key
    */
-  static Bytes32 vouchSlot(final Bytes input) {
-    final MutableBytes preimage = MutableBytes.create(Bytes32.SIZE + INPUT_LENGTH);
-    VOUCH_PREFIX.copyTo(preimage, 0);
-    input.slice(0, Math.min(input.size(), INPUT_LENGTH)).copyTo(preimage, Bytes32.SIZE);
-    return Hash.keccak256(preimage);
+  static Bytes32 vouchKey(final Bytes input) {
+    final MutableBytes words = MutableBytes.create(INPUT_LENGTH);
+    input.slice(0, Math.min(input.size(), INPUT_LENGTH)).copyTo(words, 0);
+    return Hash.keccak256(words);
   }
 
-  // Reading the slot costs no gas, warms nothing and adds nothing to the block access list.
+  // The vouch lookup costs no gas, warms nothing and adds nothing to the block access list.
   private static boolean vouches(
       final MessageFrame messageFrame, final Address address, final Bytes input) {
-    return !messageFrame.getTransientStorageValue(address, vouchSlot(input)).isZero();
+    return !messageFrame.getVouchStorageValue(address, vouchKey(input)).isZero();
   }
 
   @Override

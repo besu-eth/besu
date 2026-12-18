@@ -426,6 +426,91 @@ class FrameTransactionProcessorTest {
         .isEqualTo(delegation("0xef0100", secondContractAddress));
   }
 
+  // EIP-8565: an ecRecover input whose signer, EIP8565_SIGNER, holds code, so the EIP-8151 code
+  // check rejects it unless it vouched for the input.
+  private static final Bytes EIP8565_INPUT =
+      Bytes.fromHexString(
+          "0x0049872459827432342344987245982743234234498724598274323423429943000000000000000000000000000000000000000000000000000000000000001be8359c341771db7f9ea3a662a1741d27775ce277961470028e054ed3285aab8e31f63eaac35c4e6178abbc2a1073040ac9bbb0b67f2bc89a2e9593ba9abe8c53");
+  private static final Address EIP8565_SIGNER =
+      Address.fromHexString("0x0c65a9d9ffc02c7c99e36e32ce0f950c7804ceda");
+  private static final String EIP8565_KEY =
+      org.hyperledger.besu.crypto.Hash.keccak256(EIP8565_INPUT).toUnprefixedHexString();
+  private static final Address EIP8565_CHECKER =
+      Address.fromHexString("0x8565000000000000000000000000000000000001");
+  private static final Address EIP8565_REVERTER =
+      Address.fromHexString("0x8565000000000000000000000000000000000002");
+
+  /**
+   * The signer's code: PUSH1 1 PUSH32 key, then VOUCH and STOP, VOUCH and REVERT, or TSTORE and
+   * STOP.
+   */
+  private static Bytes eip8565Signer(final String ending) {
+    return Bytes.fromHexString("0x60017f" + EIP8565_KEY + ending);
+  }
+
+  /** Stores at slot 0 what ecRecover returns for EIP8565_INPUT. */
+  private static Bytes eip8565Checker() {
+    final StringBuilder code = new StringBuilder("0x");
+    for (int word = 0; word < 4; word++) {
+      // PUSH32 word PUSH1 0x80 + 32 * word MSTORE
+      code.append("7f")
+          .append(EIP8565_INPUT.slice(word * 32, 32).toUnprefixedHexString())
+          .append("60")
+          .append(Integer.toHexString(0x80 + 32 * word))
+          .append("52");
+    }
+    // STATICCALL(GAS, 1, 0x80, 0x80, 0, 0x20) POP PUSH0 MLOAD PUSH0 SSTORE STOP
+    return Bytes.fromHexString(code.append("60205f6080608060015afa505f515f5500").toString());
+  }
+
+  static Stream<Arguments> eip8565Vouches() {
+    final Frame checker = bodyFrame(Frame.MODE_DEFAULT, 0, EIP8565_CHECKER);
+    final Frame signer = bodyFrame(Frame.MODE_DEFAULT, 0, EIP8565_SIGNER);
+    return Stream.of(
+        Arguments.of("a vouch lasts into the later frames", "a500", List.of(signer, checker), true),
+        Arguments.of("a failed frame drops its vouch", "a55f5ffd", List.of(signer, checker), false),
+        Arguments.of(
+            "an unrolled atomic batch drops its vouch",
+            "a500",
+            List.of(
+                bodyFrame(Frame.MODE_DEFAULT, Frame.ATOMIC_BATCH_FLAG, EIP8565_SIGNER),
+                bodyFrame(Frame.MODE_DEFAULT, 0, EIP8565_REVERTER),
+                checker),
+            false),
+        Arguments.of(
+            "transient storage vouches for nothing", "5d00", List.of(signer, checker), false));
+  }
+
+  /**
+   * EIP-8565: vouch storage lasts for the whole frame transaction, and the frame or batch that
+   * wrote a vouch takes it back when it fails.
+   */
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("eip8565Vouches")
+  void eip8565VouchStorageAcrossFrames(
+      final String name,
+      final String signerEnding,
+      final List<Frame> frames,
+      final boolean recovered) {
+    deploy(EIP8565_SIGNER, eip8565Signer(signerEnding));
+    deploy(EIP8565_CHECKER, eip8565Checker());
+    deploy(EIP8565_REVERTER, REVERTING_CODE);
+    final List<Frame> body = new ArrayList<>();
+    body.add(selfVerifyFrame());
+    body.addAll(frames);
+
+    final TransactionProcessingResult result = process(signedFrameTransaction(0, body));
+
+    assertThat(result.isSuccessful()).isTrue();
+    // The checker frame comes last and succeeds whatever ecRecover returns.
+    assertThat(statuses(result).getLast()).isEqualTo(FrameReceipt.STATUS_SUCCESS);
+    assertThat(worldState.get(EIP8565_CHECKER).getStorageValue(UInt256.ZERO))
+        .isEqualTo(
+            recovered
+                ? UInt256.fromBytes(Bytes32.leftPad(EIP8565_SIGNER.getBytes()))
+                : UInt256.ZERO);
+  }
+
   @Test
   void atomicBatchFailureRollsBackExecutedFramesAndSkipsRemaining() {
     final WorldUpdater setup = worldState.updater();
