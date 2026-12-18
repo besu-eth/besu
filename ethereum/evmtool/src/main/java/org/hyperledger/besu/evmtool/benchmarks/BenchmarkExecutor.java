@@ -129,7 +129,7 @@ public abstract class BenchmarkExecutor {
                 .execTime()
                 .orElseGet(
                     () ->
-                        benchmarkConfig.warmIterations().isEmpty()
+                        benchmarkConfig.execIterations().isEmpty()
                             ? MAX_EXEC_TIME_IN_SECONDS
                             : Integer.MAX_VALUE));
     this.output = output;
