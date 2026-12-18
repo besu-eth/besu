@@ -3182,34 +3182,22 @@ public class BesuCommandTest extends CommandTestAbstract {
         .isTrue();
   }
 
-  @Test
-  public void bonsaiArchiveStateProofsRejectSnapSync() {
+  @ParameterizedTest
+  @ValueSource(strings = {"SNAP", "CHECKPOINT", "FULL"})
+  public void bonsaiArchiveStateProofsAcceptSnapAndCheckpointSync(final String syncMode) {
     parseCommand(
         "--data-storage-format=X_BONSAI_ARCHIVE",
         "--Xbonsai-archive-state-proofs-enabled",
-        "--sync-mode=SNAP");
-    verifyNoInteractions(mockRunnerBuilder);
-    assertThat(commandErrorOutput.toString(UTF_8))
-        .contains("--Xbonsai-archive-state-proofs-enabled needs --sync-mode=FULL, not SNAP");
+        "--sync-mode=" + syncMode);
+    assertThat(commandErrorOutput.toString(UTF_8)).isEmpty();
   }
 
   @Test
-  public void bonsaiArchiveStateProofsRejectDefaultSnapSync() {
+  public void bonsaiArchiveStateProofsAcceptTheDefaultSnapSync() {
     parseCommand(
         "--network=sepolia",
         "--data-storage-format=X_BONSAI_ARCHIVE",
         "--Xbonsai-archive-state-proofs-enabled");
-    verifyNoInteractions(mockRunnerBuilder);
-    assertThat(commandErrorOutput.toString(UTF_8))
-        .contains("--Xbonsai-archive-state-proofs-enabled needs --sync-mode=FULL, not SNAP");
-  }
-
-  @Test
-  public void bonsaiArchiveStateProofsAcceptFullSync() {
-    parseCommand(
-        "--data-storage-format=X_BONSAI_ARCHIVE",
-        "--Xbonsai-archive-state-proofs-enabled",
-        "--sync-mode=FULL");
     assertThat(commandErrorOutput.toString(UTF_8)).isEmpty();
   }
 
