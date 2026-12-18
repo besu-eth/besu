@@ -19,7 +19,6 @@ import static org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueSegmentIden
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-import org.hyperledger.besu.config.GenesisConfig;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.Wei;
@@ -108,14 +107,11 @@ class ArchiveValueHistoryReadTest {
             null,
             EvmConfiguration.DEFAULT,
             new BonsaiCodeCache(),
-            new NoOpMetricsSystem(),
             Optional.empty(),
             () -> {
               throw new IllegalStateException("no proofs");
             },
-            Executors.newFixedThreadPool(2),
-            GenesisConfig.fromConfig("{\"config\":{}}").getConfigOptions(),
-            () -> 0L);
+            Executors.newFixedThreadPool(2));
   }
 
   @AfterEach
