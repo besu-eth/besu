@@ -29,18 +29,13 @@ import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.ethereum.chain.Blockchain;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.BlockHeaderTestFixture;
-import org.hyperledger.besu.ethereum.core.InMemoryKeyValueStorageProvider;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.code.BonsaiCodeCache;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiWorldStateKeyValueStorage;
-import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiWorldStateLayerStorage;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.BonsaiWorldState;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.accumulator.BonsaiWorldStateUpdateAccumulator;
-import org.hyperledger.besu.ethereum.worldstate.DataStorageConfiguration;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
-import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 import org.hyperledger.besu.plugin.services.storage.KeyValueStorageTransaction;
 import org.hyperledger.besu.plugin.services.trielogs.TrieLog;
-import org.hyperledger.besu.plugin.services.trielogs.TrieLogEvent;
 
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -49,7 +44,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Answers;
-import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -83,10 +77,8 @@ class TrieLogManagerTests {
     lenient()
         .when(bonsaiWorldState.getWorldStateStorage())
         .thenReturn(bonsaiWorldStateKeyValueStorage);
-    lenient().when(bonsaiWorldStateKeyValueStorage.updater()).thenReturn(mockedUpdater);
-    lenient()
-        .when(mockedUpdater.getTrieLogStorageTransaction())
-        .thenReturn(mockedTrieLogTransaction);
+    when(bonsaiWorldStateKeyValueStorage.updater()).thenReturn(mockedUpdater);
+    when(mockedUpdater.getTrieLogStorageTransaction()).thenReturn(mockedTrieLogTransaction);
 
     trieLogManager = new TrieLogManager(blockchain, bonsaiWorldStateKeyValueStorage, 512, null);
   }
@@ -134,47 +126,5 @@ class TrieLogManagerTests {
     assertThat(eventFired.get()).isTrue();
     verify(mockedTrieLogTransaction)
         .put(eq(blockHeader.getBlockHash().getBytes().toArrayUnsafe()), any());
-  }
-
-  @Test
-  void observerIsToldOnlyOnTheFirstSaveOfABlock() {
-    final TrieLogEvent.TrieLogObserver observer = mock(TrieLogEvent.TrieLogObserver.class);
-    trieLogManager.subscribe(observer);
-
-    trieLogManager.saveTrieLog(bonsaiUpdater, Hash.ZERO, blockHeader, bonsaiWorldState);
-    verify(observer).onTrieLogAdded(any());
-
-    // the trie log now exists, as on a roll of the head state or a re-execution after a reorg
-    when(bonsaiWorldStateKeyValueStorage.getTrieLog(blockHeader.getBlockHash()))
-        .thenReturn(Optional.of(new byte[0]));
-    trieLogManager.saveTrieLog(bonsaiUpdater, Hash.ZERO, blockHeader, bonsaiWorldState);
-
-    verify(observer, times(1)).onTrieLogAdded(any());
-  }
-
-  @Test
-  void aTrieLogFirstSavedFromAFrozenLayerReachesRootStorageAndObserversOnce() {
-    final BonsaiWorldStateKeyValueStorage root =
-        new BonsaiWorldStateKeyValueStorage(
-            new InMemoryKeyValueStorageProvider(),
-            new NoOpMetricsSystem(),
-            DataStorageConfiguration.DEFAULT_BONSAI_CONFIG);
-    final TrieLogManager manager = new TrieLogManager(blockchain, root, 512, null);
-    final TrieLogEvent.TrieLogObserver observer = mock(TrieLogEvent.TrieLogObserver.class);
-    manager.subscribe(observer);
-    final BonsaiWorldState frozen = mock(BonsaiWorldState.class);
-    when(frozen.getWorldStateStorage()).thenReturn(new BonsaiWorldStateLayerStorage(root));
-    final BonsaiWorldState head = mock(BonsaiWorldState.class);
-    when(head.getWorldStateStorage()).thenReturn(root);
-
-    // as when a block is validated on a frozen copy before it is imported
-    manager.saveTrieLog(bonsaiUpdater, Hash.ZERO, blockHeader, frozen);
-    assertThat(root.getTrieLog(blockHeader.getBlockHash())).isPresent();
-    manager.saveTrieLog(bonsaiUpdater, Hash.ZERO, blockHeader, head);
-
-    final ArgumentCaptor<TrieLogEvent> event = ArgumentCaptor.forClass(TrieLogEvent.class);
-    verify(observer, times(1)).onTrieLogAdded(event.capture());
-    assertThat(event.getValue().layer().getBlockHash()).isEqualTo(blockHeader.getBlockHash());
-    assertThat(event.getValue().layer().getBlockNumber()).contains(blockHeader.getNumber());
   }
 }

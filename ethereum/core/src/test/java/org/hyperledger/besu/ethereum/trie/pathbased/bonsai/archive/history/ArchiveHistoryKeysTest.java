@@ -54,32 +54,34 @@ class ArchiveHistoryKeysTest {
   }
 
   @Test
-  void parseReadsBackTheBlockAndTag() {
+  void parseSuffixReadsBackTheBlockAndTag() {
     final ArchiveHistoryKeys.RowSuffix suffix =
-        keys.parse(ACCOUNT.getBytes(), keys.accountKey(ACCOUNT, 10, BLOCK_HASH)).orElseThrow();
+        keys.parseSuffix(ACCOUNT.getBytes(), keys.accountKey(ACCOUNT, 10, BLOCK_HASH))
+            .orElseThrow();
 
     assertThat(suffix.block()).isEqualTo(10);
-    assertThat(suffix.matches(BLOCK_HASH)).isTrue();
-    assertThat(suffix.matches(OTHER_BLOCK_HASH)).isFalse();
+    assertThat(suffix.matchesTag(BLOCK_HASH)).isTrue();
+    assertThat(suffix.matchesTag(OTHER_BLOCK_HASH)).isFalse();
   }
 
   @Test
-  void parseRejectsKeysThatAreNotRowsUnderThePrefix() {
+  void parseSuffixRejectsKeysThatAreNotRowsUnderThePrefix() {
     // another account's row
-    assertThat(keys.parse(ACCOUNT.getBytes(), keys.accountKey(SLOT, 10, BLOCK_HASH))).isEmpty();
+    assertThat(keys.parseSuffix(ACCOUNT.getBytes(), keys.accountKey(SLOT, 10, BLOCK_HASH)))
+        .isEmpty();
     // a storage row, under its account's hash only
-    assertThat(keys.parse(ACCOUNT.getBytes(), keys.storageKey(ACCOUNT, SLOT, 10, BLOCK_HASH)))
+    assertThat(keys.parseSuffix(ACCOUNT.getBytes(), keys.storageKey(ACCOUNT, SLOT, 10, BLOCK_HASH)))
         .isEmpty();
     // a row of the earlier archive format, keyed hash ‖ block
     assertThat(
-            keys.parse(
+            keys.parseSuffix(
                 ACCOUNT.getBytes(),
                 Bytes.concatenate(ACCOUNT.getBytes(), Bytes.ofUnsignedLong(10))))
         .isEmpty();
   }
 
   @Test
-  void seekAfterABlockFallsBetweenItsRowsAndTheNextBlocks() {
+  void firstKeyAfterABlockFallsBetweenItsRowsAndTheNextBlocks() {
     final Bytes seek = keys.firstKeyAfter(ACCOUNT.getBytes(), 10);
     final Bytes highestAtBlock =
         Bytes.concatenate(ACCOUNT.getBytes(), Bytes.ofUnsignedLong(10), Bytes.repeat((byte) -1, 4));

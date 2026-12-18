@@ -41,7 +41,7 @@ final class ArchiveHistoryKeys {
      * @param blockHash the block's hash
      * @return true if the tag matches the block hash
      */
-    boolean matches(final Hash blockHash) {
+    boolean matchesTag(final Hash blockHash) {
       return tag.equals(blockHash.getBytes().slice(0, TAG_BYTES));
     }
   }
@@ -76,7 +76,7 @@ final class ArchiveHistoryKeys {
    * The lowest possible key of a row after {@code block}, where a read at {@code block} starts.
    *
    * @param prefix the account hash, or the account and slot hashes
-   * @param block the block read at
+   * @param block the block read at, below {@code Long.MAX_VALUE}, whose next block would overflow
    * @return the key to seek from
    */
   Bytes firstKeyAfter(final Bytes prefix, final long block) {
@@ -90,7 +90,7 @@ final class ArchiveHistoryKeys {
    * @param key a key from the history column family
    * @return the suffix, or empty if the key is not a history row under {@code prefix}
    */
-  Optional<RowSuffix> parse(final Bytes prefix, final Bytes key) {
+  Optional<RowSuffix> parseSuffix(final Bytes prefix, final Bytes key) {
     if (key.size() != prefix.size() + SUFFIX_BYTES || !key.slice(0, prefix.size()).equals(prefix)) {
       return Optional.empty();
     }
