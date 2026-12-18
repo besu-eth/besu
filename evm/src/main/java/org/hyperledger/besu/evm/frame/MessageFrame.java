@@ -1954,6 +1954,31 @@ public class MessageFrame {
     txContext.transientStorage().put(new AddressStorageSlotKey(accountAddress, slot), value);
   }
 
+  /**
+   * Gets an account's EIP-8565 vouch storage value.
+   *
+   * @param accountAddress the account
+   * @param key the vouch key
+   * @return the value, zero if the account has not vouched for the key
+   */
+  public Bytes32 getVouchStorageValue(final Address accountAddress, final Bytes32 key) {
+    final Bytes32 v = txContext.vouchStorage().get(new AddressStorageSlotKey(accountAddress, key));
+    return v == null ? Bytes32.ZERO : v;
+  }
+
+  /**
+   * Sets an account's EIP-8565 vouch storage value. A revert of this frame or of a frame above it
+   * restores the previous value.
+   *
+   * @param accountAddress the executing account
+   * @param key the vouch key
+   * @param value the value, zero to clear the vouch
+   */
+  public void setVouchStorageValue(
+      final Address accountAddress, final Bytes32 key, final Bytes32 value) {
+    txContext.vouchStorage().put(new AddressStorageSlotKey(accountAddress, key), value);
+  }
+
   /** Undo all the changes done by this message frame, such as when a revert is called for. */
   public void rollback() {
     txContext.undoChanges(undoMark);
