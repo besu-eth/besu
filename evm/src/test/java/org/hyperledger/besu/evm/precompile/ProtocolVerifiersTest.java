@@ -118,15 +118,15 @@ class ProtocolVerifiersTest {
 
   // leanSPHINCS, through a verifier that accepts one public key, message and signature
 
-  private static final Bytes PUBLIC_KEY = Bytes.repeat((byte) 0x0c, 36);
+  private static final Bytes PUBLIC_KEY = Bytes.repeat((byte) 0x0c, 40);
   private static final Bytes PUBLIC_KEY_HASH = Hash.keccak256(PUBLIC_KEY);
-  private static final Bytes SIGNATURE = Bytes.repeat((byte) 0x51, 5_646);
+  private static final Bytes SIGNATURE = Bytes.repeat((byte) 0x51, 6_772);
   private final LeanSphincsProtocolVerifier leanSphincsVerifier =
       new LeanSphincsProtocolVerifier(
           GAS_CALCULATOR,
           (publicKey, message, signature) ->
               publicKey.equals(PUBLIC_KEY)
-                  && message.equals(Bytes.concatenate(MSG, Bytes.wrap(new byte[4])))
+                  && message.equals(Bytes.concatenate(MSG, Bytes.wrap(new byte[8])))
                   && signature.equals(SIGNATURE));
 
   private static Bytes leanSphincsInput(final Bytes key, final Bytes32 msg, final Bytes signature) {
@@ -139,8 +139,8 @@ class ProtocolVerifiersTest {
 
     assertThat(input.size())
         .isEqualTo(64 + LeanSphincsVerifier.PUBLIC_KEY_SIZE + LeanSphincsVerifier.SIGNATURE_SIZE)
-        .isEqualTo(5_746);
-    assertThat(leanSphincsVerifier.gasCost()).isEqualTo(21_200L);
+        .isEqualTo(6_876);
+    assertThat(leanSphincsVerifier.gasCost()).isEqualTo(23_500L);
     assertThat(leanSphincsVerifier.verify(input)).isTrue();
     assertThat(leanSphincsVerifier.verify(leanSphincsInput(PUBLIC_KEY_HASH, OTHER_MSG, SIGNATURE)))
         .isFalse();
