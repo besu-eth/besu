@@ -17,6 +17,7 @@ import com.github.jk1.license.filter.LicenseBundleNormalizer
 import groovy.transform.CompileStatic
 import groovy.transform.Memoized
 import net.ltgt.gradle.errorprone.CheckSeverity
+import org.gradle.api.artifacts.ModuleVersionIdentifier
 
 import java.text.SimpleDateFormat
 import java.util.regex.Pattern
@@ -1569,19 +1570,20 @@ dependencies {
 @CompileStatic
 class BouncyCastleCapability implements ComponentMetadataRule {
   void execute(ComponentMetadataContext context) {
-    context.details.with {
-      if (id.group == "org.bouncycastle") {
-        if(id.name == "bcprov-jdk15on") {
-          allVariants {
-            it.withCapabilities {
-              it.addCapability("org.bouncycastle", "bcprov-jdk18on", "0")
-            }
+    // Resolve id via an explicit local so Groovy static type checking can see it
+    // (delegate property access inside details.with fails on some JDK/Gradle combos).
+    final ModuleVersionIdentifier id = context.details.id
+    if (id.group == "org.bouncycastle") {
+      if (id.name == "bcprov-jdk15on") {
+        context.details.allVariants {
+          it.withCapabilities {
+            it.addCapability("org.bouncycastle", "bcprov-jdk18on", "0")
           }
-        } else if(id.name == "bcpkix-jdk15on") {
-          allVariants {
-            it.withCapabilities {
-              it.addCapability("org.bouncycastle", "bcpkix-jdk18on", "0")
-            }
+        }
+      } else if (id.name == "bcpkix-jdk15on") {
+        context.details.allVariants {
+          it.withCapabilities {
+            it.addCapability("org.bouncycastle", "bcpkix-jdk18on", "0")
           }
         }
       }
