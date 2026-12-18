@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Bug fixes
+- Type `0x06` frame transaction JSON-RPC responses now include `frames` on `eth_getTransactionByHash` (and related methods) and `payer` / `frameReceipts` (with `outcome`) on `eth_getTransactionReceipt` / `eth_getBlockReceipts`. `blobGasUsed` and `blobGasPrice` are omitted for 0-blob frame transactions; previously they were emitted as `0x0` because the receipt path keyed off `supportsBlob()`. [#12275](https://github.com/besu-eth/besu/issues/12275)
+
 ### Additions and Improvements
 - Implement [EIP-8141: Frame Transactions](https://eips.ethereum.org/EIPS/eip-8141) in the Bogota milestone (`bogotaTime` genesis option), which only devnets schedule. Transaction type `0x06` carries frames with their own execution and state gas limits and a `max_fee` fee budget, and its senders and paymasters approve execution and payment with `APPROVE`. Proof frames verify signatures with the secp256k1, P256 and leanSPHINCS protocol verifiers. Bogota adds the `APPROVE`, `TXPARAM`, `FRAMEDATALOAD`, `FRAMEDATACOPY`, `FRAMEPARAM` and `HASCLAIM` opcodes. The transaction pool admits and gossips frame transactions whose validation it can evaluate, and JSON-RPC renders them and reports their rejections.
 - Implement [EIP-7851: Code-Controlled EOA Delegation](https://eips.ethereum.org/EIPS/eip-7851) in the Bogota milestone (`bogotaTime` genesis option), which only devnets schedule. A delegated account's code can run `SETSELFDELEGATE` (`0xA7`) to set its own delegate and permanently disable its ECDSA key, through the `0xef0101` delegation prefix. An account with that prefix can't send ECDSA-signed transactions or sign EIP-7702 authorizations, and the transaction pool rejects its transactions. [#12220](https://github.com/besu-eth/besu/pull/12220)

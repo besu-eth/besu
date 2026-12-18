@@ -168,6 +168,8 @@ public class TransactionWithMetadataResultTest {
     assertThat(json.get("gasPrice").asText()).isEqualTo("0x1fb");
     assertThat(json.has("maxFeePerGas")).isFalse();
     assertThat(json.has("maxFeePerBlobGas")).isFalse();
+    assertThat(json.get("frames")).isNotEmpty();
+    assertThat(json.get("frames").get(0).get("mode").asText()).isEqualTo("0x1");
   }
 
   @Test
@@ -207,7 +209,8 @@ public class TransactionWithMetadataResultTest {
             "maxFee",
             "blobVersionedHashes",
             "authorizationList",
-            "yParity")) {
+            "yParity",
+            "frames")) {
       assertThat(json.has(field)).as(field).isFalse();
     }
   }
