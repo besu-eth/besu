@@ -32,18 +32,16 @@ class FrameTransactionContextProofTest {
   private static final Address VERIFIER = Address.fromHexString("0x81a1");
   private static final Bytes32 VERIFIER_WORD = Bytes32.leftPad(VERIFIER.getBytes());
   private static final Bytes32 KEY = Bytes32.fromHexString("0x" + "0b".repeat(32));
-  private static final Bytes32 MSG = Bytes32.fromHexString("0x" + "5e".repeat(32));
-  private static final Bytes32 SIGNATURE_HASH = Bytes32.fromHexString("0x" + "51".repeat(32));
+  private static final Bytes MSG = Bytes32.fromHexString("0x" + "5e".repeat(32));
+  private static final Bytes SIGNATURE_HASH = Bytes.fromHexString("0x" + "51".repeat(40));
 
-  private static FrameTransactionContext.FrameInfo proof(final Bytes32 msg) {
+  private static FrameTransactionContext.FrameInfo proof(final Bytes data) {
     return new FrameTransactionContext.FrameInfo(
-        FrameTransactionContext.MODE_PROOF,
-        0,
-        VERIFIER,
-        1_000L,
-        0L,
-        Wei.ZERO,
-        Bytes.concatenate(KEY, msg, Bytes.of(1)));
+        FrameTransactionContext.MODE_PROOF, 0, VERIFIER, 1_000L, 0L, Wei.ZERO, data);
+  }
+
+  private static FrameTransactionContext.FrameInfo proof(final Bytes key, final Bytes msg) {
+    return proof(Bytes.concatenate(ProofClaim.encode(key, msg), Bytes.of(1)));
   }
 
   private static FrameTransactionContext.FrameInfo frame(final int mode) {
@@ -51,12 +49,20 @@ class FrameTransactionContextProofTest {
         mode, 0, ADDRESS, 1_000L, 0L, Wei.ZERO, Bytes.repeat((byte) 1, 65));
   }
 
-  // A proof frame over an explicit msg, one over the signature hash, a VERIFY and a DEFAULT frame.
+  private static Bytes zeros(final int size) {
+    return Bytes.wrap(new byte[size]);
+  }
+
+  // Proof frames over an explicit msg, over both signature hashes and over a 33-byte zero msg, a
+  // proof frame without a claim, then a VERIFY and a DEFAULT frame.
   private final FrameTransactionContext context =
       new FrameTransactionContext(
           List.of(
-              proof(MSG),
-              proof(Bytes32.ZERO),
+              proof(KEY, MSG),
+              proof(KEY, zeros(32)),
+              proof(KEY, zeros(40)),
+              proof(KEY, zeros(33)),
+              proof(Bytes.of(31, 32)),
               frame(FrameTransactionContext.MODE_VERIFY),
               frame(FrameTransactionContext.MODE_DEFAULT)),
           ADDRESS,
@@ -67,28 +73,44 @@ class FrameTransactionContextProofTest {
           Wei.ZERO);
 
   @Test
-  void hasClaimMatchesTheClaimOfEachProofFrame() {
-    assertThat(context.hasClaim(VERIFIER_WORD, KEY, MSG)).isTrue();
-    // A zero msg stands for the signature hash, which is what the verifier checked.
-    assertThat(context.hasClaim(VERIFIER_WORD, KEY, SIGNATURE_HASH)).isTrue();
-    assertThat(context.hasClaim(VERIFIER_WORD, KEY, Bytes32.ZERO)).isFalse();
+  void hasClaimMatchesTheResolvedClaimOfEachProofFrame() {
+    assertThat(context.hasClaim(VERIFIER_WORD, ProofClaim.encode(KEY, MSG))).isTrue();
+    // A zero msg of 32 or 40 bytes stands for the signature hash of that length.
+    assertThat(context.hasClaim(VERIFIER_WORD, ProofClaim.encode(KEY, SIGNATURE_HASH.slice(0, 32))))
+        .isTrue();
+    assertThat(context.hasClaim(VERIFIER_WORD, ProofClaim.encode(KEY, SIGNATURE_HASH))).isTrue();
+    assertThat(context.hasClaim(VERIFIER_WORD, ProofClaim.encode(KEY, zeros(32)))).isFalse();
+    assertThat(context.hasClaim(VERIFIER_WORD, ProofClaim.encode(KEY, zeros(40)))).isFalse();
+    // A zero msg of any other length is literal.
+    assertThat(context.hasClaim(VERIFIER_WORD, ProofClaim.encode(KEY, zeros(33)))).isTrue();
   }
 
   @Test
-  void hasClaimComparesWholeWords() {
+  void hasClaimComparesTheVerifierWordAndTheLengths() {
     final Bytes32 dirtyVerifier =
         Bytes32.wrap(Bytes.concatenate(Bytes.of(1), VERIFIER_WORD.slice(1)));
+    final Bytes claim = ProofClaim.encode(KEY, MSG);
+    // The bytes of the 33-byte zero msg claim, split into a 33-byte key and a 32-byte message.
+    final Bytes otherSplit = Bytes.concatenate(Bytes.of(33, 32), KEY, zeros(33));
 
-    assertThat(context.hasClaim(dirtyVerifier, KEY, MSG)).isFalse();
-    assertThat(context.hasClaim(VERIFIER_WORD, MSG, KEY)).isFalse();
-    assertThat(context.hasClaim(Bytes32.leftPad(ADDRESS.getBytes()), KEY, MSG)).isFalse();
+    assertThat(context.hasClaim(dirtyVerifier, claim)).isFalse();
+    assertThat(context.hasClaim(Bytes32.leftPad(ADDRESS.getBytes()), claim)).isFalse();
+    assertThat(context.hasClaim(VERIFIER_WORD, otherSplit)).isFalse();
+    assertThat(context.hasClaim(VERIFIER_WORD, Bytes.concatenate(claim, Bytes.of(1)))).isFalse();
+  }
+
+  @Test
+  void signatureHashesAreViewsOfTheWideHash() {
+    assertThat(context.wideSignatureHash()).isEqualTo(SIGNATURE_HASH);
+    assertThat(context.signatureHash()).isEqualTo(SIGNATURE_HASH.slice(0, 32));
+    assertThat(context.wideSignatureHashLast32()).isEqualTo(SIGNATURE_HASH.slice(8));
   }
 
   @Test
   void noFrameReadsAProof() {
     assertThat(context.canReadFrameData(0)).isFalse();
-    assertThat(context.canReadFrameData(1)).isFalse();
-    assertThat(context.canReadFrameData(2)).isTrue();
-    assertThat(context.canReadFrameData(3)).isTrue();
+    assertThat(context.canReadFrameData(4)).isFalse();
+    assertThat(context.canReadFrameData(5)).isTrue();
+    assertThat(context.canReadFrameData(6)).isTrue();
   }
 }

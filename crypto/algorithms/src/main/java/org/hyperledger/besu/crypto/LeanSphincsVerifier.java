@@ -19,14 +19,14 @@ import org.apache.tuweni.bytes.Bytes;
 /** Verifies leanSPHINCS signatures, as specified by ethereum/lean-sphincs. */
 public interface LeanSphincsVerifier {
 
-  /** Size of a public key: PK.seed then PK.root, 18 bytes each. */
-  int PUBLIC_KEY_SIZE = 36;
+  /** Size of a public key: PK.seed then PK.root, 20 bytes each. */
+  int PUBLIC_KEY_SIZE = 40;
 
   /** Size of a signed message. */
-  int MESSAGE_SIZE = 36;
+  int MESSAGE_SIZE = 40;
 
   /** Size of a signature. */
-  int SIGNATURE_SIZE = 5646;
+  int SIGNATURE_SIZE = 6772;
 
   /**
    * Checks a signature of a message under a public key.
