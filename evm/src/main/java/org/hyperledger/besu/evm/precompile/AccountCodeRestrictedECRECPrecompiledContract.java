@@ -41,6 +41,12 @@ import org.apache.tuweni.bytes.MutableBytes;
  */
 public class AccountCodeRestrictedECRECPrecompiledContract extends ECRECPrecompiledContract {
 
+  /**
+   * The base cost, charged before recovery: 3000 minus two warm accesses, so that a call to a warm
+   * signer costs the 3000 gas that ecrecover has always charged.
+   */
+  static final long BASE_GAS_COST = 2_800L;
+
   private static final int INPUT_LENGTH = 128;
 
   /**
@@ -50,6 +56,11 @@ public class AccountCodeRestrictedECRECPrecompiledContract extends ECRECPrecompi
    */
   public AccountCodeRestrictedECRECPrecompiledContract(final GasCalculator gasCalculator) {
     super(gasCalculator);
+  }
+
+  @Override
+  public long gasRequirement(final Bytes input) {
+    return BASE_GAS_COST;
   }
 
   @NotNull
