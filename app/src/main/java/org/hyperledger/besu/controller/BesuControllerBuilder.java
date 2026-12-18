@@ -1430,13 +1430,7 @@ public abstract class BesuControllerBuilder implements MiningConfigurationOverri
             besuComponent.map(BesuComponent::getBesuPluginContext).orElse(null),
             evmConfiguration,
             codeCache,
-            metricsSystem,
-            amsterdamMilestone,
-            () ->
-                MonitoredExecutors.newFixedThreadPool(
-                    "trie-capture", syncConfig.getComputationParallelism(), metricsSystem),
-            genesisConfigOptions,
-            syncState::bestChainHeight);
+            amsterdamMilestone);
       }
       case FOREST -> {
         final WorldStatePreimageStorage preimageStorage =

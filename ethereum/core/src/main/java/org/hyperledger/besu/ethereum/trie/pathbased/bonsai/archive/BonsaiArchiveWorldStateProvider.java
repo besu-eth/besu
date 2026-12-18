@@ -14,7 +14,6 @@
  */
 package org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive;
 
-import org.hyperledger.besu.config.GenesisConfigOptions;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.ethereum.chain.Blockchain;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.history.ArchiveHistoricalStorage;
@@ -32,21 +31,15 @@ import org.hyperledger.besu.ethereum.worldstate.WorldStateQueryParams;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.plugin.ServiceManager;
 import org.hyperledger.besu.plugin.data.BlockHeader;
-import org.hyperledger.besu.plugin.services.MetricsSystem;
 import org.hyperledger.besu.plugin.services.storage.SegmentedKeyValueStorage;
 import org.hyperledger.besu.plugin.services.storage.SnappableKeyValueStorage;
 import org.hyperledger.besu.plugin.services.storage.SnappedKeyValueStorage;
 import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
 
 import java.util.Optional;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.LockSupport;
-import java.util.function.LongSupplier;
-import java.util.function.Supplier;
 
-import com.google.common.annotations.VisibleForTesting;
 import org.apache.tuweni.bytes.Bytes;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -55,9 +48,6 @@ public class BonsaiArchiveWorldStateProvider extends BonsaiWorldStateProvider {
 
   private static final Logger LOG = LoggerFactory.getLogger(BonsaiArchiveWorldStateProvider.class);
 
-  /** Blocks a block must be buried under before it is archived on chains without finality. */
-  static final long CONFIRMATION_DEPTH = 128;
-
   private static final long HISTORY_WAIT_SECONDS = 5;
 
   private final BonsaiCodeCache codeCache;
@@ -65,10 +55,6 @@ public class BonsaiArchiveWorldStateProvider extends BonsaiWorldStateProvider {
   private final ArchiveHistoryWriter historyWriter;
 
   private final boolean nodeHistory;
-  private final boolean instantFinality;
-  private final LongSupplier networkHead;
-  // a moment without peers drops the network head to ours, which would end capture
-  private final AtomicLong highestNetworkHead = new AtomicLong();
 
   public BonsaiArchiveWorldStateProvider(
       final BonsaiWorldStateKeyValueStorage worldStateKeyValueStorage,
@@ -78,11 +64,7 @@ public class BonsaiArchiveWorldStateProvider extends BonsaiWorldStateProvider {
       final ServiceManager pluginContext,
       final EvmConfiguration evmConfiguration,
       final BonsaiCodeCache codeCache,
-      final MetricsSystem metricsSystem,
-      final Optional<Long> amsterdamMilestone,
-      final Supplier<ExecutorService> trieCapturePool,
-      final GenesisConfigOptions genesisConfigOptions,
-      final LongSupplier networkHead) {
+      final Optional<Long> amsterdamMilestone) {
     super(
         worldStateKeyValueStorage,
         blockchain,
@@ -93,8 +75,6 @@ public class BonsaiArchiveWorldStateProvider extends BonsaiWorldStateProvider {
         codeCache,
         amsterdamMilestone);
     this.codeCache = codeCache;
-    this.instantFinality = hasInstantFinality(genesisConfigOptions);
-    this.networkHead = networkHead;
     final ExtraStorageConfiguration.Unstable unstable =
         dataStorageConfiguration.getExtraStorageConfiguration().getUnstable();
     // node history is kept only with proofs on; without it the view serves values only
@@ -105,30 +85,6 @@ public class BonsaiArchiveWorldStateProvider extends BonsaiWorldStateProvider {
         worldStateKeyValueStorage.getComposedWorldStateStorage();
     this.historyWriter = new ArchiveHistoryWriter(liveStorage, nodeHistory);
     trieLogManager.setHistoryListener(historyWriter);
-  }
-
-  // BFT blocks are final on import, unless the chain moves to PoS
-  private boolean hasInstantFinality(final GenesisConfigOptions genesisConfigOptions) {
-    return (genesisConfigOptions.isQbft() || genesisConfigOptions.isIbft2())
-        && genesisConfigOptions.getTerminalTotalDifficulty().isEmpty();
-  }
-
-  // Without a finalized block, a block counts as final once it is buried under the confirmation
-  // depth. Genesis can't be reorged.
-  @VisibleForTesting
-  boolean isFinal(final long block) {
-    if (instantFinality || block == 0L) {
-      return true;
-    }
-    return blockchain
-        .getFinalized()
-        .flatMap(blockchain::getBlockHeader)
-        .map(finalized -> block <= finalized.getNumber())
-        .orElseGet(() -> block <= highestNetworkHead() - CONFIRMATION_DEPTH);
-  }
-
-  private long highestNetworkHead() {
-    return highestNetworkHead.accumulateAndGet(networkHead.getAsLong(), Math::max);
   }
 
   @Override

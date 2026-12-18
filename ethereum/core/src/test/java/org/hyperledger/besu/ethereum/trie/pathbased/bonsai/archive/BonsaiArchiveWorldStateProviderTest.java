@@ -18,13 +18,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueSegmentIdentifier.ACCOUNT_INFO_STATE_ARCHIVE;
 import static org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueSegmentIdentifier.TRIE_BRANCH_STORAGE;
-import static org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.BonsaiArchiveWorldStateProvider.CONFIRMATION_DEPTH;
 import static org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiWorldStateKeyValueStorage.WORLD_BLOCK_HASH_KEY;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-import org.hyperledger.besu.config.GenesisConfig;
-import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.ethereum.chain.Blockchain;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.BlockHeaderTestFixture;
@@ -45,9 +42,6 @@ import org.hyperledger.besu.plugin.services.storage.DataStorageFormat;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Optional;
-import java.util.concurrent.Executors;
-import java.util.concurrent.atomic.AtomicLong;
-import java.util.function.LongSupplier;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.junit.jupiter.api.BeforeEach;
@@ -62,8 +56,6 @@ public class BonsaiArchiveWorldStateProviderTest {
   private BlockHeader chainHeadHeader;
   private BonsaiArchiveWorldStateProvider provider;
   private BonsaiWorldStateKeyValueStorage worldStateStorage;
-  private String genesisConfig = "{\"config\":{}}";
-  private LongSupplier networkHead = () -> CHAIN_HEAD;
 
   @BeforeEach
   void setup() {
@@ -225,91 +217,6 @@ public class BonsaiArchiveWorldStateProviderTest {
         .thenReturn(Optional.of(header.getHash()));
   }
 
-  @Test
-  void everyQbftBlockIsFinal() {
-    genesisConfig = "{\"config\":{\"qbft\":{}}}";
-
-    assertThat(createProvider().isFinal(CHAIN_HEAD)).isTrue();
-  }
-
-  @Test
-  void everyIbft2BlockIsFinal() {
-    genesisConfig = "{\"config\":{\"ibft2\":{}}}";
-
-    assertThat(createProvider().isFinal(CHAIN_HEAD)).isTrue();
-  }
-
-  @Test
-  void bftBlocksFollowTheDepthOnceTheChainMovesToPos() {
-    genesisConfig = "{\"config\":{\"qbft\":{},\"terminalTotalDifficulty\":100}}";
-
-    assertThat(createProvider().isFinal(CHAIN_HEAD)).isFalse();
-  }
-
-  @Test
-  void cliqueBlocksFollowTheDepth() {
-    genesisConfig = "{\"config\":{\"clique\":{}}}";
-
-    assertThat(createProvider().isFinal(CHAIN_HEAD)).isFalse();
-  }
-
-  @Test
-  void withoutFinalizedBlockOnlyBlocksBuriedUnderTheDepthAreFinal() {
-    when(blockchain.getFinalized()).thenReturn(Optional.empty());
-    networkHead = () -> 1000L;
-    final BonsaiArchiveWorldStateProvider depthProvider = createProvider();
-
-    assertThat(depthProvider.isFinal(1000L - CONFIRMATION_DEPTH)).isTrue();
-    assertThat(depthProvider.isFinal(1000L - CONFIRMATION_DEPTH + 1)).isFalse();
-  }
-
-  @Test
-  void aDropInTheNetworkHeadDoesNotUnfinalizeBlocks() {
-    when(blockchain.getFinalized()).thenReturn(Optional.empty());
-    final AtomicLong head = new AtomicLong(1000L);
-    networkHead = head::get;
-    final BonsaiArchiveWorldStateProvider depthProvider = createProvider();
-    assertThat(depthProvider.isFinal(1000L - CONFIRMATION_DEPTH)).isTrue();
-
-    // every peer drops, so the network head falls back to our own head
-    head.set(500L);
-
-    assertThat(depthProvider.isFinal(1000L - CONFIRMATION_DEPTH)).isTrue();
-    assertThat(depthProvider.isFinal(1000L - CONFIRMATION_DEPTH + 1)).isFalse();
-  }
-
-  @Test
-  void genesisIsAlwaysFinal() {
-    when(blockchain.getFinalized()).thenReturn(Optional.empty());
-    networkHead = () -> 1L;
-    final BonsaiArchiveWorldStateProvider depthProvider = createProvider();
-
-    assertThat(depthProvider.isFinal(0L)).isTrue();
-    assertThat(depthProvider.isFinal(1L)).isFalse();
-  }
-
-  @Test
-  void isFinalComparesAgainstImportedFinalized() {
-    final BlockHeader finalized = new BlockHeaderTestFixture().number(3).buildHeader();
-    when(blockchain.getFinalized()).thenReturn(Optional.of(finalized.getHash()));
-    when(blockchain.getBlockHeader(finalized.getHash())).thenReturn(Optional.of(finalized));
-
-    assertThat(provider.isFinal(3)).isTrue();
-    assertThat(provider.isFinal(4)).isFalse();
-  }
-
-  @Test
-  void finalizedWithoutHeaderFallsBackToTheDepth() {
-    final Hash finalizedHash = Hash.hash(Bytes.of(3));
-    when(blockchain.getFinalized()).thenReturn(Optional.of(finalizedHash));
-    when(blockchain.getBlockHeader(finalizedHash)).thenReturn(Optional.empty());
-    networkHead = () -> 1000L;
-    final BonsaiArchiveWorldStateProvider depthProvider = createProvider();
-
-    assertThat(depthProvider.isFinal(1000L - CONFIRMATION_DEPTH)).isTrue();
-    assertThat(depthProvider.isFinal(1000L - CONFIRMATION_DEPTH + 1)).isFalse();
-  }
-
   private BonsaiArchiveWorldStateProvider createProvider() {
     return createProvider(false);
   }
@@ -348,10 +255,6 @@ public class BonsaiArchiveWorldStateProviderTest {
         null,
         EvmConfiguration.DEFAULT,
         new BonsaiCodeCache(),
-        new NoOpMetricsSystem(),
-        Optional.empty(),
-        () -> Executors.newFixedThreadPool(2),
-        GenesisConfig.fromConfig(genesisConfig).getConfigOptions(),
-        networkHead);
+        Optional.empty());
   }
 }

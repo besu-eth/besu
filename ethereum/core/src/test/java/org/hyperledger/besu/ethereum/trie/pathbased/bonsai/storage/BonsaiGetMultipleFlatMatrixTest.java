@@ -19,9 +19,6 @@ import static org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueSegmentIden
 
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.ethereum.core.InMemoryKeyValueStorageProvider;
-import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.BonsaiArchiveFlatDbStrategy;
-import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.BonsaiArchiveReadFlatDbStrategyProvider;
-import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.BonsaiArchiveWorldStateLayerStorage;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.cache.FlatDbCacheManager;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.flat.BonsaiFullFlatDbStrategy;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.flat.BonsaiPartialFlatDbStrategy;
@@ -47,25 +44,24 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 /**
  * Matrix coverage for {@code getMultipleFlat} across storage shapes, flat-db modes, key sets, open
- * vs closed, and versioned-cache warming / no-poison behaviour.
+ * vs closed, and versioned-cache warming behaviour.
  *
  * <pre>
  * Result contract:
  *   Optional.of(v)     = present value
  *   Optional.empty()   = key absent (full mode after a real fetch)
  *   null slot          = unresolved miss (strategy no-op; cache leaves index null)
- *   List.of()          = whole-op no-op (closed storage / archive layer)
+ *   List.of()          = whole-op no-op (closed storage)
  * </pre>
  *
  * <p>Builder API:
  *
  * <pre>
  * Fixture.builder()
- *   .mode(FULL|PARTIAL|ARCHIVE)
- *   .shape(HEAD|SNAPSHOT|LAYER|ARCHIVE_LAYER)
+ *   .mode(FULL|PARTIAL)
+ *   .shape(HEAD|SNAPSHOT|LAYER)
  *   .keys(ALL_PRESENT|ALL_ABSENT|MIX|CACHE_HIT_MIX)
  *   .closeSubject()          // optional
- *   .poisonSharedCache()     // archive-layer: put present into HEAD cache before call
  *   .build()
  * </pre>
  */
@@ -91,42 +87,30 @@ class BonsaiGetMultipleFlatMatrixTest {
         caseOf("FULL/HEAD/ALL_ABSENT", Mode.FULL, Shape.HEAD, KeySet.ALL_ABSENT),
         caseOf("FULL/SNAPSHOT/MIX", Mode.FULL, Shape.SNAPSHOT, KeySet.MIX),
         caseOf("FULL/LAYER/MIX", Mode.FULL, Shape.LAYER, KeySet.MIX),
-        // PARTIAL / ARCHIVE strategy: List.of() → null slots, no poison
+        // PARTIAL strategy: List.of() → null slots, no poison
         caseOf("PARTIAL/HEAD/MIX", Mode.PARTIAL, Shape.HEAD, KeySet.MIX),
         caseOf("PARTIAL/HEAD/ALL_PRESENT", Mode.PARTIAL, Shape.HEAD, KeySet.ALL_PRESENT),
         caseOf("PARTIAL/HEAD/ALL_ABSENT", Mode.PARTIAL, Shape.HEAD, KeySet.ALL_ABSENT),
         // Layer over a strategy no-op parent: null slots must survive the layer merge
         caseOf("PARTIAL/LAYER/MIX", Mode.PARTIAL, Shape.LAYER, KeySet.MIX),
-        caseOf("PARTIAL/SNAPSHOT/MIX", Mode.PARTIAL, Shape.SNAPSHOT, KeySet.MIX),
-        caseOf("ARCHIVE/HEAD/MIX", Mode.ARCHIVE, Shape.HEAD, KeySet.MIX),
-        caseOf("ARCHIVE/HEAD/ALL_PRESENT", Mode.ARCHIVE, Shape.HEAD, KeySet.ALL_PRESENT),
-        // Archive layer: whole-op List.of(), even if shared HEAD cache is poisoned
-        caseOf("ARCHIVE/ARCHIVE_LAYER/MIX", Mode.ARCHIVE, Shape.ARCHIVE_LAYER, KeySet.MIX));
+        caseOf("PARTIAL/SNAPSHOT/MIX", Mode.PARTIAL, Shape.SNAPSHOT, KeySet.MIX));
   }
 
   static Stream<Arguments> openCacheHitMixCases() {
     return Stream.of(
         caseOf("FULL/HEAD/CACHE_HIT_MIX", Mode.FULL, Shape.HEAD, KeySet.CACHE_HIT_MIX),
-        caseOf("PARTIAL/HEAD/CACHE_HIT_MIX", Mode.PARTIAL, Shape.HEAD, KeySet.CACHE_HIT_MIX),
-        caseOf("ARCHIVE/HEAD/CACHE_HIT_MIX", Mode.ARCHIVE, Shape.HEAD, KeySet.CACHE_HIT_MIX));
+        caseOf("PARTIAL/HEAD/CACHE_HIT_MIX", Mode.PARTIAL, Shape.HEAD, KeySet.CACHE_HIT_MIX));
   }
 
   static Stream<Arguments> closedCases() {
     return Stream.of(
-        caseOf("FULL/SNAPSHOT closed", Mode.FULL, Shape.SNAPSHOT, KeySet.MIX, true, false),
-        caseOf("FULL/LAYER closed", Mode.FULL, Shape.LAYER, KeySet.MIX, true, false),
-        caseOf(
-            "ARCHIVE/ARCHIVE_LAYER closed",
-            Mode.ARCHIVE,
-            Shape.ARCHIVE_LAYER,
-            KeySet.MIX,
-            true,
-            false));
+        caseOf("FULL/SNAPSHOT closed", Mode.FULL, Shape.SNAPSHOT, KeySet.MIX, true),
+        caseOf("FULL/LAYER closed", Mode.FULL, Shape.LAYER, KeySet.MIX, true));
   }
 
   private static Arguments caseOf(
       final String name, final Mode mode, final Shape shape, final KeySet keys) {
-    return caseOf(name, mode, shape, keys, false, shape == Shape.ARCHIVE_LAYER);
+    return caseOf(name, mode, shape, keys, false);
   }
 
   private static Arguments caseOf(
@@ -134,17 +118,10 @@ class BonsaiGetMultipleFlatMatrixTest {
       final Mode mode,
       final Shape shape,
       final KeySet keys,
-      final boolean closeSubject,
-      final boolean poisonSharedCache) {
+      final boolean closeSubject) {
     return Arguments.of(
         Named.of(
-            name,
-            Fixture.builder()
-                .mode(mode)
-                .shape(shape)
-                .keys(keys)
-                .closeSubject(closeSubject)
-                .poisonSharedCache(poisonSharedCache)));
+            name, Fixture.builder().mode(mode).shape(shape).keys(keys).closeSubject(closeSubject)));
   }
 
   @ParameterizedTest(name = "{0}")
@@ -153,11 +130,6 @@ class BonsaiGetMultipleFlatMatrixTest {
     fixture = builder.build();
     final List<Optional<Bytes>> values =
         fixture.subject.getMultipleFlat(ACCOUNT_INFO_STATE, fixture.queryKeys);
-
-    if (fixture.shape == Shape.ARCHIVE_LAYER) {
-      assertWholeOpEmpty(values);
-      return;
-    }
 
     if (fixture.mode == Mode.FULL) {
       assertFullFetch(values);
@@ -279,34 +251,6 @@ class BonsaiGetMultipleFlatMatrixTest {
   }
 
   /**
-   * {@link BonsaiArchiveWorldStateLayerStorage} is the one parent that answers a whole-op {@code
-   * List.of()} to an open child. The child must leave those slots unresolved instead of indexing
-   * into a shorter list.
-   */
-  @Test
-  void layerOverNoOpParent_leavesMissesUnresolvedInsteadOfThrowing() throws Exception {
-    fixture =
-        Fixture.builder()
-            .mode(Mode.ARCHIVE)
-            .shape(Shape.ARCHIVE_LAYER)
-            .keys(KeySet.MIX)
-            .poisonSharedCache(false)
-            .build();
-
-    try (final BonsaiWorldStateLayerStorage layer =
-        new BonsaiWorldStateLayerStorage(fixture.subject)) {
-      final List<Optional<Bytes>> values =
-          layer.getMultipleFlat(ACCOUNT_INFO_STATE, fixture.queryKeys);
-
-      assertThat(values).hasSize(fixture.queryKeys.size());
-      assertThat(values).containsOnlyNulls();
-      for (final Hash key : fixture.queriedHashes()) {
-        assertThat(fixture.head.isCached(ACCOUNT_INFO_STATE, key.getBytes())).isFalse();
-      }
-    }
-  }
-
-  /**
    * Overlay hits never go through the parent fetch, so they must not warm the shared head cache.
    * Parent misses in the same call still fetch and cache as usual.
    */
@@ -357,7 +301,7 @@ class BonsaiGetMultipleFlatMatrixTest {
   private void assertWholeOpEmpty(final List<Optional<Bytes>> values) {
     assertThat(values).isEmpty();
     for (final Hash key : fixture.queriedHashes()) {
-      // Archive-layer / closed must not warm previously-uncached keys.
+      // Closed storage must not warm previously-uncached keys.
       if (!fixture.wasPreCached(key)) {
         assertThat(fixture.head.isCached(ACCOUNT_INFO_STATE, key.getBytes())).isFalse();
       }
@@ -415,15 +359,13 @@ class BonsaiGetMultipleFlatMatrixTest {
 
   enum Mode {
     FULL,
-    PARTIAL,
-    ARCHIVE
+    PARTIAL
   }
 
   enum Shape {
     HEAD,
     SNAPSHOT,
-    LAYER,
-    ARCHIVE_LAYER
+    LAYER
   }
 
   enum KeySet {
@@ -523,7 +465,6 @@ class BonsaiGetMultipleFlatMatrixTest {
       private Shape shape = Shape.HEAD;
       private KeySet keys = KeySet.MIX;
       private boolean closeSubject;
-      private boolean poisonSharedCache;
       private boolean crossBlockCache = true;
 
       Builder mode(final Mode mode) {
@@ -547,15 +488,6 @@ class BonsaiGetMultipleFlatMatrixTest {
 
       Builder closeSubject(final boolean closeSubject) {
         this.closeSubject = closeSubject;
-        return this;
-      }
-
-      Builder poisonSharedCache() {
-        return poisonSharedCache(true);
-      }
-
-      Builder poisonSharedCache(final boolean poisonSharedCache) {
-        this.poisonSharedCache = poisonSharedCache;
         return this;
       }
 
@@ -590,12 +522,6 @@ class BonsaiGetMultipleFlatMatrixTest {
           preCached.add(HIT);
         }
 
-        if (poisonSharedCache) {
-          head.getCacheManager()
-              .putInCache(ACCOUNT_INFO_STATE, A.getBytes(), A_VALUE, head.getCurrentVersion());
-          preCached.add(A);
-        }
-
         BonsaiWorldStateKeyValueStorage subject = wrapShape(head, shape);
         if (closeSubject) {
           subject.close();
@@ -617,7 +543,6 @@ class BonsaiGetMultipleFlatMatrixTest {
           case HEAD -> head;
           case SNAPSHOT -> new BonsaiSnapshotWorldStateKeyValueStorage(head);
           case LAYER -> new BonsaiWorldStateLayerStorage(head);
-          case ARCHIVE_LAYER -> new BonsaiArchiveWorldStateLayerStorage(head);
         };
       }
 
@@ -643,35 +568,6 @@ class BonsaiGetMultipleFlatMatrixTest {
                     dataConfig(crossBlock, false));
             assertThat(h.getFlatDbMode()).isEqualTo(FlatDbMode.PARTIAL);
             assertThat(h.getFlatDbStrategy()).isInstanceOf(BonsaiPartialFlatDbStrategy.class);
-            yield h;
-          }
-          case ARCHIVE -> {
-            final var config =
-                ImmutableDataStorageConfiguration.builder()
-                    .dataStorageFormat(DataStorageFormat.X_BONSAI_ARCHIVE)
-                    .extraStorageConfiguration(
-                        ImmutableExtraStorageConfiguration.builder()
-                            .unstable(
-                                ImmutableExtraStorageConfiguration.Unstable.builder()
-                                    .bonsaiCrossBlockCacheEnabled(crossBlock)
-                                    .build())
-                            .build())
-                    .build();
-            final var metrics = new NoOpMetricsSystem();
-            final var underlying =
-                new BonsaiWorldStateKeyValueStorage(
-                    new InMemoryKeyValueStorageProvider(), metrics, config);
-            final var archiveProvider =
-                new BonsaiArchiveReadFlatDbStrategyProvider(metrics, config);
-            archiveProvider.loadFlatDbStrategy(underlying.getComposedWorldStateStorage());
-            final var h =
-                new BonsaiWorldStateKeyValueStorage(
-                    archiveProvider,
-                    underlying.getComposedWorldStateStorage(),
-                    underlying.getTrieLogStorage(),
-                    underlying.getCacheManager(),
-                    underlying.getCurrentVersion());
-            assertThat(h.getFlatDbStrategy()).isInstanceOf(BonsaiArchiveFlatDbStrategy.class);
             yield h;
           }
         };
