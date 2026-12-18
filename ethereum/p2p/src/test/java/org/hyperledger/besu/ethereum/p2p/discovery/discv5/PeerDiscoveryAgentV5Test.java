@@ -380,10 +380,48 @@ class PeerDiscoveryAgentV5Test {
   }
 
   @Test
-  void checkForkIdAcceptsPeerWithoutEthEntry() {
+  void checkForkIdRejectsPeerWithoutEthEntry() {
     final DiscoveryPeer peer = peerWithEthEntry(Optional.empty());
 
     assertThat(peer.hasMalformedForkId()).isFalse();
+    assertThat(agent.checkForkId(peer)).isFalse();
+  }
+
+  @Test
+  void checkForkIdRejectsConsensusClientRecordWithEth2EntryOnly() {
+    final DiscoveryPeer peer = peerWithEthEntry(Optional.empty());
+    final List<EnrField> fields = new ArrayList<>();
+    fields.add(new EnrField(EnrField.ID, IdentitySchema.V4));
+    fields.add(new EnrField("eth2", Bytes.fromHexString("0x6a95a1a96000003800000000000000")));
+    peer.setNodeRecord(NodeRecordFactory.DEFAULT.createFromValues(UInt64.ONE, fields));
+
+    assertThat(peer.getForkId()).isEmpty();
+    assertThat(agent.checkForkId(peer)).isFalse();
+  }
+
+  @Test
+  void checkForkIdAcceptsPeerWithoutEthEntryWhenEnrForkIdFilteringDisabled() {
+    final DiscoveryConfiguration discoveryConfiguration =
+        DiscoveryConfiguration.create().setEnabled(true);
+    discoveryConfiguration.setFilterOnEnrForkId(false);
+    config =
+        ImmutableNetworkingConfiguration.builder()
+            .discoveryConfiguration(discoveryConfiguration)
+            .build();
+    final PeerDiscoveryAgentV5 unfilteredAgent =
+        agentWith(PeerPermissions.noop(), new NoOpMetricsSystem());
+    final DiscoveryPeer peer = peerWithEthEntry(Optional.empty());
+
+    assertThat(unfilteredAgent.checkForkId(peer)).isTrue();
+  }
+
+  @Test
+  void checkForkIdAcceptsPeerWithCompatibleEthEntry() {
+    when(forkIdManager.peerCheck(any(ForkId.class))).thenReturn(true);
+    final Bytes hash = Bytes.fromHexString("0xfc64ec04");
+    final DiscoveryPeer peer =
+        peerWithEthEntry(Optional.of(List.of(List.of(hash, Bytes.fromHexString("0x118c30")))));
+
     assertThat(agent.checkForkId(peer)).isTrue();
   }
 
