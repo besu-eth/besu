@@ -668,6 +668,26 @@ public class TransactionPoolOptionsTest
         "--Xpeer-tracker-forget-evicted-txs");
   }
 
+  @Test
+  public void fullBroadcastMaxPeersAndRelayRemoteAsHashesDefaults() {
+    internalTestSuccess(
+        config -> {
+          assertThat(config.getUnstable().getFullBroadcastMaxPeers()).isZero();
+          assertThat(config.getUnstable().getRelayRemoteAsHashes()).isFalse();
+        });
+  }
+
+  @Test
+  public void fullBroadcastMaxPeersAndRelayRemoteAsHashesConfigured() {
+    internalTestSuccess(
+        config -> {
+          assertThat(config.getUnstable().getFullBroadcastMaxPeers()).isEqualTo(8);
+          assertThat(config.getUnstable().getRelayRemoteAsHashes()).isTrue();
+        },
+        "--Xtx-pool-full-broadcast-max-peers=8",
+        "--Xtx-pool-relay-remote-as-hashes");
+  }
+
   @Override
   protected TransactionPoolConfiguration createDefaultDomainObject() {
     return TransactionPoolConfiguration.DEFAULT;

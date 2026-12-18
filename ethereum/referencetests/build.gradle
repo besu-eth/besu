@@ -15,6 +15,22 @@
 
 apply plugin: 'java-library'
 
+compileJava {
+  options.errorprone {
+    check('NullAway', net.ltgt.gradle.errorprone.CheckSeverity.ERROR)
+    option('NullAway:AnnotatedPackages', 'org.hyperledger.besu.ethereum.referencetests')
+  }
+}
+
+// Besides test, this module compiles referenceTest, referenceTestDevnet and referenceTestZkevm source sets, so NullAway is off for every compile task except compileJava rather than just compileTestJava.
+tasks.withType(JavaCompile).configureEach {
+  if (name != 'compileJava') {
+    options.errorprone {
+      check('NullAway', net.ltgt.gradle.errorprone.CheckSeverity.OFF)
+    }
+  }
+}
+
 jar {
   archiveBaseName = rootProject.calculateArtifactId(project)
   manifest {
@@ -536,6 +552,7 @@ configurations {
 }
 
 dependencies {
+  errorprone 'com.uber.nullaway:nullaway'
   compileOnly 'org.jspecify:jspecify'
 
   implementation project(':config')
