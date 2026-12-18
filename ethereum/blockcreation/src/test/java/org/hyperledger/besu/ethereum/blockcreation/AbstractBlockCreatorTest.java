@@ -919,8 +919,8 @@ class AbstractBlockCreatorTest extends TrustedSetupClassLoaderExtension {
     }
 
     @Override
-    protected boolean savesTrieLogOfCreatedBlocks() {
-      return saveTrieLog;
+    protected TrieLogPersistence trieLogPersistence() {
+      return saveTrieLog ? TrieLogPersistence.IMMEDIATE : TrieLogPersistence.NONE;
     }
 
     @Override

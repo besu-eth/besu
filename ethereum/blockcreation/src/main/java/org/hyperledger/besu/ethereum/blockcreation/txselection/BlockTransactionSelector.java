@@ -58,6 +58,7 @@ import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList.B
 import org.hyperledger.besu.ethereum.processing.TransactionProcessingResult;
 import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
+import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.internal.EvmInterruptedException;
 import org.hyperledger.besu.evm.internal.InterruptibleExecution;
 import org.hyperledger.besu.evm.tracing.OperationTracer;
@@ -131,6 +132,7 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
   private final MainnetTransactionProcessor transactionProcessor;
   private final Blockchain blockchain;
   private final MutableWorldState worldState;
+  private final boolean trackAccessedAncestors;
   private final AbstractBlockProcessor.TransactionReceiptFactory transactionReceiptFactory;
   private final BlockSelectionContext blockSelectionContext;
   private final TransactionSelectionResults transactionSelectionResults =
@@ -182,10 +184,12 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
       final EthScheduler ethScheduler,
       final SelectorsStateManager selectorsStateManager,
       final Optional<BlockAccessList.BlockAccessListBuilder> maybeBlockAccessListBuilder,
-      final Set<Transaction> inclusionListTransactions) {
+      final Set<Transaction> inclusionListTransactions,
+      final boolean trackAccessedAncestors) {
     this.transactionProcessor = transactionProcessor;
     this.blockchain = blockchain;
     this.worldState = worldState;
+    this.trackAccessedAncestors = trackAccessedAncestors;
     this.transactionReceiptFactory = transactionReceiptFactory;
     this.ethScheduler = ethScheduler;
     this.blockSelectionContext =
@@ -858,16 +862,56 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
       return handleTransactionNotSelected(evaluationContext, selectionResult);
     }
 
+    final ProcessableBlockHeader pendingBlockHeader = blockSelectionContext.pendingBlockHeader();
+    final BlockHashLookup baseBlockHashLookup =
+        blockSelectionContext
+            .preExecutionProcessor()
+            .createBlockHashLookup(blockchain, pendingBlockHeader);
+    final @Nullable TrackingBlockHashLookup tracker =
+        trackAccessedAncestors
+            ? new TrackingBlockHashLookup(baseBlockHashLookup, pendingBlockHeader.getNumber() - 1)
+            : null;
     final TransactionProcessingResult processingResult =
-        processTransaction(evaluationContext.getTransaction());
+        processTransaction(
+            evaluationContext.getTransaction(), tracker != null ? tracker : baseBlockHashLookup);
 
     txWorldStateUpdater.markTransactionBoundary();
 
     var postProcessingSelectionResult = evaluatePostProcessing(evaluationContext, processingResult);
 
     return postProcessingSelectionResult.selected()
-        ? handleTransactionSelected(evaluationContext, processingResult)
+        ? handleTransactionSelected(evaluationContext, processingResult, tracker)
         : handleTransactionNotSelected(evaluationContext, postProcessingSelectionResult);
+  }
+
+  /** Tracks one transaction's reads until selection can commit or discard them. */
+  private static final class TrackingBlockHashLookup implements BlockHashLookup {
+    private final BlockHashLookup delegate;
+    private long oldestAccessedAncestor;
+
+    private TrackingBlockHashLookup(final BlockHashLookup delegate, final long parentNumber) {
+      this.delegate = delegate;
+      this.oldestAccessedAncestor = parentNumber;
+    }
+
+    @Override
+    public Hash apply(final MessageFrame frame, final Long blockNumber) {
+      final Hash hash = delegate.apply(frame, blockNumber);
+      if (!Hash.ZERO.equals(hash)) {
+        oldestAccessedAncestor = Math.min(oldestAccessedAncestor, blockNumber);
+      }
+      return hash;
+    }
+
+    @Override
+    public long getLookback() {
+      return delegate.getLookback();
+    }
+
+    @Override
+    public Map<Long, Hash> getAccessedAncestors() {
+      return delegate.getAccessedAncestors();
+    }
   }
 
   @Override
@@ -988,13 +1032,11 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
    * Processes a transaction
    *
    * @param transaction The transaction to be processed.
+   * @param blockHashLookup The lookup of the ancestor hashes the transaction reads.
    * @return The result of the transaction processing.
    */
-  private TransactionProcessingResult processTransaction(final Transaction transaction) {
-    final BlockHashLookup blockHashLookup =
-        blockSelectionContext
-            .preExecutionProcessor()
-            .createBlockHashLookup(blockchain, blockSelectionContext.pendingBlockHeader());
+  private TransactionProcessingResult processTransaction(
+      final Transaction transaction, final BlockHashLookup blockHashLookup) {
     final Optional<AccessLocationTracker> transactionLocationTracker =
         maybeBlockAccessListBuilder.map(
             b ->
@@ -1021,11 +1063,13 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
    *
    * @param evaluationContext The current selection session data.
    * @param processingResult The result of the transaction processing.
+   * @param tracker The lookup that recorded the transaction's ancestor reads, if present.
    * @return The result of the transaction selection process.
    */
   private TransactionSelectionResult handleTransactionSelected(
       final TransactionEvaluationContext evaluationContext,
-      final TransactionProcessingResult processingResult) {
+      final TransactionProcessingResult processingResult,
+      final @Nullable TrackingBlockHashLookup tracker) {
     final Transaction transaction = evaluationContext.getTransaction();
 
     // EIP-7778: Calculate both block gas and receipt gas separately
@@ -1055,7 +1099,8 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
             processingResult,
             blockGasUsed,
             receiptGasUsed,
-            evaluationTimeNanos));
+            evaluationTimeNanos,
+            tracker));
 
     if (isTimeout.get()) {
       // even if this tx passed all the checks, it is too late to include it in this block,
@@ -1229,18 +1274,21 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
     final long blockGasUsed; // From strategy, used for block gas limit enforcement
     final long receiptGasUsed; // Standard post-refund, used for receipt cumulativeGasUsed
     final long evaluationTimeNanos;
+    final @Nullable TrackingBlockHashLookup tracker;
 
     public SelectedPendingAction(
         final TransactionEvaluationContext evaluationContext,
         final TransactionProcessingResult processingResult,
         final long blockGasUsed,
         final long receiptGasUsed,
-        final long evaluationTimeNanos) {
+        final long evaluationTimeNanos,
+        final @Nullable TrackingBlockHashLookup tracker) {
       super(evaluationContext);
       this.processingResult = processingResult;
       this.blockGasUsed = blockGasUsed;
       this.receiptGasUsed = receiptGasUsed;
       this.evaluationTimeNanos = evaluationTimeNanos;
+      this.tracker = tracker;
       this.transaction = evaluationContext.getTransaction();
     }
 
@@ -1267,6 +1315,9 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
           receiptGasUsed,
           processingResult.getStateGasUsed(),
           evaluationTimeNanos);
+      if (tracker != null) {
+        transactionSelectionResults.updateOldestAccessedAncestor(tracker.oldestAccessedAncestor);
+      }
 
       notifySelected(evaluationContext, processingResult);
       LOG.atTrace()

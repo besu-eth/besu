@@ -31,6 +31,7 @@ public interface BlockCreator {
     private final BlockCreationTiming blockCreationTiming;
     private final Optional<BlockAccessList> blockAccessList;
     private final Optional<List<Request>> requests;
+    private final Optional<Runnable> trieLogWrite;
 
     public BlockCreationResult(
         final Block block,
@@ -46,11 +47,23 @@ public interface BlockCreator {
         final BlockCreationTiming timings,
         final Optional<BlockAccessList> blockAccessList,
         final Optional<List<Request>> requests) {
+      this(
+          block, transactionSelectionResults, timings, blockAccessList, requests, Optional.empty());
+    }
+
+    public BlockCreationResult(
+        final Block block,
+        final TransactionSelectionResults transactionSelectionResults,
+        final BlockCreationTiming timings,
+        final Optional<BlockAccessList> blockAccessList,
+        final Optional<List<Request>> requests,
+        final Optional<Runnable> trieLogWrite) {
       this.block = block;
       this.transactionSelectionResults = transactionSelectionResults;
       this.blockCreationTiming = timings;
       this.blockAccessList = blockAccessList;
       this.requests = requests;
+      this.trieLogWrite = trieLogWrite;
     }
 
     public Block getBlock() {
@@ -71,6 +84,17 @@ public interface BlockCreator {
 
     public Optional<List<Request>> getRequests() {
       return requests;
+    }
+
+    /**
+     * The write of the block's trie log, present if block creation prepared or saved it. The write
+     * is a no-op if block creation saved the trie log immediately. See {@link
+     * AbstractBlockCreator#trieLogPersistence()} for the requested persistence policy.
+     *
+     * @return the write of the block's trie log
+     */
+    public Optional<Runnable> getTrieLogWrite() {
+      return trieLogWrite;
     }
   }
 
