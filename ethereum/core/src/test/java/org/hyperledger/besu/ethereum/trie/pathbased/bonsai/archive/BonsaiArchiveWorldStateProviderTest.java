@@ -16,6 +16,7 @@ package org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueSegmentIdentifier.ACCOUNT_INFO_STATE_ARCHIVE;
 import static org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueSegmentIdentifier.TRIE_BRANCH_STORAGE;
 import static org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.BonsaiArchiveWorldStateProvider.CONFIRMATION_DEPTH;
 import static org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiWorldStateKeyValueStorage.WORLD_BLOCK_HASH_KEY;
@@ -33,12 +34,14 @@ import org.hyperledger.besu.ethereum.core.InMemoryKeyValueStorageProvider;
 import org.hyperledger.besu.ethereum.rlp.RLP;
 import org.hyperledger.besu.ethereum.trie.MerkleTrieException;
 import org.hyperledger.besu.ethereum.trie.common.PatriciaTrieAccountValue;
+import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.flat.ArchiveHistoricalStorage;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.trienode.ArchiveNodeHistoryStore;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.trienode.ArchiveNodeHistoryStore.ArchivedBlock;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.trienode.ArchiveNodeKey;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.trienode.ArchiveTrieNodeCodec;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.trienode.ArchiveTrieNodeStrategy;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.code.BonsaiCodeCache;
+import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiSnapshotWorldStateKeyValueStorage;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiWorldStateKeyValueStorage;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.flat.BonsaiFullFlatDbStrategy;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.trienode.BonsaiTrieNodeStrategy;
@@ -51,6 +54,7 @@ import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 import org.hyperledger.besu.plugin.services.storage.DataStorageFormat;
 
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ExecutorService;
@@ -74,6 +78,8 @@ public class BonsaiArchiveWorldStateProviderTest {
   private BonsaiArchiveWorldStateProvider provider;
   private BonsaiWorldStateKeyValueStorage worldStateStorage;
   private Long seededProgress;
+  // history starts at this block and runs to the head
+  private long coverageFloor = 1;
   private boolean seedWorldStateBlockHash = true;
   private String genesisConfig = "{\"config\":{}}";
   private LongSupplier networkHead = () -> CHAIN_HEAD;
@@ -85,85 +91,107 @@ public class BonsaiArchiveWorldStateProviderTest {
     chainHeadHeader = new BlockHeaderTestFixture().number(CHAIN_HEAD).buildHeader();
     when(blockchain.getChainHeadHeader()).thenReturn(chainHeadHeader);
     when(blockchain.getChainHeadBlockNumber()).thenReturn(CHAIN_HEAD);
+    when(blockchain.getChainHeadHash()).thenReturn(chainHeadHeader.getHash());
     when(blockchain.getBlockHeader(chainHeadHeader.getHash()))
         .thenReturn(Optional.of(chainHeadHeader));
 
-    provider = createProvider(true);
+    provider = createProvider();
   }
 
   @Test
-  void historicalQuery_returnsBonsaiWorldStateBackedByArchiveReadStorage() {
-    final BlockHeader historicalHeader =
-        new BlockHeaderTestFixture().number(CHAIN_HEAD - MAX_LAYERS - 1).buildHeader();
-    when(blockchain.getBlockHeader(historicalHeader.getHash()))
-        .thenReturn(Optional.of(historicalHeader));
-    provider.setArchiveMigrationProgressSupplier(() -> CHAIN_HEAD);
+  void pastBlockWithHistoryIsServedFromHistoryWithoutTrie() {
+    final BlockHeader past = canonicalPastBlock(5);
 
     final var result =
-        provider.getWorldState(
-            WorldStateQueryParams.withBlockHeaderAndNoUpdateNodeHead(historicalHeader));
+        provider.getWorldState(WorldStateQueryParams.withBlockHeaderAndNoUpdateNodeHead(past));
 
     assertThat(result).isPresent();
     final BonsaiWorldState worldState = (BonsaiWorldState) result.get();
-    assertThat(worldState.getWorldStateStorage().getFlatDbStrategy())
-        .isInstanceOf(BonsaiArchiveFlatDbStrategy.class);
+    assertThat(
+            ((BonsaiSnapshotWorldStateKeyValueStorage) worldState.getWorldStateStorage())
+                .getParentWorldStateStorage())
+        .isInstanceOf(ArchiveHistoricalStorage.class);
+    assertThat(worldState.isTrieDisabled()).isTrue();
   }
 
   @Test
-  void historicalQuery_migratorBehindQueryBlock_fallsThroughToSuper() {
-    // Migrator has not yet processed the requested block.
-    // Provider should fall through to super.getWorldState(), which cannot serve blocks
-    // beyond maxLayersToLoad via trie-log rollback → empty result.
-    final long queryBlockNumber = CHAIN_HEAD - MAX_LAYERS - 1;
-    final BlockHeader historicalHeader =
-        new BlockHeaderTestFixture().number(queryBlockNumber).buildHeader();
-    when(blockchain.getBlockHeader(historicalHeader.getHash()))
-        .thenReturn(Optional.of(historicalHeader));
-    provider.setArchiveMigrationProgressSupplier(() -> queryBlockNumber - 1);
+  void uncachedParentInsideTheWindowIsLeftToBonsaiWhileProofsAreOff() {
+    final BlockHeader parent = canonicalPastBlock(CHAIN_HEAD - 1);
 
-    final var result =
-        provider.getWorldState(
-            WorldStateQueryParams.withBlockHeaderAndNoUpdateNodeHead(historicalHeader));
-
-    assertThat(result).isEmpty();
+    // Bonsai's roll runs (and finds no trie log here); a value-only history view would not
+    assertThatThrownBy(
+            () ->
+                provider.getWorldState(
+                    WorldStateQueryParams.withBlockHeaderAndNoUpdateNodeHead(parent)))
+        .isInstanceOf(MerkleTrieException.class)
+        .hasStackTraceContaining("rollFullWorldStateToBlockHash");
   }
 
   @Test
-  void historicalQuery_atExactBoundary_migratorBehind_fallsThroughToSuper() {
-    // Models the "new block just arrived, migrator hasn't caught up yet" race:
-    // queryBlock sits exactly at head - maxLayersToLoad (the historical routing threshold),
-    // migrator progress is one block short. Gate must refuse the archive route.
-    final long queryBlockNumber = CHAIN_HEAD - MAX_LAYERS;
-    final BlockHeader boundaryHeader =
-        new BlockHeaderTestFixture().number(queryBlockNumber).buildHeader();
-    when(blockchain.getBlockHeader(boundaryHeader.getHash()))
-        .thenReturn(Optional.of(boundaryHeader));
-    provider.setArchiveMigrationProgressSupplier(() -> queryBlockNumber - 1);
+  void pastBlockBelowTheCoverageFloorIsNotServed() {
+    setCoverageStart(10);
+    final BlockHeader below = canonicalPastBlock(8);
+    final BlockHeader atFloor = canonicalPastBlock(9);
 
-    final var result =
-        provider.getWorldState(
-            WorldStateQueryParams.withBlockHeaderAndNoUpdateNodeHead(boundaryHeader));
-
-    assertThat(result).isEmpty();
+    assertThat(
+            provider.getWorldState(WorldStateQueryParams.withBlockHeaderAndNoUpdateNodeHead(below)))
+        .isEmpty();
+    assertThat(
+            provider.getWorldState(
+                WorldStateQueryParams.withBlockHeaderAndNoUpdateNodeHead(atFloor)))
+        .isPresent();
   }
 
   @Test
-  void historicalQuery_migratorAtQueryBlock_usesArchive() {
-    final long queryBlockNumber = CHAIN_HEAD - MAX_LAYERS - 1;
-    final BlockHeader historicalHeader =
-        new BlockHeaderTestFixture().number(queryBlockNumber).buildHeader();
-    when(blockchain.getBlockHeader(historicalHeader.getHash()))
-        .thenReturn(Optional.of(historicalHeader));
-    provider.setArchiveMigrationProgressSupplier(() -> queryBlockNumber);
+  void pastBlockOffTheCanonicalChainIsNotServed() {
+    final BlockHeader fork =
+        new BlockHeaderTestFixture().number(5).extraData(Bytes.of(9)).buildHeader();
+    canonicalPastBlock(5);
 
-    final var result =
-        provider.getWorldState(
-            WorldStateQueryParams.withBlockHeaderAndNoUpdateNodeHead(historicalHeader));
+    assertThat(
+            provider.getWorldState(WorldStateQueryParams.withBlockHeaderAndNoUpdateNodeHead(fork)))
+        .isEmpty();
+  }
 
-    assertThat(result).isPresent();
-    final BonsaiWorldState worldState = (BonsaiWorldState) result.get();
-    assertThat(worldState.getWorldStateStorage().getFlatDbStrategy())
-        .isInstanceOf(BonsaiArchiveFlatDbStrategy.class);
+  @Test
+  void worldStateIsAvailableByCoverage() {
+    setCoverageStart(10);
+    final BlockHeader below = canonicalPastBlock(8);
+    final BlockHeader atFloor = canonicalPastBlock(9);
+    final BlockHeader unknown = new BlockHeaderTestFixture().number(11).buildHeader();
+
+    assertThat(provider.isWorldStateAvailable(below.getStateRoot(), below.getHash())).isFalse();
+    assertThat(provider.isWorldStateAvailable(atFloor.getStateRoot(), atFloor.getHash())).isTrue();
+    assertThat(provider.isWorldStateAvailable(unknown.getStateRoot(), unknown.getHash())).isFalse();
+  }
+
+  @Test
+  void historyViewIsTrieDisabledWithProofsOn() {
+    seededProgress = 4L;
+    final BonsaiArchiveWorldStateProvider proofsProvider = createProvider(true);
+    final BlockHeader past = canonicalPastBlock(5);
+
+    final BonsaiWorldState worldState =
+        (BonsaiWorldState)
+            proofsProvider
+                .getWorldState(WorldStateQueryParams.withBlockHeaderAndNoUpdateNodeHead(past))
+                .orElseThrow();
+
+    assertThat(worldState.isTrieDisabled()).isTrue();
+    proofsProvider.close();
+  }
+
+  private void setCoverageStart(final long block) {
+    coverageFloor = block;
+    provider.close();
+    provider = createProvider();
+  }
+
+  private BlockHeader canonicalPastBlock(final long number) {
+    final BlockHeader header = new BlockHeaderTestFixture().number(number).buildHeader();
+    canonical(header);
+    when(blockchain.getBlockHeader(header.getHash())).thenReturn(Optional.of(header));
+    return header;
   }
 
   @Test
@@ -188,23 +216,6 @@ public class BonsaiArchiveWorldStateProviderTest {
     final BonsaiWorldState worldState = (BonsaiWorldState) result.get();
     assertThat(worldState.getWorldStateStorage().getFlatDbStrategy())
         .isInstanceOf(BonsaiFullFlatDbStrategy.class);
-  }
-
-  @Test
-  void historicalQuery_beforeMigrationComplete_returnsEmpty() {
-    // Migration not yet complete: flatDbMode is FULL, not ARCHIVE.
-    // The archive path is skipped; super.getWorldState() is called instead,
-    // which cannot serve blocks beyond maxLayersToLoad via trie-log rollback.
-    final BonsaiArchiveWorldStateProvider providerNotYetMigrated = createProvider(false);
-
-    final BlockHeader historicalHeader =
-        new BlockHeaderTestFixture().number(CHAIN_HEAD - MAX_LAYERS - 1).buildHeader();
-
-    final var result =
-        providerNotYetMigrated.getWorldState(
-            WorldStateQueryParams.withBlockHeaderAndNoUpdateNodeHead(historicalHeader));
-
-    assertThat(result).isEmpty();
   }
 
   @Test
@@ -398,25 +409,9 @@ public class BonsaiArchiveWorldStateProviderTest {
   }
 
   @Test
-  void recentQuery_beforeMigrationComplete_returnsBonsaiWorldStateBackedByMainStorage() {
-    // Migration not yet complete: falls through to super.getWorldState() which serves
-    // recent blocks normally via trie-log rollback from the cached head state.
-    final BonsaiArchiveWorldStateProvider providerNotYetMigrated = createProvider(false);
-
-    final var result =
-        providerNotYetMigrated.getWorldState(
-            WorldStateQueryParams.withBlockHeaderAndNoUpdateNodeHead(chainHeadHeader));
-
-    assertThat(result).isPresent();
-    final BonsaiWorldState worldState = (BonsaiWorldState) result.get();
-    assertThat(worldState.getWorldStateStorage().getFlatDbStrategy())
-        .isInstanceOf(BonsaiFullFlatDbStrategy.class);
-  }
-
-  @Test
   void installsInlineStrategyWhenProofsEnabled() {
     seededProgress = 4L;
-    final BonsaiArchiveWorldStateProvider proofsProvider = createProvider(true, true);
+    final BonsaiArchiveWorldStateProvider proofsProvider = createProvider(true);
 
     assertThat(proofsProvider.getWorldStateKeyValueStorage().getTrieNodeStrategy())
         .isInstanceOf(ArchiveTrieNodeStrategy.class);
@@ -428,7 +423,7 @@ public class BonsaiArchiveWorldStateProviderTest {
     seededProgress = 4L;
     final ExecutorService pool = Executors.newFixedThreadPool(2);
     capturePool = () -> pool;
-    createProvider(true, true).close();
+    createProvider(true).close();
 
     assertThat(pool.isShutdown()).isTrue();
   }
@@ -443,35 +438,35 @@ public class BonsaiArchiveWorldStateProviderTest {
   void everyQbftBlockIsFinal() {
     genesisConfig = "{\"config\":{\"qbft\":{}}}";
 
-    assertThat(createProvider(true).isFinal(CHAIN_HEAD)).isTrue();
+    assertThat(createProvider().isFinal(CHAIN_HEAD)).isTrue();
   }
 
   @Test
   void everyIbft2BlockIsFinal() {
     genesisConfig = "{\"config\":{\"ibft2\":{}}}";
 
-    assertThat(createProvider(true).isFinal(CHAIN_HEAD)).isTrue();
+    assertThat(createProvider().isFinal(CHAIN_HEAD)).isTrue();
   }
 
   @Test
   void bftBlocksFollowTheDepthOnceTheChainMovesToPos() {
     genesisConfig = "{\"config\":{\"qbft\":{},\"terminalTotalDifficulty\":100}}";
 
-    assertThat(createProvider(true).isFinal(CHAIN_HEAD)).isFalse();
+    assertThat(createProvider().isFinal(CHAIN_HEAD)).isFalse();
   }
 
   @Test
   void cliqueBlocksFollowTheDepth() {
     genesisConfig = "{\"config\":{\"clique\":{}}}";
 
-    assertThat(createProvider(true).isFinal(CHAIN_HEAD)).isFalse();
+    assertThat(createProvider().isFinal(CHAIN_HEAD)).isFalse();
   }
 
   @Test
   void withoutFinalizedBlockOnlyBlocksBuriedUnderTheDepthAreFinal() {
     when(blockchain.getFinalized()).thenReturn(Optional.empty());
     networkHead = () -> 1000L;
-    final BonsaiArchiveWorldStateProvider depthProvider = createProvider(true);
+    final BonsaiArchiveWorldStateProvider depthProvider = createProvider();
 
     assertThat(depthProvider.isFinal(1000L - CONFIRMATION_DEPTH)).isTrue();
     assertThat(depthProvider.isFinal(1000L - CONFIRMATION_DEPTH + 1)).isFalse();
@@ -482,7 +477,7 @@ public class BonsaiArchiveWorldStateProviderTest {
     when(blockchain.getFinalized()).thenReturn(Optional.empty());
     final AtomicLong head = new AtomicLong(1000L);
     networkHead = head::get;
-    final BonsaiArchiveWorldStateProvider depthProvider = createProvider(true);
+    final BonsaiArchiveWorldStateProvider depthProvider = createProvider();
     assertThat(depthProvider.isFinal(1000L - CONFIRMATION_DEPTH)).isTrue();
 
     // every peer drops, so the network head falls back to our own head
@@ -496,7 +491,7 @@ public class BonsaiArchiveWorldStateProviderTest {
   void genesisIsAlwaysFinal() {
     when(blockchain.getFinalized()).thenReturn(Optional.empty());
     networkHead = () -> 1L;
-    final BonsaiArchiveWorldStateProvider depthProvider = createProvider(true);
+    final BonsaiArchiveWorldStateProvider depthProvider = createProvider();
 
     assertThat(depthProvider.isFinal(0L)).isTrue();
     assertThat(depthProvider.isFinal(1L)).isFalse();
@@ -518,7 +513,7 @@ public class BonsaiArchiveWorldStateProviderTest {
     when(blockchain.getFinalized()).thenReturn(Optional.of(finalizedHash));
     when(blockchain.getBlockHeader(finalizedHash)).thenReturn(Optional.empty());
     networkHead = () -> 1000L;
-    final BonsaiArchiveWorldStateProvider depthProvider = createProvider(true);
+    final BonsaiArchiveWorldStateProvider depthProvider = createProvider();
 
     assertThat(depthProvider.isFinal(1000L - CONFIRMATION_DEPTH)).isTrue();
     assertThat(depthProvider.isFinal(1000L - CONFIRMATION_DEPTH + 1)).isFalse();
@@ -528,7 +523,7 @@ public class BonsaiArchiveWorldStateProviderTest {
   void startupFailsWhenProofsEnabledPastGenesisWithoutCoverage() {
     when(blockchain.getChainHeadBlockNumber()).thenReturn(5L);
 
-    assertThatThrownBy(() -> createProvider(true, true))
+    assertThatThrownBy(() -> createProvider(true))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining("no proof history");
   }
@@ -537,7 +532,7 @@ public class BonsaiArchiveWorldStateProviderTest {
   void startupFailsWhenGenesisWasPersistedWithoutProofs() {
     when(blockchain.getChainHeadBlockNumber()).thenReturn(0L);
 
-    assertThatThrownBy(() -> createProvider(true, true))
+    assertThatThrownBy(() -> createProvider(true))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining("no proof history");
   }
@@ -547,7 +542,7 @@ public class BonsaiArchiveWorldStateProviderTest {
     when(blockchain.getChainHeadBlockNumber()).thenReturn(0L);
     seedWorldStateBlockHash = false;
 
-    createProvider(true, true).close();
+    createProvider(true).close();
   }
 
   @Test
@@ -555,22 +550,21 @@ public class BonsaiArchiveWorldStateProviderTest {
     when(blockchain.getChainHeadBlockNumber()).thenReturn(5L);
     seededProgress = 4L;
 
-    createProvider(true, true).close();
+    createProvider(true).close();
   }
 
   @Test
   void startupIgnoresCoverageWhenProofsDisabled() {
     when(blockchain.getChainHeadBlockNumber()).thenReturn(5L);
 
-    createProvider(true, false);
+    createProvider();
   }
 
-  private BonsaiArchiveWorldStateProvider createProvider(final boolean archiveModeReady) {
-    return createProvider(archiveModeReady, false);
+  private BonsaiArchiveWorldStateProvider createProvider() {
+    return createProvider(false);
   }
 
-  private BonsaiArchiveWorldStateProvider createProvider(
-      final boolean archiveModeReady, final boolean stateProofsEnabled) {
+  private BonsaiArchiveWorldStateProvider createProvider(final boolean stateProofsEnabled) {
     final var config =
         ImmutableDataStorageConfiguration.builder()
             .dataStorageFormat(DataStorageFormat.X_BONSAI_ARCHIVE)
@@ -586,9 +580,6 @@ public class BonsaiArchiveWorldStateProviderTest {
     worldStateStorage =
         new BonsaiWorldStateKeyValueStorage(
             new InMemoryKeyValueStorageProvider(), new NoOpMetricsSystem(), config);
-    if (archiveModeReady) {
-      worldStateStorage.upgradeToArchiveFlatDbMode();
-    }
 
     // Seed the chain head block hash so the head world state is cached under it,
     // allowing non-historical queries to find it via worldStateCacheManager.
@@ -599,6 +590,14 @@ public class BonsaiArchiveWorldStateProviderTest {
           WORLD_BLOCK_HASH_KEY,
           chainHeadHeader.getHash().getBytes().toArrayUnsafe());
     }
+    tx.put(
+        ACCOUNT_INFO_STATE_ARCHIVE,
+        "archive-coverage-low".getBytes(StandardCharsets.UTF_8),
+        Bytes.ofUnsignedLong(coverageFloor).toArrayUnsafe());
+    tx.put(
+        ACCOUNT_INFO_STATE_ARCHIVE,
+        "archive-coverage-high".getBytes(StandardCharsets.UTF_8),
+        Bytes.ofUnsignedLong(CHAIN_HEAD).toArrayUnsafe());
     if (seededProgress != null) {
       new ArchiveNodeHistoryStore(worldStateStorage.getComposedWorldStateStorage())
           .saveArchiveProgress(tx, new ArchivedBlock(seededProgress, Hash.ZERO));
@@ -616,6 +615,7 @@ public class BonsaiArchiveWorldStateProviderTest {
         new NoOpMetricsSystem(),
         Optional.empty(),
         capturePool,
+        Executors.newFixedThreadPool(2),
         GenesisConfig.fromConfig(genesisConfig).getConfigOptions(),
         networkHead);
   }

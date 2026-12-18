@@ -154,6 +154,25 @@ public class BonsaiWorldStateKeyValueStorage implements WorldStateKeyValueStorag
     this.trieNodeStrategy = trieNodeStrategy;
   }
 
+  /**
+   * Whether this storage serves a past block from history rather than a head or a cached state, so
+   * it must not be kept as a cached layer or served as the state of a root.
+   *
+   * @return true for a history view
+   */
+  public boolean isHistorical() {
+    return false;
+  }
+
+  /**
+   * A layer over this storage that keeps writes in memory, for a frozen world state.
+   *
+   * @return the layer
+   */
+  public BonsaiWorldStateLayerStorage newLayer() {
+    return new BonsaiWorldStateLayerStorage(this);
+  }
+
   public BonsaiWorldStateKeyValueStorage withTrieNodeStrategy(final TrieNodeStrategy strategy) {
     return new BonsaiWorldStateKeyValueStorage(
         flatDbStrategyProvider,
