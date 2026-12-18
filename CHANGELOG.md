@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Breaking Changes
+- `eth_simulateV1` with `validation` disabled computes the blob base fee from the block's excess blob gas, as the execution-apis spec now requires, instead of using 0. `BLOBBASEFEE` returns that value, and a blob call with a non-zero `maxFeePerBlobGas` pays the blob fee. A blob call that omits `maxFeePerBlobGas` or sets it to zero still pays no blob fee, as in `eth_call`. [#12331](https://github.com/besu-eth/besu/pull/12331)
 - `debug_traceCall` answers a call that fails transaction validation with the error code for the validation reason, as `eth_call` and `trace_call` do, and the reason is now in `message` instead of `data`. For example, a sender that cannot pay the up-front cost gets `-32004` with message `Upfront gas cost exceeds account balance (...)`. Previously it answered `Internal error` (`-32603`) with the reason in `data`. Callers that matched on `-32603` or read `data` should read `code` and `message` instead. [#12189](https://github.com/besu-eth/besu/pull/12189)
 
 ### Upcoming Breaking Changes
@@ -24,6 +25,7 @@
 
 ### Bug fixes
 - Block creation no longer builds an invalid block, holding a transaction without its state changes, when a transaction selector plugin throws in `onTransactionSelected`. The transaction is left out of the block and removed from the txpool, and a selector that throws in `onTransactionNotSelected` no longer makes block creation fail. [#12313](https://github.com/besu-eth/besu/pull/12313)
+- `eth_simulateV1` rejects an empty `blockStateCalls` with `-32602` `empty input`, as the execution-apis spec now requires. It returned an empty result. [#12332](https://github.com/besu-eth/besu/pull/12332)
 - `besu operator generate-log-bloom-cache` now writes the cache segment containing the chain head when the head is the first block in that segment. This includes chains containing only the genesis block. [#12274](https://github.com/besu-eth/besu/pull/12274)
 - On QBFT, IBFT 2.0 and Clique chains, `eth_estimateGas` against `pending` no longer advances the simulated block timestamp by the PoS slot duration (default 12s) after Paris. It uses the consensus `blockperiodseconds` again. Test-only `xblockperiodmilliseconds` below 1s is rounded up to a 1s slot for that pending-header advance (block production still uses the raw millis). Other pending-block RPCs such as `eth_simulateV1` still use the PoS slot duration and will be fixed in a follow-up. [#12191](https://github.com/besu-eth/besu/issues/12191) [#12199](https://github.com/besu-eth/besu/pull/12199)
 - `eth_simulateV1` answers four more invalid calls with the codes of the execution-apis spec instead of `-32603 Internal error`: init code over the size limit returns `-38025`, an up-front cost of 2^256 wei or more returns `-38014`, a priority fee above the fee cap returns `-32602`, and a chain id of another chain returns `-32000`. [#12187](https://github.com/besu-eth/besu/issues/12187)
@@ -36,11 +38,13 @@
 - `eth_simulateV1` runs a precompile moved with `movePrecompileToAddress` onto another precompile's address at that address. The precompile that was there previously kept the address, and the moved one was reachable at neither address. [#12131](https://github.com/besu-eth/besu/issues/12131)
 
 ### Additions and Improvements
+- DiscV5 no longer dials a discovered node whose record has no `eth` entry, as geth does. These are usually consensus clients, whose TCP port speaks libp2p and not RLPx, so the dial always failed; in cloud environments it could also raise alerts for outbound connections to unexpected hosts. Set `--filter-on-enr-fork-id=false` to dial them again. [#12329](https://github.com/besu-eth/besu/pull/12329)
 - Improve block-building and transaction-pool throughput: skip transactions behind a nonce gap or an already-skipped sender during block selection, shorten transaction pool lock holds, add experimental small-network gossip options (`--Xtx-pool-full-broadcast-max-peers`, `--Xtx-pool-relay-remote-as-hashes`), and log QBFT block import timings on non-proposer validators. [#12049](https://github.com/besu-eth/besu/pull/12049)
 - Load trie nodes faster: decode a branch of hashes and empty children directly from its bytes, and key the trie node cache by the hash as four longs. [#12265](https://github.com/besu-eth/besu/pull/12265)
 - Persist the Bonsai world state of the head through RocksDB write batches instead of an optimistic transaction, which cuts the time of `engine_forkchoiceUpdated`. [#12264](https://github.com/besu-eth/besu/pull/12264)
 - `debug_accountRange` on a Forest node honours its `txIndex` parameter. It lists the accounts after that transaction, or at the start of the block when the block has no transaction at that index. On a Bonsai node the method still returns "method not enabled". [#12117](https://github.com/besu-eth/besu/pull/12117)
 - The default `--rpc-gas-cap` is now 200M, so that `eth_call`, `eth_estimateGas` and `eth_simulateV1` can use the 200M block gas limit of the Glamsterdam test networks. Calls that give no gas still use at most the block gas limit. A caller can now ask for up to 200M gas, and the total gas budget of an `eth_simulateV1` request doubles. To keep the old limit, set `--rpc-gas-cap=100000000`. [#12251](https://github.com/besu-eth/besu/pull/12251)
+- Schedule the Amsterdam fork on mainnet at timestamp `1800974423` (Tue, 26 Jan 2027, 14:40:23 UTC). [#12351](https://github.com/besu-eth/besu/pull/12351)
 
 ## 26.12.0
 
