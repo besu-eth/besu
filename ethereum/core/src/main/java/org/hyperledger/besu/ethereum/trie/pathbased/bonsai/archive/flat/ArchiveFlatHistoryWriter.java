@@ -12,7 +12,7 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
-package org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.history;
+package org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.flat;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueSegmentIdentifier.ACCOUNT_INFO_STATE_ARCHIVE;
@@ -47,15 +47,15 @@ import org.slf4j.LoggerFactory;
  * Writes the archive's value history when a block's trie log is first saved, which is when the
  * block is executed. A roll of the head state saves a trie log only when it ends on a block that
  * has none, such as genesis or a snap pivot, and that block's rows then hold the rolled changes. A
- * row holds the value a key had before the block, under a key from {@link ArchiveHistoryKeys}. A
- * read skips rows whose block is not canonical, so forks and reorgs leave only garbage.
+ * row holds the value a key had before the block, under a key from {@link ArchiveFlatHistoryKeys}.
+ * A read skips rows whose block is not canonical, so forks and reorgs leave only garbage.
  *
  * <p>Writes run on a pool the caller provides, and the importer writes itself when the pool rejects
- * one, so history keeps up with the import. Coverage is kept beside the history: from the lowest
- * readable block up, every executed block's history is written.
+ * one, so history keeps up with the import. Coverage is kept beside the history, and {@link
+ * #hasStateAt} reports whether it covers every block after a given one on the chain as it is now.
  */
-public class ArchiveHistoryWriter implements TrieLogObserver, AutoCloseable {
-  private static final Logger LOG = LoggerFactory.getLogger(ArchiveHistoryWriter.class);
+public class ArchiveFlatHistoryWriter implements TrieLogObserver, AutoCloseable {
+  private static final Logger LOG = LoggerFactory.getLogger(ArchiveFlatHistoryWriter.class);
 
   private static final long LOG_INTERVAL_BLOCKS = 1000;
 
@@ -64,13 +64,13 @@ public class ArchiveHistoryWriter implements TrieLogObserver, AutoCloseable {
   private static final byte[] COVERAGE_HIGH = "archive-coverage-high".getBytes(UTF_8);
 
   private final SegmentedKeyValueStorage db;
-  private final ArchiveHistoryKeys keys = new ArchiveHistoryKeys();
+  private final ArchiveFlatHistoryKeys keys = new ArchiveFlatHistoryKeys();
   private final ExecutorService writers;
   // blocks whose history is queued or being written, with a count for forks at the same height
   private final TreeMap<Long, Integer> inFlight = new TreeMap<>();
   private final LongAdder blocksWritten = new LongAdder();
 
-  // Guarded by inFlight. Reads are allowed from floor - 1 up. Every block from floor to high
+  // Guarded by inFlight. The state can be rebuilt from floor - 1 up. Every block from floor to high
   // executed on the chain as it is now has its history written.
   private long floor;
   private long high;
@@ -90,7 +90,7 @@ public class ArchiveHistoryWriter implements TrieLogObserver, AutoCloseable {
    * @param chainHead the number of the chain head the world state is at
    * @param writers the pool that writes history, which this writer shuts down on close
    */
-  public ArchiveHistoryWriter(
+  public ArchiveFlatHistoryWriter(
       final SegmentedKeyValueStorage db, final long chainHead, final ExecutorService writers) {
     this.db = db;
     this.writers = writers;
@@ -126,7 +126,8 @@ public class ArchiveHistoryWriter implements TrieLogObserver, AutoCloseable {
    * A snapshot that holds the history of every block after {@code block} up to {@code head}. Waits
    * for those blocks' history to be written, so a read at {@code block} doesn't miss a row and
    * answer with a newer value. A block is queued before the head moves to it, so later blocks never
-   * hold this up; only a reorg that runs a block at or below {@code head} again does.
+   * hold this up; only a block at or below {@code head} saved later does, such as a fork block
+   * being validated or a block run again after a reorg.
    *
    * @param snappable the storage to snapshot, which this writer writes to
    * @param block the block to read at

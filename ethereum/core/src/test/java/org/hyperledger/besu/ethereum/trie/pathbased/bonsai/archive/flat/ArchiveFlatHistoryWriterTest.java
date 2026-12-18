@@ -12,7 +12,7 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
-package org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.history;
+package org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.flat;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
@@ -61,7 +61,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-class ArchiveHistoryWriterTest {
+class ArchiveFlatHistoryWriterTest {
 
   private static final Address ADDRESS =
       Address.fromHexString("0x00000000000000000000000000000000000000aa");
@@ -70,9 +70,9 @@ class ArchiveHistoryWriterTest {
   private static final Duration TIMEOUT = Duration.ofSeconds(10);
   private static final Duration SHORT = Duration.ofMillis(50);
 
-  private final ArchiveHistoryKeys keys = new ArchiveHistoryKeys();
+  private final ArchiveFlatHistoryKeys keys = new ArchiveFlatHistoryKeys();
   private SegmentedInMemoryKeyValueStorage db;
-  private ArchiveHistoryWriter writer;
+  private ArchiveFlatHistoryWriter writer;
   private final CountDownLatch release = new CountDownLatch(1);
 
   @BeforeEach
@@ -225,7 +225,7 @@ class ArchiveHistoryWriterTest {
     save(header(5, 0), accountLog(1, 2));
 
     // the node stops with block 5's state committed and its history not written
-    final ArchiveHistoryWriter crashed = writer;
+    final ArchiveFlatHistoryWriter crashed = writer;
     open(5);
 
     assertEarliestState(5);
@@ -244,7 +244,7 @@ class ArchiveHistoryWriterTest {
 
     // a reorg executes a fork block 8, and the node stops before its history is written
     save(header(8, 1), accountLog(8, 20));
-    final ArchiveHistoryWriter crashed = writer;
+    final ArchiveFlatHistoryWriter crashed = writer;
     open(8);
 
     assertEarliestState(8);
@@ -437,7 +437,7 @@ class ArchiveHistoryWriterTest {
   void aWriteThePoolRejectsRunsOnTheImporter() {
     final ExecutorService rejecting = mock(ExecutorService.class);
     doThrow(new RejectedExecutionException("full")).when(rejecting).execute(any());
-    writer = new ArchiveHistoryWriter(db, 9, rejecting);
+    writer = new ArchiveFlatHistoryWriter(db, 9, rejecting);
 
     save(header(10, 0), accountLog(1, 2));
 
@@ -472,7 +472,7 @@ class ArchiveHistoryWriterTest {
               t.setDaemon(true);
               return t;
             });
-    writer = new ArchiveHistoryWriter(db, chainHead, writers);
+    writer = new ArchiveFlatHistoryWriter(db, chainHead, writers);
   }
 
   // the state at this block can be rebuilt from history, and at the block before it can't

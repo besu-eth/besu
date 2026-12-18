@@ -12,7 +12,7 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
-package org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.history;
+package org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.flat;
 
 import org.hyperledger.besu.datatypes.Hash;
 
@@ -22,10 +22,10 @@ import org.apache.tuweni.bytes.Bytes;
 
 /**
  * The keys of the archive's history rows: {@code accountHash[‖slotHash] ‖ block(8) ‖ tag(4)}, where
- * the tag is the first bytes of the block hash. Rows of one key sort by block, so a read at a block
- * seeks to the first row after it.
+ * the tag is the first bytes of the block hash. Rows of one account or slot sort by block, so a
+ * read at a block seeks to the first row after it.
  */
-final class ArchiveHistoryKeys {
+final class ArchiveFlatHistoryKeys {
   private static final int BLOCK_BYTES = 8;
   private static final int TAG_BYTES = 4;
   private static final int SUFFIX_BYTES = BLOCK_BYTES + TAG_BYTES;
@@ -35,8 +35,8 @@ final class ArchiveHistoryKeys {
   record RowSuffix(long block, Bytes tag) {
 
     /**
-     * Whether the row may belong to this block. A tag is short, so another block at the same height
-     * can match it too.
+     * Whether the row's tag matches this block hash. Pass the hash of the block at the row's
+     * height: a tag is short, so another block at that height can match too.
      *
      * @param blockHash the block's hash
      * @return true if the tag matches the block hash

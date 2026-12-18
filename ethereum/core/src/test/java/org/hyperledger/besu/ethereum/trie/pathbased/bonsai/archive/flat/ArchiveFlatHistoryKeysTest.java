@@ -12,7 +12,7 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
-package org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.history;
+package org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.flat;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -21,14 +21,14 @@ import org.hyperledger.besu.datatypes.Hash;
 import org.apache.tuweni.bytes.Bytes;
 import org.junit.jupiter.api.Test;
 
-class ArchiveHistoryKeysTest {
+class ArchiveFlatHistoryKeysTest {
 
   private static final Hash ACCOUNT = Hash.hash(Bytes.of(1));
   private static final Hash SLOT = Hash.hash(Bytes.of(2));
   private static final Hash BLOCK_HASH = Hash.hash(Bytes.of(3));
   private static final Hash OTHER_BLOCK_HASH = Hash.hash(Bytes.of(4));
 
-  private final ArchiveHistoryKeys keys = new ArchiveHistoryKeys();
+  private final ArchiveFlatHistoryKeys keys = new ArchiveFlatHistoryKeys();
 
   @Test
   void accountKeyIsAccountHashBlockAndTag() {
@@ -55,7 +55,7 @@ class ArchiveHistoryKeysTest {
 
   @Test
   void parseSuffixReadsBackTheBlockAndTag() {
-    final ArchiveHistoryKeys.RowSuffix suffix =
+    final ArchiveFlatHistoryKeys.RowSuffix suffix =
         keys.parseSuffix(ACCOUNT.getBytes(), keys.accountKey(ACCOUNT, 10, BLOCK_HASH))
             .orElseThrow();
 
