@@ -29,6 +29,7 @@ import org.hyperledger.besu.ethereum.eth.sync.BlockBroadcaster;
 import org.hyperledger.besu.ethereum.eth.sync.state.SyncState;
 import org.hyperledger.besu.ethereum.eth.transactions.PendingTransactionAddedListener;
 import org.hyperledger.besu.ethereum.eth.transactions.PendingTransactionDroppedListener;
+import org.hyperledger.besu.ethereum.eth.transactions.TransactionEventNotifier;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionEventNotifier.ListenerSubscription;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPool;
 import org.hyperledger.besu.plugin.data.AddedBlockContext;
@@ -133,7 +134,7 @@ public class BesuEventsImpl implements BesuEvents {
   @Override
   public long addTransactionAddedListener(final TransactionAddedListener listener) {
     final PendingTransactionAddedListener addedListener = listener::onTransactionAdded;
-    final String listenerName = listener.getClass().getName();
+    final String listenerName = TransactionEventNotifier.listenerName(listener);
     return subscribeToTransactionOrderingGroup(
         () -> transactionPool.subscribePendingTransactionsAsync(addedListener, listenerName),
         group ->
@@ -151,7 +152,7 @@ public class BesuEventsImpl implements BesuEvents {
     final PendingTransactionDroppedListener droppedListener =
         (transaction, reason) ->
             transactionDroppedListener.onTransactionDropped(transaction, reason.label());
-    final String listenerName = transactionDroppedListener.getClass().getName();
+    final String listenerName = TransactionEventNotifier.listenerName(transactionDroppedListener);
     return subscribeToTransactionOrderingGroup(
         () -> transactionPool.subscribeDroppedTransactionsAsync(droppedListener, listenerName),
         group ->

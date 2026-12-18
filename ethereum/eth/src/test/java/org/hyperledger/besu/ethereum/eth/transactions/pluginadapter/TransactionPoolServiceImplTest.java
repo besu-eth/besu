@@ -67,7 +67,8 @@ class TransactionPoolServiceImplTest {
     final ArgumentCaptor<PendingTransactionAddedListener> captor =
         ArgumentCaptor.forClass(PendingTransactionAddedListener.class);
     verify(transactionPool)
-        .subscribePendingTransactionsAsync(captor.capture(), eq(listener.getClass().getName()));
+        .subscribePendingTransactionsAsync(
+            captor.capture(), eq(TransactionPoolServiceImplTest.class.getName()));
     final org.hyperledger.besu.ethereum.core.Transaction tx =
         mock(org.hyperledger.besu.ethereum.core.Transaction.class);
     captor.getValue().onTransactionAdded(tx);
@@ -93,7 +94,9 @@ class TransactionPoolServiceImplTest {
     assertThat(subscription).isSameAs(poolSubscription);
     final ArgumentCaptor<PendingTransactionDroppedListener> captor =
         ArgumentCaptor.forClass(PendingTransactionDroppedListener.class);
-    verify(transactionPool).subscribeDroppedTransactionsAsync(captor.capture(), any());
+    verify(transactionPool)
+        .subscribeDroppedTransactionsAsync(
+            captor.capture(), eq(TransactionPoolServiceImplTest.class.getName()));
     final org.hyperledger.besu.ethereum.core.Transaction tx =
         mock(org.hyperledger.besu.ethereum.core.Transaction.class);
     final RemovalReason removalReason = mock(RemovalReason.class);
