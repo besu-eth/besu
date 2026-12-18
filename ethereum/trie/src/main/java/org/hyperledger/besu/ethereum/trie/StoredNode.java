@@ -36,6 +36,28 @@ public class StoredNode<V> implements Node<V> {
   }
 
   /**
+   * Creates a child of a branch, referenced by its hash.
+   *
+   * @param nodeFactory the factory that loads the child
+   * @param branchLocation the location of the branch, or null if the trie does not track locations
+   * @param index the index of the child in the branch
+   * @param hash the hash of the child
+   * @param <V> the type of the trie values
+   * @return the child
+   */
+  public static <V> StoredNode<V> branchChild(
+      final NodeFactory<V> nodeFactory,
+      final Bytes branchLocation,
+      final int index,
+      final Bytes32 hash) {
+    return new StoredBranchChild<>(nodeFactory, branchLocation, (byte) index, hash);
+  }
+
+  Bytes location() {
+    return location;
+  }
+
+  /**
    * @return True if the node needs to be persisted.
    */
   @Override
@@ -86,7 +108,7 @@ public class StoredNode<V> implements Node<V> {
 
   @Override
   public Optional<Bytes> getLocation() {
-    return Optional.ofNullable(location);
+    return Optional.ofNullable(location());
   }
 
   @Override
@@ -128,18 +150,19 @@ public class StoredNode<V> implements Node<V> {
 
   private Node<V> load() {
     if (loaded == null) {
+      final Bytes nodeLocation = location();
       loaded =
           nodeFactory
-              .retrieve(location, hash)
+              .retrieve(nodeLocation, hash)
               .orElseThrow(
                   () ->
                       new MerkleTrieException(
                           "Unable to load trie node value for hash "
                               + hash
                               + " location "
-                              + location,
+                              + nodeLocation,
                           hash,
-                          location));
+                          nodeLocation));
     }
 
     return loaded;
