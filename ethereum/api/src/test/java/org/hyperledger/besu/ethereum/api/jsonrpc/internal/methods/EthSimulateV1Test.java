@@ -376,7 +376,13 @@ public class EthSimulateV1Test {
   }
 
   private SimulateV1Parameter simulateParameter(final boolean validation) {
-    return new SimulateV1Parameter(List.of(), validation, false, false, false, false);
+    return new SimulateV1Parameter(
+        List.of(new JsonBlockStateCallParameter(List.of(), null, null)),
+        validation,
+        false,
+        false,
+        false,
+        false);
   }
 
   private SimulateV1Parameter simulateParameterWithDecreasingNonces() {
