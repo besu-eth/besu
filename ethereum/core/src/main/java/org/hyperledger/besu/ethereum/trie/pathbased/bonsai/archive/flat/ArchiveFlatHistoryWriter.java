@@ -29,6 +29,7 @@ import org.hyperledger.besu.plugin.services.storage.SnappedKeyValueStorage;
 import org.hyperledger.besu.plugin.services.trielogs.TrieLog;
 import org.hyperledger.besu.plugin.services.trielogs.TrieLogEvent;
 import org.hyperledger.besu.plugin.services.trielogs.TrieLogEvent.TrieLogObserver;
+import org.hyperledger.besu.util.log.LogUtil;
 
 import java.time.Duration;
 import java.util.Optional;
@@ -36,6 +37,7 @@ import java.util.TreeMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.LongAdder;
 
 import org.apache.tuweni.bytes.Bytes;
@@ -57,7 +59,7 @@ import org.slf4j.LoggerFactory;
 public class ArchiveFlatHistoryWriter implements TrieLogObserver, AutoCloseable {
   private static final Logger LOG = LoggerFactory.getLogger(ArchiveFlatHistoryWriter.class);
 
-  private static final long LOG_INTERVAL_BLOCKS = 1000;
+  private static final int LOG_INTERVAL_SECONDS = 60;
 
   // Short keys never match a history row, whose keys are a 32 byte hash and a 12 byte suffix.
   private static final byte[] COVERAGE_LOW = "archive-coverage-low".getBytes(UTF_8);
@@ -69,6 +71,7 @@ public class ArchiveFlatHistoryWriter implements TrieLogObserver, AutoCloseable 
   // blocks whose history is queued or being written, with a count for forks at the same height
   private final TreeMap<Long, Integer> inFlight = new TreeMap<>();
   private final LongAdder blocksWritten = new LongAdder();
+  private final AtomicBoolean shouldLogProgress = new AtomicBoolean(true);
 
   // Guarded by inFlight. The state can be rebuilt from floor - 1 up. Every block from floor to high
   // executed on the chain as it is now has its history written.
@@ -324,9 +327,11 @@ public class ArchiveFlatHistoryWriter implements TrieLogObserver, AutoCloseable 
     processStorageChanges(tx, trieLog, number);
     tx.commit();
     blocksWritten.increment();
-    if (number % LOG_INTERVAL_BLOCKS == 0) {
-      LOG.info("Archive flat history block={} blocksWritten={}", number, blocksWritten.sum());
-    }
+    LogUtil.throttledLog(
+        () ->
+            LOG.info("Archive flat history block={} blocksWritten={}", number, blocksWritten.sum()),
+        shouldLogProgress,
+        LOG_INTERVAL_SECONDS);
   }
 
   private void processAccountChanges(
