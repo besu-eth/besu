@@ -26,8 +26,12 @@ import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 import org.hyperledger.besu.evm.log.TransferLogEmitter;
 
+import org.apache.tuweni.bytes.Bytes;
+
 /** The Self destruct operation. */
 public class SelfDestructOperationV2 extends AbstractOperationV2 {
+
+  private static final OperationResult FRAME_TRANSACTION_REVERT = new OperationResult(0L, null);
 
   private final boolean eip6780Semantics;
   private final TransferLogEmitter transferLogEmitter;
@@ -50,6 +54,13 @@ public class SelfDestructOperationV2 extends AbstractOperationV2 {
 
   @Override
   public OperationResult execute(final MessageFrame frame, final EVM evm) {
+    // EIP-8141: in a frame transaction SELFDESTRUCT reverts the current call, before it reads the
+    // stack or charges gas.
+    if (frame.getFrameTransactionContext().isPresent()) {
+      frame.setOutputData(Bytes.EMPTY);
+      frame.setState(MessageFrame.State.REVERT);
+      return FRAME_TRANSACTION_REVERT;
+    }
     // checking for static violations first means fewer account accesses
     if (frame.isStatic()) {
       return new OperationResult(0, ExceptionalHaltReason.ILLEGAL_STATE_CHANGE);

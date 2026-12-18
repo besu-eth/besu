@@ -426,6 +426,240 @@ class FrameTransactionProcessorTest {
         .isEqualTo(delegation("0xef0100", secondContractAddress));
   }
 
+  // EIP-8141: SELFDESTRUCT reverts the current call in a frame transaction.
+
+  private static final Address SD_CONTRACT =
+      Address.fromHexString("0xff00000000000000000000000000000000000001");
+  private static final Address SD_BENEFICIARY =
+      Address.fromHexString("0xff00000000000000000000000000000000000002");
+  private static final Address SD_LAST =
+      Address.fromHexString("0xff00000000000000000000000000000000000003");
+  private static final Address SD_CALLER =
+      Address.fromHexString("0xff00000000000000000000000000000000000004");
+  private static final Address SD_FACTORY =
+      Address.fromHexString("0xff00000000000000000000000000000000000005");
+  private static final Address SD_INITCODE =
+      Address.fromHexString("0xff00000000000000000000000000000000000006");
+  private static final Wei SD_ENDOWMENT = Wei.of(7);
+  // PUSH1 1 PUSH1 2 SSTORE: the store right before SELFDESTRUCT, which its revert undoes.
+  private static final String SD_STORE_BEFORE = "6001600255";
+  // PUSH20 SD_BENEFICIARY SELFDESTRUCT
+  private static final String SD_SELFDESTRUCT = "73" + hex(SD_BENEFICIARY) + "ff";
+
+  private static String hex(final Address address) {
+    return address.getBytes().toUnprefixedHexString();
+  }
+
+  /** A frame of the given mode, with room for a create, as the EELS cases give their frames. */
+  private static Frame sdFrame(final int mode, final Address target, final Bytes data) {
+    return new Frame(mode, 0, Optional.of(target), 1_000_000L, 2_000_000L, Wei.ZERO, data);
+  }
+
+  private void deploy(final Address address, final Bytes code, final Wei balance) {
+    final WorldUpdater setup = worldState.updater();
+    final MutableAccount account = setup.getOrCreate(address);
+    account.setCode(code);
+    account.setBalance(balance);
+    setup.commit();
+  }
+
+  private void assertSlot(final Address address, final long slot, final UInt256 expected) {
+    assertThat(worldState.get(address).getStorageValue(UInt256.valueOf(slot))).isEqualTo(expected);
+  }
+
+  /**
+   * A contract created before the transaction runs SELFDESTRUCT, as a frame's target or through a
+   * call or static call from it. Only that frame or call fails, and the frames after it run.
+   */
+  @ParameterizedTest(name = "mode {0}, via {1}")
+  @CsvSource({"0, frame", "0, call", "0, staticcall", "2, frame", "2, call", "2, staticcall"})
+  void selfDestructRevertsInAnExistingAccount(final int mode, final String via) {
+    // The callee of a static call skips the store, which would halt.
+    final String before = via.equals("staticcall") ? "" : SD_STORE_BEFORE;
+    final Bytes code = Bytes.fromHexString(before + SD_SELFDESTRUCT);
+    deploy(SD_CONTRACT, code, SD_ENDOWMENT);
+    final WorldUpdater setup = worldState.updater();
+    setup.getAccount(SD_CONTRACT).setStorageValue(UInt256.ONE, UInt256.ONE);
+    setup.commit();
+    deploy(SD_LAST, STORE_ONE_CODE);
+    // CALL or STATICCALL the contract with all gas, then store the result plus the return data
+    // size plus one at slot 0: PUSH0... PUSH20 SD_CONTRACT GAS CALL RETURNDATASIZE ADD PUSH1 1
+    // ADD PUSH0 SSTORE STOP
+    final String call =
+        via.equals("call")
+            ? "5f5f5f5f5f73" + hex(SD_CONTRACT) + "5af1"
+            : "5f5f5f5f73" + hex(SD_CONTRACT) + "5afa";
+    deploy(SD_CALLER, Bytes.fromHexString(call + "3d016001015f5500"));
+    final boolean viaFrame = via.equals("frame");
+    final Transaction transaction =
+        signedFrameTransaction(
+            0,
+            List.of(
+                selfVerifyFrame(),
+                sdFrame(mode, viaFrame ? SD_CONTRACT : SD_CALLER, Bytes.EMPTY),
+                bodyFrame(Frame.MODE_SENDER, 0, SD_LAST)));
+
+    final TransactionProcessingResult result = process(transaction);
+
+    assertThat(result.isSuccessful()).isTrue();
+    // The proof frame that signedFrameTransaction prepends comes first.
+    assertThat(statuses(result))
+        .containsExactly(
+            FrameReceipt.STATUS_SUCCESS,
+            FrameReceipt.STATUS_SUCCESS,
+            viaFrame ? FrameReceipt.STATUS_FAILURE : FrameReceipt.STATUS_SUCCESS,
+            FrameReceipt.STATUS_SUCCESS);
+    assertThat(worldState.get(SD_CONTRACT).getCode()).isEqualTo(code);
+    assertThat(worldState.get(SD_CONTRACT).getBalance()).isEqualTo(SD_ENDOWMENT);
+    assertSlot(SD_CONTRACT, 1, UInt256.ONE);
+    assertSlot(SD_CONTRACT, 2, UInt256.ZERO);
+    assertThat(worldState.get(SD_BENEFICIARY)).isNull();
+    assertSlot(SD_LAST, 0, UInt256.ONE);
+    if (!viaFrame) {
+      // The call returned 0 and no return data.
+      assertSlot(SD_CALLER, 0, UInt256.ONE);
+    }
+  }
+
+  /**
+   * A frame creates a contract and its SELFDESTRUCT runs, through a call in that frame or as the
+   * target of a later frame. Outside a frame transaction it would delete the contract, which the
+   * transaction created; here it reverts, and the contract keeps its code, nonce, storage and
+   * balance.
+   */
+  @ParameterizedTest(name = "mode {0}, in the creating frame {1}")
+  @CsvSource({"0, true", "0, false", "2, true", "2, false"})
+  void selfDestructRevertsInACreatedAccount(final int mode, final boolean inCreatingFrame) {
+    // SSTORE(1, 1), then return the code SSTORE(2, 1) PUSH20 SD_BENEFICIARY SELFDESTRUCT.
+    final String deployCode = SD_STORE_BEFORE + SD_SELFDESTRUCT;
+    final Bytes initcode = Bytes.fromHexString("6001600155" + "601b80600e5f395ff3" + deployCode);
+    deploy(SD_INITCODE, initcode);
+    // EXTCODECOPY the initcode, CREATE(value 7, offset 0, size 41), SSTORE(1, created); then in
+    // the creating frame CALL the created contract and SSTORE(2, result + return data size + 1).
+    final String create = "60295f5f73" + hex(SD_INITCODE) + "3c" + "60295f6007f0" + "80600155";
+    final String callCreated = inCreatingFrame ? "5f5f5f5f5f855af13d01600101600255" : "";
+    deploy(SD_FACTORY, Bytes.fromHexString(create + callCreated + "00"), SD_ENDOWMENT);
+    final Address created = Address.contractAddress(SD_FACTORY, 0);
+    final List<Frame> frames = new ArrayList<>();
+    frames.add(selfVerifyFrame());
+    frames.add(sdFrame(mode, SD_FACTORY, Bytes.EMPTY));
+    if (!inCreatingFrame) {
+      frames.add(sdFrame(mode, created, Bytes.EMPTY));
+    }
+
+    final TransactionProcessingResult result = process(signedFrameTransaction(0, frames));
+
+    assertThat(result.isSuccessful()).isTrue();
+    assertThat(statuses(result).getLast())
+        .isEqualTo(inCreatingFrame ? FrameReceipt.STATUS_SUCCESS : FrameReceipt.STATUS_FAILURE);
+    assertSlot(SD_FACTORY, 1, UInt256.fromBytes(Bytes32.leftPad(created.getBytes())));
+    if (inCreatingFrame) {
+      assertSlot(SD_FACTORY, 2, UInt256.ONE);
+    }
+    assertThat(worldState.get(SD_FACTORY).getBalance()).isEqualTo(Wei.ZERO);
+    assertThat(worldState.get(created).getCode()).isEqualTo(Bytes.fromHexString(deployCode));
+    assertThat(worldState.get(created).getNonce()).isEqualTo(1L);
+    assertThat(worldState.get(created).getBalance()).isEqualTo(SD_ENDOWMENT);
+    assertSlot(created, 1, UInt256.ONE);
+    assertSlot(created, 2, UInt256.ZERO);
+    assertThat(worldState.get(SD_BENEFICIARY)).isNull();
+  }
+
+  /**
+   * Initcode that runs SELFDESTRUCT reverts, so the create returns 0: nothing is deployed and the
+   * endowment stays with the factory.
+   */
+  @ParameterizedTest(name = "mode {0}")
+  @CsvSource({"0", "2"})
+  void selfDestructInInitcodeFailsTheCreate(final int mode) {
+    // SSTORE(1, 1) PUSH20 SD_BENEFICIARY SELFDESTRUCT, 27 bytes
+    deploy(SD_INITCODE, Bytes.fromHexString("6001600155" + SD_SELFDESTRUCT));
+    // EXTCODECOPY the initcode, CREATE(value 7, offset 0, size 27), SSTORE(1, result + 1)
+    deploy(
+        SD_FACTORY,
+        Bytes.fromHexString("601b5f5f73" + hex(SD_INITCODE) + "3c601b5f6007f0600101600155" + "00"),
+        SD_ENDOWMENT);
+
+    final TransactionProcessingResult result =
+        process(
+            signedFrameTransaction(
+                0, List.of(selfVerifyFrame(), sdFrame(mode, SD_FACTORY, Bytes.EMPTY))));
+
+    assertThat(result.isSuccessful()).isTrue();
+    assertThat(statuses(result)).containsOnly(FrameReceipt.STATUS_SUCCESS);
+    assertSlot(SD_FACTORY, 1, UInt256.ONE);
+    assertThat(worldState.get(SD_FACTORY).getBalance()).isEqualTo(SD_ENDOWMENT);
+    assertThat(worldState.get(SD_FACTORY).getNonce()).isEqualTo(1L);
+    assertThat(worldState.get(Address.contractAddress(SD_FACTORY, 0))).isNull();
+    assertThat(worldState.get(SD_BENEFICIARY)).isNull();
+  }
+
+  /**
+   * A frame transaction deploys its own sender, which approves and pays for it, and the sender then
+   * runs SELFDESTRUCT. Had SELFDESTRUCT deleted the sender, created in the transaction, its nonce
+   * would return to zero and the same transaction would be valid again. It reverts instead, so the
+   * sender keeps the nonce payment approval raised and the second inclusion's nonce is too low.
+   */
+  @Test
+  void aSenderThatSelfDestructsCannotReplayItsTransaction() {
+    // With call data, ADDRESS SELFDESTRUCT; without, APPROVE(0, 0, both scopes).
+    final String senderCode = "3660095760035f5faa5b30ff";
+    final Bytes initcode = Bytes.fromHexString("600c8060095f395ff3" + senderCode);
+    deploy(SD_INITCODE, initcode);
+    // EXTCODECOPY the initcode, CREATE2(value 0, offset 0, size 21, salt 0)
+    deploy(SD_FACTORY, Bytes.fromHexString("60155f5f73" + hex(SD_INITCODE) + "3c5f60155f5ff55000"));
+    final Address selfDestructingSender =
+        Address.extract(
+            Bytes32.wrap(
+                org.hyperledger.besu.crypto.Hash.keccak256(
+                    Bytes.concatenate(
+                        Bytes.of(0xff),
+                        SD_FACTORY.getBytes(),
+                        Bytes32.ZERO,
+                        org.hyperledger.besu.crypto.Hash.keccak256(initcode)))));
+    final WorldUpdater setup = worldState.updater();
+    setup.createAccount(selfDestructingSender, 0, Wei.fromEth(10));
+    setup.commit();
+    final Transaction transaction =
+        Transaction.builder()
+            .type(TransactionType.FRAME)
+            .chainId(CHAIN_ID)
+            .nonce(0)
+            .sender(selfDestructingSender)
+            .frames(
+                List.of(
+                    sdFrame(Frame.MODE_DEFAULT, SD_FACTORY, Bytes.EMPTY),
+                    new Frame(
+                        Frame.MODE_VERIFY,
+                        Frame.APPROVE_SCOPE_MASK,
+                        Optional.of(selfDestructingSender),
+                        EXEC_LIMIT,
+                        STATE_LIMIT,
+                        Wei.ZERO,
+                        Bytes.EMPTY),
+                    sdFrame(Frame.MODE_SENDER, selfDestructingSender, Bytes.of(1))))
+            .maxPriorityFeePerGas(PRIORITY_FEE)
+            .maxFee(MAX_FEE)
+            .build();
+
+    final TransactionProcessingResult first = process(transaction);
+
+    assertThat(first.isSuccessful()).isTrue();
+    assertThat(statuses(first))
+        .containsExactly(
+            FrameReceipt.STATUS_SUCCESS, FrameReceipt.STATUS_SUCCESS, FrameReceipt.STATUS_FAILURE);
+    // The deploy sets the nonce to 1 and payment approval to 2.
+    assertThat(worldState.get(selfDestructingSender).getCode())
+        .isEqualTo(Bytes.fromHexString(senderCode));
+    assertThat(worldState.get(selfDestructingSender).getNonce()).isEqualTo(2L);
+
+    final TransactionProcessingResult second = process(transaction);
+
+    assertThat(second.isInvalid()).isTrue();
+    assertThat(second.getValidationResult().getInvalidReason())
+        .isEqualTo(TransactionInvalidReason.NONCE_TOO_LOW);
+  }
+
   @Test
   void atomicBatchFailureRollsBackExecutedFramesAndSkipsRemaining() {
     final WorldUpdater setup = worldState.updater();

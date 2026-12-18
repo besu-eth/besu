@@ -623,8 +623,7 @@ public class FrameTransactionProcessor {
 
     worldUpdater.commit();
 
-    final Set<Address> selfDestructs = Set.copyOf(txContext.selfDestructs());
-    topLevelSupport.settleSelfDestructs(worldState, selfDestructs);
+    // EIP-8141: SELFDESTRUCT reverts in a frame transaction, so no account is deleted.
     if (clearEmptyAccounts) {
       worldState.clearAccountsThatAreEmpty();
     }
@@ -644,10 +643,10 @@ public class FrameTransactionProcessor {
     }
 
     operationTracer.traceEndTransaction(
-        worldState.updater(), transaction, true, Bytes.EMPTY, allLogs, gasUsed, selfDestructs, 0L);
+        worldState.updater(), transaction, true, Bytes.EMPTY, allLogs, gasUsed, Set.of(), 0L);
 
-    // Built after self-destruct settlement and empty-account clearing, so the diff against the
-    // transaction updater sees the final state, matching MainnetTransactionProcessor.
+    // Built after empty-account clearing, so the diff against the transaction updater sees the
+    // final state, matching MainnetTransactionProcessor.
     final Optional<PartialBlockAccessView> partialBlockAccessView =
         accessLocationTracker.map(tracker -> tracker.createPartialBlockAccessView(worldState));
 
