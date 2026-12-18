@@ -401,6 +401,8 @@ public class TransactionBroadcasterTest {
 
     verify(transactionsMessageSender, times(3)).sendTransactionsToPeer(any(EthPeer.class));
     verifyNoInteractions(newPooledTransactionHashesMessageSender);
+  }
+
   /**
    * One transaction sent in full and one announced by hash only. EIP-8141 propagates a frame
    * transaction with blobs like a blob transaction, and one without blobs like any other.
