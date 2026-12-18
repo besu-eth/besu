@@ -141,7 +141,7 @@ public class AccountRangeDataRequest extends SnapDataRequest {
 
     // we have a flat DB only with Bonsai
     worldStateStorageCoordinator.applyOnMatchingFlatModes(
-        List.of(FlatDbMode.FULL, FlatDbMode.ARCHIVE),
+        List.of(FlatDbMode.FULL),
         bonsaiWorldStateStorageStrategy -> {
           flatDatabaseUpdater.set(
               (key, value) ->

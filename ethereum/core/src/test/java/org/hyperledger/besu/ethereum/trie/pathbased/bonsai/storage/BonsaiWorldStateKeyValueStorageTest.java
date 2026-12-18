@@ -18,7 +18,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueSegmentIdentifier.ACCOUNT_INFO_STATE;
 import static org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueSegmentIdentifier.ACCOUNT_STORAGE_STORAGE;
 import static org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueSegmentIdentifier.TRIE_BRANCH_STORAGE;
-import static org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiWorldStateKeyValueStorage.WORLD_BLOCK_NUMBER_KEY;
 import static org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiWorldStateKeyValueStorage.WORLD_ROOT_HASH_KEY;
 import static org.hyperledger.besu.ethereum.worldstate.ExtraStorageConfiguration.DEFAULT_MAX_LAYERS_TO_LOAD;
 import static org.mockito.ArgumentMatchers.any;
@@ -83,8 +82,7 @@ import org.mockito.Mockito;
 public class BonsaiWorldStateKeyValueStorageTest {
 
   public static Collection<Object[]> flatDbMode() {
-    return Arrays.asList(
-        new Object[][] {{FlatDbMode.FULL}, {FlatDbMode.PARTIAL}, {FlatDbMode.ARCHIVE}});
+    return Arrays.asList(new Object[][] {{FlatDbMode.FULL}, {FlatDbMode.PARTIAL}});
   }
 
   public static Collection<Object[]> flatDbModeAndCodeStorageMode() {
@@ -92,10 +90,8 @@ public class BonsaiWorldStateKeyValueStorageTest {
         new Object[][] {
           {FlatDbMode.FULL, false},
           {FlatDbMode.PARTIAL, false},
-          {FlatDbMode.ARCHIVE, false},
           {FlatDbMode.FULL, true},
-          {FlatDbMode.PARTIAL, true},
-          {FlatDbMode.ARCHIVE, true}
+          {FlatDbMode.PARTIAL, true}
         });
   }
 
@@ -107,10 +103,7 @@ public class BonsaiWorldStateKeyValueStorageTest {
 
   public BonsaiWorldStateKeyValueStorage setUp(
       final FlatDbMode flatDbMode, final boolean useCodeHashStorage) {
-    if (flatDbMode.equals(FlatDbMode.ARCHIVE)) {
-      storage = emptyArchiveStorage(useCodeHashStorage);
-      storage.upgradeToArchiveFlatDbMode();
-    } else if (flatDbMode.equals(FlatDbMode.FULL)) {
+    if (flatDbMode.equals(FlatDbMode.FULL)) {
       storage = emptyStorage(useCodeHashStorage);
       storage.upgradeToFullFlatDbMode();
     } else if (flatDbMode.equals(FlatDbMode.PARTIAL)) {
@@ -406,12 +399,6 @@ public class BonsaiWorldStateKeyValueStorageTest {
     final BonsaiWorldStateKeyValueStorage.Updater updater = storage.updater();
     updater.putAccountInfoState(Hash.ZERO, Bytes32.random()).commit();
 
-    storage
-        .getWorldStateBlockNumber()
-        .ifPresent(
-            (currentBlock) ->
-                updateStorageArchiveBlock(
-                    storage.getComposedWorldStateStorage(), currentBlock + 1));
     assertThat(storage.getAccount(Hash.ZERO)).isNotEmpty();
 
     // clear
@@ -603,22 +590,17 @@ public class BonsaiWorldStateKeyValueStorageTest {
             "0x3333333333333333333333333333333333333333"); // 2nd entry in the DB after hashing
     updater.putAccountInfoState(account3.addressHash(), Bytes32.random()).commit();
 
-    // Update the middle account several times. For an archive mode DB this will result in N
-    // additional entries in the DB, but streaming the accounts should only return the most recent
-    // entry
+    // Update the middle account several times: streaming should only return the most recent entry
 
     // Update the account at block 2
-    updateStorageArchiveBlock(storage.getComposedWorldStateStorage(), 2);
     updater = storage.updater();
     updater.putAccountInfoState(account3.addressHash(), Bytes32.random()).commit();
 
     // Update the account at block 3
-    updateStorageArchiveBlock(storage.getComposedWorldStateStorage(), 3);
     updater = storage.updater();
     updater.putAccountInfoState(account3.addressHash(), Bytes32.random()).commit();
 
     // Update the account at block 4
-    updateStorageArchiveBlock(storage.getComposedWorldStateStorage(), 4);
     Bytes32 finalStateUpdate = Bytes32.random();
     updater = storage.updater();
     updater.putAccountInfoState(account3.addressHash(), finalStateUpdate).commit();
@@ -741,12 +723,9 @@ public class BonsaiWorldStateKeyValueStorageTest {
             UInt256.fromHexString("0x33"))
         .commit();
 
-    // Update the middle account several times. For an archive mode DB this will result in N
-    // additional entries in the DB, but streaming the accounts should only return the most recent
-    // entry
+    // Update the middle account several times: streaming should only return the most recent entry
 
     // Update the storage at block 2
-    updateStorageArchiveBlock(storage.getComposedWorldStateStorage(), 2);
     updater = storage.updater();
     updater
         .putStorageValueBySlotHash(
@@ -754,7 +733,6 @@ public class BonsaiWorldStateKeyValueStorageTest {
         .commit();
 
     // Update the account at block 3
-    updateStorageArchiveBlock(storage.getComposedWorldStateStorage(), 3);
     updater = storage.updater();
     updater
         .putStorageValueBySlotHash(
@@ -762,7 +740,6 @@ public class BonsaiWorldStateKeyValueStorageTest {
         .commit();
 
     // Update the account at block 4
-    updateStorageArchiveBlock(storage.getComposedWorldStateStorage(), 4);
     updater = storage.updater();
     updater
         .putStorageValueBySlotHash(
@@ -951,12 +928,7 @@ public class BonsaiWorldStateKeyValueStorageTest {
   @MethodSource("flatDbMode")
   void isWorldStateAvailable_defaultIsFalse(final FlatDbMode flatDbMode) {
     setUp(flatDbMode);
-    if (flatDbMode.equals(FlatDbMode.ARCHIVE)) {
-      assertThat(emptyArchiveStorage().isWorldStateAvailable(UInt256.valueOf(1), Hash.EMPTY))
-          .isFalse();
-    } else {
-      assertThat(emptyStorage().isWorldStateAvailable(UInt256.valueOf(1), Hash.EMPTY)).isFalse();
-    }
+    assertThat(emptyStorage().isWorldStateAvailable(UInt256.valueOf(1), Hash.EMPTY)).isFalse();
   }
 
   @ParameterizedTest
@@ -1028,16 +1000,6 @@ public class BonsaiWorldStateKeyValueStorageTest {
         DataStorageConfiguration.DEFAULT_BONSAI_CONFIG);
   }
 
-  private BonsaiWorldStateKeyValueStorage emptyArchiveStorage() {
-    final BonsaiWorldStateKeyValueStorage archiveStorage =
-        new BonsaiWorldStateKeyValueStorage(
-            new InMemoryKeyValueStorageProvider(),
-            new NoOpMetricsSystem(),
-            DataStorageConfiguration.DEFAULT_BONSAI_ARCHIVE_CONFIG);
-    updateStorageArchiveBlock(archiveStorage.getComposedWorldStateStorage(), 1);
-    return archiveStorage;
-  }
-
   private BonsaiWorldStateKeyValueStorage emptyStorage(final boolean useCodeHashStorage) {
     return new BonsaiWorldStateKeyValueStorage(
         new InMemoryKeyValueStorageProvider(),
@@ -1073,27 +1035,6 @@ public class BonsaiWorldStateKeyValueStorageTest {
             .build());
   }
 
-  private BonsaiWorldStateKeyValueStorage emptyArchiveStorage(final boolean useCodeHashStorage) {
-    final BonsaiWorldStateKeyValueStorage archiveStorage =
-        new BonsaiWorldStateKeyValueStorage(
-            new InMemoryKeyValueStorageProvider(),
-            new NoOpMetricsSystem(),
-            ImmutableDataStorageConfiguration.builder()
-                .dataStorageFormat(DataStorageFormat.X_BONSAI_ARCHIVE)
-                .extraStorageConfiguration(
-                    ImmutableExtraStorageConfiguration.builder()
-                        .maxLayersToLoad(3L)
-                        .limitTrieLogsEnabled(true)
-                        .unstable(
-                            ImmutableExtraStorageConfiguration.Unstable.builder()
-                                .codeStoredByCodeHashEnabled(useCodeHashStorage)
-                                .build())
-                        .build())
-                .build());
-    updateStorageArchiveBlock(archiveStorage.getComposedWorldStateStorage(), 1);
-    return archiveStorage;
-  }
-
   @Test
   void successfulPruneReturnsTrue() {
     final KeyValueStorage mockTrieLogStorage = mock(KeyValueStorage.class);
@@ -1118,17 +1059,6 @@ public class BonsaiWorldStateKeyValueStorageTest {
     assertThat(storage.pruneTrieLog(Hash.ZERO)).isFalse();
   }
 
-  @Test
-  void upgradeToArchiveFlatDbModeNotifiesSubscribersToClearCache() {
-    final BonsaiWorldStateKeyValueStorage archiveStorage = emptyArchiveStorage();
-    final StorageSubscriber subscriber = mock(StorageSubscriber.class);
-    archiveStorage.subscribe(subscriber);
-
-    archiveStorage.upgradeToArchiveFlatDbMode();
-
-    verify(subscriber).onClearFlatDatabaseStorage();
-  }
-
   private BonsaiWorldStateKeyValueStorage setupSpyStorage(
       final KeyValueStorage mockTrieLogStorage) {
     final StorageProvider mockStorageProvider = spy(new InMemoryKeyValueStorageProvider());
@@ -1140,30 +1070,5 @@ public class BonsaiWorldStateKeyValueStorageTest {
         mockStorageProvider,
         new NoOpMetricsSystem(),
         DataStorageConfiguration.DEFAULT_BONSAI_CONFIG);
-  }
-
-  @Test
-  public void mainStorageInArchiveMode_usesBonsaiFullFlatDbStrategy() {
-    final StorageProvider storageProvider = new InMemoryKeyValueStorageProvider();
-    final DataStorageConfiguration config =
-        ImmutableDataStorageConfiguration.builder()
-            .dataStorageFormat(DataStorageFormat.X_BONSAI_ARCHIVE)
-            .extraStorageConfiguration(ImmutableExtraStorageConfiguration.builder().build())
-            .build();
-    final BonsaiWorldStateKeyValueStorage storage =
-        new BonsaiWorldStateKeyValueStorage(storageProvider, new NoOpMetricsSystem(), config);
-    storage.upgradeToArchiveFlatDbMode();
-
-    assertThat(storage.getFlatDbStrategy()).isExactlyInstanceOf(BonsaiFullFlatDbStrategy.class);
-  }
-
-  private static void updateStorageArchiveBlock(
-      final SegmentedKeyValueStorage storage, final long blockNumber) {
-    SegmentedKeyValueStorageTransaction tx = storage.startTransaction();
-    tx.put(
-        TRIE_BRANCH_STORAGE,
-        WORLD_BLOCK_NUMBER_KEY,
-        Bytes.ofUnsignedLong(blockNumber).toArrayUnsafe());
-    tx.commit();
   }
 }

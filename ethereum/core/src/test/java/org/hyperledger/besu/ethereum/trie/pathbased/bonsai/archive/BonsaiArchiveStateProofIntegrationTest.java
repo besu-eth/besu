@@ -18,7 +18,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-import org.hyperledger.besu.config.GenesisConfig;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.Wei;
@@ -50,7 +49,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -120,11 +118,7 @@ class BonsaiArchiveStateProofIntegrationTest {
             null,
             EvmConfiguration.DEFAULT,
             new BonsaiCodeCache(),
-            new NoOpMetricsSystem(),
-            Optional.empty(),
-            Executors::newSingleThreadExecutor,
-            GenesisConfig.fromConfig("{\"config\":{}}").getConfigOptions(),
-            () -> 0L);
+            Optional.empty());
   }
 
   @AfterEach

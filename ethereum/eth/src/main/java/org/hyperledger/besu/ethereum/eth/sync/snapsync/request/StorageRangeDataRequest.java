@@ -114,7 +114,7 @@ public class StorageRangeDataRequest extends SnapDataRequest {
         new AtomicReference<>(noop());
 
     worldStateStorageCoordinator.applyOnMatchingFlatModes(
-        List.of(FlatDbMode.FULL, FlatDbMode.ARCHIVE),
+        List.of(FlatDbMode.FULL),
         bonsaiWorldStateStorageStrategy -> {
           flatDatabaseUpdater.set(
               (key, value) ->
