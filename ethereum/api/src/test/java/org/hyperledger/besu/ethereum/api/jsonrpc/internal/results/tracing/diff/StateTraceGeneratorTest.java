@@ -15,6 +15,7 @@
 package org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.tracing.diff;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hyperledger.besu.ethereum.core.InMemoryKeyValueStorageProvider.createInMemoryWorldState;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -27,6 +28,7 @@ import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.account.MutableAccount;
 import org.hyperledger.besu.evm.tracing.TraceFrame;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
+import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
 
 import java.util.List;
 import java.util.Map;
@@ -52,6 +54,47 @@ public class StateTraceGeneratorTest {
     when(tx.getTraceFrames()).thenReturn(List.of());
 
     assertThat(generator.generateStateDiff(tx)).isEmpty();
+  }
+
+  @Test
+  void shouldReturnEmptyStateDiff_forRewardTrace() {
+    // A block reward trace has no transaction, no frames and no updater.
+    final TransactionTrace rewardTrace = new TransactionTrace(Optional.empty());
+
+    assertThat(generator.generateStateDiff(rewardTrace)).isEmpty();
+  }
+
+  @Test
+  void shouldDiffTransactionUpdater_whenTraceHasNoFrames() {
+    // A transaction whose top frame halts before it starts records no trace frame, but it still
+    // bumps the sender nonce, charges the fee and pays the coinbase.
+    final Address sender = Address.fromHexString("0x00000000000000000000000000000000000000a1");
+    final Address coinbase = Address.fromHexString("0x00000000000000000000000000000000000000c0");
+    final MutableWorldState state = createInMemoryWorldState();
+    final WorldUpdater blockUpdater = state.updater();
+    blockUpdater.getOrCreate(sender).setBalance(Wei.of(1_000));
+    blockUpdater.commit();
+
+    final WorldUpdater transactionUpdater = blockUpdater.updater();
+    final MutableAccount senderAccount = transactionUpdater.getAccount(sender);
+    senderAccount.setNonce(1);
+    senderAccount.setBalance(Wei.of(1_000 - 42));
+    transactionUpdater.getOrCreate(coinbase).setBalance(Wei.of(21));
+
+    final TransactionTrace trace =
+        new TransactionTrace(null, null, List.of(), Optional.empty(), 0, transactionUpdater);
+    final StateDiffTrace diff = generator.generateStateDiff(trace).findFirst().orElseThrow();
+
+    final AccountDiff senderDiff = diff.get(sender.getBytes().toHexString());
+    assertThat(senderDiff).as("sender in %s", diff).isNotNull();
+    assertThat(senderDiff.getNonce().getFrom()).contains("0x0");
+    assertThat(senderDiff.getNonce().getTo()).contains("0x1");
+    assertThat(senderDiff.getBalance().getFrom()).contains("0x3e8");
+    assertThat(senderDiff.getBalance().getTo()).contains("0x3be");
+    final AccountDiff coinbaseDiff = diff.get(coinbase.getBytes().toHexString());
+    assertThat(coinbaseDiff).as("coinbase in %s", diff).isNotNull();
+    assertThat(coinbaseDiff.getBalance().getFrom()).isEmpty();
+    assertThat(coinbaseDiff.getBalance().getTo()).contains("0x15");
   }
 
   @Test

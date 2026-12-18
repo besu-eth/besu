@@ -48,12 +48,12 @@ public class StateTraceGenerator {
    * @return A stream of {@link StateDiffTrace} objects representing modified state.
    */
   public Stream<StateDiffTrace> generateStateDiff(final TransactionTrace transactionTrace) {
-    final List<TraceFrame> traceFrames = transactionTrace.getTraceFrames();
-    if (traceFrames.isEmpty()) {
+    final Optional<WorldUpdater> maybeTransactionUpdater = getTransactionUpdater(transactionTrace);
+    if (maybeTransactionUpdater.isEmpty()) {
       return Stream.empty();
     }
 
-    final WorldUpdater transactionUpdater = getTransactionUpdater(traceFrames);
+    final WorldUpdater transactionUpdater = maybeTransactionUpdater.get();
     final WorldUpdater parentUpdater = transactionUpdater.parentUpdater().get();
 
     final StateDiffTrace stateDiffResult = new StateDiffTrace();
@@ -119,11 +119,22 @@ public class StateTraceGenerator {
   /**
    * Get the {@link WorldUpdater} at the transaction scope.
    *
-   * <p>Traverses up the world updater chain to retrieve the correct layer.
+   * <p>A replayed transaction carries it, which covers a transaction whose top frame halts before
+   * it starts and so records no trace frame. Otherwise it is found by traversing up the world
+   * updater chain of the first frame.
    */
-  private WorldUpdater getTransactionUpdater(final List<TraceFrame> traceFrames) {
+  private Optional<WorldUpdater> getTransactionUpdater(final TransactionTrace transactionTrace) {
+    final Optional<WorldUpdater> carried = transactionTrace.getTransactionUpdater();
+    if (carried.isPresent()) {
+      return carried;
+    }
+    final List<TraceFrame> traceFrames = transactionTrace.getTraceFrames();
+    if (traceFrames == null || traceFrames.isEmpty()) {
+      return Optional.empty();
+    }
     // Transaction updater sits two levels above the frame's updater
-    return traceFrames.getFirst().getWorldUpdater().parentUpdater().get().parentUpdater().get();
+    return Optional.of(
+        traceFrames.getFirst().getWorldUpdater().parentUpdater().get().parentUpdater().get());
   }
 
   /** Record accounts deleted during the transaction. */
