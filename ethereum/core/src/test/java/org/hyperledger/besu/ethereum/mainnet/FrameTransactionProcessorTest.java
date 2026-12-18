@@ -17,6 +17,7 @@ package org.hyperledger.besu.ethereum.mainnet;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import org.hyperledger.besu.crypto.KeyPair;
+import org.hyperledger.besu.crypto.LeanSphincsVerifier;
 import org.hyperledger.besu.crypto.SignatureAlgorithm;
 import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
 import org.hyperledger.besu.datatypes.Address;
@@ -32,6 +33,8 @@ import org.hyperledger.besu.ethereum.core.InMemoryKeyValueStorageProvider;
 import org.hyperledger.besu.ethereum.core.MiningConfiguration;
 import org.hyperledger.besu.ethereum.core.ProofFrames;
 import org.hyperledger.besu.ethereum.core.Transaction;
+import org.hyperledger.besu.ethereum.core.encoding.EncodingContext;
+import org.hyperledger.besu.ethereum.core.encoding.TransactionDecoder;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.AccessLocationTracker;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.PartialBlockAccessView;
 import org.hyperledger.besu.ethereum.processing.TransactionProcessingResult;
@@ -48,6 +51,8 @@ import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.List;
@@ -55,6 +60,7 @@ import java.util.Optional;
 import java.util.function.BiFunction;
 import java.util.stream.Stream;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
 import org.apache.tuweni.units.bigints.UInt256;
@@ -1471,6 +1477,40 @@ class FrameTransactionProcessorTest {
       assertClaimOfFrameZeroDoesNotHold(
           process(ProofFrames.withProof(leanSphincsTransfer(key, 2000), 0, proofOfAnother)));
     }
+  }
+
+  // Example 4 of EIP-8141 on assets/eip-8141/mixed-signatures.json from ethereum/EIPs#12932 at
+  // 4cebdca7: the sender approves by HASCLAIM(LEANSPHINCS_VERIFIER, 0, 82) over its stored key and
+  // 40 zero bytes, which stand for the 40-byte signature hash the leanSPHINCS proof signs.
+  @Test
+  void theEipMixedSignatureVectorPassesTheLeanSphincsAccountCheck() throws IOException {
+    final Transaction transaction;
+    try (InputStream in =
+        getClass()
+            .getResourceAsStream(
+                "/org/hyperledger/besu/ethereum/core/eip8141-mixed-signatures.json")) {
+      transaction =
+          TransactionDecoder.decodeOpaqueBytes(
+              Bytes.fromHexString(new ObjectMapper().readTree(in).get("rawTransaction").asText()),
+              EncodingContext.BLOCK_BODY);
+    }
+    final Bytes storedKey =
+        transaction
+            .getFrames()
+            .orElseThrow()
+            .get(1)
+            .claim()
+            .slice(2, LeanSphincsVerifier.PUBLIC_KEY_SIZE);
+    final WorldUpdater setup = worldState.updater();
+    setup
+        .createAccount(transaction.getSender(), transaction.getNonce(), Wei.fromEth(10))
+        .setCode(ProofFrames.leanSphincsAccountCode(storedKey));
+    setup.commit();
+
+    final TransactionProcessingResult result = process(transaction);
+
+    assertThat(result.isSuccessful()).isTrue();
+    assertThat(statuses(result)).containsExactly(1, 1, 1, 1);
   }
 
   /** A transfer by the leanSPHINCS account, with a zero proof until it is signed. */
