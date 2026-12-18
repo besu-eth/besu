@@ -515,6 +515,10 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
                         final TransactionSelectionResult selectionResult;
                         try {
                           selectionResult = evaluateTransaction(candidateTx);
+                        } catch (final RuntimeException e) {
+                          // drop the tx from the pool, or every block would stop on it
+                          futureResult.complete(selectionFailureResult());
+                          throw e;
                         } catch (final Throwable t) {
                           futureResult.completeExceptionally(t);
                           throw t;
@@ -541,8 +545,7 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
       currTxSelectionTask.get(remainingSelectionTime, TimeUnit.NANOSECONDS);
     } catch (ExecutionException e) {
       LOG.warn("Error during block transaction selection", e);
-      // force rollback
-      rollback();
+      rollbackAfterSelectionError();
     } catch (CancellationException e) {
       LOG.debug(
           "Transaction selection cancelled during execution, finalizing with current progress", e);
@@ -624,8 +627,7 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
       currTxSelectionTask.get(pluginTxsSelectionMaxTimeNanos, TimeUnit.NANOSECONDS);
     } catch (ExecutionException e) {
       LOG.error("Unhandled exception during plugin transaction selection", e);
-      // force a rollback
-      rollback();
+      rollbackAfterSelectionError();
     } catch (CancellationException e) {
       LOG.debug("Cancelled during plugin transaction selection", e);
     } catch (InterruptedException e) {
@@ -704,6 +706,29 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
           ex);
       cancelOnInterrupt();
       throw new RuntimeException(ex);
+    }
+  }
+
+  /**
+   * Internal error, removing the tx from the pool, unless the selection was cancelled or timed out,
+   * which could have caused the failure.
+   */
+  private TransactionSelectionResult selectionFailureResult() {
+    if (isCancelled.get()) {
+      return SELECTION_CANCELLED;
+    }
+    if (isTimeout.get()) {
+      return BLOCK_SELECTION_TIMEOUT;
+    }
+    return INTERNAL_ERROR;
+  }
+
+  /** Rolls back after a selection error, only logging a selector that throws again. */
+  private void rollbackAfterSelectionError() {
+    try {
+      rollback();
+    } catch (final RuntimeException e) {
+      LOG.warn("Error notifying the selectors while rolling back after a selection error", e);
     }
   }
 
@@ -876,20 +901,29 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
     // this needs to be done synchronously to avoid that a concurrent timeout, or the end of the
     // selection, could start packing a block while we are updating the state here
     final boolean isTooLate;
-    synchronized (isTimeout) {
-      isTooLate = isTimeout.get() || commitsStopped;
-      if (!isTooLate) {
-        // commit the state manager before executing the pending actions
-        // so the onTransactionSelected method on selectors has access to
-        // the committed state
-        selectorsStateManager.commit();
-        for (final var pendingAction : selectionPendingActions) {
-          pendingAction.runOnCommit();
+    try {
+      synchronized (isTimeout) {
+        isTooLate = isTimeout.get() || commitsStopped;
+        if (!isTooLate) {
+          // commit the selector state, then notify: a selector that throws undoes the commit
+          selectorsStateManager.commit(
+              () -> selectionPendingActions.forEach(PendingAction::notifyOnCommit));
+          for (final var pendingAction : selectionPendingActions) {
+            pendingAction.runOnCommit();
+          }
+          txWorldStateUpdater.commit();
+          blockWorldStateUpdater.commit();
+          blockWorldStateUpdater.markTransactionBoundary();
         }
-        txWorldStateUpdater.commit();
-        blockWorldStateUpdater.commit();
-        blockWorldStateUpdater.markTransactionBoundary();
       }
+    } catch (final RuntimeException e) {
+      // roll back outside the lock, so nothing of the failed commit is left for the caller
+      try {
+        rollback();
+      } catch (final RuntimeException rollbackError) {
+        e.addSuppressed(rollbackError);
+      }
+      throw e;
     }
 
     selectionPendingActions.clear();
@@ -910,12 +944,16 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
 
   @Override
   public void rollback() {
-    for (final var pendingAction : selectionPendingActions) {
-      pendingAction.runOnRollback();
+    try {
+      for (final var pendingAction : selectionPendingActions) {
+        pendingAction.runOnRollback();
+      }
+    } finally {
+      // discard the changes even if a selector throws
+      selectionPendingActions.clear();
+      selectorsStateManager.rollback();
+      txWorldStateUpdater = blockWorldStateUpdater.updater();
     }
-    selectionPendingActions.clear();
-    selectorsStateManager.rollback();
-    txWorldStateUpdater = blockWorldStateUpdater.updater();
   }
 
   private TransactionEvaluationContext createTransactionEvaluationContext(
@@ -1217,6 +1255,8 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
       this.evaluationContext = evaluationContext;
     }
 
+    abstract void notifyOnCommit();
+
     abstract void runOnCommit();
 
     abstract void runOnRollback();
@@ -1245,6 +1285,11 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
     }
 
     @Override
+    void notifyOnCommit() {
+      notifySelected(evaluationContext, processingResult);
+    }
+
+    @Override
     void runOnCommit() {
       // EIP-7778: Use receipt gas (always post-refund) for receipt cumulativeGasUsed
       final long cumulativeReceiptGasUsed =
@@ -1268,7 +1313,6 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
           processingResult.getStateGasUsed(),
           evaluationTimeNanos);
 
-      notifySelected(evaluationContext, processingResult);
       LOG.atTrace()
           .setMessage("Selected and committed {} with location {} for block creation")
           .addArgument(transaction::toTraceLog)
@@ -1298,6 +1342,11 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
         final TransactionSelectionResult selectionResult) {
       super(evaluationContext);
       this.selectionResult = selectionResult;
+    }
+
+    @Override
+    void notifyOnCommit() {
+      // no-op
     }
 
     @Override
