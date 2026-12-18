@@ -20,6 +20,8 @@ package org.hyperledger.besu.ethereum.transaction.exceptions;
  * <p>These errors are returned as JSON-RPC errors.
  */
 public enum BlockStateCallError {
+  /** No block state calls. */
+  EMPTY_BLOCK_STATE_CALLS(-32602, "empty input"),
   /** Too many block calls. */
   TOO_MANY_BLOCK_CALLS(-38026, "Too many block calls"),
   /** The block number is not ascending. */
@@ -48,6 +50,13 @@ public enum BlockStateCallError {
   GAS_PRICE_BELOW_BASE_FEE(-38012, "BaseFeePerGas too low"),
   /** Intrinsic gas exceeds gas limit. */
   INTRINSIC_GAS_EXCEEDS_GAS_LIMIT(-38013, "Intrinsic gas exceeds gas limit"),
+  /** Init code is larger than the maximum init code size. */
+  MAX_INIT_CODE_SIZE_EXCEEDED(-38025, "Max init code size exceeded"),
+  /** Max priority fee per gas is greater than max fee per gas. */
+  MAX_PRIORITY_FEE_PER_GAS_EXCEEDS_MAX_FEE_PER_GAS(
+      -32602, "Max priority fee per gas exceeds max fee per gas"),
+  /** Transaction chain id is not the chain id of this node. */
+  WRONG_CHAIN_ID(-32000, "Wrong chain id"),
   /** Unknown error. */
   UNKNOWN(-32603, "Internal error"),
   /** Empty simulation result. */

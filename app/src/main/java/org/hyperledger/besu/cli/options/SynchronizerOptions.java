@@ -56,6 +56,8 @@ public class SynchronizerOptions implements CLIOptions<SynchronizerConfiguration
       "--Xsynchronizer-header-download-parallelism-factor";
   private static final String TRANSACTIONS_PARALLELISM_FLAG =
       "--Xsynchronizer-transactions-parallelism";
+  private static final String TX_WORKER_QUEUE_CAPACITY_FLAG =
+      "--Xsynchronizer-tx-worker-queue-capacity";
   private static final String COMPUTATION_PARALLELISM_FLAG =
       "--Xsynchronizer-computation-parallelism";
   private static final String PIVOT_DISTANCE_FROM_HEAD_FLAG = "--Xsynchronizer-pivot-distance";
@@ -215,6 +217,14 @@ public class SynchronizerOptions implements CLIOptions<SynchronizerConfiguration
       description =
           "Number of threads to commit to transaction processing (default: ${DEFAULT-VALUE})")
   private int transactionsParallelism = SynchronizerConfiguration.DEFAULT_TRANSACTIONS_PARALLELISM;
+
+  @CommandLine.Option(
+      names = TX_WORKER_QUEUE_CAPACITY_FLAG,
+      hidden = true,
+      paramLabel = "<INTEGER>",
+      description =
+          "Maximum number of queued transaction gossip processing tasks (default: ${DEFAULT-VALUE})")
+  private int txWorkerQueueCapacity = SynchronizerConfiguration.DEFAULT_TX_WORKER_QUEUE_CAPACITY;
 
   @CommandLine.Option(
       names = COMPUTATION_PARALLELISM_FLAG,
@@ -547,6 +557,7 @@ public class SynchronizerOptions implements CLIOptions<SynchronizerConfiguration
     options.downloaderParallelism = config.getDownloaderParallelism();
     options.headerDownloadParallelismFactor = config.getHeaderDownloadParallelismFactor();
     options.transactionsParallelism = config.getTransactionsParallelism();
+    options.txWorkerQueueCapacity = config.getTxWorkerQueueCapacity();
     options.computationParallelism = config.getComputationParallelism();
     options.pivotDistance = config.getSyncPivotDistance();
     options.fastSyncFullValidationRate = config.getFastSyncFullValidationRate();
@@ -605,6 +616,7 @@ public class SynchronizerOptions implements CLIOptions<SynchronizerConfiguration
     builder.downloaderParallelism(downloaderParallelism);
     builder.headerDownloadParallelismFactor(headerDownloadParallelismFactor);
     builder.transactionsParallelism(transactionsParallelism);
+    builder.txWorkerQueueCapacity(txWorkerQueueCapacity);
     builder.computationParallelism(computationParallelism);
     builder.syncPivotDistance(pivotDistance);
     builder.fastSyncFullValidationRate(fastSyncFullValidationRate);
@@ -664,6 +676,8 @@ public class SynchronizerOptions implements CLIOptions<SynchronizerConfiguration
             OptionParser.format(headerDownloadParallelismFactor),
             TRANSACTIONS_PARALLELISM_FLAG,
             OptionParser.format(transactionsParallelism),
+            TX_WORKER_QUEUE_CAPACITY_FLAG,
+            OptionParser.format(txWorkerQueueCapacity),
             COMPUTATION_PARALLELISM_FLAG,
             OptionParser.format(computationParallelism),
             PIVOT_DISTANCE_FROM_HEAD_FLAG,

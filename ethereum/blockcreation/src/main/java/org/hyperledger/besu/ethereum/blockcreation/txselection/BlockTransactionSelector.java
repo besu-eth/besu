@@ -23,6 +23,7 @@ import static org.hyperledger.besu.plugin.data.TransactionSelectionResult.PLUGIN
 import static org.hyperledger.besu.plugin.data.TransactionSelectionResult.SELECTED;
 import static org.hyperledger.besu.plugin.data.TransactionSelectionResult.SELECTED_ROLLBACK;
 import static org.hyperledger.besu.plugin.data.TransactionSelectionResult.SELECTION_CANCELLED;
+import static org.hyperledger.besu.plugin.data.TransactionSelectionResult.SENDER_WITH_PREVIOUS_TX_NOT_SELECTED;
 import static org.hyperledger.besu.plugin.data.TransactionSelectionResult.TX_EVALUATION_TOO_LONG;
 
 import org.hyperledger.besu.datatypes.Address;
@@ -135,12 +136,17 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
   private final TransactionSelectionResults transactionSelectionResults =
       new TransactionSelectionResults();
   private final List<AbstractTransactionSelector> transactionSelectors;
+  // only without plugin selector, since the fast path skips the not selected notifications
+  private final Optional<SkipSenderTransactionSelector> fastSkipSenderSelector;
   private final SelectorsStateManager selectorsStateManager;
   private final TransactionSelectionService transactionSelectionService;
   private final PluginTransactionSelector pluginTransactionSelector;
   private final OperationTracer operationTracer;
   private final EthScheduler ethScheduler;
   private final AtomicBoolean isTimeout = new AtomicBoolean(false);
+  // Set once the selection results are handed to the block creator, see stopAcceptingCommits.
+  // Guarded by isTimeout, as commit is.
+  private boolean commitsStopped = false;
   private final long blockTxsSelectionMaxTimeNanos;
   private final long pluginTxsSelectionMaxTimeNanos;
   private final Optional<BlockAccessList.BlockAccessListBuilder> maybeBlockAccessListBuilder;
@@ -195,6 +201,13 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
     this.transactionSelectors =
         createTransactionSelectors(
             blockSelectionContext, selectorsStateManager, maybeBlockAccessListBuilder);
+    this.fastSkipSenderSelector =
+        pluginTransactionSelector == PluginTransactionSelector.ACCEPT_ALL
+            ? transactionSelectors.stream()
+                .filter(SkipSenderTransactionSelector.class::isInstance)
+                .map(SkipSenderTransactionSelector.class::cast)
+                .findFirst()
+            : Optional.empty();
     this.pluginTransactionSelector = pluginTransactionSelector;
     // Interruption is handled by the EvmKillSwitch polls inside the EVM loops, so no tracer is
     // needed for it: with no plugin tracer the selection runs the fast untraced loop. The
@@ -243,15 +256,34 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
    *     evaluation.
    */
   public TransactionSelectionResults buildTransactionListForBlock() {
-    blockSelectionContext.transactionPool().selectTransactions(this::timeLimitedSelection);
+    try {
+      blockSelectionContext.transactionPool().selectTransactions(this::timeLimitedSelection);
 
-    selectInclusionListTransactions();
+      selectInclusionListTransactions();
+    } finally {
+      // the block creator assembles the block from the results once this method returns
+      stopAcceptingCommits();
+    }
 
     LOG.atTrace()
         .setMessage("Transaction selection result {}")
         .addArgument(transactionSelectionResults::toTraceLog)
         .log();
     return transactionSelectionResults;
+  }
+
+  /**
+   * Stops any further transaction from being committed, when the selection results are handed to
+   * the block creator. A selection task that was cancelled or timed out can still be executing a
+   * transaction at that point, as the selection only waits for it for the rest of its time budget.
+   * Once this returns, no commit is in progress and none can start, so the selection results and
+   * the world state the block is assembled from no longer change. A commit that happens before,
+   * while the selection still waits for the task, includes the transaction as usual.
+   */
+  private void stopAcceptingCommits() {
+    synchronized (isTimeout) {
+      commitsStopped = true;
+    }
   }
 
   /**
@@ -452,6 +484,18 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
                           .log();
 
                       for (PendingTransaction candidateTx : candidateTransactions) {
+                        if (fastSkipSenderSelector.isPresent()
+                            && fastSkipSenderSelector
+                                .get()
+                                .isSkipped(candidateTx.getTransaction())) {
+                          // sender already skipped: record it without a full evaluation
+                          if (selectionReturned.get() || isCancelled.get() || isTimeout.get()) {
+                            break;
+                          }
+                          transactionSelectionResults.updateNotSelected(
+                              candidateTx.getTransaction(), SENDER_WITH_PREVIOUS_TX_NOT_SELECTED);
+                          continue;
+                        }
                         // the result is returned before the evaluation starts, since in case of a
                         // timeout or a cancellation the evaluation could still be running when
                         // the
@@ -745,10 +789,15 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
 
     LOG.debug("Considering only passed {} transactions for block creation", transactions.size());
 
-    transactions.forEach(
-        transaction -> evaluateTransaction(new PendingTransaction.Local.Priority(transaction)));
+    try {
+      transactions.forEach(
+          transaction -> evaluateTransaction(new PendingTransaction.Local.Priority(transaction)));
 
-    selectInclusionListTransactions();
+      selectInclusionListTransactions();
+    } finally {
+      // the block creator assembles the block from the results once this method returns
+      stopAcceptingCommits();
+    }
 
     return transactionSelectionResults;
   }
@@ -771,7 +820,10 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
     }
 
     if (evaluationResult.selected()) {
-      return commit() ? evaluationResult : BLOCK_SELECTION_TIMEOUT;
+      if (commit()) {
+        return evaluationResult;
+      }
+      return isCancelled.get() ? SELECTION_CANCELLED : BLOCK_SELECTION_TIMEOUT;
     } else {
       rollback();
       return evaluationResult;
@@ -821,11 +873,11 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
   @Override
   public boolean commit() {
     // only add this tx to the selected set if it is not too late,
-    // this needs to be done synchronously to avoid that a concurrent timeout
-    // could start packing a block while we are updating the state here
+    // this needs to be done synchronously to avoid that a concurrent timeout, or the end of the
+    // selection, could start packing a block while we are updating the state here
     final boolean isTooLate;
     synchronized (isTimeout) {
-      isTooLate = isTimeout.get();
+      isTooLate = isTimeout.get() || commitsStopped;
       if (!isTooLate) {
         // commit the state manager before executing the pending actions
         // so the onTransactionSelected method on selectors has access to
@@ -841,10 +893,19 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
     }
 
     selectionPendingActions.clear();
+
+    if (isTooLate) {
+      // The block could be being assembled from the world state by now, so do not touch it. Still
+      // discard the refused changes: a timeout is reset before the next selection phase, which
+      // would otherwise commit them along with its own transaction.
+      txWorldStateUpdater = blockWorldStateUpdater.updater();
+      return false;
+    }
+
     blockWorldStateUpdater = worldState.updater();
     txWorldStateUpdater = blockWorldStateUpdater.updater();
 
-    return !isTooLate;
+    return true;
   }
 
   @Override
