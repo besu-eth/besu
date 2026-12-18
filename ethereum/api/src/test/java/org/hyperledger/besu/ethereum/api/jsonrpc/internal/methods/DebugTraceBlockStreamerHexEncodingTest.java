@@ -174,30 +174,8 @@ public class DebugTraceBlockStreamerHexEncodingTest {
     assertThatCode(() -> streamer.streamTo(out, mapper, () -> true)).doesNotThrowAnyException();
   }
 
-  /**
-   * The first byte of an ABI Error selector is 0x08. Leading zeros are stripped (compact hex
-   * format), matching the accumulating path's StructLog.toCompactHex behaviour.
-   */
   @Test
-  public void revertReasonUsesCompactHex() throws Exception {
-    final Block block = buildBlockWithCalldata(ABI_ERROR_EMPTY, 0);
-    final DebugTraceBlockStreamer streamer =
-        new DebugTraceBlockStreamer(
-            block, TraceOptions.DEFAULT, fixture.getProtocolSchedule(), blockchainQueries);
-
-    final ByteArrayOutputStream out = new ByteArrayOutputStream();
-    streamer.streamTo(out, mapper, () -> true);
-
-    final JsonNode structLogs = getStructLogs(out);
-    final String reason = findRevertReason(structLogs);
-    assertThat(reason).isNotNull();
-    // 0x08 → high nibble stripped → "0x8c379a0..."
-    assertThat(reason).startsWith("0x8c379a0");
-  }
-
-  /** Verifies the full hex encoding length for a 100-byte revert reason in compact format. */
-  @Test
-  public void revertReasonEncodedCorrectlyFor100BytePayload() throws Exception {
+  public void revertDataIsReturnValueAndNoStructLogHasReason() throws Exception {
     final Block block = buildBlockWithCalldata(ABI_ERROR_WITH_MESSAGE, 0);
     final DebugTraceBlockStreamer streamer =
         new DebugTraceBlockStreamer(
@@ -206,12 +184,12 @@ public class DebugTraceBlockStreamerHexEncodingTest {
     final ByteArrayOutputStream out = new ByteArrayOutputStream();
     streamer.streamTo(out, mapper, () -> true);
 
-    final JsonNode structLogs = getStructLogs(out);
-    final String reason = findRevertReason(structLogs);
-    assertThat(reason).isNotNull();
-    assertThat(reason).startsWith("0x8c379a0");
-    // compact hex: "0x" + 1 (stripped high nibble of 0x08) + 99*2 = 201 chars
-    assertThat(reason).hasSize(201);
+    final JsonNode result = mapper.readTree(out.toByteArray()).get(0).get("result");
+    assertThat(result.get("failed").asBoolean()).isTrue();
+    assertThat(result.get("returnValue").asText()).isEqualTo(ABI_ERROR_WITH_MESSAGE.toHexString());
+    for (final JsonNode log : result.get("structLogs")) {
+      assertThat(log.has("reason")).isFalse();
+    }
   }
 
   /**
@@ -620,6 +598,33 @@ public class DebugTraceBlockStreamerHexEncodingTest {
     assertThat(invalid.get(0).get("op").asText()).isEqualTo("INVALID");
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  public void valueCallReportsItsCostAndForwardedGasWithoutTheStipend(final boolean enableEvmV2)
+      throws Exception {
+    final ExecutionContextTestFixture evmFixture = evmFixture(enableEvmV2);
+    // CALL(0xffff, 0xc2, 1, 0, 0, 0, 0) POP STOP, from a contract created with 1 wei
+    final Transaction tx =
+        Transaction.builder()
+            .type(TransactionType.EIP1559)
+            .nonce(0)
+            .maxPriorityFeePerGas(Wei.of(5))
+            .maxFeePerGas(Wei.of(7))
+            .gasLimit(200_000L)
+            .value(Wei.ONE)
+            .payload(Bytes.fromHexString("0x6000600060006000600160c261fffff15000"))
+            .chainId(BigInteger.valueOf(42))
+            .signAndBuild(KEY_PAIR);
+
+    final JsonNode structLogs =
+        traceBothPaths(evmFixture, blockchainQueries(evmFixture), tx, TraceOptions.DEFAULT);
+
+    final JsonNode call = structLogs.get(7);
+    assertThat(call.get("op").asText()).isEqualTo("CALL");
+    // cold account 2600, value transfer 9000, new account 25000, forwarded gas 0xffff
+    assertThat(call.get("gasCost").asLong()).isEqualTo(2_600L + 9_000L + 25_000L + 0xffffL);
+  }
+
   /**
    * The SSTORE that earns a refund shows the refund from before it, and the next step shows the new
    * refund. Both paths must agree.
@@ -850,15 +855,5 @@ public class DebugTraceBlockStreamerHexEncodingTest {
   private JsonNode getStructLogs(final ByteArrayOutputStream out) throws Exception {
     final JsonNode root = mapper.readTree(out.toByteArray());
     return root.get(0).get("result").get("structLogs");
-  }
-
-  /** Returns the "reason" field from the first struct log that has one, or null. */
-  private String findRevertReason(final JsonNode structLogs) {
-    for (final JsonNode log : structLogs) {
-      if (log.has("reason")) {
-        return log.get("reason").asText();
-      }
-    }
-    return null;
   }
 }
