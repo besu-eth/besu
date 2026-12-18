@@ -23,6 +23,8 @@ import java.util.List;
 import java.util.Optional;
 import java.util.function.Supplier;
 
+import org.jspecify.annotations.Nullable;
+
 public class GeneralStateTestCaseEipSpec {
 
   private final String fork;
@@ -36,14 +38,14 @@ public class GeneralStateTestCaseEipSpec {
   // anything
   // is run, which isn't friendly and 2) this makes it harder to parallelize this step. Anyway, this
   // is why this is a supplier: calling get() actually does the signing.
-  private final List<Supplier<Transaction>> transactionSuppliers;
+  private final List<Supplier<@Nullable Transaction>> transactionSuppliers;
 
   private final ReferenceTestWorldState initialWorldState;
 
   private final Hash expectedRootHash;
 
   // The keccak256 hash of the RLP encoding of the log series
-  private final Hash expectedLogsHash;
+  @Nullable private final Hash expectedLogsHash;
 
   private final BlockHeader blockHeader;
 
@@ -55,10 +57,10 @@ public class GeneralStateTestCaseEipSpec {
 
   public GeneralStateTestCaseEipSpec(
       final String fork,
-      final List<Supplier<Transaction>> transactionSuppliers,
+      final List<Supplier<@Nullable Transaction>> transactionSuppliers,
       final ReferenceTestWorldState initialWorldState,
       final Hash expectedRootHash,
-      final Hash expectedLogsHash,
+      @Nullable final Hash expectedLogsHash,
       final BlockHeader blockHeader,
       final int dataIndex,
       final int gasIndex,
@@ -90,7 +92,7 @@ public class GeneralStateTestCaseEipSpec {
     return expectedRootHash;
   }
 
-  public Hash getExpectedLogsHash() {
+  public @Nullable Hash getExpectedLogsHash() {
     return expectedLogsHash;
   }
 
@@ -98,7 +100,7 @@ public class GeneralStateTestCaseEipSpec {
     return transactionSuppliers.size();
   }
 
-  public Transaction getTransaction(final int txIndex) {
+  public @Nullable Transaction getTransaction(final int txIndex) {
     try {
       return transactionSuppliers.get(txIndex).get();
     } catch (RuntimeException re) {
