@@ -1,5 +1,10 @@
 # Changelog
 
+## 26.12.1
+
+### Additions and Improvements
+- Schedule the Amsterdam fork on mainnet at timestamp `1800974423` (Tue, 26 Jan 2027, 14:40:23 UTC). [#12351](https://github.com/besu-eth/besu/pull/12351)
+
 ## 26.12.0
 
 ### Breaking Changes
