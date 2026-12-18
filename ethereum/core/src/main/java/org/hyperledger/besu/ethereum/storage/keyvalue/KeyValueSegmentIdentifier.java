@@ -46,7 +46,13 @@ public enum KeyValueSegmentIdentifier implements SegmentIdentifier {
   ACCOUNT_STORAGE_ARCHIVE(
       "ACCOUNT_STORAGE_ARCHIVE", EnumSet.of(X_BONSAI_ARCHIVE), false, true, false, false, false),
   TRIE_BRANCH_STORAGE_ARCHIVE(
-      "TRIE_BRANCH_STORAGE_ARCHIVE", EnumSet.of(X_BONSAI_ARCHIVE), true, false, false, false),
+      "TRIE_BRANCH_STORAGE_ARCHIVE",
+      EnumSet.of(X_BONSAI_ARCHIVE),
+      false,
+      true,
+      false,
+      false,
+      false),
   VARIABLES(new byte[] {11}), // formerly GOQUORUM_PRIVATE_WORLD_STATE
 
   // previously supported GoQuorum private states
@@ -73,23 +79,6 @@ public enum KeyValueSegmentIdentifier implements SegmentIdentifier {
 
   KeyValueSegmentIdentifier(final byte[] id) {
     this(id, EnumSet.allOf(DataStorageFormat.class));
-  }
-
-  KeyValueSegmentIdentifier(
-      final String cfName,
-      final EnumSet<DataStorageFormat> formats,
-      final boolean containsStaticData,
-      final boolean eligibleToHighSpecFlag,
-      final boolean staticDataGarbageCollectionEnabled,
-      final boolean cacheIndexAndFilterBlocks) {
-    this(
-        cfName,
-        formats,
-        containsStaticData,
-        eligibleToHighSpecFlag,
-        staticDataGarbageCollectionEnabled,
-        cacheIndexAndFilterBlocks,
-        true);
   }
 
   KeyValueSegmentIdentifier(
