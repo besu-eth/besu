@@ -20,7 +20,8 @@ import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.ethereum.chain.Blockchain;
 import org.hyperledger.besu.ethereum.proof.WorldStateProof;
 import org.hyperledger.besu.ethereum.proof.WorldStateProofProvider;
-import org.hyperledger.besu.ethereum.trie.MerkleTrieException;
+import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.history.ArchiveHistoricalStorage;
+import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.history.ArchiveHistoryWriter;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.trienode.ArchiveHistoryReader;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.trienode.ArchiveNodeHistoryStore;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.trienode.ArchiveNodeHistoryStore.ArchivedBlock;
@@ -30,12 +31,12 @@ import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.code.BonsaiCodeCache;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.provider.BonsaiWorldStateProvider;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiWorldStateKeyValueStorage;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.trienode.BonsaiTrieNodeStrategy;
-import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.PathBasedWorldState;
+import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.BonsaiWorldState;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.WorldStateConfig;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.accumulator.preload.BonsaiCachedMerkleTrieLoader;
+import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.accumulator.preload.NoOpBonsaiCachedMerkleTrieLoader;
 import org.hyperledger.besu.ethereum.worldstate.DataStorageConfiguration;
 import org.hyperledger.besu.ethereum.worldstate.ExtraStorageConfiguration;
-import org.hyperledger.besu.ethereum.worldstate.FlatDbMode;
 import org.hyperledger.besu.ethereum.worldstate.WorldStateQueryParams;
 import org.hyperledger.besu.ethereum.worldstate.WorldStateStorageCoordinator;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
@@ -43,17 +44,22 @@ import org.hyperledger.besu.plugin.ServiceManager;
 import org.hyperledger.besu.plugin.data.BlockHeader;
 import org.hyperledger.besu.plugin.services.MetricsSystem;
 import org.hyperledger.besu.plugin.services.storage.SegmentedKeyValueStorage;
+import org.hyperledger.besu.plugin.services.storage.SnappableKeyValueStorage;
+import org.hyperledger.besu.plugin.services.storage.SnappedKeyValueStorage;
 import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
 
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
 import com.google.common.annotations.VisibleForTesting;
+import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.units.bigints.UInt256;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -65,10 +71,12 @@ public class BonsaiArchiveWorldStateProvider extends BonsaiWorldStateProvider {
   /** Blocks a block must be buried under before it is archived on chains without finality. */
   static final long CONFIRMATION_DEPTH = 128;
 
+  private static final long HISTORY_WAIT_SECONDS = 5;
+
   private final BonsaiWorldStateKeyValueStorage archiveReadStorage;
   private final BonsaiCodeCache codeCache;
-  private final WorldStateConfig archiveWorldStateConfig;
-  private volatile LongSupplier archiveMigrationProgressSupplier = () -> -1L;
+  private final WorldStateConfig historyWorldStateConfig;
+  private final ArchiveHistoryWriter historyWriter;
 
   private final ArchiveNodeHistoryStore archiveHistoryStore;
   private final ArchiveHistoryReader archiveHistoryReader;
@@ -103,7 +111,8 @@ public class BonsaiArchiveWorldStateProvider extends BonsaiWorldStateProvider {
     this.codeCache = codeCache;
     this.instantFinality = hasInstantFinality(genesisConfigOptions);
     this.networkHead = networkHead;
-    this.archiveWorldStateConfig =
+    // history serves values only: it holds no trie nodes
+    this.historyWorldStateConfig =
         WorldStateConfig.newBuilder(worldStateConfig).trieDisabled(true).build();
     final BonsaiArchiveReadFlatDbStrategyProvider archiveProvider =
         new BonsaiArchiveReadFlatDbStrategyProvider(metricsSystem, dataStorageConfiguration);
@@ -117,6 +126,8 @@ public class BonsaiArchiveWorldStateProvider extends BonsaiWorldStateProvider {
             worldStateKeyValueStorage.getCurrentVersion());
     final SegmentedKeyValueStorage liveStorage =
         worldStateKeyValueStorage.getComposedWorldStateStorage();
+    this.historyWriter = new ArchiveHistoryWriter(liveStorage);
+    trieLogManager.setHistoryListener(historyWriter);
     this.archiveHistoryStore = new ArchiveNodeHistoryStore(liveStorage);
     this.archiveHistoryReader = new ArchiveHistoryReader(archiveHistoryStore);
     final ExtraStorageConfiguration.Unstable unstable =
@@ -195,50 +206,149 @@ public class BonsaiArchiveWorldStateProvider extends BonsaiWorldStateProvider {
 
   @Override
   public void close() {
+    // drains queued history writes before the storage they write to closes
+    trieLogManager.setHistoryListener(null);
+    historyWriter.close();
     archiveTrieNodeStrategy.ifPresent(ArchiveTrieNodeStrategy::close);
     super.close();
   }
 
   @Override
   public Optional<MutableWorldState> getWorldState(final WorldStateQueryParams queryParams) {
-    if (isHistoricalQuery(queryParams)) {
-      LOG.debug(
-          "Returning archive state without verifying state root for block {}",
-          queryParams.getBlockHeader().getNumber());
-      final BonsaiArchiveWorldState archiveWorldState =
-          new BonsaiArchiveWorldState(
-              this, archiveReadStorage, evmConfiguration, archiveWorldStateConfig, codeCache);
-      // Freeze before persisting: BonsaiArchiveWorldState.freezeStorage() wraps in
-      // BonsaiArchiveWorldStateLayerStorage, which passes the LayeredKeyValueStorage (holding the
-      // historical WORLD_BLOCK_NUMBER_KEY) to the flat-DB strategy rather than the raw RocksDB
-      // parent, ensuring archive reads use the queried block number, not the current HEAD.
-      archiveWorldState.freezeStorage();
-      return rollMutableArchiveStateToBlockHash(
-          archiveWorldState, queryParams.getBlockHeader().getBlockHash());
+    if (isServedFromHistory(queryParams)) {
+      final BlockHeader header = queryParams.getBlockHeader();
+      // no consistent view of history is no answer, rather than a wrong one
+      return openHistory(header.getNumber()).map(storage -> historyWorldState(storage, header));
     }
     return super.getWorldState(queryParams);
   }
 
-  /**
-   * Sets the supplier used by {@code isHistoricalQuery} to check the highest block number that has
-   * been migrated to Bonsai archive storage.
-   *
-   * <p>Until this is called, the default supplier returns {@code -1}, which denies all
-   * archive-backed historical queries and falls back to trie-log rollback via {@code super}.
-   *
-   * @param supplier returns the highest block number available in Bonsai archive storage
-   */
-  public void setArchiveMigrationProgressSupplier(final LongSupplier supplier) {
-    this.archiveMigrationProgressSupplier = supplier;
+  private boolean isServedFromHistory(final WorldStateQueryParams queryParams) {
+    final BlockHeader header = queryParams.getBlockHeader();
+    if (header == null
+        || queryParams.shouldWorldStateUpdateHead()
+        || queryParams.getBlockAccessListOverlay().isPresent()) {
+      return false;
+    }
+    final long head = blockchain.getChainHeadHeader().getNumber();
+    final long maxLayers = trieLogManager.getMaxLayersToLoad();
+    final boolean insideWindow = head - header.getNumber() < maxLayers;
+    // A block run on a view without a trie computes the wrong state root, and block validation
+    // asks for the parent of a sibling payload this way. Inside Bonsai's window it has a real
+    // trie, from a cached layer or a trie log roll.
+    if (insideWindow && !historyHasTrie()) {
+      return false;
+    }
+    // a recent block's state held in memory is cheaper than history; the cache keeps one block
+    // more than Bonsai serves
+    final boolean cached = worldStateCacheManager.contains(header.getBlockHash()) && insideWindow;
+    return header.getNumber() < head
+        && !cached
+        // history holds canonical blocks only, read against a head state at the chain head
+        && isCanonicalBlock(header)
+        && worldStateKeyValueStorage
+            .getWorldStateBlockHash()
+            .filter(blockchain.getChainHeadHash()::equals)
+            .isPresent();
   }
 
-  private boolean isHistoricalQuery(final WorldStateQueryParams queryParams) {
-    final long queryBlock = queryParams.getBlockHeader().getNumber();
-    return worldStateKeyValueStorage.getFlatDbMode().equals(FlatDbMode.ARCHIVE)
-        && !queryParams.shouldWorldStateUpdateHead()
-        && blockchain.getChainHeadHeader().getNumber() - queryBlock
-            >= trieLogManager.getMaxLayersToLoad()
-        && archiveMigrationProgressSupplier.getAsLong() >= queryBlock;
+  // history holds values only until node history can be read
+  private boolean historyHasTrie() {
+    return false;
+  }
+
+  private MutableWorldState historyWorldState(
+      final ArchiveHistoricalStorage storage, final BlockHeader header) {
+    final BonsaiWorldState worldState =
+        new BonsaiWorldState(
+            storage,
+            NoOpBonsaiCachedMerkleTrieLoader.INSTANCE,
+            worldStateCacheManager,
+            trieLogManager,
+            evmConfiguration,
+            historyWorldStateConfig,
+            codeCache);
+    worldState.resetWorldStateTo(header);
+    // frozen, so a block run on it keeps only its trie log. The layer holds the storage open, which
+    // is then closed with it.
+    worldState.freezeStorage();
+    try {
+      storage.close();
+    } catch (final Exception e) {
+      throw new IllegalStateException(e);
+    }
+    return worldState;
+  }
+
+  /**
+   * A view of the state at {@code block} on a snapshot that holds the head and the history of every
+   * block after {@code block} up to that head, so a block landing mid read can't leak into it.
+   * Empty when history below the block is not kept, or is still being written.
+   */
+  private Optional<ArchiveHistoricalStorage> openHistory(final long block) {
+    // a reorg moves the head through several states, so retry for a while rather than a few times
+    final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(HISTORY_WAIT_SECONDS);
+    for (int attempt = 0; System.nanoTime() < deadline; attempt++) {
+      if (attempt > 0) {
+        LockSupport.parkNanos(1_000_000L);
+      }
+      final Hash headHash = blockchain.getChainHeadHash();
+      final long headNumber = blockchain.getChainHeadHeader().getNumber();
+      historyWriter.awaitWrittenAbove(block);
+      final Optional<SnappedKeyValueStorage> snapshot =
+          historyWriter.snapshotFor(
+              (SnappableKeyValueStorage) worldStateKeyValueStorage.getComposedWorldStateStorage(),
+              block,
+              headNumber);
+      if (snapshot.isEmpty()) {
+        continue;
+      }
+      if (block < historyWriter.lowestReadable(snapshot.get())) {
+        closeQuietly(snapshot.get());
+        LOG.debug("No history kept for block {}", block);
+        return Optional.empty();
+      }
+      final ArchiveHistoricalStorage storage =
+          new ArchiveHistoricalStorage(
+              worldStateKeyValueStorage, snapshot.get(), block, this::isCanonical);
+      if (storage.getWorldStateBlockHash().filter(headHash::equals).isEmpty()) {
+        // the head moved after it was read: look again
+        closeQuietly(storage);
+        continue;
+      }
+      return Optional.of(storage);
+    }
+    LOG.debug("History above block {} is still being written", block);
+    return Optional.empty();
+  }
+
+  private static void closeQuietly(final AutoCloseable closeable) {
+    try {
+      closeable.close();
+    } catch (final Exception e) {
+      LOG.debug("Closing history snapshot failed", e);
+    }
+  }
+
+  private boolean isCanonical(final long number, final Bytes tag) {
+    return blockchain
+        .getBlockHashByNumber(number)
+        .filter(h -> h.getBytes().slice(0, ArchiveHistoryWriter.TAG_BYTES).equals(tag))
+        .isPresent();
+  }
+
+  @Override
+  public boolean isWorldStateAvailable(final Hash rootHash, final Hash blockHash) {
+    return super.isWorldStateAvailable(rootHash, blockHash) || isReadableFromHistory(blockHash);
+  }
+
+  private boolean isReadableFromHistory(final Hash blockHash) {
+    return blockchain
+        .getBlockHeader(blockHash)
+        .filter(this::isCanonicalBlock)
+        .filter(header -> header.getNumber() <= blockchain.getChainHeadHeader().getNumber())
+        .filter(header -> header.getNumber() >= historyWriter.lowestReadable())
+        .isPresent();
   }
 
   @Override
@@ -272,36 +382,5 @@ public class BonsaiArchiveWorldStateProvider extends BonsaiWorldStateProvider {
         .getBlockHashByNumber(blockHeader.getNumber())
         .filter(blockHeader.getBlockHash()::equals)
         .isPresent();
-  }
-
-  // Archive-specific rollback behaviour. There is no trie-log roll forward/backward, we just roll
-  // back the state root, block hash and block number
-  protected Optional<MutableWorldState> rollMutableArchiveStateToBlockHash(
-      final PathBasedWorldState mutableState, final Hash blockHash) {
-    if (LOG.isTraceEnabled()) {
-      LOG.trace(
-          "Rolling mutable archive world state to block hash {}",
-          blockHash.getBytes().toHexString());
-    }
-    try {
-      // Simply persist the block hash/number and state root for this archive state
-      mutableState.persist(blockchain.getBlockHeader(blockHash).get());
-      LOG.trace(
-          "Archive rolling finished, {} now at {}",
-          mutableState.getWorldStateStorage().getClass().getSimpleName(),
-          blockHash);
-      return Optional.of(mutableState);
-    } catch (final MerkleTrieException re) {
-      // need to throw to trigger the heal
-      throw re;
-    } catch (final Exception e) {
-      LOG.atInfo()
-          .setMessage("State rolling failed on {} for block hash {}: {}")
-          .addArgument(mutableState.getWorldStateStorage().getClass().getSimpleName())
-          .addArgument(blockHash)
-          .addArgument(e)
-          .log();
-      return Optional.empty();
-    }
   }
 }

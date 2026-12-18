@@ -264,13 +264,21 @@ public abstract class PathBasedWorldStateCacheManager implements StorageSubscrib
                     .or(
                         () -> {
                           // if not cached already, maybe fetch and cache this worldstate
-                          var maybeWorldState =
+                          final var maybeWorldState =
                               archive
                                   .getWorldState(withBlockHeaderAndNoUpdateNodeHead(header))
                                   .map(BonsaiWorldState.class::cast);
-                          maybeWorldState.ifPresent(
-                              ws -> addCachedLayer(header, header.getStateRoot(), ws));
-                          return maybeWorldState.map(BonsaiWorldState::getWorldStateStorage);
+                          if (maybeWorldState.isEmpty()) {
+                            return Optional.empty();
+                          }
+                          final BonsaiWorldState worldState = maybeWorldState.get();
+                          if (worldState.getWorldStateStorage().isHistorical()) {
+                            // a history view is a snapshot of one read, not a layer to keep
+                            worldState.close();
+                            return Optional.empty();
+                          }
+                          addCachedLayer(header, header.getStateRoot(), worldState);
+                          return Optional.of(worldState.getWorldStateStorage());
                         }));
   }
 
