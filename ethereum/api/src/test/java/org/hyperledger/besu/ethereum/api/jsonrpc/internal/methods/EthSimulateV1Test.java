@@ -93,8 +93,7 @@ public class EthSimulateV1Test {
             protocolSchedule,
             transactionSimulator,
             miningConfiguration,
-            apiConfiguration,
-            false);
+            apiConfiguration);
   }
 
   @Test

@@ -201,10 +201,7 @@ public class EthJsonRpcMethods extends ApiGroupJsonRpcMethods {
                 protocolSchedule,
                 transactionSimulator,
                 miningConfiguration,
-                apiConfiguration,
-                genesisConfigOptions.isQbft()
-                    || genesisConfigOptions.isIbft2()
-                    || genesisConfigOptions.isClique()),
+                apiConfiguration),
             new EthGetBlockAccessList(blockchainQueries));
     return map;
   }

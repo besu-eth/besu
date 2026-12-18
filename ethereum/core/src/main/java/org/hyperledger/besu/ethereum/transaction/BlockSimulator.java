@@ -113,7 +113,6 @@ public class BlockSimulator {
   private final MiningConfiguration miningConfiguration;
   private final Blockchain blockchain;
   private final long rpcGasCap;
-  private final boolean useConsensusBlockPeriod;
 
   public BlockSimulator(
       final WorldStateArchive worldStateArchive,
@@ -122,25 +121,6 @@ public class BlockSimulator {
       final MiningConfiguration miningConfiguration,
       final Blockchain blockchain,
       final long rpcGasCap) {
-    this(
-        worldStateArchive,
-        protocolSchedule,
-        transactionSimulator,
-        miningConfiguration,
-        blockchain,
-        rpcGasCap,
-        false);
-  }
-
-  public BlockSimulator(
-      final WorldStateArchive worldStateArchive,
-      final ProtocolSchedule protocolSchedule,
-      final TransactionSimulator transactionSimulator,
-      final MiningConfiguration miningConfiguration,
-      final Blockchain blockchain,
-      final long rpcGasCap,
-      final boolean useConsensusBlockPeriod) {
-    this.useConsensusBlockPeriod = useConsensusBlockPeriod;
     this.worldStateArchive = worldStateArchive;
     this.protocolSchedule = protocolSchedule;
     this.transactionSimulator = transactionSimulator;
@@ -235,12 +215,10 @@ public class BlockSimulator {
 
     // Fill gaps between blocks and set the correct block number and timestamp
     List<BlockStateCall> blockStateCalls =
-        useConsensusBlockPeriod
-            ? fillBlockStateCalls(
-                simulationParameter.getBlockStateCalls(),
-                blockHeader,
-                (number, timestamp) -> timestampStepSeconds(blockHeader, number, timestamp))
-            : fillBlockStateCalls(simulationParameter.getBlockStateCalls(), blockHeader);
+        fillBlockStateCalls(
+            simulationParameter.getBlockStateCalls(),
+            blockHeader,
+            (number, timestamp) -> timestampStepSeconds(blockHeader, number, timestamp));
 
     BlockHeader currentBlockHeader = blockHeader;
     HashMap<Long, Hash> blockHashCache = HashMap.newHashMap(countStateCalls + 1);

@@ -63,8 +63,7 @@ public class EthSimulateV1 extends AbstractBlockParameterOrBlockHashMethod {
       final ProtocolSchedule protocolSchedule,
       final TransactionSimulator transactionSimulator,
       final MiningConfiguration miningConfiguration,
-      final ApiConfiguration apiConfiguration,
-      final boolean useConsensusBlockPeriod) {
+      final ApiConfiguration apiConfiguration) {
     super(blockchainQueries);
     this.protocolSchedule = protocolSchedule;
     this.blockSimulator =
@@ -74,8 +73,7 @@ public class EthSimulateV1 extends AbstractBlockParameterOrBlockHashMethod {
             transactionSimulator,
             miningConfiguration,
             blockchainQueries.getBlockchain(),
-            apiConfiguration.getGasCap(),
-            useConsensusBlockPeriod);
+            apiConfiguration.getGasCap());
 
     this.blockImportTracerProvider =
         Optional.ofNullable(serviceManager)

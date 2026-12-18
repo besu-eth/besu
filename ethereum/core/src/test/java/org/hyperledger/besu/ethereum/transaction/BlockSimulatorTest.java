@@ -158,7 +158,7 @@ public class BlockSimulatorTest {
   }
 
   @ParameterizedTest
-  @ValueSource(longs = {1000, 2000, 3000, 5000})
+  @ValueSource(longs = {1000, 2000, 3000, 5000, 6000, 12000, 13000})
   public void shouldUseConsensusPeriodForGapBlocks(final long periodMillis) {
     when(protocolSpec.getSlotDuration()).thenReturn(Duration.ofMillis(periodMillis));
     when(protocolSpec.getBlockRewardProcessor()).thenReturn(mock(BlockRewardProcessor.class));
@@ -169,8 +169,7 @@ public class BlockSimulatorTest {
             transactionSimulator,
             miningConfiguration,
             blockchain,
-            0,
-            true);
+            0);
     final BlockStateCall call =
         new BlockStateCall(List.of(), BlockOverrides.builder().blockNumber(3L).build(), null);
     final var results =
@@ -182,6 +181,27 @@ public class BlockSimulatorTest {
     assertThat(results)
         .extracting(result -> result.getBlock().getHeader().getTimestamp())
         .containsExactly(seconds, seconds * 2, seconds * 3);
+  }
+
+  @Test
+  public void shouldHonorExplicitTimestampWithScheduledPeriod() {
+    when(protocolSpec.getSlotDuration()).thenReturn(Duration.ofSeconds(6));
+    when(protocolSpec.getBlockRewardProcessor()).thenReturn(mock(BlockRewardProcessor.class));
+    final var parameter =
+        new BlockSimulationParameter(
+            List.of(
+                new BlockStateCall(
+                    List.of(), BlockOverrides.builder().timestamp(50L).build(), null),
+                new BlockStateCall(List.of(), null, null)),
+            false,
+            false,
+            false);
+    final var results =
+        blockSimulator.process(
+            blockHeader, parameter, InMemoryKeyValueStorageProvider.createInMemoryWorldState());
+    assertThat(results)
+        .extracting(result -> result.getBlock().getHeader().getTimestamp())
+        .containsExactly(50L, 56L);
   }
 
   @Test
@@ -202,8 +222,7 @@ public class BlockSimulatorTest {
             transactionSimulator,
             miningConfiguration,
             blockchain,
-            0,
-            true);
+            0);
     final BlockStateCall call = new BlockStateCall(List.of(), null, null);
     final var results =
         simulator.process(

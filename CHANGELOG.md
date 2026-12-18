@@ -23,6 +23,7 @@
 - The `evmstacksize` genesis option is deprecated and will be removed in a future release; system calls already ignore it and use a stack size of 1024. [#11871](https://github.com/besu-eth/besu/pull/11871)
 
 ### Bug fixes
+- `eth_simulateV1` derives automatic timestamps from the protocol schedule's block period, including generated gap blocks. QBFT, IBFT 2.0 and Clique simulations now use their configured block period. [#12302](https://github.com/besu-eth/besu/pull/12302)
 - `besu operator generate-log-bloom-cache` now writes the cache segment containing the chain head when the head is the first block in that segment. This includes chains containing only the genesis block. [#12274](https://github.com/besu-eth/besu/pull/12274)
 - On QBFT, IBFT 2.0 and Clique chains, `eth_estimateGas` against `pending` no longer advances the simulated block timestamp by the PoS slot duration (default 12s) after Paris. It uses the consensus `blockperiodseconds` again. Test-only `xblockperiodmilliseconds` below 1s is rounded up to a 1s slot for that pending-header advance (block production still uses the raw millis). Other pending-block RPCs such as `eth_simulateV1` still use the PoS slot duration and will be fixed in a follow-up. [#12191](https://github.com/besu-eth/besu/issues/12191) [#12199](https://github.com/besu-eth/besu/pull/12199)
 - `eth_simulateV1` answers four more invalid calls with the codes of the execution-apis spec instead of `-32603 Internal error`: init code over the size limit returns `-38025`, an up-front cost of 2^256 wei or more returns `-38014`, a priority fee above the fee cap returns `-32602`, and a chain id of another chain returns `-32000`. [#12187](https://github.com/besu-eth/besu/issues/12187)
@@ -77,7 +78,6 @@
 - The `evmstacksize` genesis option is deprecated and will be removed in a future release; system calls already ignore it and use a stack size of 1024. [#11871](https://github.com/besu-eth/besu/pull/11871)
 
 ### Bug fixes
-- `eth_simulateV1` uses the configured block period for automatic timestamps on QBFT, IBFT 2.0 and Clique, including generated gap blocks. [#12299](https://github.com/besu-eth/besu/issues/12299)
 - DiscV5 no longer stops dialing discovered peers when one of its node records has no IP address. Such records are skipped instead of failing the whole peer connection sweep or DiscV5 discovery round.
 - DiscV5 now removes peers from its table when they stop being permitted (for example, a node added to the denylist). The removal used the peer's public key where the table is keyed by node ID, so it had no effect.
 - The Engine API port limits the total size of request bodies it processes at once (`--Xengine-rpc-max-active-request-bytes`), answering requests over the limit with HTTP 429, and rejects requests with a missing or invalid JWT earlier. A new `rejected_engine_request_count` metric counts the rejections.
