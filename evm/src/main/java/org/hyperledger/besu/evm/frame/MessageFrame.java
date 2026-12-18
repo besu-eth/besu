@@ -1521,6 +1521,17 @@ public class MessageFrame {
   }
 
   /**
+   * Removes and returns the delegate that an EIP-7851 SETSELFDELEGATE recorded for this frame's
+   * recipient. A creation frame takes the delegation of the account it creates when its initcode
+   * completes, so that the top-level write never sets that account's code.
+   *
+   * @return the pending delegate, or empty if none was pending
+   */
+  public Optional<Address> takePendingDelegation() {
+    return txContext.takePendingDelegation(recipient);
+  }
+
+  /**
    * Writes the EIP-7851 delegations pending in this transaction and clears them. Called when a
    * top-level frame ends successfully.
    *
