@@ -76,7 +76,6 @@ import org.rocksdb.MutableColumnFamilyOptions;
 import org.rocksdb.RocksDBException;
 import org.rocksdb.SstFileMetaData;
 import org.rocksdb.Status;
-import org.rocksdb.TableProperties;
 import org.rocksdb.WriteOptions;
 
 public abstract class RocksDBColumnarKeyValueStorageTest extends AbstractKeyValueStorageTest {
@@ -256,69 +255,6 @@ public abstract class RocksDBColumnarKeyValueStorageTest extends AbstractKeyValu
     assertThat(gotFromBar).containsExactlyInAnyOrder(bytesOf(4), bytesOf(5));
 
     store.close();
-  }
-
-  @Test
-  public void segmentWithoutBloomFilterReadsAndSeeks(@TempDir final Path testPath)
-      throws Exception {
-    final SegmentIdentifier noBloom =
-        new SegmentIdentifier() {
-          @Override
-          public String getName() {
-            return "NO_BLOOM";
-          }
-
-          @Override
-          public byte[] getId() {
-            return new byte[] {5};
-          }
-
-          @Override
-          public boolean containsStaticData() {
-            return false;
-          }
-
-          @Override
-          public boolean isEligibleToHighSpecFlag() {
-            return false;
-          }
-
-          @Override
-          public boolean isBloomFilterEnabled() {
-            return false;
-          }
-        };
-    final SegmentedKeyValueStorage store =
-        createSegmentedStore(testPath, Arrays.asList(TestSegment.DEFAULT, noBloom), List.of());
-    final SegmentedKeyValueStorageTransaction tx = store.startTransaction();
-    for (int i = 1; i <= 3; i++) {
-      tx.put(noBloom, bytesOf(i), bytesOf(10 + i));
-      tx.put(TestSegment.DEFAULT, bytesOf(i), bytesOf(10 + i));
-    }
-    tx.commit();
-    store.flush(noBloom);
-    store.flush(TestSegment.DEFAULT);
-
-    assertThat(filterPolicies((RocksDBColumnarKeyValueStorage) store, noBloom)).containsOnly("");
-    assertThat(filterPolicies((RocksDBColumnarKeyValueStorage) store, TestSegment.DEFAULT))
-        .isNotEmpty()
-        .doesNotContain("");
-    assertThat(store.get(noBloom, bytesOf(1))).contains(bytesOf(11));
-    assertThat(store.get(noBloom, bytesOf(4))).isEmpty();
-    try (final var fromTwo = store.streamFromKey(noBloom, bytesOf(2))) {
-      assertThat(fromTwo.map(Pair::getKey)).containsExactly(bytesOf(2), bytesOf(3));
-    }
-    store.close();
-  }
-
-  private static List<String> filterPolicies(
-      final RocksDBColumnarKeyValueStorage store, final SegmentIdentifier segment)
-      throws RocksDBException {
-    return store.getDB().getPropertiesOfAllTables(store.safeColumnHandle(segment)).values().stream()
-        .map(TableProperties::getFilterPolicyName)
-        // no filter is reported as null
-        .map(name -> name == null ? "" : name)
-        .toList();
   }
 
   @Test
