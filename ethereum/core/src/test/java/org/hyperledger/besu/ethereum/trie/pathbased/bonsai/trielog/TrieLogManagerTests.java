@@ -31,6 +31,7 @@ import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.BlockHeaderTestFixture;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.code.BonsaiCodeCache;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiWorldStateKeyValueStorage;
+import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiWorldStateLayerStorage;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.BonsaiWorldState;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.accumulator.BonsaiWorldStateUpdateAccumulator;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
@@ -77,7 +78,7 @@ class TrieLogManagerTests {
     lenient()
         .when(bonsaiWorldState.getWorldStateStorage())
         .thenReturn(bonsaiWorldStateKeyValueStorage);
-    when(bonsaiWorldStateKeyValueStorage.updater()).thenReturn(mockedUpdater);
+    lenient().when(bonsaiWorldStateKeyValueStorage.updater()).thenReturn(mockedUpdater);
     when(mockedUpdater.getTrieLogStorageTransaction()).thenReturn(mockedTrieLogTransaction);
 
     trieLogManager = new TrieLogManager(blockchain, bonsaiWorldStateKeyValueStorage, 512, null);
@@ -124,6 +125,51 @@ class TrieLogManagerTests {
     save.run();
 
     assertThat(eventFired.get()).isTrue();
+    verify(mockedTrieLogTransaction)
+        .put(eq(blockHeader.getBlockHash().getBytes().toArrayUnsafe()), any());
+  }
+
+  @Test
+  void historyListenerIsToldOnceWhenATrieLogIsFirstSaved() {
+    final TrieLogHistoryListener listener = mock(TrieLogHistoryListener.class);
+    trieLogManager.setHistoryListener(listener);
+
+    trieLogManager.saveTrieLog(bonsaiUpdater, Hash.ZERO, blockHeader, bonsaiWorldState);
+    verify(listener).onTrieLogSaved(eq(blockHeader), any(TrieLog.class));
+
+    // the trie log now exists, as on a roll of the head state or a re-execution after a reorg
+    when(bonsaiWorldStateKeyValueStorage.getTrieLog(blockHeader.getBlockHash()))
+        .thenReturn(Optional.of(new byte[0]));
+    trieLogManager.saveTrieLog(bonsaiUpdater, Hash.ZERO, blockHeader, bonsaiWorldState);
+
+    verify(listener, times(1)).onTrieLogSaved(any(), any());
+  }
+
+  @Test
+  void historyListenerIsToldWhenADeferredTrieLogIsSaved() {
+    final TrieLogHistoryListener listener = mock(TrieLogHistoryListener.class);
+    trieLogManager.setHistoryListener(listener);
+
+    final Runnable save = trieLogManager.deferTrieLog(bonsaiUpdater, Hash.ZERO, blockHeader);
+    verify(listener, never()).onTrieLogSaved(any(), any());
+    save.run();
+
+    verify(listener).onTrieLogSaved(eq(blockHeader), any(TrieLog.class));
+  }
+
+  @Test
+  void historyListenerIsNotToldOfATrieLogSavedToAFrozenLayer() {
+    final TrieLogHistoryListener listener = mock(TrieLogHistoryListener.class);
+    trieLogManager.setHistoryListener(listener);
+    final BonsaiWorldStateLayerStorage layer = mock(BonsaiWorldStateLayerStorage.class);
+    when(layer.updater()).thenReturn(mockedUpdater);
+    final BonsaiWorldState frozenWorldState = mock(BonsaiWorldState.class);
+    when(frozenWorldState.getWorldStateStorage()).thenReturn(layer);
+
+    trieLogManager.saveTrieLog(bonsaiUpdater, Hash.ZERO, blockHeader, frozenWorldState);
+
+    verify(listener, never()).onTrieLogSaved(any(), any());
+    // the trie log is still stored, to the layer
     verify(mockedTrieLogTransaction)
         .put(eq(blockHeader.getBlockHash().getBytes().toArrayUnsafe()), any());
   }

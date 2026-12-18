@@ -16,6 +16,7 @@ package org.hyperledger.besu.ethereum.trie.pathbased.bonsai.trielog;
 
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.ethereum.chain.Blockchain;
+import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiSnapshotWorldStateKeyValueStorage;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiWorldStateKeyValueStorage;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.PathBasedWorldState;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.accumulator.PathBasedWorldStateUpdateAccumulator;
@@ -49,6 +50,7 @@ public class TrieLogManager {
 
   protected final TrieLogFactory trieLogFactory;
   private final boolean canDeferTrieLog;
+  private volatile TrieLogHistoryListener historyListener;
 
   public TrieLogManager(
       final Blockchain blockchain,
@@ -71,6 +73,15 @@ public class TrieLogManager {
    */
   public boolean canDeferTrieLog() {
     return canDeferTrieLog;
+  }
+
+  /**
+   * Sets the listener told of each block when its trie log is first saved.
+   *
+   * @param listener the listener, or null for none
+   */
+  public void setHistoryListener(final TrieLogHistoryListener listener) {
+    this.historyListener = listener;
   }
 
   public void saveTrieLog(
@@ -114,6 +125,13 @@ public class TrieLogManager {
       try {
         final TrieLog trieLog = prepareTrieLog(forBlockHeader, localUpdater);
         persistTrieLog(forBlockHeader, forWorldStateRootHash, trieLog, stateUpdater);
+        final TrieLogHistoryListener listener = historyListener;
+        // Only a trie log stored to the root storage is the block's first save: a frozen state
+        // stores into a layer that is dropped, and the same block can be saved there again and
+        // again. Reads skip blocks off the canonical chain.
+        if (listener != null && !(storage instanceof BonsaiSnapshotWorldStateKeyValueStorage)) {
+          listener.onTrieLogSaved(forBlockHeader, trieLog);
+        }
 
         // notify trie log added observers, synchronously
         trieLogObservers.forEach(o -> o.onTrieLogAdded(new TrieLogAddedEvent(trieLog)));

@@ -258,6 +258,47 @@ public abstract class RocksDBColumnarKeyValueStorageTest extends AbstractKeyValu
   }
 
   @Test
+  public void segmentWithoutBloomFilterReadsAndSeeks(@TempDir final Path testPath)
+      throws Exception {
+    final SegmentIdentifier noBloom =
+        new SegmentIdentifier() {
+          @Override
+          public String getName() {
+            return "NO_BLOOM";
+          }
+
+          @Override
+          public byte[] getId() {
+            return new byte[] {5};
+          }
+
+          @Override
+          public boolean containsStaticData() {
+            return false;
+          }
+
+          @Override
+          public boolean isEligibleToHighSpecFlag() {
+            return false;
+          }
+
+          @Override
+          public boolean isBloomFilterEnabled() {
+            return false;
+          }
+        };
+    final SegmentedKeyValueStorage store =
+        createSegmentedStore(testPath, Arrays.asList(TestSegment.DEFAULT, noBloom), List.of());
+    final SegmentedKeyValueStorageTransaction tx = store.startTransaction();
+    tx.put(noBloom, bytesOf(1), bytesOf(10));
+    tx.commit();
+
+    assertThat(store.get(noBloom, bytesOf(1))).contains(bytesOf(10));
+    assertThat(store.get(noBloom, bytesOf(2))).isEmpty();
+    store.close();
+  }
+
+  @Test
   public void dbShouldIgnoreExperimentalSegmentsIfNotExisted(@TempDir final Path testPath)
       throws Exception {
     // Create new db should ignore experimental column family
