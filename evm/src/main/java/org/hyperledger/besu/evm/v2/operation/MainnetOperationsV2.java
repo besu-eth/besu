@@ -575,6 +575,9 @@ public final class MainnetOperationsV2 {
 
     // EIP-7851: SETSELFDELEGATE
     registry.put(new SetSelfDelegateOperationV2(gasCalculator));
+
+    // EIP-8563: KECCAKF1600
+    registry.put(new KeccakF1600OperationV2(gasCalculator));
   }
 
   /**
