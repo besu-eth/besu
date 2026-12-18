@@ -54,7 +54,8 @@ import org.apache.tuweni.bytes.Bytes;
   "v",
   "r",
   "s",
-  "blobVersionedHashes"
+  "blobVersionedHashes",
+  "frames"
 })
 public class TransactionBaseResult implements TransactionResult, JsonRpcResult {
 
@@ -96,6 +97,9 @@ public class TransactionBaseResult implements TransactionResult, JsonRpcResult {
 
   @JsonInclude(JsonInclude.Include.NON_NULL)
   private final List<CodeDelegationResult> authorizationList;
+
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  private final List<FrameResult> frames;
 
   public TransactionBaseResult(final Transaction transaction) {
     this(transaction, Optional.empty());
@@ -163,6 +167,8 @@ public class TransactionBaseResult implements TransactionResult, JsonRpcResult {
             .getCodeDelegationList()
             .map(cds -> cds.stream().map(CodeDelegationResult::new).toList())
             .orElse(null);
+    this.frames =
+        transaction.getFrames().map(fs -> fs.stream().map(FrameResult::from).toList()).orElse(null);
   }
 
   @JsonGetter(value = "accessList")
@@ -272,6 +278,11 @@ public class TransactionBaseResult implements TransactionResult, JsonRpcResult {
   @JsonGetter(value = "authorizationList")
   public List<CodeDelegationResult> getAuthorizationList() {
     return authorizationList;
+  }
+
+  @JsonGetter(value = "frames")
+  public List<FrameResult> getFrames() {
+    return frames;
   }
 
   @JsonInclude(JsonInclude.Include.ALWAYS)

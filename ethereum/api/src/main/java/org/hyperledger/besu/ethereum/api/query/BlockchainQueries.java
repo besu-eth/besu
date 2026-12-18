@@ -828,7 +828,9 @@ public class BlockchainQueries {
    */
   private Optional<Long> getBlobGasUsed(
       final Transaction transaction, final ProtocolSpec protocolSpec) {
-    return transaction.getType().supportsBlob()
+    // EIP-4844 / EIP-8141: only blob-carrying transactions emit blobGasUsed. Frame transactions
+    // support blobs optionally, so a 0-blob Type 0x06 must omit the field (execution-apis).
+    return transaction.getBlobCount() > 0
         ? Optional.of(protocolSpec.getGasCalculator().blobGasCost(transaction.getBlobCount()))
         : Optional.empty();
   }
@@ -855,7 +857,7 @@ public class BlockchainQueries {
    */
   private Optional<Wei> getBlobGasPrice(
       final Transaction transaction, final BlockHeader header, final ProtocolSpec protocolSpec) {
-    if (transaction.getType().supportsBlob()) {
+    if (transaction.getBlobCount() > 0) {
       return blockchain
           .getBlockHeader(header.getParentHash())
           .map(
