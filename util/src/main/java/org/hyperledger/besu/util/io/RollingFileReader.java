@@ -120,3 +120,4 @@ public class RollingFileReader implements Closeable {
     return done;
   }
 }
+
