@@ -21,6 +21,7 @@ import org.hyperledger.besu.ethereum.trie.NullNode;
 import org.hyperledger.besu.ethereum.trie.StoredNode;
 import org.hyperledger.besu.ethereum.trie.TrieBytes;
 
+import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Function;
 
@@ -104,7 +105,7 @@ public final class AscendingCollapsePutVisitor extends PutVisitor<Bytes> {
   @Override
   protected Node<Bytes> mapAttachedSibling(final Node<Bytes> sibling) {
     // a split finishes the subtree of the previous key, attached beside the new key
-    return collapse(nodeFactory, sink, sibling, finished);
+    return collapse(nodeFactory, sink, sibling, Objects.requireNonNull(finished, "finished"));
   }
 
   @Override
@@ -123,7 +124,7 @@ public final class AscendingCollapsePutVisitor extends PutVisitor<Bytes> {
       final NodeFactory<Bytes> nodeFactory,
       final NodeUpdater sink,
       final Node<Bytes> node,
-      final @Nullable Bytes location) {
+      final Bytes location) {
     if (node instanceof NullNode || node instanceof StoredNode || !node.isReferencedByHash()) {
       return node;
     }
@@ -135,21 +136,17 @@ public final class AscendingCollapsePutVisitor extends PutVisitor<Bytes> {
    * Hands {@code node} and the nodes below it that are not stubs yet to the sink, children first.
    * Below a finished subtree only its right edge is left, so this is O(depth).
    */
-  static void commit(
-      final NodeUpdater sink, final Node<Bytes> node, final @Nullable Bytes location) {
+  static void commit(final NodeUpdater sink, final Node<Bytes> node, final Bytes location) {
     if (node instanceof BranchNode<Bytes> branch) {
       for (int i = 0; i < branch.maxChild(); i++) {
         final Node<Bytes> child = branch.child((byte) i);
         if (isLeftToCommit(child)) {
-          commit(sink, child, location == null ? null : TrieBytes.append(location, (byte) i));
+          commit(sink, child, TrieBytes.append(location, (byte) i));
         }
       }
     } else if (node instanceof ExtensionNode<Bytes> extension
         && isLeftToCommit(extension.getChild())) {
-      commit(
-          sink,
-          extension.getChild(),
-          location == null ? null : TrieBytes.concat(location, extension.getPath()));
+      commit(sink, extension.getChild(), TrieBytes.concat(location, extension.getPath()));
     }
     sink.store(location, node.getHash(), node.getEncodedBytes());
   }

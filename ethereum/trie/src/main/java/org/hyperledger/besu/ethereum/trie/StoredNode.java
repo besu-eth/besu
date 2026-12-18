@@ -49,13 +49,13 @@ public class StoredNode<V> implements Node<V> {
    */
   public static <V> StoredNode<V> branchChild(
       final NodeFactory<V> nodeFactory,
-      final Bytes branchLocation,
+      final @Nullable Bytes branchLocation,
       final int index,
       final Bytes32 hash) {
     return new StoredBranchChild<>(nodeFactory, branchLocation, (byte) index, hash);
   }
 
-  Bytes location() {
+  @Nullable Bytes location() {
     return location;
   }
 
@@ -152,7 +152,7 @@ public class StoredNode<V> implements Node<V> {
 
   private Node<V> load() {
     if (loaded == null) {
-      final Bytes nodeLocation = location();
+      final @Nullable Bytes nodeLocation = location();
       loaded =
           nodeFactory
               .retrieve(nodeLocation, hash)

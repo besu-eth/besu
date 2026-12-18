@@ -159,7 +159,8 @@ public class StoredNodeFactory<V> implements NodeFactory<V> {
 
   // decodes a branch of hashes and empty children as decodeBranch would, or returns null
   @SuppressWarnings("unchecked")
-  private BranchNode<V> decodeHashedBranch(final Bytes location, final Bytes rlp) {
+  private @Nullable BranchNode<V> decodeHashedBranch(
+      final @Nullable Bytes location, final Bytes rlp) {
     final int payloadOffset = listPayloadOffset(rlp);
     if (payloadOffset < 0) {
       return null;

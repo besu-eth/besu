@@ -51,8 +51,8 @@ public class MerkleTrieException extends RuntimeException {
   public MerkleTrieException(
       final String message,
       final Optional<Address> maybeAddress,
-      final Bytes32 hash,
-      final Bytes location) {
+      final @Nullable Bytes32 hash,
+      final @Nullable Bytes location) {
     super(message);
     this.hash = hash;
     this.location = location;
