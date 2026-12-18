@@ -16,17 +16,28 @@ package org.hyperledger.besu.ethereum.core;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import org.hyperledger.besu.crypto.NativeLeanSphincsVerifier;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.datatypes.Wei;
+import org.hyperledger.besu.ethereum.core.encoding.EncodingContext;
+import org.hyperledger.besu.ethereum.core.encoding.TransactionDecoder;
+import org.hyperledger.besu.evm.frame.ProofClaim;
 import org.hyperledger.besu.evm.gascalculator.BogotaGasCalculator;
+import org.hyperledger.besu.evm.precompile.LeanSphincsProtocolVerifier;
 import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
 import org.hyperledger.besu.evm.precompile.ProtocolVerifier;
+import org.hyperledger.besu.evm.precompile.Secp256k1ProtocolVerifier;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.math.BigInteger;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.tuweni.bytes.Bytes;
 import org.junit.jupiter.api.Test;
 
@@ -106,5 +117,89 @@ class FrameTransactionProofsTest {
   @Test
   void aProofWithoutAProtocolVerifierDoesNotHold() {
     assertThat(transaction().verifyProofs(new PrecompileContractRegistry())).hasValue(0);
+  }
+
+  // assets/eip-8141/mixed-signatures.json from ethereum/EIPs#12932 at 4cebdca7: a secp256k1 proof
+  // over the 32-byte signature hash, then a leanSPHINCS proof over the 40-byte one.
+  @Test
+  void theEipMixedSignatureVectorHoldsEndToEnd() throws IOException {
+    final JsonNode vector = readJson("eip8141-mixed-signatures.json");
+    final Bytes sigHash = hex(vector, "sigHash");
+    final Bytes wideSigHash = hex(vector, "wideSigHash");
+    final Transaction transaction = decode(hex(vector, "rawTransaction"));
+
+    assertThat(transaction.getFrameSignatureHash().getBytes()).isEqualTo(sigHash);
+    assertThat(transaction.getFrameWideSignatureHash()).isEqualTo(wideSigHash);
+    assertThat(transaction.getHash().getBytes()).isEqualTo(hex(vector, "txHash"));
+
+    final List<Frame> frames = transaction.getFrames().orElseThrow();
+    final Frame secp256k1 = frames.get(0);
+    final Frame leanSphincs = frames.get(1);
+    assertThat(secp256k1.target()).contains(Address.SECP256K1_VERIFIER);
+    assertThat(leanSphincs.target()).contains(Address.LEANSPHINCS_VERIFIER);
+    final Bytes secp256k1Claim = ProofClaim.resolve(secp256k1.data(), wideSigHash);
+    final Bytes leanSphincsClaim = ProofClaim.resolve(leanSphincs.data(), wideSigHash);
+    assertThat(List.of(secp256k1Claim, leanSphincsClaim))
+        .containsExactlyElementsOf(hexList(vector, "resolvedClaims"));
+    assertThat(secp256k1Claim.slice(secp256k1Claim.size() - sigHash.size())).isEqualTo(sigHash);
+    assertThat(leanSphincsClaim.slice(leanSphincsClaim.size() - wideSigHash.size()))
+        .isEqualTo(wideSigHash);
+
+    assertThat(transaction.verifyProofs(protocolVerifiers())).isEmpty();
+
+    final List<Frame> tampered = new ArrayList<>(frames);
+    tampered.set(
+        1,
+        new Frame(
+            leanSphincs.mode(),
+            leanSphincs.flags(),
+            leanSphincs.target(),
+            leanSphincs.executionGasLimit(),
+            leanSphincs.stateGasLimit(),
+            leanSphincs.value(),
+            flipLastByte(leanSphincs.data())));
+    assertThat(
+            Transaction.builder()
+                .copiedFrom(transaction)
+                .frames(tampered)
+                .build()
+                .verifyProofs(protocolVerifiers()))
+        .hasValue(1);
+  }
+
+  private static PrecompileContractRegistry protocolVerifiers() {
+    final BogotaGasCalculator gasCalculator = new BogotaGasCalculator();
+    final PrecompileContractRegistry precompiles = new PrecompileContractRegistry();
+    precompiles.put(Address.SECP256K1_VERIFIER, new Secp256k1ProtocolVerifier(gasCalculator));
+    precompiles.put(
+        Address.LEANSPHINCS_VERIFIER,
+        new LeanSphincsProtocolVerifier(gasCalculator, new NativeLeanSphincsVerifier()));
+    return precompiles;
+  }
+
+  private static Transaction decode(final Bytes rawTransaction) {
+    return TransactionDecoder.decodeOpaqueBytes(rawTransaction, EncodingContext.BLOCK_BODY);
+  }
+
+  private static Bytes flipLastByte(final Bytes bytes) {
+    final byte[] flipped = bytes.toArray();
+    flipped[flipped.length - 1] ^= 0x01;
+    return Bytes.wrap(flipped);
+  }
+
+  private static JsonNode readJson(final String resource) throws IOException {
+    try (InputStream in = FrameTransactionProofsTest.class.getResourceAsStream(resource)) {
+      return new ObjectMapper().readTree(in);
+    }
+  }
+
+  private static Bytes hex(final JsonNode vector, final String field) {
+    return Bytes.fromHexString(vector.get(field).asText());
+  }
+
+  private static List<Bytes> hexList(final JsonNode vector, final String field) {
+    final List<Bytes> values = new ArrayList<>();
+    vector.get(field).forEach(value -> values.add(Bytes.fromHexString(value.asText())));
+    return values;
   }
 }

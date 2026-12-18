@@ -19,7 +19,6 @@ import static org.mockito.Mockito.mock;
 
 import org.hyperledger.besu.crypto.KeyPair;
 import org.hyperledger.besu.crypto.LeanSphincsVerifier;
-import org.hyperledger.besu.crypto.NativeLeanSphincsVerifier;
 import org.hyperledger.besu.crypto.SECPSignature;
 import org.hyperledger.besu.crypto.SignatureAlgorithm;
 import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
@@ -29,13 +28,7 @@ import org.hyperledger.besu.evm.frame.ProofClaim;
 import org.hyperledger.besu.evm.gascalculator.AmsterdamGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 
-import java.io.IOException;
 import java.math.BigInteger;
-import java.net.URISyntaxException;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.util.HashMap;
-import java.util.Map;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
@@ -190,40 +183,5 @@ class ProtocolVerifiersTest {
             leanSphincsVerifier.verify(
                 input(PUBLIC_KEY, WIDE_MSG, Bytes.concatenate(SIGNATURE, Bytes.of(0x51)))))
         .isFalse();
-  }
-
-  // The resolved claims and proofs of the two proof frames of assets/eip-8141/mixed-signatures.json
-  // in ethereum/EIPs#12932 at ee55b436: a secp256k1 signature over the 32-byte signature hash and a
-  // leanSPHINCS signature over the 40-byte one.
-  @Test
-  void mixedSignatureVectorHolds() throws IOException, URISyntaxException {
-    final Map<String, Bytes> inputs = readInputs("eip8141-mixed-signatures.txt");
-    final LeanSphincsProtocolVerifier nativeLeanSphincs =
-        new LeanSphincsProtocolVerifier(GAS_CALCULATOR, new NativeLeanSphincsVerifier());
-
-    assertThat(secp256k1Verifier.verify(inputs.get("secp256k1"))).isTrue();
-    assertThat(nativeLeanSphincs.verify(inputs.get("leanSphincs"))).isTrue();
-    assertThat(nativeLeanSphincs.verify(flipLastByte(inputs.get("leanSphincs")))).isFalse();
-  }
-
-  private static Bytes flipLastByte(final Bytes bytes) {
-    final byte[] flipped = bytes.toArray();
-    flipped[flipped.length - 1] ^= 0x01;
-    return Bytes.wrap(flipped);
-  }
-
-  // Each line is "name: 0x...".
-  private static Map<String, Bytes> readInputs(final String resource)
-      throws IOException, URISyntaxException {
-    final Path file = Path.of(ProtocolVerifiersTest.class.getResource(resource).toURI());
-    final Map<String, Bytes> inputs = new HashMap<>();
-    for (final String line : Files.readAllLines(file)) {
-      final int colon = line.indexOf(':');
-      if (colon > 0) {
-        inputs.put(
-            line.substring(0, colon).trim(), Bytes.fromHexString(line.substring(colon + 1).trim()));
-      }
-    }
-    return inputs;
   }
 }
