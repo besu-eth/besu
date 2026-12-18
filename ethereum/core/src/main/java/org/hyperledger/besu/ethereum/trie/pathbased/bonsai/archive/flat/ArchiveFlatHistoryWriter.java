@@ -183,7 +183,7 @@ public class ArchiveFlatHistoryWriter implements TrieLogObserver, AutoCloseable 
 
   private void markUnnumbered(final TrieLog trieLog) {
     LOG.error(
-        "Archive history skipped the trie log of block {}, which has no block number",
+        "Archive flat history skipped the trie log of block {}, which has no block number",
         trieLog.getBlockHash());
     synchronized (inFlight) {
       unnumbered = true;
@@ -206,7 +206,7 @@ public class ArchiveFlatHistoryWriter implements TrieLogObserver, AutoCloseable 
       // also once closed, so the next start finds a block run again below high missing
       lowerHighBelow(number);
       if (closed) {
-        LOG.debug("Archive history is closed, block {} is not written", number);
+        LOG.debug("Archive flat history is closed, block {} is not written", number);
         return false;
       }
       if (raw) {
@@ -234,7 +234,7 @@ public class ArchiveFlatHistoryWriter implements TrieLogObserver, AutoCloseable 
       writeHistory(number, trieLog);
       written = true;
     } catch (final RuntimeException e) {
-      LOG.error("Archive history write failed for block {}", number, e);
+      LOG.error("Archive flat history write failed for block {}", number, e);
     } finally {
       // also on an Error, which then carries on up
       synchronized (inFlight) {
@@ -251,11 +251,11 @@ public class ArchiveFlatHistoryWriter implements TrieLogObserver, AutoCloseable 
     final long storedHigh = readCoverage(COVERAGE_HIGH).orElse(-1L);
     floor = storedFloor.orElse(chainHead + 1);
     if (storedFloor.isEmpty()) {
-      LOG.info("Archive history coverage starts after block {}", chainHead);
+      LOG.info("Archive flat history coverage starts after block {}", chainHead);
     } else if (storedHigh < chainHead) {
       floor = Math.max(floor, chainHead + 1);
       LOG.warn(
-          "Archive history has no blocks {} to {}, past reads below block {} now fail",
+          "Archive flat history has no blocks {} to {}, past reads below block {} now fail",
           storedHigh + 1,
           chainHead,
           chainHead);
@@ -282,7 +282,8 @@ public class ArchiveFlatHistoryWriter implements TrieLogObserver, AutoCloseable 
     if (failed) {
       // reads at the failed block or above don't need its history
       raiseFloor(number + 1);
-      LOG.error("Archive history for block {} is missing, past reads below it now fail", number);
+      LOG.error(
+          "Archive flat history for block {} is missing, past reads below it now fail", number);
     }
     highestFinished = Math.max(highestFinished, number);
     final long covered =
@@ -308,7 +309,7 @@ public class ArchiveFlatHistoryWriter implements TrieLogObserver, AutoCloseable 
       tx.put(ACCOUNT_INFO_STATE_ARCHIVE, key, Bytes.ofUnsignedLong(value).toArrayUnsafe());
       tx.commit();
     } catch (final RuntimeException e) {
-      LOG.error("Archive history could not store its coverage", e);
+      LOG.error("Archive flat history could not store its coverage", e);
     }
   }
 
@@ -324,7 +325,7 @@ public class ArchiveFlatHistoryWriter implements TrieLogObserver, AutoCloseable 
     tx.commit();
     blocksWritten.increment();
     if (number % LOG_INTERVAL_BLOCKS == 0) {
-      LOG.info("Archive history block={} blocksWritten={}", number, blocksWritten.sum());
+      LOG.info("Archive flat history block={} blocksWritten={}", number, blocksWritten.sum());
     }
   }
 
