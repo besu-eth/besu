@@ -25,6 +25,7 @@ import org.hyperledger.besu.evm.EVM;
 import org.hyperledger.besu.evm.MainnetEVMs;
 import org.hyperledger.besu.evm.frame.FrameTransactionContext;
 import org.hyperledger.besu.evm.frame.FrameTransactionContext.FrameInfo;
+import org.hyperledger.besu.evm.frame.ProofClaim;
 import org.hyperledger.besu.evm.gascalculator.AmsterdamGasCalculator;
 import org.hyperledger.besu.evm.v2.ProgramRun.Execution;
 
@@ -59,6 +60,15 @@ class FrameOpcodesV1V2DifferentialTest {
   private static final Bytes32 PATTERN =
       Bytes32.fromHexString("0x0123456789abcdeffedcba98765432100f1e2d3c4b5a69788796a5b4c3d2e1f0");
 
+  // The proof frame's claim: PATTERN is its key.
+  private static final Bytes CLAIM = ProofClaim.encode(PATTERN, Bytes32.leftPad(Bytes.of(0x5e)));
+
+  // Where the prelude leaves the claim in memory, for HASCLAIM to test.
+  private static final int CLAIM_OFFSET = 0x40;
+
+  private static final Bytes SIGNATURE_HASH =
+      Bytes.concatenate(PATTERN, Bytes.fromHexString("0x1122334455667788"));
+
   private static final List<Long> GAS = List.of(0L, 1L, 2L, 3L, 5L, 50L, 1_000_000L);
 
   /** Contexts that select every branch of the operations: who may approve, and what has run. */
@@ -88,14 +98,22 @@ class FrameOpcodesV1V2DifferentialTest {
       }
       STACKS.put(String.format("parameter 0x%02x", param), List.of(Bytes.of(param)));
     }
-    // HASCLAIM takes verifier, key and msg: the claim of the proof frame, and the same with a
-    // dirty upper byte in the verifier word
+    // HASCLAIM takes verifier, offset and length: the claim of the proof frame, the same with a
+    // dirty upper byte in the verifier word, a shifted slice, lengths just outside the claim
+    // sizes, and a slice far out in memory
     final Bytes32 verifierWord = Bytes32.leftPad(VERIFIER.getBytes());
-    final Bytes32 msg = Bytes32.leftPad(Bytes.of(0x5e));
-    STACKS.put("the proven claim", List.of(verifierWord, PATTERN, msg));
+    final Bytes claimOffset = Bytes.of(CLAIM_OFFSET);
+    final Bytes claimLength = Bytes.of(CLAIM.size());
+    STACKS.put("the proven claim", List.of(verifierWord, claimOffset, claimLength));
     STACKS.put(
         "the proven claim, dirty verifier",
-        List.of(Bytes.concatenate(Bytes.of(1), verifierWord.slice(1)), PATTERN, msg));
+        List.of(Bytes.concatenate(Bytes.of(1), verifierWord.slice(1)), claimOffset, claimLength));
+    STACKS.put("a shifted claim", List.of(verifierWord, Bytes.of(CLAIM_OFFSET + 1), claimLength));
+    STACKS.put("a claim length of 65", List.of(verifierWord, claimOffset, Bytes.of(65)));
+    STACKS.put("a claim length of 131", List.of(verifierWord, claimOffset, Bytes.of(131)));
+    STACKS.put(
+        "a claim far out in memory",
+        List.of(verifierWord, Bytes.of(0x01, 0x00, 0x00), Bytes.of(130)));
     for (int scope = 0; scope <= 4; scope++) {
       // APPROVE takes offset, length, scope; the copies take memory offset, source offset,
       // length and index
@@ -123,9 +141,15 @@ class FrameOpcodesV1V2DifferentialTest {
   void frameOpcodesEndInTheSameStateOnV1AndV2() {
     final EVM v1 = MainnetEVMs.bogota(new AmsterdamGasCalculator(), BigInteger.ONE, ProgramRun.V1);
     final EVM v2 = MainnetEVMs.bogota(new AmsterdamGasCalculator(), BigInteger.ONE, ProgramRun.V2);
-    // leaves a pattern in memory, for APPROVE to return
+    // leaves a pattern in memory, for APPROVE to return, and the claim after it, for HASCLAIM
     final Bytes prelude =
-        Bytes.concatenate(Bytes.of(0x7f), PATTERN, Bytes.fromHexString("0x600052"));
+        Bytes.concatenate(
+            Bytes.of(0x7f),
+            PATTERN,
+            Bytes.fromHexString("0x600052"),
+            mstore(CLAIM_OFFSET, CLAIM.slice(0, 32)),
+            mstore(CLAIM_OFFSET + 32, CLAIM.slice(32, 32)),
+            mstore(CLAIM_OFFSET + 64, Bytes32.rightPad(CLAIM.slice(64))));
     final List<String> differences = new ArrayList<>();
     int runs = 0;
     for (final int opcode : OPCODES) {
@@ -221,10 +245,7 @@ class FrameOpcodesV1V2DifferentialTest {
                     20_000L,
                     0L,
                     Wei.ZERO,
-                    Bytes.concatenate(
-                        PATTERN,
-                        Bytes32.leftPad(Bytes.of(0x5e)),
-                        Bytes.fromHexString("0xa1a2a3a4a5"))),
+                    Bytes.concatenate(CLAIM, Bytes.fromHexString("0xa1a2a3a4a5"))),
                 new FrameInfo(
                     FrameTransactionContext.MODE_VERIFY,
                     FrameTransactionContext.APPROVE_SCOPE_MASK,
@@ -242,7 +263,7 @@ class FrameOpcodesV1V2DifferentialTest {
                     Wei.of(3),
                     Bytes.of(0x11, 0x22, 0x33))),
             sender,
-            PATTERN,
+            SIGNATURE_HASH,
             9L,
             Wei.of(2),
             Wei.of(11),
@@ -253,6 +274,11 @@ class FrameOpcodesV1V2DifferentialTest {
     }
     context.setCurrentFrameIndex(currentFrame);
     return context;
+  }
+
+  /** {@code MSTORE(offset, word)}, with PUSH32 for the word. */
+  private static Bytes mstore(final int offset, final Bytes word) {
+    return Bytes.concatenate(Bytes.of(0x7f), word, Bytes.of(0x60, offset, 0x52));
   }
 
   /** Pushes the items, given top first, with one PUSH32 each. */

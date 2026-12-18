@@ -30,8 +30,10 @@ import org.hyperledger.besu.ethereum.core.BlockHeaderTestFixture;
 import org.hyperledger.besu.ethereum.core.Frame;
 import org.hyperledger.besu.ethereum.core.InMemoryKeyValueStorageProvider;
 import org.hyperledger.besu.ethereum.core.MiningConfiguration;
+import org.hyperledger.besu.ethereum.core.ProofFrames;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.mainnet.BalConfiguration;
+import org.hyperledger.besu.ethereum.mainnet.DefaultCode;
 import org.hyperledger.besu.ethereum.mainnet.MainnetProtocolSchedule;
 import org.hyperledger.besu.ethereum.mainnet.MainnetTransactionValidator;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
@@ -67,6 +69,7 @@ class FrameValidationPrefixSimulationTest {
   private static final KeyPair SENDER_KEYS = keys("0x" + "11".repeat(32));
   private static final KeyPair OTHER_KEYS = keys("0x" + "22".repeat(32));
   private static final Address SENDER = Address.extract(SENDER_KEYS.getPublicKey());
+  private static final Address OTHER_ADDRESS = Address.extract(OTHER_KEYS.getPublicKey());
   private static final Bytes32 MESSAGE = Bytes32.fromHexString("0x" + "42".repeat(32));
   // STOP
   private static final Address HELPER =
@@ -287,6 +290,69 @@ class FrameValidationPrefixSimulationTest {
     final Bytes delegation =
         Bytes.concatenate(CodeDelegationHelper.CODE_DELEGATION_PREFIX, SENDER_RECOVERER.getBytes());
     assertThat(simulate(delegation, List.of(selfVerify()))).isEqualTo(ValidationResult.valid());
+  }
+
+  /** The prefix of a keyed account is simulated: the default code reads the key in its storage. */
+  @Test
+  void aKeyedSenderApprovesWithAProofOfItsStoredKey() {
+    assertThat(checkKeyedSender(OTHER_KEYS)).isEqualTo(ValidationResult.valid());
+  }
+
+  @Test
+  void aKeyedSenderCannotApproveWithAProofOfItsAddressKey() {
+    assertThat(checkKeyedSender(SENDER_KEYS).getInvalidReason())
+        .isEqualTo(TransactionInvalidReason.FRAME_VERIFICATION_FAILED);
+  }
+
+  // The sender is keyed with OTHER_ADDRESS's secp256k1 key, and the signer proves its own key.
+  private ValidationResult<TransactionInvalidReason> checkKeyedSender(final KeyPair signer) {
+    // verifier || 32 || key, right-padded to two words
+    final Bytes key =
+        Bytes.concatenate(
+            Address.SECP256K1_VERIFIER.getBytes(),
+            Bytes.of(Bytes32.SIZE),
+            Bytes32.leftPad(OTHER_ADDRESS.getBytes()),
+            Bytes.wrap(new byte[11]));
+    final WorldUpdater setup = worldState.updater();
+    setup
+        .getAccount(SENDER)
+        .setStorageValue(DefaultCode.KEY_SLOT, UInt256.fromBytes(key.slice(0, Bytes32.SIZE)));
+    setup
+        .getAccount(SENDER)
+        .setStorageValue(
+            DefaultCode.KEY_SLOT.add(1), UInt256.fromBytes(key.slice(Bytes32.SIZE, Bytes32.SIZE)));
+    setup.commit();
+    final Transaction tx =
+        ProofFrames.sign(
+            deployAndBuild(
+                defaultCodeDelegation(CodeDelegationHelper.ECDSA_DISABLED_CODE_DELEGATION_PREFIX),
+                List.of(
+                    ProofFrames.secp256k1(Address.extract(signer.getPublicKey())), selfVerify())),
+            0,
+            signer);
+    return check(tx, worldState.updater());
+  }
+
+  /** An account with 0xef0100 || DEFAULT_ACCOUNT keeps its ECDSA key, which is checked directly. */
+  @Test
+  void anEcdsaDelegationToTheDefaultCodeIsEvaluatedDirectly() {
+    final Bytes delegation = defaultCodeDelegation(CodeDelegationHelper.CODE_DELEGATION_PREFIX);
+    final Transaction signed =
+        ProofFrames.sign(
+            deployAndBuild(delegation, List.of(ProofFrames.secp256k1(SENDER), selfVerify())),
+            0,
+            SENDER_KEYS);
+
+    assertThat(check(signed, worldState.updater())).isEqualTo(ValidationResult.valid());
+    final ValidationResult<TransactionInvalidReason> unproven =
+        simulate(delegation, List.of(selfVerify()));
+    assertThat(unproven.getInvalidReason())
+        .isEqualTo(TransactionInvalidReason.FRAME_MEMPOOL_POLICY_VIOLATION);
+    assertThat(unproven.getErrorMessage()).contains("no proof frame proves");
+  }
+
+  private static Bytes defaultCodeDelegation(final Bytes prefix) {
+    return Bytes.concatenate(prefix, DefaultCode.DEFAULT_ACCOUNT.getBytes());
   }
 
   @Test
