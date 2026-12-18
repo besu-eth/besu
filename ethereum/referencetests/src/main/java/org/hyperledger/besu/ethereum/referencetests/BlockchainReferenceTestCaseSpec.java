@@ -67,6 +67,7 @@ import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
+import org.jspecify.annotations.Nullable;
 
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class BlockchainReferenceTestCaseSpec {
@@ -248,12 +249,12 @@ public class BlockchainReferenceTestCaseSpec {
           slotNumber != null ? decodeUnsignedLong(slotNumber) : null,
           new BlockHeaderFunctions() {
             @Override
-            public Hash hash(final BlockHeader header) {
+            public @Nullable Hash hash(final BlockHeader header) {
               return hash == null ? null : Hash.fromHexString(hash);
             }
 
             @Override
-            public ParsedExtraData parseExtraData(final BlockHeader header) {
+            public @Nullable ParsedExtraData parseExtraData(final BlockHeader header) {
               return null;
             }
           });
@@ -281,7 +282,7 @@ public class BlockchainReferenceTestCaseSpec {
   })
   public static class CandidateBlock {
 
-    private final Bytes rlp;
+    @Nullable private final Bytes rlp;
 
     private final Boolean valid;
     private final List<TransactionSequence> transactionSequence;

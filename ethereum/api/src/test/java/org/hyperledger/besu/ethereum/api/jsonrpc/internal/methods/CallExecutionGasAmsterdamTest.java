@@ -104,7 +104,9 @@ public class CallExecutionGasAmsterdamTest {
     ethEstimateGas =
         new EthEstimateGas(
             blockchainQueries, transactionSimulator, ImmutableApiConfiguration.builder().build());
-    ethCreateAccessList = new EthCreateAccessList(blockchainQueries, transactionSimulator);
+    ethCreateAccessList =
+        new EthCreateAccessList(
+            blockchainQueries, transactionSimulator, fixture.getProtocolSchedule());
   }
 
   @Test

@@ -2331,6 +2331,18 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
       engineConfig.setMaxRequestContentLength(
           JsonRpcConfiguration.createEngineDefault().getMaxRequestContentLength());
     }
+    // Bound the total body size of the requests the engine port processes at once; the main HTTP
+    // port keeps its unlimited default. A non-positive value disables the limit.
+    engineConfig.setMaxActiveRequestBytes(
+        Math.max(0, unstableRPCOptions.getEngineMaxActiveRequestBytes()));
+    if (engineConfig.getMaxActiveRequestBytes() > 0
+        && engineConfig.getMaxRequestContentLength() > engineConfig.getMaxActiveRequestBytes()) {
+      logger.warn(
+          "Engine API in-flight request body limit ({} bytes) is below the per-request body limit"
+              + " ({} bytes); requests larger than the in-flight limit will always be rejected",
+          engineConfig.getMaxActiveRequestBytes(),
+          engineConfig.getMaxRequestContentLength());
+    }
     if (!engineRPCConfig.isEngineAuthDisabled()) {
       engineConfig.setAuthenticationEnabled(true);
       engineConfig.setAuthenticationAlgorithm(JwtAlgorithm.HS256);
