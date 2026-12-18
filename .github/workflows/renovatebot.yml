@@ -1,0 +1,25 @@
+name: renovatebot
+
+# Opens one PR a week that bumps the GitHub Actions pinned in .github/workflows, using renovate.json.
+# Renovate never merges. Before merging its PR, add the new SHAs to the repo's allowed actions list.
+on:
+  schedule:
+    - cron: "15 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  renovate:
+    runs-on: ubuntu-24.04
+    steps:
+      # The renovatebot action reads renovate.json from the workspace
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: Consensys-Incorporated/github-actions/renovatebot@89c262a30cae735be99dc776f9556b796fb456ca # 1.0.0
+        with:
+          GH_APP_ID: ${{ secrets.RENOVATE_APP_ID }}
+          GH_PRIVATE_KEY: ${{ secrets.RENOVATE_APP_PRIVATE_KEY }}
+          GH_REPOSITORY: ${{ github.repository }}
