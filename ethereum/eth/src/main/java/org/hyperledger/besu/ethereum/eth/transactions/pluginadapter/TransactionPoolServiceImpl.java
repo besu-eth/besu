@@ -14,6 +14,8 @@
  */
 package org.hyperledger.besu.ethereum.eth.transactions.pluginadapter;
 
+import static org.hyperledger.besu.ethereum.eth.transactions.TransactionEventNotifier.listenerName;
+
 import org.hyperledger.besu.datatypes.PendingTransaction;
 import org.hyperledger.besu.ethereum.eth.transactions.PendingTransactionDroppedListener;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPool;
@@ -62,27 +64,27 @@ public class TransactionPoolServiceImpl implements TransactionPoolService {
   @Override
   public AsyncSubscription subscribeTransactionAdded(final TransactionAddedListener listener) {
     return transactionPool.subscribePendingTransactionsAsync(
-        listener::onTransactionAdded, listener.getClass().getName());
+        listener::onTransactionAdded, listenerName(listener));
   }
 
   @Override
   public AsyncSubscription subscribeTransactionAdded(
       final TransactionAddedListener listener, final OrderingGroup orderingGroup) {
     return transactionPool.subscribePendingTransactionsAsync(
-        listener::onTransactionAdded, listener.getClass().getName(), orderingGroup);
+        listener::onTransactionAdded, listenerName(listener), orderingGroup);
   }
 
   @Override
   public AsyncSubscription subscribeTransactionDropped(final TransactionDroppedListener listener) {
     return transactionPool.subscribeDroppedTransactionsAsync(
-        droppedListener(listener), listener.getClass().getName());
+        droppedListener(listener), listenerName(listener));
   }
 
   @Override
   public AsyncSubscription subscribeTransactionDropped(
       final TransactionDroppedListener listener, final OrderingGroup orderingGroup) {
     return transactionPool.subscribeDroppedTransactionsAsync(
-        droppedListener(listener), listener.getClass().getName(), orderingGroup);
+        droppedListener(listener), listenerName(listener), orderingGroup);
   }
 
   private static PendingTransactionDroppedListener droppedListener(

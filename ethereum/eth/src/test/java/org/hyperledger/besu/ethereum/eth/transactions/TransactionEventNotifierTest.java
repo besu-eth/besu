@@ -781,6 +781,38 @@ public class TransactionEventNotifierTest {
   }
 
   @Test
+  public void lambdaAndMethodReferenceListenersAreNamedAfterTheirDeclaringClass() {
+    final PendingTransactionAddedListener lambda = tx -> {};
+    final List<Transaction> received = new ArrayList<>();
+    final PendingTransactionAddedListener methodReference = received::add;
+
+    assertThat(TransactionEventNotifier.listenerName(lambda))
+        .isEqualTo(TransactionEventNotifierTest.class.getName());
+    assertThat(TransactionEventNotifier.listenerName(methodReference))
+        .isEqualTo(TransactionEventNotifierTest.class.getName());
+    assertThat(TransactionEventNotifier.listenerName(new NamedAddedListener()))
+        .isEqualTo(NamedAddedListener.class.getName());
+  }
+
+  @Test
+  public void listenerSubscribedWithoutANameIsCountedUnderItsDeclaringClass() {
+    deterministicEthScheduler.disableAutoRun();
+    final var notifier = new TransactionEventNotifier(deterministicEthScheduler);
+    final var emitter = notifier.newEmitter();
+    final List<Transaction> received = new ArrayList<>();
+    notifier.subscribePendingTransactionAddedAsync(received::add);
+
+    emitter.notifyPendingTransactionAdded(pendingTx0);
+
+    assertThat(notifier.asyncQueueSize(TransactionEventNotifierTest.class.getName())).isEqualTo(1);
+  }
+
+  private static final class NamedAddedListener implements PendingTransactionAddedListener {
+    @Override
+    public void onTransactionAdded(final Transaction transaction) {}
+  }
+
+  @Test
   public void listenersOfTheSameOrderingGroupShareOneQueue() {
     deterministicEthScheduler.disableAutoRun();
     final var notifier = new TransactionEventNotifier(deterministicEthScheduler);

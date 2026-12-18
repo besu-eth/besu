@@ -162,6 +162,20 @@ public class TransactionEventNotifier {
   }
 
   /**
+   * The name of a listener, used to name its ordering group in logs and metric labels: the name of
+   * its class, or of the class that declares it for a lambda or a method reference, whose own class
+   * name changes at every run.
+   *
+   * @param listener the listener
+   * @return the name of the listener
+   */
+  public static String listenerName(final Object listener) {
+    final String className = listener.getClass().getName();
+    final int lambdaIndex = className.indexOf("$$Lambda");
+    return lambdaIndex > 0 ? className.substring(0, lambdaIndex) : className;
+  }
+
+  /**
    * Subscribe a listener that is notified on a services thread instead of the caller thread,
    * through a new ordering group of its own, so it receives its events in the order they are
    * notified.
@@ -171,7 +185,7 @@ public class TransactionEventNotifier {
    */
   public ListenerSubscription subscribePendingTransactionAddedAsync(
       final PendingTransactionAddedListener listener) {
-    return subscribePendingTransactionAddedAsync(listener, listener.getClass().getName());
+    return subscribePendingTransactionAddedAsync(listener, listenerName(listener));
   }
 
   /**
@@ -222,7 +236,7 @@ public class TransactionEventNotifier {
    */
   public ListenerSubscription subscribePendingTransactionDroppedAsync(
       final PendingTransactionDroppedListener listener) {
-    return subscribePendingTransactionDroppedAsync(listener, listener.getClass().getName());
+    return subscribePendingTransactionDroppedAsync(listener, listenerName(listener));
   }
 
   /**
