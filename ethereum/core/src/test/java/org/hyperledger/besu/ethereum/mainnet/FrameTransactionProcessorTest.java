@@ -65,6 +65,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** End-to-end EIP-8141 frame transaction execution against a real Bogota protocol spec. */
 class FrameTransactionProcessorTest {
@@ -1239,10 +1240,14 @@ class FrameTransactionProcessorTest {
     return Stream.of(
         Arguments.of("short", setDelegateData(delegate).slice(0, 23)),
         Arguments.of("long", Bytes.concatenate(setDelegateData(delegate), Bytes.of(0))),
-        Arguments.of("zero_delegate", setDelegateData(Address.ZERO)));
+        Arguments.of("zero_delegate", setDelegateData(Address.ZERO)),
+        Arguments.of("default_account", setDelegateData(DefaultCode.DEFAULT_ACCOUNT)));
   }
 
-  /** Data of the wrong length or a zero delegate reverts: only the entry access is spent. */
+  /**
+   * Data of the wrong length, a zero delegate or DEFAULT_ACCOUNT reverts: only the entry access is
+   * spent.
+   */
   @ParameterizedTest(name = "{0}")
   @MethodSource("invalidSetDelegateData")
   void setDelegateRevertsOnInvalidData(final String name, final Bytes data) {
@@ -1339,6 +1344,535 @@ class FrameTransactionProcessorTest {
     assertThat(receipt(result, 2).stateGasUsed()).isZero();
     assertThat(receipt(result, 3).stateGasUsed()).isZero();
     assertThat(worldState.get(sender).getCode()).isEqualTo(Bytes.EMPTY);
+  }
+
+  // EIP-8141 delegation to the default code and keyed accounts.
+
+  private static final BogotaGasCalculator GAS = new BogotaGasCalculator();
+  private static final long COLD_KEY_READ = GAS.getSloadOperationGasCost() + GAS.getColdSloadCost();
+  private static final long WARM_KEY_READ =
+      GAS.getSloadOperationGasCost() + GAS.getWarmStorageReadCost();
+  private static final long STORAGE_SET_STATE_GAS =
+      GAS.stateGasCostCalculator().storageSetStateGas();
+  private static final Bytes KEY_64 = Bytes.fromHexString("0x" + "ab".repeat(64));
+
+  private final KeyPair keyKeys =
+      ALGO.createKeyPair(ALGO.createPrivateKey(BigInteger.valueOf(0x8143)));
+  private final Address keyAddress = Address.extract(keyKeys.getPublicKey());
+
+  // The state gas of three key words and a new indicator.
+  private static final long SET_KEY_STATE_LIMIT = 500_000L;
+
+  private static Frame setKeyFrame(final int flags, final Bytes data) {
+    return new Frame(
+        Frame.MODE_SENDER,
+        flags,
+        Optional.empty(),
+        EXEC_LIMIT,
+        SET_KEY_STATE_LIMIT,
+        Wei.ZERO,
+        data);
+  }
+
+  private static Bytes setKeyData(final Address verifier, final Bytes key) {
+    return Bytes.concatenate(DefaultCode.SET_KEY_SELECTOR, verifier.getBytes(), key);
+  }
+
+  /** Makes the sender a keyed account with the key stored in its storage. */
+  private void makeKeyed(final Address verifier, final Bytes key) {
+    storeKeyWords(DefaultCode.encodeKey(verifier, key));
+  }
+
+  private void storeKeyWords(final List<UInt256> words) {
+    final WorldUpdater setup = worldState.updater();
+    final MutableAccount account = setup.getAccount(sender);
+    account.setCode(delegation("0xef0101", DefaultCode.DEFAULT_ACCOUNT));
+    for (int i = 0; i < words.size(); i++) {
+      account.setStorageValue(DefaultCode.KEY_SLOT.add(i), words.get(i));
+    }
+    setup.commit();
+  }
+
+  private UInt256 keyWord(final int index) {
+    return worldState.get(sender).getStorageValue(DefaultCode.KEY_SLOT.add(index));
+  }
+
+  /** A transaction whose first frame proves the secp256k1 key of {@link #keyAddress}. */
+  private Transaction keyedTransaction(final long nonce, final List<Frame> frames) {
+    final List<Frame> withProof = new ArrayList<>();
+    withProof.add(ProofFrames.secp256k1(keyAddress));
+    withProof.addAll(frames);
+    return ProofFrames.sign(
+        buildFrameTransaction(nonce, withProof, MAX_FEE, PRIORITY_FEE), 0, keyKeys);
+  }
+
+  /** A proof frame at a contract verifier claiming the key over the 32-byte signature hash. */
+  private static Frame contractProof(final Address verifier, final Bytes key) {
+    return new Frame(
+        Frame.MODE_PROOF,
+        0,
+        Optional.of(verifier),
+        EXEC_LIMIT,
+        0L,
+        Wei.ZERO,
+        Bytes.concatenate(ProofClaim.encode(key, Bytes32.ZERO), Bytes.of(0x99)));
+  }
+
+  private static long sstoreCost(
+      final UInt256 newValue, final UInt256 oldValue, final boolean cold) {
+    return GAS.slotAccessCost(newValue, () -> oldValue, () -> oldValue)
+        + (cold ? GAS.getSStoreColdAccessGasCost() : 0L);
+  }
+
+  /**
+   * An account with {@code 0xef0100 || DEFAULT_ACCOUNT} keeps its ECDSA key: its frames run the
+   * default code without loading the delegate, and set-delegate replaces the indicator without new
+   * state.
+   */
+  @Test
+  void anEcdsaDelegationToTheDefaultCodeRunsTheDefaultCodeWithoutTheDelegate() {
+    deploy(sender, delegation("0xef0100", DefaultCode.DEFAULT_ACCOUNT));
+    final Transaction transaction =
+        signedFrameTransaction(
+            0,
+            List.of(
+                selfVerifyFrame(),
+                bodyFrame(Frame.MODE_DEFAULT, 0, sender),
+                setDelegateFrame(0, STATE_LIMIT, setDelegateData(contractAddress))));
+
+    final TransactionProcessingResult result =
+        process(transaction, Optional.of(new AccessLocationTracker(1, false)));
+
+    assertThat(result.isSuccessful()).isTrue();
+    assertThat(statuses(result)).containsOnly(FrameReceipt.STATUS_SUCCESS);
+    // Only the warm entry access: nothing is charged for DEFAULT_ACCOUNT.
+    assertThat(receipt(result, 1).executionGasUsed()).isEqualTo(100L);
+    assertThat(receipt(result, 2).executionGasUsed()).isEqualTo(100L);
+    assertThat(receipt(result, 3).executionGasUsed()).isEqualTo(100L + 9_000L);
+    assertThat(receipt(result, 3).stateGasUsed()).isZero();
+    assertThat(worldState.get(sender).getCode()).isEqualTo(delegation("0xef0101", contractAddress));
+    assertThat(result.getPartialBlockAccessView().orElseThrow().accountChanges())
+        .extracting(PartialBlockAccessView.AccountChanges::getAddress)
+        .doesNotContain(DefaultCode.DEFAULT_ACCOUNT);
+  }
+
+  /** A keyed account approves with a proof of its stored key, read as two cold SLOADs. */
+  @Test
+  void aKeyedAccountApprovesWithAProofOfItsStoredKey() {
+    makeKeyed(Address.SECP256K1_VERIFIER, Bytes32.leftPad(keyAddress.getBytes()));
+
+    final TransactionProcessingResult result =
+        process(
+            keyedTransaction(0, List.of(selfVerifyFrame(), senderFrame(recipient, Wei.of(1000)))),
+            Optional.of(new AccessLocationTracker(1, false)));
+
+    assertThat(result.isSuccessful()).isTrue();
+    assertThat(statuses(result)).containsOnly(FrameReceipt.STATUS_SUCCESS);
+    assertThat(receipt(result, 1).executionGasUsed()).isEqualTo(100L + 2 * COLD_KEY_READ);
+    assertThat(worldState.get(recipient).getBalance()).isEqualTo(Wei.of(1000));
+    final PartialBlockAccessView view = result.getPartialBlockAccessView().orElseThrow();
+    assertThat(view.accountChanges())
+        .extracting(PartialBlockAccessView.AccountChanges::getAddress)
+        .doesNotContain(DefaultCode.DEFAULT_ACCOUNT);
+    assertThat(view.accountChanges())
+        .filteredOn(changes -> changes.getAddress().getBytes().equals(sender.getBytes()))
+        .singleElement()
+        .satisfies(changes -> assertThat(changes.getStorageReads()).hasSize(2));
+  }
+
+  /** A key longer than 43 bytes takes a third word, which the default code reads too. */
+  @Test
+  void aKeyedAccountReadsAThirdWordForALongKey() {
+    deploy(contractAddress, ACCEPT_CODE);
+    makeKeyed(contractAddress, KEY_64);
+
+    final TransactionProcessingResult result =
+        process(
+            buildFrameTransaction(
+                0,
+                List.of(contractProof(contractAddress, KEY_64), selfVerifyFrame()),
+                MAX_FEE,
+                PRIORITY_FEE));
+
+    assertThat(result.isSuccessful()).isTrue();
+    assertThat(receipt(result, 1).executionGasUsed()).isEqualTo(100L + 3 * COLD_KEY_READ);
+  }
+
+  /** A keyed leanSPHINCS account approves with a proof over the 40-byte signature hash. */
+  @Test
+  void aKeyedLeanSphincsAccountApprovesWithAProofOverTheLongSignatureHash() {
+    try (SphincsSecretKey key = ProofFrames.leanSphincsKey()) {
+      final Bytes publicKey = Bytes.wrap(key.publicKey());
+      makeKeyed(Address.LEANSPHINCS_VERIFIER, publicKey);
+      final Transaction transaction =
+          ProofFrames.signLeanSphincs(
+              buildFrameTransaction(
+                  0,
+                  List.of(
+                      ProofFrames.leanSphincs(publicKey),
+                      selfVerifyFrame(),
+                      senderFrame(recipient, Wei.of(1000))),
+                  MAX_FEE,
+                  PRIORITY_FEE),
+              0,
+              key);
+
+      final TransactionProcessingResult result = process(transaction);
+
+      assertThat(result.isSuccessful()).isTrue();
+      assertThat(statuses(result)).containsOnly(FrameReceipt.STATUS_SUCCESS);
+      assertThat(worldState.get(recipient).getBalance()).isEqualTo(Wei.of(1000));
+    }
+  }
+
+  /** The ECDSA key of a keyed account no longer authenticates it to the default code. */
+  @Test
+  void aKeyedAccountCannotApproveWithItsAddressKey() {
+    makeKeyed(Address.SECP256K1_VERIFIER, Bytes32.leftPad(keyAddress.getBytes()));
+
+    assertVerifyFrameOneFails(process(signedFrameTransaction(0, List.of(selfVerifyFrame()))));
+  }
+
+  /** A stored key whose size is not 32 to 64 reverts the default code. */
+  @ParameterizedTest(name = "size {0}")
+  @ValueSource(ints = {0, 31, 65, 255})
+  void aStoredKeyOfAnInvalidSizeCannotApprove(final int keySize) {
+    final List<UInt256> words =
+        new ArrayList<>(
+            DefaultCode.encodeKey(
+                Address.SECP256K1_VERIFIER, Bytes32.leftPad(keyAddress.getBytes())));
+    final byte[] firstWord = words.getFirst().toArray();
+    firstWord[Address.SIZE] = (byte) keySize;
+    words.set(0, UInt256.fromBytes(Bytes.wrap(firstWord)));
+    storeKeyWords(words);
+
+    assertVerifyFrameOneFails(process(keyedTransaction(0, List.of(selfVerifyFrame()))));
+  }
+
+  /** A keyed account moves to a wallet with set-delegate, authorized by its stored key. */
+  @Test
+  void setDelegateMovesAKeyedAccountWithAProofOfItsStoredKey() {
+    makeKeyed(Address.SECP256K1_VERIFIER, Bytes32.leftPad(keyAddress.getBytes()));
+
+    final TransactionProcessingResult result =
+        process(
+            keyedTransaction(
+                0,
+                List.of(
+                    selfVerifyFrame(),
+                    setDelegateFrame(0, STATE_LIMIT, setDelegateData(contractAddress)))));
+
+    assertThat(result.isSuccessful()).isTrue();
+    assertThat(statuses(result)).containsOnly(FrameReceipt.STATUS_SUCCESS);
+    // The VERIFY frame warmed the key slots. The indicator replaces one, so no new state.
+    assertThat(receipt(result, 2).executionGasUsed()).isEqualTo(100L + 2 * WARM_KEY_READ + 9_000L);
+    assertThat(receipt(result, 2).stateGasUsed()).isZero();
+    assertThat(worldState.get(sender).getCode()).isEqualTo(delegation("0xef0101", contractAddress));
+  }
+
+  /** A key read that its pool cannot cover halts the frame. */
+  @Test
+  void anUnaffordableKeyReadHalts() {
+    makeKeyed(Address.SECP256K1_VERIFIER, Bytes32.leftPad(keyAddress.getBytes()));
+    final long executionLimit = 100L + WARM_KEY_READ;
+    final Frame setDelegate =
+        new Frame(
+            Frame.MODE_SENDER,
+            0,
+            Optional.empty(),
+            executionLimit,
+            STATE_LIMIT,
+            Wei.ZERO,
+            setDelegateData(contractAddress));
+
+    final TransactionProcessingResult result =
+        process(keyedTransaction(0, List.of(selfVerifyFrame(), setDelegate)));
+
+    assertThat(result.isSuccessful()).isTrue();
+    assertThat(receipt(result, 2).status()).isEqualTo(FrameReceipt.STATUS_FAILURE);
+    assertThat(receipt(result, 2).executionGasUsed()).isEqualTo(executionLimit);
+    assertThat(worldState.get(sender).getCode())
+        .isEqualTo(delegation("0xef0101", DefaultCode.DEFAULT_ACCOUNT));
+  }
+
+  static Stream<Arguments> setKeyStartingCode() {
+    return Stream.of(
+        Arguments.of("no_code", Bytes.EMPTY, AUTH_BASE_STATE_GAS),
+        Arguments.of("ecdsa_delegation", delegation("0xef0100", DefaultCode.DEFAULT_ACCOUNT), 0L));
+  }
+
+  /**
+   * Set-key turns the sender's ECDSA key off and stores a new key, which the next transaction
+   * proves instead. An indicator the sender already holds is replaced without new state.
+   */
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("setKeyStartingCode")
+  void setKeyMakesTheSenderAKeyedAccount(
+      final String name, final Bytes startingCode, final long indicatorStateGas) {
+    deploy(sender, startingCode);
+    final Bytes newKey = Bytes32.leftPad(keyAddress.getBytes());
+    final Transaction transaction =
+        ProofFrames.sign(
+            ProofFrames.sign(
+                buildFrameTransaction(
+                    0,
+                    List.of(
+                        ProofFrames.secp256k1(sender),
+                        ProofFrames.secp256k1(keyAddress),
+                        selfVerifyFrame(),
+                        setKeyFrame(0, setKeyData(Address.SECP256K1_VERIFIER, newKey))),
+                    MAX_FEE,
+                    PRIORITY_FEE),
+                0,
+                senderKeys),
+            1,
+            keyKeys);
+
+    final TransactionProcessingResult result =
+        process(transaction, Optional.of(new AccessLocationTracker(1, false)));
+
+    assertThat(result.isSuccessful()).isTrue();
+    assertThat(statuses(result)).containsOnly(FrameReceipt.STATUS_SUCCESS);
+    final List<UInt256> words = DefaultCode.encodeKey(Address.SECP256K1_VERIFIER, newKey);
+    assertThat(words).hasSize(2);
+    assertThat(receipt(result, 3).executionGasUsed())
+        .isEqualTo(
+            100L
+                + 9_000L
+                + sstoreCost(words.get(0), UInt256.ZERO, true)
+                + sstoreCost(words.get(1), UInt256.ZERO, true));
+    assertThat(receipt(result, 3).stateGasUsed())
+        .isEqualTo(indicatorStateGas + 2 * STORAGE_SET_STATE_GAS);
+    assertThat(worldState.get(sender).getCode())
+        .isEqualTo(delegation("0xef0101", DefaultCode.DEFAULT_ACCOUNT));
+    assertThat(List.of(keyWord(0), keyWord(1))).isEqualTo(words);
+    assertThat(result.getPartialBlockAccessView().orElseThrow().accountChanges())
+        .extracting(PartialBlockAccessView.AccountChanges::getAddress)
+        .doesNotContain(DefaultCode.DEFAULT_ACCOUNT);
+
+    final TransactionProcessingResult next =
+        process(keyedTransaction(1, List.of(selfVerifyFrame(), senderFrame(recipient, Wei.ONE))));
+    assertThat(next.isSuccessful()).isTrue();
+    assertThat(worldState.get(recipient).getBalance()).isEqualTo(Wei.ONE);
+    assertVerifyFrameOneFails(process(signedFrameTransaction(2, List.of(selfVerifyFrame()))));
+  }
+
+  /**
+   * Set-key replaces the key of a keyed account as SSTOREs: the slots the key test warmed, and a
+   * new third word for a longer key, without touching the indicator.
+   */
+  @Test
+  void setKeyReplacesTheKeyOfAKeyedAccount() {
+    deploy(contractAddress, ACCEPT_CODE);
+    makeKeyed(Address.SECP256K1_VERIFIER, Bytes32.leftPad(keyAddress.getBytes()));
+    final List<UInt256> oldWords =
+        DefaultCode.encodeKey(Address.SECP256K1_VERIFIER, Bytes32.leftPad(keyAddress.getBytes()));
+
+    final TransactionProcessingResult result =
+        process(
+            keyedTransaction(
+                0,
+                List.of(
+                    contractProof(contractAddress, KEY_64),
+                    selfVerifyFrame(),
+                    setKeyFrame(0, setKeyData(contractAddress, KEY_64)))));
+
+    assertThat(result.isSuccessful()).isTrue();
+    assertThat(statuses(result)).containsOnly(FrameReceipt.STATUS_SUCCESS);
+    final List<UInt256> words = DefaultCode.encodeKey(contractAddress, KEY_64);
+    assertThat(receipt(result, 3).executionGasUsed())
+        .isEqualTo(
+            100L
+                + 2 * WARM_KEY_READ
+                + sstoreCost(words.get(0), oldWords.get(0), false)
+                + sstoreCost(words.get(1), oldWords.get(1), false)
+                + sstoreCost(words.get(2), UInt256.ZERO, true));
+    assertThat(receipt(result, 3).stateGasUsed()).isEqualTo(STORAGE_SET_STATE_GAS);
+    assertThat(List.of(keyWord(0), keyWord(1), keyWord(2))).isEqualTo(words);
+    assertThat(worldState.get(sender).getCode())
+        .isEqualTo(delegation("0xef0101", DefaultCode.DEFAULT_ACCOUNT));
+  }
+
+  /** A shorter key leaves a third word that it does not use as it is. */
+  @Test
+  void setKeyNeitherReadsNorClearsAnUnusedThirdWord() {
+    deploy(contractAddress, ACCEPT_CODE);
+    makeKeyed(contractAddress, KEY_64);
+    final UInt256 thirdWord = DefaultCode.encodeKey(contractAddress, KEY_64).get(2);
+    final Transaction transaction =
+        ProofFrames.sign(
+            buildFrameTransaction(
+                0,
+                List.of(
+                    contractProof(contractAddress, KEY_64),
+                    ProofFrames.secp256k1(keyAddress),
+                    selfVerifyFrame(),
+                    setKeyFrame(
+                        0,
+                        setKeyData(
+                            Address.SECP256K1_VERIFIER, Bytes32.leftPad(keyAddress.getBytes())))),
+                MAX_FEE,
+                PRIORITY_FEE),
+            1,
+            keyKeys);
+
+    final TransactionProcessingResult result = process(transaction);
+
+    assertThat(result.isSuccessful()).isTrue();
+    assertThat(statuses(result)).containsOnly(FrameReceipt.STATUS_SUCCESS);
+    assertThat(keyWord(2)).isEqualTo(thirdWord);
+    assertThat(process(keyedTransaction(1, List.of(selfVerifyFrame()))).isSuccessful()).isTrue();
+  }
+
+  static Stream<Arguments> invalidSetKeyData() {
+    final Address account = Address.fromHexString("0x2000000000000000000000000000000000000002");
+    return Stream.of(
+        Arguments.of(
+            "short",
+            setKeyData(Address.SECP256K1_VERIFIER, Bytes32.leftPad(account.getBytes()))
+                .slice(0, 55)),
+        Arguments.of("long", setKeyData(account, Bytes.wrap(new byte[65]).not())),
+        Arguments.of("unproven_new_key", setKeyData(account, KEY_64)),
+        Arguments.of("zero_key", setKeyData(Address.SECP256K1_VERIFIER, Bytes32.ZERO)));
+  }
+
+  /** Data of the wrong length or a new key without a proof reverts: only the entry is spent. */
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("invalidSetKeyData")
+  void setKeyRevertsOnInvalidData(final String name, final Bytes data) {
+    final TransactionProcessingResult result =
+        process(signedFrameTransaction(0, List.of(selfVerifyFrame(), setKeyFrame(0, data))));
+
+    assertThat(result.isSuccessful()).isTrue();
+    assertThat(receipt(result, 2).status()).isEqualTo(FrameReceipt.STATUS_FAILURE);
+    assertThat(receipt(result, 2).executionGasUsed()).isEqualTo(100L);
+    assertThat(receipt(result, 2).stateGasUsed()).isZero();
+    assertThat(worldState.get(sender).getCode()).isEqualTo(Bytes.EMPTY);
+    assertThat(keyWord(0)).isEqualTo(UInt256.ZERO);
+  }
+
+  /** A new key under another verifier than the one that proves it reverts. */
+  @Test
+  void setKeyNeedsTheNewKeyProvenUnderItsVerifier() {
+    final TransactionProcessingResult result =
+        process(
+            signedFrameTransaction(
+                0,
+                List.of(
+                    selfVerifyFrame(),
+                    setKeyFrame(
+                        0,
+                        setKeyData(
+                            Address.LEANSPHINCS_VERIFIER, Bytes32.leftPad(sender.getBytes()))))));
+
+    assertThat(receipt(result, 2).status()).isEqualTo(FrameReceipt.STATUS_FAILURE);
+    assertThat(worldState.get(sender).getCode()).isEqualTo(Bytes.EMPTY);
+  }
+
+  static Stream<Arguments> unaffordableSetKeyCharges() {
+    final UInt256 firstWord =
+        DefaultCode.encodeKey(Address.SECP256K1_VERIFIER, Bytes32.ZERO.not()).getFirst();
+    return Stream.of(
+        Arguments.of(
+            "first_word_execution_gas",
+            100L + 9_000L + sstoreCost(firstWord, UInt256.ZERO, true) - 1,
+            STATE_LIMIT),
+        Arguments.of(
+            "second_word_state_gas",
+            EXEC_LIMIT,
+            AUTH_BASE_STATE_GAS + 2 * STORAGE_SET_STATE_GAS - 1));
+  }
+
+  /** A charge of a word that its pool cannot cover halts the frame and writes nothing. */
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("unaffordableSetKeyCharges")
+  void setKeyHaltsOnAnUnaffordableCharge(
+      final String name, final long executionLimit, final long stateLimit) {
+    final Frame setKey =
+        new Frame(
+            Frame.MODE_SENDER,
+            0,
+            Optional.empty(),
+            executionLimit,
+            stateLimit,
+            Wei.ZERO,
+            setKeyData(Address.SECP256K1_VERIFIER, Bytes32.leftPad(sender.getBytes())));
+
+    final TransactionProcessingResult result =
+        process(signedFrameTransaction(0, List.of(selfVerifyFrame(), setKey)));
+
+    assertThat(result.isSuccessful()).isTrue();
+    assertThat(receipt(result, 2).status()).isEqualTo(FrameReceipt.STATUS_FAILURE);
+    assertThat(receipt(result, 2).executionGasUsed()).isEqualTo(executionLimit);
+    assertThat(receipt(result, 2).stateGasUsed()).isZero();
+    assertThat(worldState.get(sender).getCode()).isEqualTo(Bytes.EMPTY);
+    assertThat(keyWord(0)).isEqualTo(UInt256.ZERO);
+  }
+
+  /** When a later frame of its atomic batch fails, the key and the indicator are undone. */
+  @Test
+  void setKeyIsUndoneWithItsAtomicBatch() {
+    deploy(secondContractAddress, REVERTING_CODE);
+    final TransactionProcessingResult result =
+        process(
+            signedFrameTransaction(
+                0,
+                List.of(
+                    selfVerifyFrame(),
+                    setKeyFrame(
+                        Frame.ATOMIC_BATCH_FLAG,
+                        setKeyData(Address.SECP256K1_VERIFIER, Bytes32.leftPad(sender.getBytes()))),
+                    bodyFrame(Frame.MODE_SENDER, 0, secondContractAddress))));
+
+    assertThat(result.isSuccessful()).isTrue();
+    assertThat(receipt(result, 3).status()).isEqualTo(FrameReceipt.STATUS_FAILURE);
+    assertThat(receipt(result, 2).stateGasUsed()).isZero();
+    assertThat(worldState.get(sender).getCode()).isEqualTo(Bytes.EMPTY);
+    assertThat(keyWord(0)).isEqualTo(UInt256.ZERO);
+  }
+
+  /** A verifier cannot be delegated, to the default code either. */
+  @Test
+  void aProofFrameAtAnAccountDelegatedToTheDefaultCodeHalts() {
+    deploy(contractAddress, delegation("0xef0100", DefaultCode.DEFAULT_ACCOUNT));
+
+    final TransactionProcessingResult result =
+        process(
+            signedFrameTransaction(
+                0, List.of(proofFrame(contractAddress, EXEC_LIMIT), selfVerifyFrame())));
+
+    assertThat(result.isInvalid()).isTrue();
+    assertThat(result.getValidationResult().getErrorMessage())
+        .isEqualTo("the claim of PROOF frame 1 does not hold");
+  }
+
+  /**
+   * A message call follows the indicator to DEFAULT_ACCOUNT and runs its empty code, with the
+   * access to the delegate.
+   */
+  @Test
+  void aCallToAKeyedAccountRunsTheEmptyCodeOfTheDelegate() {
+    final WorldUpdater setup = worldState.updater();
+    setup
+        .getOrCreate(secondContractAddress)
+        .setCode(delegation("0xef0101", DefaultCode.DEFAULT_ACCOUNT));
+    setup.getOrCreate(contractAddress).setCode(callWithOneWei(secondContractAddress));
+    setup.getOrCreate(contractAddress).setBalance(Wei.ONE);
+    setup.commit();
+
+    final TransactionProcessingResult result =
+        process(
+            signedFrameTransaction(
+                0, List.of(selfVerifyFrame(), bodyFrame(Frame.MODE_DEFAULT, 0, contractAddress))),
+            Optional.of(new AccessLocationTracker(1, false)));
+
+    assertThat(statuses(result)).containsOnly(FrameReceipt.STATUS_SUCCESS);
+    assertThat(worldState.get(contractAddress).getStorageValue(UInt256.ZERO))
+        .isEqualTo(UInt256.valueOf(2));
+    assertThat(worldState.get(secondContractAddress).getBalance()).isEqualTo(Wei.ONE);
+    assertThat(result.getPartialBlockAccessView().orElseThrow().accountChanges())
+        .extracting(PartialBlockAccessView.AccountChanges::getAddress)
+        .contains(DefaultCode.DEFAULT_ACCOUNT);
   }
 
   /**
