@@ -16,6 +16,7 @@ package org.hyperledger.besu.ethereum.trie.pathbased.bonsai.trielog;
 
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.ethereum.chain.Blockchain;
+import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.history.TrieNodeCapture;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiSnapshotWorldStateKeyValueStorage;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiWorldStateKeyValueStorage;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.PathBasedWorldState;
@@ -84,13 +85,36 @@ public class TrieLogManager {
     this.historyListener = listener;
   }
 
+  /**
+   * Whether the history listener keeps trie node history, so a persist should capture trie nodes.
+   *
+   * @return true if captures are wanted
+   */
+  public boolean wantsNodeHistory() {
+    final TrieLogHistoryListener listener = historyListener;
+    return listener != null && listener.wantsNodeHistory();
+  }
+
   public void saveTrieLog(
       final PathBasedWorldStateUpdateAccumulator<?> localUpdater,
       final Hash forWorldStateRootHash,
       final BlockHeader forBlockHeader,
       final PathBasedWorldState forWorldState) {
+    saveTrieLog(localUpdater, forWorldStateRootHash, forBlockHeader, forWorldState, null);
+  }
+
+  public void saveTrieLog(
+      final PathBasedWorldStateUpdateAccumulator<?> localUpdater,
+      final Hash forWorldStateRootHash,
+      final BlockHeader forBlockHeader,
+      final PathBasedWorldState forWorldState,
+      final TrieNodeCapture capture) {
     storeTrieLog(
-        localUpdater, forWorldStateRootHash, forBlockHeader, forWorldState.getWorldStateStorage());
+        localUpdater,
+        forWorldStateRootHash,
+        forBlockHeader,
+        forWorldState.getWorldStateStorage(),
+        capture);
   }
 
   /**
@@ -106,16 +130,36 @@ public class TrieLogManager {
       final PathBasedWorldStateUpdateAccumulator<?> localUpdater,
       final Hash forWorldStateRootHash,
       final BlockHeader forBlockHeader) {
+    return deferTrieLog(localUpdater, forWorldStateRootHash, forBlockHeader, null);
+  }
+
+  /**
+   * As {@link #deferTrieLog(PathBasedWorldStateUpdateAccumulator, Hash, BlockHeader)}, also keeping
+   * the block's node capture for the history listener.
+   *
+   * @param localUpdater the block's updates
+   * @param forWorldStateRootHash the block's state root
+   * @param forBlockHeader the block
+   * @param capture the block's trie node capture, or null
+   * @return the save, which skips a trie log that has been saved by then
+   */
+  public Runnable deferTrieLog(
+      final PathBasedWorldStateUpdateAccumulator<?> localUpdater,
+      final Hash forWorldStateRootHash,
+      final BlockHeader forBlockHeader,
+      final TrieNodeCapture capture) {
     final TrieLogAccumulator changes = TrieLogChanges.copyOf(localUpdater);
     return () ->
-        storeTrieLog(changes, forWorldStateRootHash, forBlockHeader, rootWorldStateStorage);
+        storeTrieLog(
+            changes, forWorldStateRootHash, forBlockHeader, rootWorldStateStorage, capture);
   }
 
   protected synchronized void storeTrieLog(
       final TrieLogAccumulator localUpdater,
       final Hash forWorldStateRootHash,
       final BlockHeader forBlockHeader,
-      final BonsaiWorldStateKeyValueStorage storage) {
+      final BonsaiWorldStateKeyValueStorage storage,
+      final TrieNodeCapture capture) {
     // do not overwrite a trielog layer that already exists in the database.
     // if it's only in memory we need to save it
     // for example, in case of reorg we don't replace a trielog layer
@@ -130,7 +174,7 @@ public class TrieLogManager {
         // stores into a layer that is dropped, and the same block can be saved there again and
         // again. Reads skip blocks off the canonical chain.
         if (listener != null && !(storage instanceof BonsaiSnapshotWorldStateKeyValueStorage)) {
-          listener.onTrieLogSaved(forBlockHeader, trieLog);
+          listener.onTrieLogSaved(forBlockHeader, trieLog, capture);
         }
 
         // notify trie log added observers, synchronously

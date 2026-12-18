@@ -19,6 +19,7 @@ import static org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.Worl
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.ethereum.core.InMemoryKeyValueStorageProvider;
+import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.history.TrieNodeCapture;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.code.BonsaiCodeCache;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiPreImageProxy;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiWorldStateKeyValueStorage;
@@ -288,7 +289,8 @@ public class BonsaiReferenceTestWorldState extends BonsaiWorldState
         final TrieLogAccumulator localUpdater,
         final Hash forWorldStateRootHash,
         final BlockHeader forBlockHeader,
-        final BonsaiWorldStateKeyValueStorage storage) {
+        final BonsaiWorldStateKeyValueStorage storage,
+        final TrieNodeCapture capture) {
       // notify trie log added observers, synchronously
       TrieLog trieLog = trieLogFactory.create(localUpdater, forBlockHeader);
       trieLogCache.put(forBlockHeader.getBlockHash(), trieLogFactory.serialize(trieLog));

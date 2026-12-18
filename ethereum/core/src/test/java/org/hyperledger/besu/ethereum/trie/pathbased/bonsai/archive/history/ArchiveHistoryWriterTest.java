@@ -17,6 +17,7 @@ package org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.history;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueSegmentIdentifier.ACCOUNT_INFO_STATE_ARCHIVE;
 import static org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueSegmentIdentifier.ACCOUNT_STORAGE_ARCHIVE;
+import static org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueSegmentIdentifier.TRIE_BRANCH_STORAGE_ARCHIVE;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -30,6 +31,7 @@ import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.core.BlockHeaderTestFixture;
 import org.hyperledger.besu.ethereum.rlp.BytesValueRLPOutput;
 import org.hyperledger.besu.ethereum.trie.common.PatriciaTrieAccountValue;
+import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.trienode.BinaryDiffCodec;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.trielog.TrieLogLayer;
 import org.hyperledger.besu.plugin.data.BlockHeader;
 import org.hyperledger.besu.plugin.services.exception.StorageException;
@@ -37,6 +39,7 @@ import org.hyperledger.besu.plugin.services.storage.SegmentedKeyValueStorageTran
 import org.hyperledger.besu.services.kvstore.SegmentedInMemoryKeyValueStorage;
 
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -59,7 +62,10 @@ class ArchiveHistoryWriterTest {
     db =
         spy(
             new SegmentedInMemoryKeyValueStorage(
-                List.of(ACCOUNT_INFO_STATE_ARCHIVE, ACCOUNT_STORAGE_ARCHIVE)));
+                List.of(
+                    ACCOUNT_INFO_STATE_ARCHIVE,
+                    ACCOUNT_STORAGE_ARCHIVE,
+                    TRIE_BRANCH_STORAGE_ARCHIVE)));
     writer = new ArchiveHistoryWriter(db);
   }
 
@@ -76,7 +82,7 @@ class ArchiveHistoryWriterTest {
     log.addStorageChange(ADDRESS, SLOT, UInt256.valueOf(5), UInt256.valueOf(6));
     log.freeze();
 
-    writer.onTrieLogSaved(header, log);
+    writer.onTrieLogSaved(header, log, null);
     writer.drain();
 
     final Bytes suffix = ArchiveHistoryWriter.suffix(header);
@@ -100,7 +106,7 @@ class ArchiveHistoryWriterTest {
     log.addStorageChange(ADDRESS, SLOT, null, UInt256.valueOf(6));
     log.freeze();
 
-    writer.onTrieLogSaved(header, log);
+    writer.onTrieLogSaved(header, log, null);
     writer.drain();
 
     final Bytes suffix = ArchiveHistoryWriter.suffix(header);
@@ -121,7 +127,7 @@ class ArchiveHistoryWriterTest {
     log.addStorageChange(ADDRESS, SLOT, UInt256.valueOf(5), UInt256.valueOf(5));
     log.freeze();
 
-    writer.onTrieLogSaved(header, log);
+    writer.onTrieLogSaved(header, log, null);
     writer.drain();
 
     assertThat(db.streamKeys(ACCOUNT_STORAGE_ARCHIVE)).isEmpty();
@@ -135,8 +141,8 @@ class ArchiveHistoryWriterTest {
     final BlockHeader second = header(10, 2);
     assertThat(first.getBlockHash()).isNotEqualTo(second.getBlockHash());
 
-    writer.onTrieLogSaved(first, accountLog(1, 2));
-    writer.onTrieLogSaved(second, accountLog(1, 3));
+    writer.onTrieLogSaved(first, accountLog(1, 2), null);
+    writer.onTrieLogSaved(second, accountLog(1, 3), null);
     writer.drain();
 
     final Bytes account = ADDRESS.addressHash().getBytes();
@@ -151,8 +157,8 @@ class ArchiveHistoryWriterTest {
 
   @Test
   void coverageStartsAtTheFirstBlockWritten() {
-    writer.onTrieLogSaved(header(5, 0), accountLog(1, 2));
-    writer.onTrieLogSaved(header(6, 0), accountLog(2, 3));
+    writer.onTrieLogSaved(header(5, 0), accountLog(1, 2), null);
+    writer.onTrieLogSaved(header(6, 0), accountLog(2, 3), null);
     writer.drain();
 
     assertThat(writer.lowestReadable()).isEqualTo(4);
@@ -160,13 +166,13 @@ class ArchiveHistoryWriterTest {
 
   @Test
   void aGapBeforeTheFirstBlockAfterRestartRaisesTheFloor() {
-    writer.onTrieLogSaved(header(5, 0), accountLog(1, 2));
-    writer.onTrieLogSaved(header(6, 0), accountLog(2, 3));
+    writer.onTrieLogSaved(header(5, 0), accountLog(1, 2), null);
+    writer.onTrieLogSaved(header(6, 0), accountLog(2, 3), null);
     writer.close();
 
     // a restart that saw no blocks 7 to 9
     final ArchiveHistoryWriter restarted = new ArchiveHistoryWriter(db);
-    restarted.onTrieLogSaved(header(10, 0), accountLog(3, 4));
+    restarted.onTrieLogSaved(header(10, 0), accountLog(3, 4), null);
     restarted.close();
 
     assertThat(restarted.lowestReadable()).isEqualTo(9);
@@ -174,11 +180,11 @@ class ArchiveHistoryWriterTest {
 
   @Test
   void aContiguousRestartKeepsTheFloor() {
-    writer.onTrieLogSaved(header(5, 0), accountLog(1, 2));
+    writer.onTrieLogSaved(header(5, 0), accountLog(1, 2), null);
     writer.close();
 
     final ArchiveHistoryWriter restarted = new ArchiveHistoryWriter(db);
-    restarted.onTrieLogSaved(header(6, 0), accountLog(2, 3));
+    restarted.onTrieLogSaved(header(6, 0), accountLog(2, 3), null);
     restarted.close();
 
     assertThat(restarted.lowestReadable()).isEqualTo(4);
@@ -200,17 +206,17 @@ class ArchiveHistoryWriterTest {
         .when(db)
         .startBatchTransaction();
 
-    writer.onTrieLogSaved(header(5, 0), accountLog(1, 2));
+    writer.onTrieLogSaved(header(5, 0), accountLog(1, 2), null);
     writer.drain();
     assertThat(writer.lowestReadable()).isEqualTo(4);
 
     failNext.set(true);
-    writer.onTrieLogSaved(header(6, 0), accountLog(2, 3));
+    writer.onTrieLogSaved(header(6, 0), accountLog(2, 3), null);
     writer.drain();
     // a read at block 6 needs no history of block 6, one at 5 does
     assertThat(writer.lowestReadable()).isEqualTo(6);
 
-    writer.onTrieLogSaved(header(7, 0), accountLog(3, 4));
+    writer.onTrieLogSaved(header(7, 0), accountLog(3, 4), null);
     writer.drain();
     assertThat(writer.lowestReadable()).isEqualTo(6);
   }
@@ -218,7 +224,7 @@ class ArchiveHistoryWriterTest {
   @Test
   void snapshotIsRefusedWhileABlockAboveIsQueued() throws Exception {
     // coverage is set up by the first block, which must not wait on the latch
-    writer.onTrieLogSaved(header(4, 0), accountLog(0, 1));
+    writer.onTrieLogSaved(header(4, 0), accountLog(0, 1), null);
     writer.drain();
     final CountDownLatch release = new CountDownLatch(1);
     doAnswer(
@@ -229,7 +235,7 @@ class ArchiveHistoryWriterTest {
         .when(db)
         .startBatchTransaction();
 
-    writer.onTrieLogSaved(header(5, 0), accountLog(1, 2));
+    writer.onTrieLogSaved(header(5, 0), accountLog(1, 2), null);
     // a write of block 5 is in flight: a read at 4 would miss its row
     assertThat(writer.snapshotFor(db, 4, 5)).isEmpty();
     // a read at 5 needs nothing above it
@@ -242,12 +248,157 @@ class ArchiveHistoryWriterTest {
   @Test
   void closeDrainsQueuedWrites() {
     for (int i = 1; i <= 50; i++) {
-      writer.onTrieLogSaved(header(i, 0), accountLog(i, i + 1));
+      writer.onTrieLogSaved(header(i, 0), accountLog(i, i + 1), null);
     }
     writer.close();
 
     assertThat(db.streamKeys(ACCOUNT_INFO_STATE_ARCHIVE).filter(k -> k.length == 44).count())
         .isEqualTo(50);
+  }
+
+  @Test
+  void aChangedNodeIsStoredAsItsPriorWholeOrAsADiffThatRestoresIt() {
+    writer.close();
+    writer = new ArchiveHistoryWriter(db, true);
+    final Bytes key = Bytes.of(1, 2);
+    final Bytes prior = branch(1);
+    final Bytes node = branch(2);
+    final BlockHeader header = header(10, 0);
+    final TrieNodeCapture capture = new TrieNodeCapture();
+    capture.loaded(key, prior);
+    capture.written(key, node);
+    // the root refers to the node, so the node is the next version and not a stale write
+    capture.written(Bytes.EMPTY, parentOf(node));
+    assertThat(capture.stale()).isEmpty();
+
+    writer.onTrieLogSaved(header, new TrieLogLayer(), capture);
+    writer.drain();
+
+    final byte[] row = nodeRow(key, header).orElseThrow();
+    final Bytes body = Bytes.wrap(row, 1, row.length - 1);
+    switch (row[0]) {
+      case ArchiveHistoryWriter.NODE_FULL -> assertThat(body).isEqualTo(prior);
+      case ArchiveHistoryWriter.NODE_DIFF ->
+          assertThat(BinaryDiffCodec.apply(node, body)).isEqualTo(prior);
+      default -> throw new AssertionError("unexpected row type " + row[0]);
+    }
+  }
+
+  @Test
+  void aNewNodeIsStoredAsAbsent() {
+    writer.close();
+    writer = new ArchiveHistoryWriter(db, true);
+    // a root is never stale
+    final Bytes key = Bytes.EMPTY;
+    final BlockHeader header = header(10, 0);
+    final TrieNodeCapture capture = new TrieNodeCapture();
+    capture.written(key, branch(2));
+
+    writer.onTrieLogSaved(header, new TrieLogLayer(), capture);
+    writer.drain();
+
+    assertThat(nodeRow(key, header)).contains(new byte[] {ArchiveHistoryWriter.NODE_ABSENT});
+  }
+
+  @Test
+  void aDroppedNodeIsStoredWhole() {
+    writer.close();
+    writer = new ArchiveHistoryWriter(db, true);
+    final Bytes key = Bytes.of(1, 2);
+    final BlockHeader header = header(10, 0);
+    final TrieNodeCapture capture = new TrieNodeCapture();
+    capture.loaded(key, branch(1));
+
+    writer.onTrieLogSaved(header, new TrieLogLayer(), capture);
+    writer.drain();
+
+    assertThat(nodeRow(key, header))
+        .contains(Bytes.concatenate(Bytes.of(ArchiveHistoryWriter.NODE_FULL), branch(1)).toArray());
+  }
+
+  @Test
+  void aStaleWriteKeepsThePriorWhole() {
+    writer.close();
+    writer = new ArchiveHistoryWriter(db, true);
+    final Bytes key = Bytes.of(1, 2);
+    final BlockHeader header = header(10, 0);
+    final TrieNodeCapture capture = new TrieNodeCapture();
+    capture.loaded(key, branch(1));
+    // no written node refers to it, so it is not the node's next version
+    capture.written(key, branch(2));
+    assertThat(capture.stale()).containsExactly(key);
+
+    writer.onTrieLogSaved(header, new TrieLogLayer(), capture);
+    writer.drain();
+
+    assertThat(nodeRow(key, header))
+        .contains(Bytes.concatenate(Bytes.of(ArchiveHistoryWriter.NODE_FULL), branch(1)).toArray());
+  }
+
+  @Test
+  void anUnchangedNodeWritesNoRow() {
+    writer.close();
+    writer = new ArchiveHistoryWriter(db, true);
+    // a root is never stale
+    final Bytes key = Bytes.EMPTY;
+    final BlockHeader header = header(10, 0);
+    final TrieNodeCapture capture = new TrieNodeCapture();
+    capture.loaded(key, branch(1));
+    capture.written(key, branch(1));
+
+    writer.onTrieLogSaved(header, new TrieLogLayer(), capture);
+    writer.drain();
+
+    assertThat(nodeRow(key, header)).isEmpty();
+  }
+
+  @Test
+  void nodesAreNotWrittenUnlessNodeHistoryIsOn() {
+    final Bytes key = Bytes.of(1, 2);
+    final BlockHeader header = header(10, 0);
+    final TrieNodeCapture capture = new TrieNodeCapture();
+    capture.loaded(key, branch(1));
+
+    assertThat(writer.wantsNodeHistory()).isFalse();
+    writer.onTrieLogSaved(header, new TrieLogLayer(), capture);
+    writer.drain();
+
+    assertThat(db.streamKeys(TRIE_BRANCH_STORAGE_ARCHIVE)).isEmpty();
+  }
+
+  private Optional<byte[]> nodeRow(final Bytes key, final BlockHeader header) {
+    return db.get(
+        TRIE_BRANCH_STORAGE_ARCHIVE,
+        Bytes.concatenate(
+                key, ArchiveHistoryWriter.NODE_SEPARATOR, ArchiveHistoryWriter.suffix(header))
+            .toArrayUnsafe());
+  }
+
+  private static Bytes parentOf(final Bytes child) {
+    final BytesValueRLPOutput out = new BytesValueRLPOutput();
+    out.startList();
+    out.writeBytes(Hash.hash(child).getBytes());
+    for (int i = 1; i < 17; i++) {
+      out.writeBytes(Bytes.EMPTY);
+    }
+    out.endList();
+    return out.encoded();
+  }
+
+  // a branch node with one child reference, distinct per seed
+  private static Bytes branch(final int seed) {
+    final BytesValueRLPOutput out = new BytesValueRLPOutput();
+    out.startList();
+    for (int i = 0; i < 16; i++) {
+      if (i == seed) {
+        out.writeBytes(Hash.hash(Bytes.of(seed)).getBytes());
+      } else {
+        out.writeBytes(Bytes.EMPTY);
+      }
+    }
+    out.writeBytes(Bytes.EMPTY);
+    out.endList();
+    return out.encoded();
   }
 
   private static void closeQuietly(final AutoCloseable closeable) {

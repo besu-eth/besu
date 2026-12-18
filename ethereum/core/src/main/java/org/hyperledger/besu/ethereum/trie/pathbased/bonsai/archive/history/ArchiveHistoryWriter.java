@@ -17,11 +17,13 @@ package org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.history;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueSegmentIdentifier.ACCOUNT_INFO_STATE_ARCHIVE;
 import static org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueSegmentIdentifier.ACCOUNT_STORAGE_ARCHIVE;
+import static org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueSegmentIdentifier.TRIE_BRANCH_STORAGE_ARCHIVE;
 
 import org.hyperledger.besu.datatypes.AccountValue;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.StorageSlotKey;
 import org.hyperledger.besu.ethereum.rlp.BytesValueRLPOutput;
+import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.trienode.BinaryDiffCodec;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.trielog.TrieLogHistoryListener;
 import org.hyperledger.besu.plugin.data.BlockHeader;
 import org.hyperledger.besu.plugin.services.storage.SegmentedKeyValueStorage;
@@ -63,6 +65,12 @@ public class ArchiveHistoryWriter implements TrieLogHistoryListener, AutoCloseab
   public static final int TAG_BYTES = 4;
   public static final int SUFFIX_BYTES = 8 + TAG_BYTES;
   public static final int WRITER_THREADS = 4;
+  // 0x10 is never a nibble, so one node's versions sort together, apart from its children's
+  public static final Bytes NODE_SEPARATOR = Bytes.of(0x10);
+  public static final byte NODE_FULL = 0x00;
+  public static final byte NODE_DIFF = 0x01;
+  public static final byte NODE_ABSENT = 0x02;
+  private static final int FULL_INTERVAL = 16;
   private static final int QUEUE_CAPACITY = 64;
   private static final long LOG_INTERVAL_BLOCKS = 1000;
 
@@ -71,11 +79,17 @@ public class ArchiveHistoryWriter implements TrieLogHistoryListener, AutoCloseab
   private static final byte[] COVERAGE_HIGH = "archive-coverage-high".getBytes(UTF_8);
 
   private final SegmentedKeyValueStorage db;
+  private final boolean nodeHistory;
   private final ExecutorService writers;
   // blocks whose history is queued or being written, with a count for forks at the same height
   private final TreeMap<Long, Integer> queued = new TreeMap<>();
   private final LongAdder blocksWritten = new LongAdder();
   private final LongAdder rowsWritten = new LongAdder();
+  private final LongAdder fullNodes = new LongAdder();
+  private final LongAdder diffNodes = new LongAdder();
+  private final LongAdder absentNodes = new LongAdder();
+  private final LongAdder droppedNodes = new LongAdder();
+  private final LongAdder staleNodes = new LongAdder();
 
   // guarded by queued
   private boolean coverageChecked;
@@ -83,11 +97,23 @@ public class ArchiveHistoryWriter implements TrieLogHistoryListener, AutoCloseab
   private long persistedHigh = -1;
 
   public ArchiveHistoryWriter(final SegmentedKeyValueStorage db) {
-    this(db, WRITER_THREADS);
+    this(db, false);
   }
 
-  ArchiveHistoryWriter(final SegmentedKeyValueStorage db, final int threads) {
+  /**
+   * Creates a writer.
+   *
+   * @param db the storage the history is written to
+   * @param nodeHistory whether trie node history is kept as well as value history
+   */
+  public ArchiveHistoryWriter(final SegmentedKeyValueStorage db, final boolean nodeHistory) {
+    this(db, WRITER_THREADS, nodeHistory);
+  }
+
+  ArchiveHistoryWriter(
+      final SegmentedKeyValueStorage db, final int threads, final boolean nodeHistory) {
     this.db = db;
+    this.nodeHistory = nodeHistory;
     final AtomicInteger threadNumber = new AtomicInteger();
     this.writers =
         new ThreadPoolExecutor(
@@ -112,7 +138,13 @@ public class ArchiveHistoryWriter implements TrieLogHistoryListener, AutoCloseab
   }
 
   @Override
-  public void onTrieLogSaved(final BlockHeader header, final TrieLog trieLog) {
+  public boolean wantsNodeHistory() {
+    return nodeHistory;
+  }
+
+  @Override
+  public void onTrieLogSaved(
+      final BlockHeader header, final TrieLog trieLog, final TrieNodeCapture capture) {
     final long number = header.getNumber();
     synchronized (queued) {
       checkCoverage(number);
@@ -122,7 +154,7 @@ public class ArchiveHistoryWriter implements TrieLogHistoryListener, AutoCloseab
         () -> {
           boolean failed = false;
           try {
-            write(header, trieLog);
+            write(header, trieLog, capture);
           } catch (final RuntimeException e) {
             failed = true;
             LOG.error("Archive history write failed for block {}", number, e);
@@ -266,19 +298,30 @@ public class ArchiveHistoryWriter implements TrieLogHistoryListener, AutoCloseab
     tx.commit();
   }
 
-  private void write(final BlockHeader header, final TrieLog trieLog) {
+  private void write(
+      final BlockHeader header, final TrieLog trieLog, final TrieNodeCapture capture) {
     // each history key is written once, by one writer, so conflict checks would be wasted work
     final SegmentedKeyValueStorageTransaction tx = db.startBatchTransaction();
-    final long rows = writeValues(tx, trieLog, suffix(header));
+    final Bytes suffix = suffix(header);
+    long rows = writeValues(tx, trieLog, suffix);
+    if (nodeHistory && capture != null) {
+      rows += writeNodes(tx, capture, header.getNumber(), suffix);
+    }
     tx.commit();
     rowsWritten.add(rows);
     blocksWritten.increment();
     if (header.getNumber() % LOG_INTERVAL_BLOCKS == 0) {
       LOG.info(
-          "Archive history block={} blocksWritten={} rowsWritten={}",
+          "Archive history block={} blocksWritten={} rowsWritten={} nodes full={} diff={} absent={}"
+              + " dropped={} stale={}",
           header.getNumber(),
           blocksWritten.sum(),
-          rowsWritten.sum());
+          rowsWritten.sum(),
+          fullNodes.sum(),
+          diffNodes.sum(),
+          absentNodes.sum(),
+          droppedNodes.sum(),
+          staleNodes.sum());
     }
   }
 
@@ -316,6 +359,59 @@ public class ArchiveHistoryWriter implements TrieLogHistoryListener, AutoCloseab
       }
     }
     return rows;
+  }
+
+  /**
+   * Writes the nodes the block changed: each holds the node as it was before the block, whole, as a
+   * diff against the node's next version, or as an absent marker.
+   */
+  private long writeNodes(
+      final SegmentedKeyValueStorageTransaction tx,
+      final TrieNodeCapture capture,
+      final long block,
+      final Bytes suffix) {
+    final Set<Bytes> keys = new HashSet<>(capture.written().keySet());
+    keys.addAll(capture.loaded().keySet());
+    // a stale write isn't the node's next version: the node was dropped, so keep its prior whole
+    final Set<Bytes> stale = capture.stale();
+    staleNodes.add(stale.size());
+    long rows = 0;
+    for (final Bytes key : keys) {
+      final Bytes prior = capture.loaded().get(key);
+      final Bytes node = stale.contains(key) ? null : capture.written().get(key);
+      if ((prior == null && node == null) || (prior != null && prior.equals(node))) {
+        continue;
+      }
+      final Bytes value;
+      if (prior == null) {
+        value = Bytes.of(NODE_ABSENT);
+        absentNodes.increment();
+      } else {
+        if (node == null) {
+          droppedNodes.increment();
+        }
+        final Bytes patch =
+            node != null && !isFullAnchor(key, block) ? BinaryDiffCodec.encode(node, prior) : null;
+        if (patch != null && patch.size() < prior.size()) {
+          value = Bytes.concatenate(Bytes.of(NODE_DIFF), patch);
+          diffNodes.increment();
+        } else {
+          value = Bytes.concatenate(Bytes.of(NODE_FULL), prior);
+          fullNodes.increment();
+        }
+      }
+      tx.put(
+          TRIE_BRANCH_STORAGE_ARCHIVE,
+          Bytes.concatenate(key, NODE_SEPARATOR, suffix).toArrayUnsafe(),
+          value.toArrayUnsafe());
+      rows++;
+    }
+    return rows;
+  }
+
+  // about one version in sixteen is stored whole, so a read never applies a long chain of diffs
+  private boolean isFullAnchor(final Bytes key, final long block) {
+    return Math.floorMod(key.hashCode() * 31 + (int) block * 0x9E3779B1, FULL_INTERVAL) == 0;
   }
 
   // the flat DB's account encoding; empty for an account that does not exist

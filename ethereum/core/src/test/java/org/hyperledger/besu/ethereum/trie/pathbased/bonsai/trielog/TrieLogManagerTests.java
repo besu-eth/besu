@@ -135,14 +135,14 @@ class TrieLogManagerTests {
     trieLogManager.setHistoryListener(listener);
 
     trieLogManager.saveTrieLog(bonsaiUpdater, Hash.ZERO, blockHeader, bonsaiWorldState);
-    verify(listener).onTrieLogSaved(eq(blockHeader), any(TrieLog.class));
+    verify(listener).onTrieLogSaved(eq(blockHeader), any(TrieLog.class), any());
 
     // the trie log now exists, as on a roll of the head state or a re-execution after a reorg
     when(bonsaiWorldStateKeyValueStorage.getTrieLog(blockHeader.getBlockHash()))
         .thenReturn(Optional.of(new byte[0]));
     trieLogManager.saveTrieLog(bonsaiUpdater, Hash.ZERO, blockHeader, bonsaiWorldState);
 
-    verify(listener, times(1)).onTrieLogSaved(any(), any());
+    verify(listener, times(1)).onTrieLogSaved(any(), any(), any());
   }
 
   @Test
@@ -151,10 +151,10 @@ class TrieLogManagerTests {
     trieLogManager.setHistoryListener(listener);
 
     final Runnable save = trieLogManager.deferTrieLog(bonsaiUpdater, Hash.ZERO, blockHeader);
-    verify(listener, never()).onTrieLogSaved(any(), any());
+    verify(listener, never()).onTrieLogSaved(any(), any(), any());
     save.run();
 
-    verify(listener).onTrieLogSaved(eq(blockHeader), any(TrieLog.class));
+    verify(listener).onTrieLogSaved(eq(blockHeader), any(TrieLog.class), any());
   }
 
   @Test
@@ -168,7 +168,7 @@ class TrieLogManagerTests {
 
     trieLogManager.saveTrieLog(bonsaiUpdater, Hash.ZERO, blockHeader, frozenWorldState);
 
-    verify(listener, never()).onTrieLogSaved(any(), any());
+    verify(listener, never()).onTrieLogSaved(any(), any(), any());
     // the trie log is still stored, to the layer
     verify(mockedTrieLogTransaction)
         .put(eq(blockHeader.getBlockHash().getBytes().toArrayUnsafe()), any());
