@@ -1431,16 +1431,13 @@ public abstract class BesuControllerBuilder implements MiningConfigurationOverri
             besuComponent.map(BesuComponent::getBesuPluginContext).orElse(null),
             evmConfiguration,
             codeCache,
-            metricsSystem,
             amsterdamMilestone,
             // the writers queue at most 16 blocks each, as a full bounded pool drops tasks
             () ->
                 MonitoredExecutors.newBoundedThreadPool(
                     "archive-node-history", ARCHIVE_HISTORY_WRITERS, 64, metricsSystem),
             MonitoredExecutors.newBoundedThreadPool(
-                "archive-flat-history", ARCHIVE_HISTORY_WRITERS, 64, metricsSystem),
-            genesisConfigOptions,
-            syncState::bestChainHeight);
+                "archive-flat-history", ARCHIVE_HISTORY_WRITERS, 64, metricsSystem));
       }
       case FOREST -> {
         final WorldStatePreimageStorage preimageStorage =

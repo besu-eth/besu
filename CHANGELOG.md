@@ -4,6 +4,7 @@
 
 ### Breaking Changes
 - `debug_traceCall` answers a call that fails transaction validation with the error code for the validation reason, as `eth_call` and `trace_call` do, and the reason is now in `message` instead of `data`. For example, a sender that cannot pay the up-front cost gets `-32004` with message `Upfront gas cost exceeds account balance (...)`. Previously it answered `Internal error` (`-32603`) with the reason in `data`. Callers that matched on `-32603` or read `data` should read `code` and `message` instead. [#12189](https://github.com/besu-eth/besu/pull/12189)
+- The experimental Bonsai Archive (`--data-storage-format=X_BONSAI_ARCHIVE`) stores history in a new format. If you are using the Bonsai archive you will need to do a full resync: Besu fails to start on an existing archive database with `Unknown flat DB mode version: 0x02`, or, if its migration had not finished, has no history from before the upgrade. `--Xbonsai-archive-state-proofs-shallow-checkpoint-interval` and `--Xbonsai-archive-state-proofs-deep-checkpoint-interval` are removed. [#12365](https://github.com/besu-eth/besu/pull/12365)
 
 ### Upcoming Breaking Changes
 - Plugin API
