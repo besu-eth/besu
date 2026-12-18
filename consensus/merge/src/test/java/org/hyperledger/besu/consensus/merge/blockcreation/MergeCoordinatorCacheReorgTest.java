@@ -66,6 +66,7 @@ import org.hyperledger.besu.ethereum.eth.transactions.TransactionPool;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPoolConfiguration;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPoolMetrics;
 import org.hyperledger.besu.ethereum.eth.transactions.sorter.BaseFeePendingTransactionsSorter;
+import org.hyperledger.besu.ethereum.mainnet.HeaderValidationMode;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
 import org.hyperledger.besu.ethereum.mainnet.inclusionlist.InclusionListTransactions;
@@ -100,6 +101,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import com.google.common.base.Suppliers;
+import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -379,6 +381,45 @@ public class MergeCoordinatorCacheReorgTest implements MergeGenesisConfigHelper 
   }
 
   @Test
+  public void builtBlockHasTheAccessedAncestorsOfExecutingIt() throws Exception {
+    coordinator = createCoordinator(BUILT_BLOCK_CACHE_SIZE);
+    final Block block1 =
+        buildBlock(
+            genesisState.getBlock().getHeader(), createLocalTransaction(0, Wei.ONE), Bytes32.ZERO);
+    importBlock(block1);
+    final Block block2 =
+        buildBlock(block1.getHeader(), createLocalTransaction(1, Wei.ONE), Bytes32.ZERO);
+    importBlock(block2);
+    // init code PUSH1 1, BLOCKHASH, POP, STOP reads the hash of block 1, older than the parent
+    final Block block3 =
+        buildBlock(
+            block2.getHeader(),
+            createLocalContractCreation(2, Bytes.fromHexString("0x6001405000")),
+            Bytes32.ZERO);
+    clearInvocations(protocolSchedule);
+
+    final BlockProcessingResult cached =
+        coordinator.rememberBlock(block3, Optional.empty(), write -> {});
+    verify(protocolSchedule, never()).getByBlockHeader(any());
+    final BlockProcessingResult executed =
+        protocolSchedule
+            .getByBlockHeader(block3.getHeader())
+            .getBlockValidator()
+            .validateAndProcessBlock(
+                protocolContext,
+                block3,
+                HeaderValidationMode.FULL,
+                HeaderValidationMode.NONE,
+                Optional.empty(),
+                InclusionListTransactions.EMPTY,
+                false);
+
+    assertThat(cached.getYield().orElseThrow().getAccessedAncestors())
+        .containsOnly(entry(2L, block2.getHash()), entry(1L, block1.getHash()))
+        .isEqualTo(executed.getYield().orElseThrow().getAccessedAncestors());
+  }
+
+  @Test
   public void rememberBlockExecutesBlockBuiltByThisNodeWhenCacheIsDisabled() throws Exception {
     coordinator = createCoordinator(DEFAULT_POS_VALIDATED_BLOCK_CACHE_SIZE);
     final Block block = buildBlockWithTransaction(Wei.of(1), Bytes32.ZERO);
@@ -458,6 +499,13 @@ public class MergeCoordinatorCacheReorgTest implements MergeGenesisConfigHelper 
   }
 
   private Block buildBlockWithTransaction(final Wei value, final Bytes32 random) throws Exception {
+    return buildBlock(
+        genesisState.getBlock().getHeader(), createLocalTransaction(0, value), random);
+  }
+
+  private Block buildBlock(
+      final BlockHeader parentHeader, final PendingTransaction transaction, final Bytes32 random)
+      throws Exception {
     final CountDownLatch latch = new CountDownLatch(1);
     final AtomicReference<Block> result = new AtomicReference<>();
 
@@ -475,12 +523,12 @@ public class MergeCoordinatorCacheReorgTest implements MergeGenesisConfigHelper 
         .when(mergeContext)
         .putPayloadById(any());
 
-    transactions.addTransaction(createLocalTransaction(0, value), Optional.empty());
+    transactions.addTransaction(transaction, Optional.empty());
 
     coordinator.preparePayload(
         new PreparePayloadArgsBuilder()
-            .parentHeader(genesisState.getBlock().getHeader())
-            .timestamp(System.currentTimeMillis() / 1000)
+            .parentHeader(parentHeader)
+            .timestamp(Math.max(System.currentTimeMillis() / 1000, parentHeader.getTimestamp() + 1))
             .prevRandao(random)
             .feeRecipient(Address.ZERO)
             .targetGasLimit(Optional.empty())
@@ -488,32 +536,44 @@ public class MergeCoordinatorCacheReorgTest implements MergeGenesisConfigHelper 
 
     boolean built = latch.await(30, TimeUnit.SECONDS);
     assertThat(built)
-        .describedAs("Block with value=%s should have been built within 30 seconds", value)
+        .describedAs("Block with %s should have been built within 30 seconds", transaction)
         .isTrue();
 
     assertThat(result.get()).isNotNull();
     return result.get();
   }
 
+  private void importBlock(final Block block) {
+    assertThat(coordinator.rememberBlock(block).isSuccessful()).isTrue();
+    coordinator.updateForkChoice(block.getHeader(), genesisHash(), genesisHash());
+    assertThat(blockchain.getChainHeadHash()).isEqualTo(block.getHash());
+  }
+
   private PendingTransaction createLocalTransaction(final long nonce, final Wei value) {
+    return createLocalTransaction(
+        transactionFixture(nonce).value(value).to(Optional.of(Address.ZERO)).gasLimit(53000L));
+  }
+
+  private PendingTransaction createLocalContractCreation(final long nonce, final Bytes initCode) {
+    return createLocalTransaction(
+        transactionFixture(nonce).to(Optional.empty()).payload(initCode).gasLimit(100_000L));
+  }
+
+  private PendingTransaction createLocalTransaction(final TransactionTestFixture fixture) {
     return PendingTransaction.newPendingTransaction(
-        new TransactionTestFixture()
-            .value(value)
-            .to(Optional.of(Address.ZERO))
-            .gasLimit(53000L)
-            .gasPrice(
+        fixture.createTransaction(KEYS1), true, true, MAX_SCORE);
+  }
+
+  private static TransactionTestFixture transactionFixture(final long nonce) {
+    return new TransactionTestFixture()
+        .gasPrice(
+            Wei.fromHexString("0x00000000000000000000000000000000000000000000000000000013b9aca00"))
+        .maxFeePerGas(
+            Optional.of(
                 Wei.fromHexString(
-                    "0x00000000000000000000000000000000000000000000000000000013b9aca00"))
-            .maxFeePerGas(
-                Optional.of(
-                    Wei.fromHexString(
-                        "0x00000000000000000000000000000000000000000000000000000013b9aca00")))
-            .maxPriorityFeePerGas(Optional.of(Wei.of(100_000)))
-            .nonce(nonce)
-            .createTransaction(KEYS1),
-        true,
-        true,
-        MAX_SCORE);
+                    "0x00000000000000000000000000000000000000000000000000000013b9aca00")))
+        .maxPriorityFeePerGas(Optional.of(Wei.of(100_000)))
+        .nonce(nonce);
   }
 
   private static BlockHeader mockBlockHeader() {
