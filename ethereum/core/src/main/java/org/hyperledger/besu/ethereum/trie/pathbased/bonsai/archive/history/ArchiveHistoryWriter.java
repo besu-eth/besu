@@ -19,29 +19,23 @@ import static org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueSegmentIden
 import static org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueSegmentIdentifier.ACCOUNT_STORAGE_ARCHIVE;
 
 import org.hyperledger.besu.datatypes.AccountValue;
-import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
-import org.hyperledger.besu.datatypes.StorageSlotKey;
 import org.hyperledger.besu.ethereum.rlp.RLP;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.trielog.TrieLogLayer;
-import org.hyperledger.besu.plugin.data.BlockHeader;
 import org.hyperledger.besu.plugin.services.storage.SegmentedKeyValueStorage;
 import org.hyperledger.besu.plugin.services.storage.SegmentedKeyValueStorageTransaction;
 import org.hyperledger.besu.plugin.services.storage.SnappableKeyValueStorage;
 import org.hyperledger.besu.plugin.services.storage.SnappedKeyValueStorage;
 import org.hyperledger.besu.plugin.services.trielogs.TrieLog;
 import org.hyperledger.besu.plugin.services.trielogs.TrieLogEvent;
+import org.hyperledger.besu.plugin.services.trielogs.TrieLogEvent.TrieLogObserver;
 
-import java.util.HashSet;
-import java.util.Map;
+import java.time.Duration;
 import java.util.Optional;
-import java.util.Set;
 import java.util.TreeMap;
-import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.LongAdder;
 
 import org.apache.tuweni.bytes.Bytes;
@@ -50,22 +44,19 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Writes the archive's value history once per executed block, when its trie log is first saved, so
- * rolling the head state never writes any. A row holds the value a key had before the block, keyed
- * {@code key ‖ block ‖ blockHash[0..4)}. A read skips rows whose block is not canonical, so forks
- * and reorgs leave only garbage.
+ * Writes the archive's value history when a block's trie log is first saved, which is when the
+ * block is executed. A roll of the head state saves a trie log only when it ends on a block that
+ * has none, such as genesis or a snap pivot, and that block's rows then hold the rolled changes. A
+ * row holds the value a key had before the block, under a key from {@link ArchiveHistoryKeys}. A
+ * read skips rows whose block is not canonical, so forks and reorgs leave only garbage.
  *
- * <p>Writes run on a small pool and the importer writes itself when the queue is full, so history
- * keeps up with the import. Coverage is kept beside the history: from the lowest readable block up,
- * every executed block's history is written.
+ * <p>Writes run on a pool the caller provides, and the importer writes itself when the pool rejects
+ * one, so history keeps up with the import. Coverage is kept beside the history: from the lowest
+ * readable block up, every executed block's history is written.
  */
-public class ArchiveHistoryWriter implements TrieLogEvent.TrieLogObserver, AutoCloseable {
+public class ArchiveHistoryWriter implements TrieLogObserver, AutoCloseable {
   private static final Logger LOG = LoggerFactory.getLogger(ArchiveHistoryWriter.class);
 
-  public static final int TAG_BYTES = 4;
-  public static final int SUFFIX_BYTES = 8 + TAG_BYTES;
-  public static final int WRITER_THREADS = 4;
-  private static final int QUEUE_CAPACITY = 64;
   private static final long LOG_INTERVAL_BLOCKS = 1000;
 
   // Short keys never match a history row, whose keys are a 32 byte hash and a 12 byte suffix.
@@ -73,186 +64,195 @@ public class ArchiveHistoryWriter implements TrieLogEvent.TrieLogObserver, AutoC
   private static final byte[] COVERAGE_HIGH = "archive-coverage-high".getBytes(UTF_8);
 
   private final SegmentedKeyValueStorage db;
+  private final ArchiveHistoryKeys keys = new ArchiveHistoryKeys();
   private final ExecutorService writers;
   // blocks whose history is queued or being written, with a count for forks at the same height
-  private final TreeMap<Long, Integer> queued = new TreeMap<>();
+  private final TreeMap<Long, Integer> inFlight = new TreeMap<>();
   private final LongAdder blocksWritten = new LongAdder();
-  private final LongAdder rowsWritten = new LongAdder();
 
-  // Guarded by queued. Reads are allowed from low - 1 up. Every block from low to high executed on
-  // the chain as it is now has its history written.
-  private long low;
+  // Guarded by inFlight. Reads are allowed from floor - 1 up. Every block from floor to high
+  // executed on the chain as it is now has its history written.
+  private long floor;
   private long high;
-  private long highestWritten;
+  private long highestFinished;
   private boolean closed;
+  // a trie log came without a block number, so the next block's number is the first one known
+  private boolean unnumbered;
 
   /**
    * Creates the writer and checks its coverage against the chain, so a gap left by a crash or by
    * running without history is found before any read.
    *
+   * <p>Subscribe it before any block after {@code chainHead} is imported: a block saved in between
+   * is missed without the coverage knowing.
+   *
    * @param db the storage to write to
    * @param chainHead the number of the chain head the world state is at
+   * @param writers the pool that writes history, which this writer shuts down on close
    */
-  public ArchiveHistoryWriter(final SegmentedKeyValueStorage db, final long chainHead) {
-    this(db, chainHead, WRITER_THREADS);
-  }
-
-  ArchiveHistoryWriter(final SegmentedKeyValueStorage db, final long chainHead, final int threads) {
+  public ArchiveHistoryWriter(
+      final SegmentedKeyValueStorage db, final long chainHead, final ExecutorService writers) {
     this.db = db;
-    final AtomicInteger threadNumber = new AtomicInteger();
-    this.writers =
-        new ThreadPoolExecutor(
-            threads,
-            threads,
-            0L,
-            TimeUnit.MILLISECONDS,
-            // bounded, and the importer writes itself when it is full, so history keeps up
-            new ArrayBlockingQueue<>(QUEUE_CAPACITY),
-            r -> {
-              final Thread t = new Thread(r, "archive-history-" + threadNumber.incrementAndGet());
-              t.setDaemon(true);
-              return t;
-            },
-            new ThreadPoolExecutor.CallerRunsPolicy());
+    this.writers = writers;
     loadCoverage(chainHead);
-  }
-
-  public static Bytes suffix(final BlockHeader header) {
-    return suffix(header.getNumber(), header.getBlockHash());
-  }
-
-  private static Bytes suffix(final long number, final Hash blockHash) {
-    return Bytes.concatenate(
-        Bytes.ofUnsignedLong(number), blockHash.getBytes().slice(0, TAG_BYTES));
   }
 
   @Override
   public void onTrieLogAdded(final TrieLogEvent event) {
     final TrieLog trieLog = event.layer();
-    final Optional<Long> maybeNumber = trieLog.getBlockNumber();
-    if (maybeNumber.isEmpty()) {
-      LOG.error(
-          "Archive history skipped the trie log of block {}, which has no block number",
-          trieLog.getBlockHash());
-      return;
+    final Optional<Long> number = trieLog.getBlockNumber();
+    if (number.isEmpty()) {
+      markUnnumbered(trieLog);
+    } else if (queueHistoryWrite(number.get(), isRawSave(trieLog))) {
+      startHistoryWrite(number.get(), trieLog);
     }
-    final long number = maybeNumber.get();
-    synchronized (queued) {
-      if (closed) {
-        // the next start finds this block missing from the coverage
-        LOG.debug("Archive history is closed, block {} is not written", number);
-        return;
-      }
-      beforeBlock(number);
-      // a raw trie log save reports an empty, unfrozen layer, so the block's history is missing
-      if (trieLog instanceof TrieLogLayer layer && !layer.isFrozen()) {
-        afterBlock(number, true);
-        return;
-      }
-      queued.merge(number, 1, Integer::sum);
-    }
-    writers.execute(
-        () -> {
-          boolean written = false;
-          try {
-            write(number, trieLog);
-            written = true;
-          } catch (final RuntimeException e) {
-            LOG.error("Archive history write failed for block {}", number, e);
-          } finally {
-            // also on an Error, which then carries on up
-            synchronized (queued) {
-              queued.computeIfPresent(number, (k, c) -> c == 1 ? null : c - 1);
-              afterBlock(number, !written);
-              queued.notifyAll();
-            }
-          }
-        });
   }
 
   /**
-   * The lowest block a past read may ask for: reads below it error. A read at a block needs the
-   * history of every block after it.
+   * Whether the world state at {@code block} can be rebuilt from history, which needs the history
+   * of every block after it.
    *
-   * @return the lowest readable block
+   * @param block the block number
+   * @return true if history covers every block after {@code block}
    */
-  public long lowestReadable() {
-    synchronized (queued) {
-      return low - 1;
+  public boolean hasStateAt(final long block) {
+    synchronized (inFlight) {
+      // until a numbered block shows where the skipped one was, no past state can be rebuilt
+      return !unnumbered && block >= floor - 1;
     }
   }
 
   /**
-   * A snapshot that holds the history of every block after {@code block} up to {@code head}, or
-   * empty if history for some of those blocks is still being written. Taken while no write of a
-   * block above {@code block} is in flight, so none can land half in the snapshot.
+   * A snapshot that holds the history of every block after {@code block} up to {@code head}. Waits
+   * for those blocks' history to be written, so a read at {@code block} doesn't miss a row and
+   * answer with a newer value. A block is queued before the head moves to it, so later blocks never
+   * hold this up; only a reorg that runs a block at or below {@code head} again does.
    *
    * @param snappable the storage to snapshot, which this writer writes to
    * @param block the block to read at
    * @param head the head block
-   * @return the snapshot, if consistent
+   * @param timeout how long to wait for history still being written
+   * @return the snapshot, or empty if the wait timed out or was interrupted
    */
-  public Optional<SnappedKeyValueStorage> snapshotFor(
-      final SnappableKeyValueStorage snappable, final long block, final long head) {
-    synchronized (queued) {
-      if (block < head && !queued.subMap(block, false, head, true).isEmpty()) {
+  public Optional<SnappedKeyValueStorage> awaitSnapshot(
+      final SnappableKeyValueStorage snappable,
+      final long block,
+      final long head,
+      final Duration timeout) {
+    synchronized (inFlight) {
+      final long deadline = System.nanoTime() + timeout.toNanos();
+      try {
+        while (block < head && !inFlight.subMap(block, false, head, true).isEmpty()) {
+          final long remaining = deadline - System.nanoTime();
+          if (remaining <= 0) {
+            return Optional.empty();
+          }
+          TimeUnit.NANOSECONDS.timedWait(inFlight, remaining);
+        }
+      } catch (final InterruptedException e) {
+        Thread.currentThread().interrupt();
         return Optional.empty();
       }
+      // no block in (block, head] is being written, so none can land in the snapshot halfway
       return Optional.of(snappable.takeSnapshot());
-    }
-  }
-
-  /**
-   * Waits until the history of every block above {@code block} queued so far is written, so a read
-   * at {@code block} doesn't miss a row and answer with a newer value.
-   *
-   * @param block the block to read at
-   */
-  public void awaitWrittenAbove(final long block) {
-    synchronized (queued) {
-      // only what is queued now: later blocks keep arriving during an import
-      final Set<Long> waitFor = new HashSet<>(queued.tailMap(block, false).keySet());
-      try {
-        while (waitFor.stream().anyMatch(queued::containsKey)) {
-          queued.wait();
-        }
-      } catch (final InterruptedException e) {
-        Thread.currentThread().interrupt();
-      }
-    }
-  }
-
-  /** Waits for queued writes, before the storage they write to closes. */
-  public void drain() {
-    synchronized (queued) {
-      try {
-        while (!queued.isEmpty()) {
-          queued.wait();
-        }
-      } catch (final InterruptedException e) {
-        Thread.currentThread().interrupt();
-      }
     }
   }
 
   @Override
   public void close() {
-    synchronized (queued) {
+    synchronized (inFlight) {
       closed = true;
     }
     drain();
     writers.shutdown();
   }
 
+  /** Waits for queued writes, before the storage they write to closes. */
+  void drain() {
+    synchronized (inFlight) {
+      try {
+        while (!inFlight.isEmpty()) {
+          inFlight.wait();
+        }
+      } catch (final InterruptedException e) {
+        Thread.currentThread().interrupt();
+      }
+    }
+  }
+
+  private void markUnnumbered(final TrieLog trieLog) {
+    LOG.error(
+        "Archive history skipped the trie log of block {}, which has no block number",
+        trieLog.getBlockHash());
+    synchronized (inFlight) {
+      unnumbered = true;
+    }
+  }
+
+  // a raw trie log save reports an empty, unfrozen layer, so the block's history is missing
+  private boolean isRawSave(final TrieLog trieLog) {
+    return trieLog instanceof TrieLogLayer layer && !layer.isFrozen();
+  }
+
+  // Records the block in the coverage, and true if its history is to be written.
+  private boolean queueHistoryWrite(final long number, final boolean raw) {
+    synchronized (inFlight) {
+      if (unnumbered) {
+        // the skipped block is at or below this one, so reads below this one can't be answered
+        unnumbered = false;
+        raiseFloor(number + 1);
+      }
+      // also once closed, so the next start finds a block run again below high missing
+      lowerHighBelow(number);
+      if (closed) {
+        LOG.debug("Archive history is closed, block {} is not written", number);
+        return false;
+      }
+      if (raw) {
+        updateCoverageAfterWrite(number, true);
+        return false;
+      }
+      inFlight.merge(number, 1, Integer::sum);
+      return true;
+    }
+  }
+
+  // on the pool, or on the importer when the pool is full, so history keeps up
+  private void startHistoryWrite(final long number, final TrieLog trieLog) {
+    final Runnable write = () -> writeBlock(number, trieLog);
+    try {
+      writers.execute(write);
+    } catch (final RejectedExecutionException e) {
+      write.run();
+    }
+  }
+
+  private void writeBlock(final long number, final TrieLog trieLog) {
+    boolean written = false;
+    try {
+      writeHistory(number, trieLog);
+      written = true;
+    } catch (final RuntimeException e) {
+      LOG.error("Archive history write failed for block {}", number, e);
+    } finally {
+      // also on an Error, which then carries on up
+      synchronized (inFlight) {
+        inFlight.computeIfPresent(number, (k, c) -> c == 1 ? null : c - 1);
+        updateCoverageAfterWrite(number, !written);
+        inFlight.notifyAll();
+      }
+    }
+  }
+
   // A gap since the last covered block means no read below the chain head can be answered.
   private void loadCoverage(final long chainHead) {
-    final Optional<Long> storedLow = readLong(COVERAGE_LOW);
-    final long storedHigh = readLong(COVERAGE_HIGH).orElse(-1L);
-    low = storedLow.orElse(chainHead + 1);
-    if (storedLow.isEmpty()) {
+    final Optional<Long> storedFloor = readCoverage(COVERAGE_LOW);
+    final long storedHigh = readCoverage(COVERAGE_HIGH).orElse(-1L);
+    floor = storedFloor.orElse(chainHead + 1);
+    if (storedFloor.isEmpty()) {
       LOG.info("Archive history coverage starts after block {}", chainHead);
     } else if (storedHigh < chainHead) {
-      low = Math.max(low, chainHead + 1);
+      floor = Math.max(floor, chainHead + 1);
       LOG.warn(
           "Archive history has no blocks {} to {}, past reads below block {} now fail",
           storedHigh + 1,
@@ -260,41 +260,48 @@ public class ArchiveHistoryWriter implements TrieLogEvent.TrieLogObserver, AutoC
           chainHead);
     }
     high = Math.max(storedHigh, chainHead);
-    highestWritten = high;
+    highestFinished = high;
     final SegmentedKeyValueStorageTransaction tx = db.startBatchTransaction();
-    tx.put(ACCOUNT_INFO_STATE_ARCHIVE, COVERAGE_LOW, Bytes.ofUnsignedLong(low).toArrayUnsafe());
+    tx.put(ACCOUNT_INFO_STATE_ARCHIVE, COVERAGE_LOW, Bytes.ofUnsignedLong(floor).toArrayUnsafe());
     tx.put(ACCOUNT_INFO_STATE_ARCHIVE, COVERAGE_HIGH, Bytes.ofUnsignedLong(high).toArrayUnsafe());
     tx.commit();
   }
 
   // A block at or below the covered high is executed again after a reorg. It must read as a gap
-  // if the node stops before its history is written, so high drops first. Guarded by queued.
-  private void beforeBlock(final long number) {
+  // if the node stops before its history is written, so high drops first. Guarded by inFlight.
+  private void lowerHighBelow(final long number) {
     if (number <= high) {
       high = number - 1;
-      persist(COVERAGE_HIGH, high);
+      storeCoverage(COVERAGE_HIGH, high);
     }
   }
 
-  // After a block's history is written or has failed. Guarded by queued.
-  private void afterBlock(final long number, final boolean failed) {
-    if (failed && number + 1 > low) {
+  // After a block's history is written or has failed. Guarded by inFlight.
+  private void updateCoverageAfterWrite(final long number, final boolean failed) {
+    if (failed) {
       // reads at the failed block or above don't need its history
-      low = number + 1;
-      persist(COVERAGE_LOW, low);
+      raiseFloor(number + 1);
       LOG.error("Archive history for block {} is missing, past reads below it now fail", number);
     }
-    highestWritten = Math.max(highestWritten, number);
+    highestFinished = Math.max(highestFinished, number);
     final long covered =
-        queued.isEmpty() ? highestWritten : Math.min(highestWritten, queued.firstKey() - 1);
+        inFlight.isEmpty() ? highestFinished : Math.min(highestFinished, inFlight.firstKey() - 1);
     if (covered > high) {
       high = covered;
-      persist(COVERAGE_HIGH, high);
+      storeCoverage(COVERAGE_HIGH, high);
+    }
+  }
+
+  // The floor only rises. Guarded by inFlight.
+  private void raiseFloor(final long value) {
+    if (value > floor) {
+      floor = value;
+      storeCoverage(COVERAGE_LOW, floor);
     }
   }
 
   // Coverage is also kept in memory, so a failed write is logged and never reaches the importer.
-  private void persist(final byte[] key, final long value) {
+  private void storeCoverage(final byte[] key, final long value) {
     try {
       final SegmentedKeyValueStorageTransaction tx = db.startBatchTransaction();
       tx.put(ACCOUNT_INFO_STATE_ARCHIVE, key, Bytes.ofUnsignedLong(value).toArrayUnsafe());
@@ -304,64 +311,66 @@ public class ArchiveHistoryWriter implements TrieLogEvent.TrieLogObserver, AutoC
     }
   }
 
-  private Optional<Long> readLong(final byte[] key) {
+  private Optional<Long> readCoverage(final byte[] key) {
     return db.get(ACCOUNT_INFO_STATE_ARCHIVE, key).map(v -> Bytes.wrap(v).toLong());
   }
 
-  private void write(final long number, final TrieLog trieLog) {
+  private void writeHistory(final long number, final TrieLog trieLog) {
     // each history key is written once, by one writer, so conflict checks would be wasted work
     final SegmentedKeyValueStorageTransaction tx = db.startBatchTransaction();
-    final long rows = writeValues(tx, trieLog, suffix(number, trieLog.getBlockHash()));
+    processAccountChanges(tx, trieLog, number);
+    processStorageChanges(tx, trieLog, number);
     tx.commit();
-    rowsWritten.add(rows);
     blocksWritten.increment();
     if (number % LOG_INTERVAL_BLOCKS == 0) {
-      LOG.info(
-          "Archive history block={} blocksWritten={} rowsWritten={}",
-          number,
-          blocksWritten.sum(),
-          rowsWritten.sum());
+      LOG.info("Archive history block={} blocksWritten={}", number, blocksWritten.sum());
     }
   }
 
-  private long writeValues(
-      final SegmentedKeyValueStorageTransaction tx, final TrieLog trieLog, final Bytes suffix) {
-    long rows = 0;
-    for (final Map.Entry<Address, ? extends TrieLog.LogTuple<AccountValue>> change :
-        trieLog.<TrieLog.LogTuple<AccountValue>>getAccountChanges().entrySet()) {
-      final Bytes prior = encode(change.getValue().getPrior());
-      if (prior.equals(encode(change.getValue().getUpdated()))) {
-        continue;
-      }
-      tx.put(
-          ACCOUNT_INFO_STATE_ARCHIVE,
-          Bytes.concatenate(change.getKey().addressHash().getBytes(), suffix).toArrayUnsafe(),
-          prior.toArrayUnsafe());
-      rows++;
-    }
-    for (final Map.Entry<
-            Address, ? extends Map<StorageSlotKey, ? extends TrieLog.LogTuple<UInt256>>>
-        account : trieLog.<TrieLog.LogTuple<UInt256>>getStorageChanges().entrySet()) {
-      final Bytes accountHash = account.getKey().addressHash().getBytes();
-      for (final var slot : account.getValue().entrySet()) {
-        final TrieLog.LogTuple<UInt256> value = slot.getValue();
-        if (value.isUnchanged()) {
-          continue;
-        }
-        final UInt256 prior = value.getPrior();
-        tx.put(
-            ACCOUNT_STORAGE_ARCHIVE,
-            Bytes.concatenate(accountHash, slot.getKey().getSlotHash().getBytes(), suffix)
-                .toArrayUnsafe(),
-            prior == null || prior.isZero() ? new byte[0] : prior.toMinimalBytes().toArrayUnsafe());
-        rows++;
-      }
-    }
-    return rows;
+  private void processAccountChanges(
+      final SegmentedKeyValueStorageTransaction tx, final TrieLog trieLog, final long number) {
+    final Hash blockHash = trieLog.getBlockHash();
+    trieLog
+        .getAccountChanges()
+        .forEach(
+            (address, value) -> {
+              if (!value.isUnchanged()) {
+                tx.put(
+                    ACCOUNT_INFO_STATE_ARCHIVE,
+                    keys.accountKey(address.addressHash(), number, blockHash).toArrayUnsafe(),
+                    encodeAccount(value.getPrior()).toArrayUnsafe());
+              }
+            });
+  }
+
+  private void processStorageChanges(
+      final SegmentedKeyValueStorageTransaction tx, final TrieLog trieLog, final long number) {
+    final Hash blockHash = trieLog.getBlockHash();
+    trieLog
+        .getStorageChanges()
+        .forEach(
+            (address, slots) -> {
+              final Hash accountHash = address.addressHash();
+              slots.forEach(
+                  (slot, value) -> {
+                    if (!value.isUnchanged()) {
+                      tx.put(
+                          ACCOUNT_STORAGE_ARCHIVE,
+                          keys.storageKey(accountHash, slot.getSlotHash(), number, blockHash)
+                              .toArrayUnsafe(),
+                          encodeSlot(value.getPrior()).toArrayUnsafe());
+                    }
+                  });
+            });
+  }
+
+  // empty for a zero or unset slot, as the flat DB stores none
+  private Bytes encodeSlot(final UInt256 value) {
+    return value == null || value.isZero() ? Bytes.EMPTY : value.toMinimalBytes();
   }
 
   // the flat DB's account encoding; empty for an account that does not exist
-  private Bytes encode(final AccountValue account) {
+  private Bytes encodeAccount(final AccountValue account) {
     return account == null ? Bytes.EMPTY : RLP.encode(account::writeTo);
   }
 }
