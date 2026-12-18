@@ -91,6 +91,9 @@ class FrameValidationPrefixSimulationTest {
   // ECRECOVER of the sender's signature, then APPROVE(0, 0, sender and payment).
   private static final Address SENDER_RECOVERER =
       Address.fromHexString("0xa00000000000000000000000000000000000000a");
+  // ADDRESS SELFDESTRUCT, which reverts in a frame transaction.
+  private static final Address SELF_DESTRUCTOR =
+      Address.fromHexString("0xb00000000000000000000000000000000000000b");
 
   private static final long HEAD_TIMESTAMP = 1_000L;
   private static final String APPROVE = "60035f5faa";
@@ -136,6 +139,7 @@ class FrameValidationPrefixSimulationTest {
                 CodeDelegationHelper.ECDSA_DISABLED_CODE_DELEGATION_PREFIX, HELPER.getBytes()));
     setup.getOrCreate(APPROVER).setCode(Bytes.fromHexString(APPROVE));
     setup.getOrCreate(TIMESTAMP_WRITER).setCode(Bytes.fromHexString("0x425f55"));
+    setup.getOrCreate(SELF_DESTRUCTOR).setCode(Bytes.fromHexString("0x30ff"));
     setup
         .getOrCreate(SENDER_RECOVERER)
         .setCode(Bytes.fromHexString(ecrecover(SENDER_KEYS) + APPROVE));
@@ -173,6 +177,11 @@ class FrameValidationPrefixSimulationTest {
         Arguments.of("reading SELFBALANCE", "4750", "uses SELFBALANCE"),
         // PUSH0 SETSELFDELEGATE
         Arguments.of("setting its own delegation", "5fa7", "uses SETSELFDELEGATE"),
+        // EIP-8141: SELFDESTRUCT stays banned, though it now reverts the call.
+        Arguments.of(
+            "calling a contract that runs SELFDESTRUCT",
+            staticCall(SELF_DESTRUCTOR),
+            "uses SELFDESTRUCT"),
         Arguments.of(
             "calling a contract that reads its own storage",
             staticCall(STORAGE_READER),
