@@ -69,6 +69,8 @@ public class TraceFrame {
   private final Optional<SoftFailureReason> softFailureReason;
   private final OptionalLong gasAvailableForChildCall;
   private final Optional<Bytes> returnData;
+  private final long stateGasCost;
+  private final long stateGasReservoir;
 
   /** Private constructor - only accessible through Builder */
   private TraceFrame(final Builder builder) {
@@ -105,6 +107,8 @@ public class TraceFrame {
     this.softFailureReason = builder.softFailureReason;
     this.gasAvailableForChildCall = builder.gasAvailableForChildCall;
     this.returnData = builder.returnData;
+    this.stateGasCost = builder.stateGasCost;
+    this.stateGasReservoir = builder.stateGasReservoir;
   }
 
   /**
@@ -161,6 +165,8 @@ public class TraceFrame {
     private Optional<SoftFailureReason> softFailureReason = Optional.empty();
     private OptionalLong gasAvailableForChildCall = OptionalLong.empty();
     private Optional<Bytes> returnData = Optional.empty();
+    private long stateGasCost;
+    private long stateGasReservoir;
 
     /** Default constructor */
     public Builder() {}
@@ -204,6 +210,8 @@ public class TraceFrame {
       this.softFailureReason = traceFrame.softFailureReason;
       this.gasAvailableForChildCall = traceFrame.gasAvailableForChildCall;
       this.returnData = traceFrame.returnData;
+      this.stateGasCost = traceFrame.stateGasCost;
+      this.stateGasReservoir = traceFrame.stateGasReservoir;
     }
 
     /**
@@ -595,6 +603,28 @@ public class TraceFrame {
     }
 
     /**
+     * Sets the net EIP-8037 state gas the operation charged, negative for a refill.
+     *
+     * @param stateGasCost the net state gas charged by the operation
+     * @return this builder instance for method chaining
+     */
+    public Builder setStateGasCost(final long stateGasCost) {
+      this.stateGasCost = stateGasCost;
+      return this;
+    }
+
+    /**
+     * Sets the EIP-8037 state gas reservoir before the operation executed.
+     *
+     * @param stateGasReservoir the state gas reservoir before the operation
+     * @return this builder instance for method chaining
+     */
+    public Builder setStateGasReservoir(final long stateGasReservoir) {
+      this.stateGasReservoir = stateGasReservoir;
+      return this;
+    }
+
+    /**
      * Builds the TraceFrame instance.
      *
      * @return the constructed TraceFrame
@@ -904,6 +934,24 @@ public class TraceFrame {
    */
   public Optional<Bytes> getReturnData() {
     return returnData;
+  }
+
+  /**
+   * Returns the net EIP-8037 state gas the operation charged, negative for a refill.
+   *
+   * @return the net state gas charged by the operation
+   */
+  public long getStateGasCost() {
+    return stateGasCost;
+  }
+
+  /**
+   * Returns the EIP-8037 state gas reservoir before the operation executed.
+   *
+   * @return the state gas reservoir before the operation
+   */
+  public long getStateGasReservoir() {
+    return stateGasReservoir;
   }
 
   @Override

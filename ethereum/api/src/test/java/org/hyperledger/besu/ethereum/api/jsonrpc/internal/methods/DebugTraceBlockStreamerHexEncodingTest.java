@@ -39,6 +39,7 @@ import org.hyperledger.besu.ethereum.debug.TracerType;
 import org.hyperledger.besu.ethereum.mainnet.ImmutableBalConfiguration;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolScheduleBuilder;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSpecAdapters;
+import org.hyperledger.besu.evm.gascalculator.StateGasCostCalculator;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.evm.internal.EvmConfiguration.WorldUpdaterMode;
 import org.hyperledger.besu.evm.tracing.OpCodeTracerConfigBuilder;
@@ -75,6 +76,16 @@ public class DebugTraceBlockStreamerHexEncodingTest {
               SECPPrivateKey.create(
                   Bytes32.fromHexString(
                       "c87509a1c067bbde78beb793e6fa76530b6382a4c0241e5e4a9ec0a0f44dc0d3"),
+                  SignatureAlgorithm.ALGORITHM));
+  // Activates Amsterdam at genesis and funds AMSTERDAM_KEY_PAIR.
+  private static final String AMSTERDAM_GENESIS_RESOURCE =
+      "/org/hyperledger/besu/ethereum/mainnet/genesis-bp-it.json";
+  private static final KeyPair AMSTERDAM_KEY_PAIR =
+      SignatureAlgorithmFactory.getInstance()
+          .createKeyPair(
+              SECPPrivateKey.create(
+                  Bytes32.fromHexString(
+                      "3a4ff6d22d7502ef2452368165422861c01a0f72f851793b372b87888dc3c453"),
                   SignatureAlgorithm.ALGORITHM));
   // Contract that copies calldata to memory then REVERTs with it
   private static final Address REVERT_CONTRACT =
@@ -742,6 +753,108 @@ public class DebugTraceBlockStreamerHexEncodingTest {
     assertThat(stop.get("memory").get(0).asText()).isEqualTo("0x" + "00".repeat(32));
   }
 
+  /**
+   * An Amsterdam creation with a gas limit above the EIP-7825 cap starts with a state gas
+   * reservoir. Its init code sets a slot, which empties the reservoir and draws the rest from the
+   * remaining gas, then clears the slot, which refills both. Both paths must report the EIP-8037
+   * fields of execution-apis.
+   */
+  @Test
+  public void streamingAndAccumulatingPathsMatchForStateGas() throws Exception {
+    final ExecutionContextTestFixture amsterdam =
+        ExecutionContextTestFixture.builder(GenesisConfig.fromResource(AMSTERDAM_GENESIS_RESOURCE))
+            .dataStorageFormat(DataStorageFormat.BONSAI)
+            .build();
+    final StateGasCostCalculator stateGas =
+        amsterdam
+            .getProtocolSchedule()
+            .getByBlockHeader(amsterdam.getBlockchain().getChainHeadHeader())
+            .getGasCalculator()
+            .stateGasCostCalculator();
+    final long storageSet = stateGas.storageSetStateGas();
+    final long reservoir = storageSet / 2;
+    // SSTORE(0, 1) SSTORE(0, 0) STOP
+    final Transaction tx =
+        Transaction.builder()
+            .type(TransactionType.EIP1559)
+            .nonce(0)
+            .maxPriorityFeePerGas(Wei.of(5))
+            .maxFeePerGas(Wei.of(7))
+            .gasLimit(
+                stateGas.transactionExecutionGasLimit()
+                    + stateGas.newContractStateGas()
+                    + reservoir)
+            .value(Wei.ZERO)
+            .payload(Bytes.fromHexString("0x60016000556000600055" + "00"))
+            .chainId(BigInteger.valueOf(42))
+            .signAndBuild(AMSTERDAM_KEY_PAIR);
+
+    final DebugTraceBlockStreamer streamer =
+        new DebugTraceBlockStreamer(
+            buildBlock(amsterdam, tx),
+            TraceOptions.DEFAULT,
+            amsterdam.getProtocolSchedule(),
+            blockchainQueries(amsterdam));
+    final ByteArrayOutputStream out = new ByteArrayOutputStream();
+    streamer.streamTo(out, mapper, () -> true);
+    final JsonNode result = mapper.readTree(out.toByteArray()).get(0).get("result");
+    assertThat(result)
+        .isEqualTo(
+            mapper
+                .readTree(mapper.writeValueAsBytes(streamer.accumulateAll(() -> true)))
+                .get(0)
+                .get("result"));
+
+    final JsonNode structLogs = result.get("structLogs");
+    assertThat(structLogs.size()).isEqualTo(7);
+    final JsonNode settingSstore = structLogs.get(2);
+    final JsonNode clearingSstore = structLogs.get(5);
+    final JsonNode stop = structLogs.get(6);
+    assertThat(settingSstore.get("op").asText()).isEqualTo("SSTORE");
+    assertThat(settingSstore.get("stateGasCost").asLong()).isEqualTo(storageSet);
+    assertThat(settingSstore.get("stateGasReservoir").asLong()).isEqualTo(reservoir);
+    assertThat(clearingSstore.get("op").asText()).isEqualTo("SSTORE");
+    assertThat(clearingSstore.get("stateGasCost").asLong()).isEqualTo(-storageSet);
+    assertThat(clearingSstore.has("stateGasReservoir")).isFalse();
+    assertThat(stop.get("stateGasReservoir").asLong()).isEqualTo(reservoir);
+    for (final JsonNode log : structLogs) {
+      assertThat(log.has("stateGasCost")).isEqualTo(log.get("op").asText().equals("SSTORE"));
+    }
+
+    assertThat(result.get("failed").asBoolean()).isFalse();
+    assertThat(result.get("stateGasUsed").asLong()).isEqualTo(stateGas.newContractStateGas());
+    assertThat(result.get("gasRefund").asLong()).isPositive();
+    assertThat(result.get("regularGasUsed").asLong() + result.get("stateGasUsed").asLong())
+        .isEqualTo(result.get("gas").asLong() + result.get("gasRefund").asLong());
+  }
+
+  @Test
+  public void streamingAndAccumulatingPathsOmitStateGasBeforeAmsterdam() throws Exception {
+    final DebugTraceBlockStreamer streamer =
+        new DebugTraceBlockStreamer(
+            buildBlock(contractCreation("0x60016000556000600055" + "00")),
+            TraceOptions.DEFAULT,
+            fixture.getProtocolSchedule(),
+            blockchainQueries);
+    final ByteArrayOutputStream out = new ByteArrayOutputStream();
+    streamer.streamTo(out, mapper, () -> true);
+    final JsonNode result = mapper.readTree(out.toByteArray()).get(0).get("result");
+    assertThat(result)
+        .isEqualTo(
+            mapper
+                .readTree(mapper.writeValueAsBytes(streamer.accumulateAll(() -> true)))
+                .get(0)
+                .get("result"));
+
+    assertThat(result.has("regularGasUsed")).isFalse();
+    assertThat(result.has("stateGasUsed")).isFalse();
+    assertThat(result.has("gasRefund")).isFalse();
+    for (final JsonNode log : result.get("structLogs")) {
+      assertThat(log.has("stateGasCost")).isFalse();
+      assertThat(log.has("stateGasReservoir")).isFalse();
+    }
+  }
+
   // ── helpers ──────────────────────────────────────────────────────────────
 
   private static ExecutionContextTestFixture evmFixture(final boolean enableEvmV2) {
@@ -836,7 +949,12 @@ public class DebugTraceBlockStreamerHexEncodingTest {
   }
 
   private Block buildBlock(final Transaction tx) {
-    final BlockHeader genesis = fixture.getBlockchain().getChainHeadHeader();
+    return buildBlock(fixture, tx);
+  }
+
+  private static Block buildBlock(
+      final ExecutionContextTestFixture traceFixture, final Transaction tx) {
+    final BlockHeader genesis = traceFixture.getBlockchain().getChainHeadHeader();
     final BlockHeader header =
         new BlockHeaderTestFixture()
             .number(genesis.getNumber() + 1L)

@@ -55,6 +55,8 @@ public class TransactionProcessingResult
   /** EIP-8037 block-accounting execution gas; {@link Long#MIN_VALUE} means "not set". */
   private long executionGasUsedForBlock = Long.MIN_VALUE;
 
+  private long gasRefund;
+
   private final List<Log> logs;
 
   private LogsBloomFilter logsBloom;
@@ -407,6 +409,27 @@ public class TransactionProcessingResult
   @SuppressWarnings("checkstyle:HiddenField")
   public void setExecutionGasUsedForBlock(final long executionGasUsedForBlock) {
     this.executionGasUsedForBlock = executionGasUsedForBlock;
+  }
+
+  /**
+   * Returns the refund applied to the transaction before the calldata floor: the refund counter,
+   * capped at a fraction of the gas consumed. Only {@code debug_trace*} reads it, for EIP-8037
+   * transactions. It is 0 when the transaction processor did not set it.
+   *
+   * @return the gas refund before the calldata floor
+   */
+  public long getGasRefund() {
+    return gasRefund;
+  }
+
+  /**
+   * Sets the refund applied to the transaction before the calldata floor.
+   *
+   * @param gasRefund the gas refund before the calldata floor
+   */
+  @SuppressWarnings("checkstyle:HiddenField")
+  public void setGasRefund(final long gasRefund) {
+    this.gasRefund = gasRefund;
   }
 
   /**

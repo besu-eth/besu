@@ -569,14 +569,14 @@ public class FrontierGasCalculator implements GasCalculator {
   }
 
   @Override
-  public long calculateGasRefund(
+  public GasRefund calculateGasRefundDetails(
       final Transaction transaction,
       final MessageFrame initialFrame,
       final long ignoredCodeDelegationRefund) {
 
     final long refundAllowance = calculateRefundAllowance(transaction, initialFrame);
 
-    return initialFrame.getRemainingGas() + refundAllowance;
+    return new GasRefund(initialFrame.getRemainingGas() + refundAllowance, refundAllowance);
   }
 
   private long calculateRefundAllowance(

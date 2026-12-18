@@ -55,6 +55,11 @@ class CallTracerTopFrameHaltTest {
         .isEqualTo(halt.frameType() == MessageFrame.Type.CONTRACT_CREATION ? "CREATE" : "CALL");
     assertThat(trace.getError()).isEqualTo(ExceptionalHaltReason.INSUFFICIENT_GAS.getDescription());
     assertThat(trace.getCalls()).isNullOrEmpty();
+    assertThat(trace.getStateGasReservoir()).isEqualTo("0x0");
+    assertThat(trace.getRegularGasUsed())
+        .isEqualTo("0x" + Long.toHexString(result.getExecutionGasUsedForBlock()));
+    assertThat(trace.getStateGasUsed()).isEqualTo("0x0");
+    assertThat(trace.getGasRefund()).isEqualTo("0x0");
   }
 
   @ParameterizedTest

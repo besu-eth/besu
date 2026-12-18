@@ -25,6 +25,7 @@ import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Transaction;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.evm.account.Account;
+import org.hyperledger.besu.evm.frame.MessageFrame;
 
 import java.util.List;
 import java.util.Optional;
@@ -51,6 +52,22 @@ class AmsterdamGasCalculatorTest {
       Address.fromHexString("0x00000000000000000000000000000000000000b2");
 
   private final AmsterdamGasCalculator amsterdamGasCalculator = new AmsterdamGasCalculator();
+
+  @Test
+  void refundAllowanceExcludesUnspentStateGasAndPrecedesTheCalldataFloor() {
+    final Transaction transaction = callWith(Bytes.repeat((byte) 1, 256), List.of());
+    when(transaction.getGasLimit()).thenReturn(100000L);
+    final MessageFrame frame = mock(MessageFrame.class);
+    when(frame.getRemainingGas()).thenReturn(55000L);
+    when(frame.getStateGasReservoir()).thenReturn(10000L);
+    when(frame.getGasRefund()).thenReturn(6000L);
+
+    final GasCalculator.GasRefund refund =
+        amsterdamGasCalculator.calculateGasRefundDetails(transaction, frame, 2000L);
+
+    assertThat(refund.refundAllowance()).isEqualTo(7000L);
+    assertThat(refund.refundedGas()).isEqualTo(100000L - 31384L);
+  }
 
   @Test
   void transactionFloorCostShouldBeAtLeastTransactionBaseCost() {

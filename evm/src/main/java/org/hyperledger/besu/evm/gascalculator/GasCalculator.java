@@ -732,7 +732,30 @@ public interface GasCalculator {
    * @param codeDelegationRefund the code delegation refund
    * @return the gas refund
    */
-  long calculateGasRefund(
+  default long calculateGasRefund(
+      final Transaction transaction,
+      final MessageFrame initialFrame,
+      final long codeDelegationRefund) {
+    return calculateGasRefundDetails(transaction, initialFrame, codeDelegationRefund).refundedGas();
+  }
+
+  /**
+   * Transaction refund before and after the calldata floor.
+   *
+   * @param refundedGas the gas returned to the sender, including unspent gas
+   * @param refundAllowance the capped refund before the calldata floor
+   */
+  record GasRefund(long refundedGas, long refundAllowance) {}
+
+  /**
+   * Calculate both the sender refund and the refund allowance.
+   *
+   * @param transaction the transaction
+   * @param initialFrame the initial frame
+   * @param codeDelegationRefund the code delegation refund
+   * @return the refund details
+   */
+  GasRefund calculateGasRefundDetails(
       Transaction transaction, MessageFrame initialFrame, long codeDelegationRefund);
 
   /**
