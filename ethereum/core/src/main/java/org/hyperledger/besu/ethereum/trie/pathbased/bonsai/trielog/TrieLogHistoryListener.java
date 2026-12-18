@@ -14,6 +14,7 @@
  */
 package org.hyperledger.besu.ethereum.trie.pathbased.bonsai.trielog;
 
+import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.history.TrieNodeCapture;
 import org.hyperledger.besu.plugin.data.BlockHeader;
 import org.hyperledger.besu.plugin.services.trielogs.TrieLog;
 
@@ -26,6 +27,18 @@ public interface TrieLogHistoryListener {
    *
    * @param header the block
    * @param trieLog the block's frozen trie log
+   * @param capture the trie nodes the block's state root computation loaded and wrote, or null if
+   *     {@link #wantsNodeHistory} is false
    */
-  void onTrieLogSaved(BlockHeader header, TrieLog trieLog);
+  void onTrieLogSaved(BlockHeader header, TrieLog trieLog, TrieNodeCapture capture);
+
+  /**
+   * Whether the listener keeps trie node history, so that persisting a block captures its nodes. A
+   * block's persist does no capture work when this is false.
+   *
+   * @return true if captures are wanted
+   */
+  default boolean wantsNodeHistory() {
+    return false;
+  }
 }

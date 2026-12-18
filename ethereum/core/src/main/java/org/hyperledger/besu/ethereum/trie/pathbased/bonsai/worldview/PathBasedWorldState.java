@@ -25,6 +25,7 @@ import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessListOv
 import org.hyperledger.besu.ethereum.mainnet.staterootcommitter.DefaultStateRootCommitter;
 import org.hyperledger.besu.ethereum.mainnet.staterootcommitter.TrieDisabledStateRootCommitter;
 import org.hyperledger.besu.ethereum.trie.common.StateRootMismatchException;
+import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.history.TrieNodeCapture;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiSnapshotWorldStateKeyValueStorage;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiWorldStateKeyValueStorage;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiWorldStateLayerStorage;
@@ -102,6 +103,26 @@ public abstract class PathBasedWorldState
    * - All modifications are temporary and will be lost once the world state is discarded.
    */
   protected boolean isStorageFrozen;
+
+  private volatile TrieNodeCapture nodeCapture;
+
+  /**
+   * The node capture of the state root computation running in a persist, if any.
+   *
+   * @return the capture, or null when none is kept
+   */
+  public TrieNodeCapture getNodeCapture() {
+    return nodeCapture;
+  }
+
+  /**
+   * Records the nodes tries on this state load and write into {@code capture}, or stops with null.
+   *
+   * @param capture the capture, or null
+   */
+  public void setNodeCapture(final TrieNodeCapture capture) {
+    nodeCapture = capture;
+  }
 
   private boolean deferTrieLog;
   private Runnable trieLogWrite = () -> {};
@@ -240,11 +261,21 @@ public abstract class PathBasedWorldState
         .addArgument(() -> Optional.ofNullable(blockHeader))
         .log();
 
+    // history is written with the block's first trie log save, from what this computation loads
+    // and writes; no capture is made unless a listener keeps node history
+    final TrieNodeCapture capture =
+        blockHeader != null && trieLogManager.wantsNodeHistory() ? new TrieNodeCapture() : null;
+    nodeCapture = capture;
     // no other writer races a persist, so it needs no conflict checks
     final BonsaiWorldStateKeyValueStorage.Updater stateUpdater =
         worldStateKeyValueStorage.batchUpdater();
     try {
-      final StateRootComputation computation = committer.compute(this, blockHeader, accumulator);
+      final StateRootComputation computation;
+      try {
+        computation = committer.compute(this, blockHeader, accumulator);
+      } finally {
+        nodeCapture = null;
+      }
       if (!isStorageFrozen()) {
         // Trie-disabled persists write no trie nodes, so skip the trie-node strategy hook.
         if (blockHeader != null && !isTrieDisabled()) {
@@ -259,10 +290,11 @@ public abstract class PathBasedWorldState
       if (blockHeader != null) {
         verifyWorldStateRoot(calculatedRootHash, blockHeader);
         if (deferTrieLog) {
-          trieLogWrite = trieLogManager.deferTrieLog(accumulator, calculatedRootHash, blockHeader);
+          trieLogWrite =
+              trieLogManager.deferTrieLog(accumulator, calculatedRootHash, blockHeader, capture);
         } else {
           // Trie log first, ahead of composed state, in case of an abnormal shutdown.
-          trieLogManager.saveTrieLog(accumulator, calculatedRootHash, blockHeader, this);
+          trieLogManager.saveTrieLog(accumulator, calculatedRootHash, blockHeader, this, capture);
         }
       }
 
