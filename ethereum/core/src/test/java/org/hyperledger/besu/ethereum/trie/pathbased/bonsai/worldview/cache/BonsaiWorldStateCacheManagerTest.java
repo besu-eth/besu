@@ -22,6 +22,7 @@ import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.BlockHeaderTestFixture;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.provider.PathBasedWorldStateProvider;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiWorldStateKeyValueStorage;
+import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.BonsaiWorldState;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.PathBasedWorldState;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.WorldStateConfig;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
@@ -122,6 +123,28 @@ class BonsaiWorldStateCacheManagerTest {
   }
 
   @Test
+  void aHistoryViewIsClosedAndNotCachedAsALayer() {
+    final Map<Hash, BonsaiCachedWorldStateView> byHash = new ConcurrentHashMap<>();
+    final PathBasedWorldStateProvider provider = Mockito.mock(PathBasedWorldStateProvider.class);
+    final TestCacheManager manager =
+        new TestCacheManager(Mockito.mock(BonsaiWorldStateKeyValueStorage.class), byHash, provider);
+    manager.addCachedLayer(headers[1], headers[1].getStateRoot(), worldStates[1]);
+    // the layer is gone but the root is still known, as after an eviction race
+    byHash.clear();
+    final BonsaiWorldStateKeyValueStorage history =
+        Mockito.mock(BonsaiWorldStateKeyValueStorage.class);
+    Mockito.when(history.isHistorical()).thenReturn(true);
+    final BonsaiWorldState view = Mockito.mock(BonsaiWorldState.class);
+    Mockito.when(view.getWorldStateStorage()).thenReturn(history);
+    Mockito.when(provider.getWorldState(Mockito.any())).thenReturn(Optional.of(view));
+
+    assertThat(manager.getStorageByRootHash(uniqueStateRoot(1))).isEmpty();
+
+    Mockito.verify(view).close();
+    assertThat(byHash).isEmpty();
+  }
+
+  @Test
   void headerByRootHashIsTheCachedBlockOfThatRoot() {
     cacheManager.addCachedLayer(headers[1], headers[1].getStateRoot(), worldStates[1]);
 
@@ -209,6 +232,19 @@ class BonsaiWorldStateCacheManagerTest {
         final BonsaiWorldStateKeyValueStorage storage,
         final Map<Hash, BonsaiCachedWorldStateView> map) {
       this(storage, map, storage);
+    }
+
+    TestCacheManager(
+        final BonsaiWorldStateKeyValueStorage storage,
+        final Map<Hash, BonsaiCachedWorldStateView> map,
+        final PathBasedWorldStateProvider archive) {
+      super(
+          archive,
+          storage,
+          map,
+          EvmConfiguration.DEFAULT,
+          WorldStateConfig.createStatefulConfigWithTrie());
+      this.snapshotStorage = storage;
     }
 
     TestCacheManager(

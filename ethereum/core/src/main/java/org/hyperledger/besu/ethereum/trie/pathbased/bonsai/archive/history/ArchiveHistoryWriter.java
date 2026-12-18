@@ -143,7 +143,18 @@ public class ArchiveHistoryWriter implements TrieLogHistoryListener, AutoCloseab
    * @return the lowest readable block
    */
   public long lowestReadable() {
-    return db.get(ACCOUNT_INFO_STATE_ARCHIVE, COVERAGE_LOW)
+    return lowestReadable(db);
+  }
+
+  /**
+   * As {@link #lowestReadable()}, read from a snapshot so it agrees with the history in it.
+   *
+   * @param storage the storage to read the coverage from
+   * @return the lowest readable block
+   */
+  public long lowestReadable(final SegmentedKeyValueStorage storage) {
+    return storage
+        .get(ACCOUNT_INFO_STATE_ARCHIVE, COVERAGE_LOW)
         .map(v -> Bytes.wrap(v).toLong() - 1)
         .orElse(0L);
   }
