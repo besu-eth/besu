@@ -57,6 +57,14 @@ public class StateTraceGeneratorTest {
   }
 
   @Test
+  void shouldReturnEmptyStateDiff_forRewardTrace() {
+    // A block reward trace has no transaction, no frames and no updater.
+    final TransactionTrace rewardTrace = new TransactionTrace(Optional.empty());
+
+    assertThat(generator.generateStateDiff(rewardTrace)).isEmpty();
+  }
+
+  @Test
   void shouldDiffTransactionUpdater_whenTraceHasNoFrames() {
     // A transaction whose top frame halts before it starts records no trace frame, but it still
     // bumps the sender nonce, charges the fee and pays the coinbase.

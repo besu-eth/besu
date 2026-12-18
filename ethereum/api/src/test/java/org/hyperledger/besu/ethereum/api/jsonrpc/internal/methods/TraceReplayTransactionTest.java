@@ -73,6 +73,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class TraceReplayTransactionTest {
   private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -87,6 +88,10 @@ class TraceReplayTransactionTest {
       Address.fromHexString("0x4000000000000000000000000000000000000004");
   // Stores 0xaa in memory and reverts with that single byte.
   private static final Bytes REVERT_WITH_DATA = Bytes.fromHexString("0x60aa60005360016000fd");
+
+  private static final BigInteger AMSTERDAM_CHAIN_ID = BigInteger.valueOf(3503995874084926L);
+  private static final Address EMPTY_RECIPIENT =
+      Address.fromHexString("0x00000000000000000000000000000000000dead0");
 
   private final Blockchain blockchain = mock(Blockchain.class);
   private final WorldStateArchive archive = mock(WorldStateArchive.class);
@@ -283,34 +288,8 @@ class TraceReplayTransactionTest {
 
   @Test
   void shouldReportStateDiffForTransactionHaltedBeforeTopFrameStarts() {
-    // Amsterdam charges the NEW_ACCOUNT state gas of an empty recipient before the top frame runs,
-    // so a 21,000 gas value transfer to it halts without running an opcode or recording a frame.
-    final BigInteger chainId = BigInteger.valueOf(3503995874084926L);
-    schedule =
-        MainnetProtocolSchedule.fromConfig(
-            getGenesisConfigOptions(
-                "/org/hyperledger/besu/ethereum/api/jsonrpc/trace/signed-transaction/genesis-amsterdam.json"),
-            MiningConfiguration.newDefault(),
-            new BadBlockManager(),
-            false,
-            BalConfiguration.DEFAULT,
-            new NoOpMetricsSystem());
-    queries =
-        new BlockchainQueries(schedule, blockchain, archive, MiningConfiguration.newDefault());
-    method = new TraceReplayTransaction(schedule, queries);
-    final Address emptyRecipient =
-        Address.fromHexString("0x00000000000000000000000000000000000dead0");
-    setBlock(
-        List.of(
-            new TransactionTestFixture()
-                .sender(sender)
-                .nonce(0)
-                .to(Optional.of(emptyRecipient))
-                .gasLimit(21_000)
-                .gasPrice(Wei.of(2))
-                .value(Wei.of(7))
-                .chainId(Optional.of(chainId))
-                .createTransaction(keys)));
+    useAmsterdam();
+    setBlock(List.of(haltingTransfer(0)));
     final List<String> types = List.of("trace", "stateDiff");
 
     final JsonNode single = replay(0, types);
@@ -327,8 +306,91 @@ class TraceReplayTransactionTest {
     final JsonNode coinbaseDiff = diff.get(BENEFICIARY.toHexString());
     assertThat(coinbaseDiff).as("coinbase in %s", diff).isNotNull();
     assertThat(coinbaseDiff.at("/balance/+").asText()).isEqualTo(hex(21_000L));
-    assertThat(diff.has(emptyRecipient.toHexString())).isFalse();
+    assertThat(diff.has(EMPTY_RECIPIENT.toHexString())).isFalse();
     assertThat(replayBlock(types).get(0)).isEqualTo(single);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void shouldReportStateDiffForHaltedTransactionNextToNormalOne(final boolean haltedFirst) {
+    useAmsterdam();
+    setBlock(
+        haltedFirst
+            ? List.of(haltingTransfer(0), amsterdamCall(1))
+            : List.of(amsterdamCall(0), haltingTransfer(1)));
+    final int halted = haltedFirst ? 0 : 1;
+    final List<String> types = List.of("trace", "stateDiff");
+
+    final JsonNode envelopes = replayBlock(types);
+    assertThat(envelopes).hasSize(2);
+    for (int i = 0; i < 2; i++) {
+      assertThat(replay(i, types)).isEqualTo(envelopes.get(i));
+    }
+    assertThat(envelopes.at("/" + halted + "/trace/0/error").asText()).isEqualTo("Out of gas");
+    assertThat(envelopes.at("/" + (1 - halted) + "/trace/0/error").isMissingNode()).isTrue();
+
+    // Each diff starts from the state the transaction before it left, not from the block start.
+    final JsonNode first = envelopes.at("/0/stateDiff/" + sender.toHexString());
+    final JsonNode second = envelopes.at("/1/stateDiff/" + sender.toHexString());
+    assertThat(first.isMissingNode()).as("sender in %s", envelopes.get(0)).isFalse();
+    assertThat(second.isMissingNode()).as("sender in %s", envelopes.get(1)).isFalse();
+    assertThat(first.at("/nonce/*/from").asText()).isEqualTo("0x0");
+    assertThat(first.at("/nonce/*/to").asText()).isEqualTo("0x1");
+    assertThat(second.at("/nonce/*/from").asText()).isEqualTo("0x1");
+    assertThat(second.at("/nonce/*/to").asText()).isEqualTo("0x2");
+    assertThat(first.at("/balance/*/from").asText()).isEqualTo(hex(1_000_000_000L));
+    assertThat(second.at("/balance/*/from").asText()).isEqualTo(first.at("/balance/*/to").asText());
+    // The halted transaction pays its whole gas limit at the gas price.
+    final JsonNode haltedSender = halted == 0 ? first : second;
+    assertThat(Long.decode(haltedSender.at("/balance/*/from").asText()))
+        .isEqualTo(Long.decode(haltedSender.at("/balance/*/to").asText()) + 42_000L);
+    // The normal transaction runs the counter, so its diff also holds the recipient storage.
+    assertThat(
+            envelopes.at("/" + (1 - halted) + "/stateDiff/" + RECIPIENT.toHexString() + "/storage"))
+        .isNotEmpty();
+  }
+
+  private void useAmsterdam() {
+    schedule =
+        MainnetProtocolSchedule.fromConfig(
+            getGenesisConfigOptions(
+                "/org/hyperledger/besu/ethereum/api/jsonrpc/trace/signed-transaction/genesis-amsterdam.json"),
+            MiningConfiguration.newDefault(),
+            new BadBlockManager(),
+            false,
+            BalConfiguration.DEFAULT,
+            new NoOpMetricsSystem());
+    queries =
+        new BlockchainQueries(schedule, blockchain, archive, MiningConfiguration.newDefault());
+    method = new TraceReplayTransaction(schedule, queries);
+  }
+
+  /**
+   * Amsterdam charges the NEW_ACCOUNT state gas of an empty recipient before the top frame runs, so
+   * a 21,000 gas value transfer to it halts without running an opcode or recording a frame.
+   */
+  private Transaction haltingTransfer(final int nonce) {
+    return new TransactionTestFixture()
+        .sender(sender)
+        .nonce(nonce)
+        .to(Optional.of(EMPTY_RECIPIENT))
+        .gasLimit(21_000)
+        .gasPrice(Wei.of(2))
+        .value(Wei.of(7))
+        .chainId(Optional.of(AMSTERDAM_CHAIN_ID))
+        .createTransaction(keys);
+  }
+
+  private Transaction amsterdamCall(final int nonce) {
+    return new TransactionTestFixture()
+        .sender(sender)
+        .nonce(nonce)
+        .to(Optional.of(RECIPIENT))
+        .gasLimit(500_000)
+        .gasPrice(Wei.of(2))
+        .value(Wei.of(7))
+        .chainId(Optional.of(AMSTERDAM_CHAIN_ID))
+        .createTransaction(keys);
   }
 
   private static String hex(final long value) {
