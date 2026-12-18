@@ -44,6 +44,7 @@
 - Persist the Bonsai world state of the head through RocksDB write batches instead of an optimistic transaction, which cuts the time of `engine_forkchoiceUpdated`. [#12264](https://github.com/besu-eth/besu/pull/12264)
 - `debug_accountRange` on a Forest node honours its `txIndex` parameter. It lists the accounts after that transaction, or at the start of the block when the block has no transaction at that index. On a Bonsai node the method still returns "method not enabled". [#12117](https://github.com/besu-eth/besu/pull/12117)
 - The default `--rpc-gas-cap` is now 200M, so that `eth_call`, `eth_estimateGas` and `eth_simulateV1` can use the 200M block gas limit of the Glamsterdam test networks. Calls that give no gas still use at most the block gas limit. A caller can now ask for up to 200M gas, and the total gas budget of an `eth_simulateV1` request doubles. To keep the old limit, set `--rpc-gas-cap=100000000`. [#12251](https://github.com/besu-eth/besu/pull/12251)
+- Schedule the Amsterdam fork on mainnet at timestamp `1800974423` (Tue, 26 Jan 2027, 14:40:23 UTC). [#12351](https://github.com/besu-eth/besu/pull/12351)
 
 ## 26.12.0
 
