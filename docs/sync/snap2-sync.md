@@ -21,7 +21,7 @@ This document explains how Besu syncs a new node with `--sync-mode=SNAP2`. SNAP2
 
 ## Where SNAP2 runs
 
-SNAP2 is never the default sync mode; a node gets it with `--sync-mode=SNAP2`, on Bonsai or Forest. `Snap2SyncFactory.snap2OrSnap` syncs with SNAP instead while the fork that adds block access lists is not scheduled or not reached, and while a SNAP sync from an earlier start is unfinished. `Snap2SyncFactory.create` then decides whether a sync is needed at all: on a node that holds nothing but genesis or the checkpoint header, after a sync that did not finish (the file `snap2-sync-in-progress` in the data directory), or on a resync.
+A node syncs with SNAP2 with `--sync-mode=SNAP2`, on Bonsai or Forest, and with `--sync-mode=SNAP`, the default on a named network, on Bonsai when the database stores bytecode by code hash. `Snap2SyncFactory.snap2OrSnap` syncs with SNAP instead while the fork that adds block access lists is not scheduled or not reached, and while a SNAP sync from an earlier start is unfinished. `Snap2SyncFactory.create` then decides whether a sync is needed at all: on a node that holds nothing but genesis or the checkpoint header, after a sync that did not finish (the file `snap2-sync-in-progress` in the data directory), or on a resync.
 
 Forest keeps no flat state: on Forest, the sync stages one in segments of its own and clears it once the tries are built. Where this document speaks of the flat state, on Forest it means those segments.
 
@@ -196,12 +196,13 @@ A stop cancels the attempt, and `SyncStateStorage.abandonSync` ends the bulk loa
 
 | Option | Default | Effect |
 |---|---|---|
-| `--sync-mode=SNAP2` | off | syncs with SNAP2 |
+| `--sync-mode=SNAP` | on a named network | syncs with SNAP2 on Bonsai from the fork, with SNAP before it |
+| `--sync-mode=SNAP2` | off | syncs with SNAP2 on Bonsai or Forest from the fork, with SNAP before it |
 | `--Xsnap2-sorted-ingest-enabled` | true | writes the state as sorted files, on Bonsai |
 | `--Xsnap2-backfill-enabled` | true | downloads the bodies and receipts below the window after the sync |
 | `--snapsync-synchronizer-skip-pre-checkpoint-headers-enabled` | false | downloads the headers only down to the checkpoint |
 | `--snapsync-synchronizer-transaction-indexing-enabled` | false | indexes the transactions of the blocks the window and the back-fill store |
-| `--snapsync-server-enabled` | false | serves snap, and snap/2 on a SNAP2 node, after the sync |
+| `--snapsync-server-enabled` | false | serves snap after the sync; snap/2 from the start on a SNAP2 node, on any other once it holds the block access lists of the last 128 blocks |
 
 ## Tests
 

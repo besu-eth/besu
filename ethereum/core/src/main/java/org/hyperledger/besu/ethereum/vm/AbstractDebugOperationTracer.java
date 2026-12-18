@@ -26,6 +26,9 @@ import org.hyperledger.besu.evm.operation.Operation.OperationResult;
 import org.hyperledger.besu.evm.tracing.OpCodeTracerConfigBuilder.OpCodeTracerConfig;
 import org.hyperledger.besu.evm.tracing.OperationTracer;
 import org.hyperledger.besu.evm.tracing.TracedStack;
+import org.hyperledger.besu.evm.v2.operation.AbstractCallOperationV2;
+import org.hyperledger.besu.evm.v2.operation.CallCodeOperationV2;
+import org.hyperledger.besu.evm.v2.operation.CallOperationV2;
 
 import java.util.HashMap;
 import java.util.Locale;
@@ -174,7 +177,8 @@ public abstract class AbstractDebugOperationTracer implements OperationTracer {
       return 0;
     }
     long gasCost = operationResult.getGasCost();
-    if (currentOperation instanceof AbstractCallOperation) {
+    if (currentOperation instanceof AbstractCallOperation
+        || currentOperation instanceof AbstractCallOperationV2) {
       final long childGas =
           frame.getState() == MessageFrame.State.CODE_SUSPENDED
               ? frame.getMessageFrameStack().getFirst().getRemainingGas()
@@ -187,7 +191,10 @@ public abstract class AbstractDebugOperationTracer implements OperationTracer {
 
   // CALL and CALLCODE take the value as the third stack item.
   private static boolean transfersValue(final Operation operation, final MessageFrame frame) {
-    return (operation instanceof CallOperation || operation instanceof CallCodeOperation)
+    return (operation instanceof CallOperation
+            || operation instanceof CallCodeOperation
+            || operation instanceof CallOperationV2
+            || operation instanceof CallCodeOperationV2)
         && TracedStack.size(frame) > 2
         && !TracedStack.item(frame, 2).isZero();
   }

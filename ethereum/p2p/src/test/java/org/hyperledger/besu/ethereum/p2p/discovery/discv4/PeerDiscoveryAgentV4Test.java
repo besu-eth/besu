@@ -65,6 +65,8 @@ import org.ethereum.beacon.discovery.schema.NodeRecord;
 import org.ethereum.beacon.discovery.schema.NodeRecordFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 public class PeerDiscoveryAgentV4Test {
 
@@ -957,6 +959,41 @@ public class PeerDiscoveryAgentV4Test {
     assertThat(PeerDiscoveryAgentV4.deriveHost(source, mockBroadcast)).isEqualTo(sourceHost);
     // assert that a well-formed routable address in the ping packet data is used
     assertThat(PeerDiscoveryAgentV4.deriveHost(source, mockWellFormed)).isEqualTo(routableHost);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"169.254.169.254", "fe80::1", "127.1.2.3", "::1", "::ffff:127.0.0.1"})
+  void deriveHostIgnoresDisallowedPingFromAddress(final String fromHost) {
+    final String sourceHost = "50.50.50.51";
+    final Endpoint source = new Endpoint(sourceHost, 30303, Optional.empty());
+    final Endpoint from = new Endpoint(fromHost, 30303, Optional.empty());
+    final Packet ping =
+        when(mock(Packet.class).getPacketData(any()))
+            .thenReturn(
+                Optional.of(
+                    packetPackage
+                        .pingPacketDataFactory()
+                        .create(Optional.of(from), source, UInt64.ONE)))
+            .getMock();
+
+    assertThat(PeerDiscoveryAgentV4.deriveHost(source, ping)).isEqualTo(sourceHost);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"10.0.0.1", "192.168.1.1"})
+  void deriveHostUsesPrivatePingFromAddress(final String fromHost) {
+    final Endpoint source = new Endpoint("50.50.50.51", 30303, Optional.empty());
+    final Endpoint from = new Endpoint(fromHost, 30303, Optional.empty());
+    final Packet ping =
+        when(mock(Packet.class).getPacketData(any()))
+            .thenReturn(
+                Optional.of(
+                    packetPackage
+                        .pingPacketDataFactory()
+                        .create(Optional.of(from), source, UInt64.ONE)))
+            .getMock();
+
+    assertThat(PeerDiscoveryAgentV4.deriveHost(source, ping)).isEqualTo(fromHost);
   }
 
   @Test

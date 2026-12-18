@@ -690,15 +690,18 @@ public abstract class BesuControllerBuilder implements MiningConfigurationOverri
 
     final List<Closeable> closeables = new ArrayList<>();
     final ProtocolSchedule protocolSchedule = createProtocolSchedule();
-    final boolean snap2Requested = syncConfig.getSyncMode() == SyncMode.SNAP2;
-    syncConfig =
-        Snap2SyncFactory.snap2OrSnap(
-            syncConfig, amsterdamOrLaterMilestone(protocolSchedule), clock, dataDirectory);
-
     final VariablesStorage variablesStorage = storageProvider.createVariablesStorage();
 
     final WorldStateStorageCoordinator worldStateStorageCoordinator =
         storageProvider.createWorldStateStorageCoordinator(dataStorageConfiguration);
+
+    syncConfig =
+        Snap2SyncFactory.snap2OrSnap(
+            syncConfig,
+            worldStateStorageCoordinator,
+            amsterdamOrLaterMilestone(protocolSchedule),
+            clock,
+            dataDirectory);
 
     final BlockchainStorage blockchainStorage =
         storageProvider.createBlockchainStorage(
@@ -712,11 +715,25 @@ public abstract class BesuControllerBuilder implements MiningConfigurationOverri
             protocolSchedule,
             codeCache);
 
+    // peers that passed the status handshake but are not yet admitted can already gossip, so
+    // they count towards the submitters the per-peer task cap divides the queue between
+    final int maxTxTaskSubmitters = maxPeers + EthPeers.maxIncompleteConnections(maxPeers);
+    final int txWorkerQueueCapacity = syncConfig.getTxWorkerQueueCapacity();
+    if (txWorkerQueueCapacity < 2 * maxTxTaskSubmitters) {
+      LOG.warn(
+          "Transaction worker queue capacity {} is less than twice the {} peers that may submit"
+              + " tasks concurrently: a transaction gossip flood may evict other peers' gossip."
+              + " Consider raising --Xsynchronizer-tx-worker-queue-capacity or lowering"
+              + " --max-peers.",
+          txWorkerQueueCapacity,
+          maxTxTaskSubmitters);
+    }
     final EthScheduler scheduler =
         new EthScheduler(
             syncConfig.getDownloaderParallelism(),
             syncConfig.getTransactionsParallelism(),
-            EthScheduler.TX_WORKER_CAPACITY,
+            txWorkerQueueCapacity,
+            EthScheduler.maxInFlightTxTasksPerPeer(txWorkerQueueCapacity, maxTxTaskSubmitters),
             syncConfig.getComputationParallelism(),
             syncConfig.getSnapSyncConfiguration().getSnapServerThreads(),
             metricsSystem);
@@ -932,12 +949,10 @@ public abstract class BesuControllerBuilder implements MiningConfigurationOverri
             snapMessages,
             scheduler,
             synchronizer);
-    // a SNAP2 node that syncs with SNAP serves block access lists over snap/2 once it holds them,
-    // through the snap server, which only runs on Bonsai
-    if (snap2Requested
-        && syncConfig.getSyncMode() == SyncMode.SNAP
-        && syncConfig.getSnapSyncConfiguration().isSnapServerEnabled()
-        && dataStorageConfiguration.getDataStorageFormat().isBonsaiFormat()) {
+    if (startsSnap2Advertiser(
+        syncConfig.getSyncMode(),
+        syncConfig.getSnapSyncConfiguration().isSnapServerEnabled(),
+        dataStorageConfiguration.getDataStorageFormat())) {
       maybeSnapProtocolManager.ifPresent(
           snapProtocolManager -> Snap2Advertiser.start(snapProtocolManager, syncState, blockchain));
     }
@@ -1450,6 +1465,12 @@ public abstract class BesuControllerBuilder implements MiningConfigurationOverri
         .map(protocolSchedule::milestoneFor)
         .flatMap(Optional::stream)
         .min(Long::compareUnsigned);
+  }
+
+  // a SNAP2 node advertises snap/2 from the start, any other once it holds block access lists
+  static boolean startsSnap2Advertiser(
+      final SyncMode syncMode, final boolean snapServerEnabled, final DataStorageFormat format) {
+    return syncMode != SyncMode.SNAP2 && snapServerEnabled && format.isBonsaiFormat();
   }
 
   WorldStateArchive createWorldStateArchive(

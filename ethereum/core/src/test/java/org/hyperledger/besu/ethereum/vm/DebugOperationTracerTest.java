@@ -40,6 +40,7 @@ import org.hyperledger.besu.evm.operation.Operation.OperationResult;
 import org.hyperledger.besu.evm.tracing.OpCodeTracerConfigBuilder;
 import org.hyperledger.besu.evm.tracing.OpCodeTracerConfigBuilder.OpCodeTracerConfig;
 import org.hyperledger.besu.evm.tracing.TraceFrame;
+import org.hyperledger.besu.evm.v2.operation.CallOperationV2;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 
 import java.util.List;
@@ -56,6 +57,7 @@ import org.assertj.core.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.FieldSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -99,6 +101,11 @@ class DebugOperationTracerTest {
       };
 
   private final CallOperation callOperation = new CallOperation(new CancunGasCalculator());
+
+  static final List<Operation> CALL_OPERATIONS =
+      List.of(
+          new CallOperation(new CancunGasCalculator()),
+          new CallOperationV2(new CancunGasCalculator()));
 
   private static final UInt256 SLOAD_RETURNED_VALUE =
       UInt256.fromHexString("0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc");
@@ -471,11 +478,12 @@ class DebugOperationTracerTest {
     assertThat(traceFrame.getReturnData()).isEmpty();
   }
 
-  @Test
-  void shouldNotAddGasWhenDisabled() {
+  @ParameterizedTest
+  @FieldSource("CALL_OPERATIONS")
+  void shouldNotAddGasWhenDisabled(final Operation call) {
     final TraceFrame traceFrame =
         traceFrame(
-            validCallFrame(),
+            validCallFrame(call),
             OpCodeTracerConfigBuilder.createFrom(OpCodeTracerConfig.DEFAULT)
                 .traceStorage(false)
                 .traceMemory(false)
@@ -544,6 +552,41 @@ class DebugOperationTracerTest {
         };
 
     assertThat(traceCall(frame, costAboveRemainingGas, true).getGasCost()).isEmpty();
+  }
+
+  @ParameterizedTest
+  @FieldSource("CALL_OPERATIONS")
+  void shouldAddGasWhenEnabled(final Operation call) {
+    final MessageFrame frame = validCallFrameWithValue(1L);
+    frame.setCurrentOperation(call);
+    final DebugOperationTracer tracer = new DebugOperationTracer(OpCodeTracerConfig.DEFAULT, true);
+    tracer.tracePreExecution(frame);
+    frame.getMessageFrameStack().addFirst(validMessageFrameBuilder().initialGas(62_300L).build());
+    frame.setState(MessageFrame.State.CODE_SUSPENDED);
+    tracer.tracePostExecution(frame, new OperationResult(11_624L, null));
+
+    assertThat(getOnlyTraceFrame(tracer).getGasCost()).isEqualTo(OptionalLong.of(71_624L));
+  }
+
+  @ParameterizedTest
+  @FieldSource("CALL_OPERATIONS")
+  void shouldRecordTheGasAvailableForTheChildCall(final Operation call) {
+    final MessageFrame frame = validCallFrame(call);
+    final DebugOperationTracer tracer =
+        new DebugOperationTracer(
+            OpCodeTracerConfigBuilder.createFrom(OpCodeTracerConfig.DEFAULT)
+                .traceStorage(false)
+                .traceMemory(false)
+                .traceStack(false)
+                .build(),
+            false);
+
+    tracer.tracePreExecution(frame);
+    // the call has started the child frame
+    frame.setState(MessageFrame.State.CODE_SUSPENDED);
+    tracer.tracePostExecution(frame, new OperationResult(20L, null));
+
+    assertThat(getOnlyTraceFrame(tracer).getGasAvailableForChildCall()).hasValue(INITIAL_GAS);
   }
 
   @Test
@@ -968,9 +1011,9 @@ class DebugOperationTracerTest {
     return frame;
   }
 
-  private MessageFrame validCallFrame() {
+  private MessageFrame validCallFrame(final Operation call) {
     final MessageFrame frame = validMessageFrameBuilder().build();
-    frame.setCurrentOperation(callOperation);
+    frame.setCurrentOperation(call);
     frame.setPC(10);
     return frame;
   }

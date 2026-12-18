@@ -108,13 +108,24 @@ public interface MutableBlockchain extends Blockchain {
 
   /**
    * Stores the bodies and receipts of blocks whose headers are stored, in any order and from any
-   * thread, without updating the chain state.
+   * thread, without updating the chain state. They skip the write-ahead log of the storage, so a
+   * crash, or closing the storage, loses those stored since the last {@link #unsafeSetBodiesFrom}.
    *
    * @param blocksAndReceipts The blocks and receipts to store
    * @param indexTransactions Boolean whether to index transactions
    */
   void unsafeStoreSyncBodiesAndReceipts(
       List<SyncBlockWithReceipts> blocksAndReceipts, boolean indexTransactions);
+
+  /**
+   * Returns whether the block storage is behind with putting its writes on disk: a write buffer
+   * waits to be flushed, or the storage already slows down writes while it catches up. Storing more
+   * blocks meanwhile can make the storage stop every write, the import of a block included, so a
+   * writer that is in no hurry waits for this to be false.
+   *
+   * @return true if the block storage is behind with its writes
+   */
+  boolean isBlockStorageBehindOnWrites();
 
   /**
    * Stores in one batch the block access lists of blocks whose headers a sync then stores, without
@@ -138,7 +149,8 @@ public interface MutableBlockchain extends Blockchain {
 
   /**
    * Records that every block from {@code blockNumber} up to the chain head, or up to the head a
-   * sync is about to set, has its body and receipts stored.
+   * sync is about to set, has its body and receipts stored. The bodies and receipts stored before
+   * are on disk first, so that a crash never loses one that is recorded.
    *
    * @param blockNumber the lowest block whose body and receipts are stored
    */
