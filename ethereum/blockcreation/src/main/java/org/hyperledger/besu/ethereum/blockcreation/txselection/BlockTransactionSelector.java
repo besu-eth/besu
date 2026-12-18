@@ -516,9 +516,7 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
                         try {
                           selectionResult = evaluateTransaction(candidateTx);
                         } catch (final RuntimeException e) {
-                          // the commit or rollback of this tx failed, for example a selector
-                          // threw when notified: report it like a failed evaluation, so the txpool
-                          // drops the tx instead of stopping the selection on it in every block
+                          // drop the tx from the pool, or every block would stop on it
                           futureResult.complete(selectionFailureResult());
                           throw e;
                         } catch (final Throwable t) {
@@ -712,12 +710,8 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
   }
 
   /**
-   * The result reported to the txpool for a tx whose commit or rollback failed. It is an internal
-   * error, which removes the tx from the pool, as when its evaluation fails, unless the selection
-   * was cancelled or timed out, since then the failure could be caused by that, and the tx must not
-   * be penalized for it.
-   *
-   * @return the result to report for the tx
+   * Internal error, removing the tx from the pool, unless the selection was cancelled or timed out,
+   * which could have caused the failure.
    */
   private TransactionSelectionResult selectionFailureResult() {
     if (isCancelled.get()) {
@@ -729,12 +723,7 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
     return INTERNAL_ERROR;
   }
 
-  /**
-   * Rolls back the changes of the txs that were being selected when the selection failed. The
-   * failure could come from a selector that throws when notified, and that throws again here: the
-   * rollback discards the changes anyway, so the error is only logged, and the results of the txs
-   * already selected are still returned to the block creator and to the txpool.
-   */
+  /** Rolls back after a selection error, only logging a selector that throws again. */
   private void rollbackAfterSelectionError() {
     try {
       rollback();
@@ -912,23 +901,29 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
     // this needs to be done synchronously to avoid that a concurrent timeout, or the end of the
     // selection, could start packing a block while we are updating the state here
     final boolean isTooLate;
-    synchronized (isTimeout) {
-      isTooLate = isTimeout.get() || commitsStopped;
-      if (!isTooLate) {
-        // commit the state manager before notifying the selectors, so their
-        // onTransactionSelected method has access to the committed state.
-        // Notify first: a selector that throws leaves the results untouched for rollback(),
-        // and the state manager undoes the commit, so the rolled back txs do not keep using
-        // the block resources (gas, size...) tracked by the selectors
-        selectorsStateManager.commit(
-            () -> selectionPendingActions.forEach(PendingAction::notifyOnCommit));
-        for (final var pendingAction : selectionPendingActions) {
-          pendingAction.runOnCommit();
+    try {
+      synchronized (isTimeout) {
+        isTooLate = isTimeout.get() || commitsStopped;
+        if (!isTooLate) {
+          // commit the selector state, then notify: a selector that throws undoes the commit
+          selectorsStateManager.commit(
+              () -> selectionPendingActions.forEach(PendingAction::notifyOnCommit));
+          for (final var pendingAction : selectionPendingActions) {
+            pendingAction.runOnCommit();
+          }
+          txWorldStateUpdater.commit();
+          blockWorldStateUpdater.commit();
+          blockWorldStateUpdater.markTransactionBoundary();
         }
-        txWorldStateUpdater.commit();
-        blockWorldStateUpdater.commit();
-        blockWorldStateUpdater.markTransactionBoundary();
       }
+    } catch (final RuntimeException e) {
+      // roll back outside the lock, so nothing of the failed commit is left for the caller
+      try {
+        rollback();
+      } catch (final RuntimeException rollbackError) {
+        e.addSuppressed(rollbackError);
+      }
+      throw e;
     }
 
     selectionPendingActions.clear();
@@ -954,8 +949,7 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
         pendingAction.runOnRollback();
       }
     } finally {
-      // even if a selector throws when notified, discard the changes of the rolled back txs, so
-      // they cannot be committed with the next selected tx
+      // discard the changes even if a selector throws
       selectionPendingActions.clear();
       selectorsStateManager.rollback();
       txWorldStateUpdater = blockWorldStateUpdater.updater();

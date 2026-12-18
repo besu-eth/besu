@@ -126,13 +126,10 @@ public class SelectorsStateManager {
   }
 
   /**
-   * Commit the current working state, as {@link #commit()} does, then run the given action, which
-   * has access to the just committed state. If the action throws a {@link RuntimeException}, the
-   * commit is undone: the previous committed state is restored and the working state is reset to
-   * it, as {@link #rollback()} does.
+   * Commits the working state, then runs the action. If it throws a RuntimeException, the commit is
+   * undone.
    *
-   * @param afterCommit the action to run once the state is committed, such as notifying the
-   *     selectors that the transactions are selected
+   * @param afterCommit the action to run once the state is committed
    */
   public void commit(final Runnable afterCommit) {
     final var previousCommittedState = committedState;

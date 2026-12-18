@@ -21,6 +21,7 @@ import static org.awaitility.Awaitility.await;
 import static org.hyperledger.besu.ethereum.blockcreation.AbstractBlockTransactionSelectorTest.Sender.SENDER1;
 import static org.hyperledger.besu.ethereum.blockcreation.AbstractBlockTransactionSelectorTest.Sender.SENDER2;
 import static org.hyperledger.besu.ethereum.blockcreation.AbstractBlockTransactionSelectorTest.Sender.SENDER3;
+import static org.hyperledger.besu.ethereum.blockcreation.AbstractBlockTransactionSelectorTest.Sender.SENDER4;
 import static org.hyperledger.besu.ethereum.blockcreation.AbstractBlockTransactionSelectorTest.Sender.SENDER5;
 import static org.hyperledger.besu.ethereum.core.MiningConfiguration.DEFAULT_POS_BLOCK_TXS_SELECTION_MAX_TIME;
 import static org.hyperledger.besu.ethereum.eth.transactions.PendingTransaction.MAX_SCORE;
@@ -1215,43 +1216,10 @@ public abstract class AbstractBlockTransactionSelectorTest {
     final Transaction nextTransaction = createTransaction(0, Wei.of(10), 21_000, SENDER3);
     List.of(selectedTransaction, failingTransaction, nextTransaction)
         .forEach(this::ensureTransactionIncrementsSenderNonce);
-
-    // rejects the failing tx, and then fails when notified of its rejection
-    final PluginTransactionSelector pluginTransactionSelector =
-        new PluginTransactionSelector() {
-          @Override
-          public TransactionSelectionResult evaluateTransactionPreProcessing(
-              final TransactionEvaluationContext evaluationContext) {
-            return SELECTED;
-          }
-
-          @Override
-          public TransactionSelectionResult evaluateTransactionPostProcessing(
-              final TransactionEvaluationContext evaluationContext,
-              final org.hyperledger.besu.plugin.data.TransactionProcessingResult processingResult) {
-            return evaluationContext
-                    .getPendingTransaction()
-                    .getTransaction()
-                    .equals(failingTransaction)
-                ? PluginTransactionSelectionResult.GENERIC_PLUGIN_INVALID_TRANSIENT
-                : SELECTED;
-          }
-
-          @Override
-          public void onTransactionNotSelected(
-              final TransactionEvaluationContext evaluationContext,
-              final TransactionSelectionResult transactionSelectionResult) {
-            if (evaluationContext
-                .getPendingTransaction()
-                .getTransaction()
-                .equals(failingTransaction)) {
-              throw new IllegalStateException("plugin failure");
-            }
-          }
-        };
     final PluginTransactionSelectorFactory transactionSelectorFactory =
         mock(PluginTransactionSelectorFactory.class);
-    when(transactionSelectorFactory.create(any(), any())).thenReturn(pluginTransactionSelector);
+    when(transactionSelectorFactory.create(any(), any()))
+        .thenReturn(pluginSelectorFailingOnRejectionOf(failingTransaction));
     transactionSelectionService.registerPluginTransactionSelectorFactory(
         transactionSelectorFactory);
 
@@ -1278,6 +1246,39 @@ public abstract class AbstractBlockTransactionSelectorTest {
     assertThat(transactionPool.getTransactionByHash(selectedTransaction.getHash())).isPresent();
     assertThat(transactionPool.getTransactionByHash(failingTransaction.getHash())).isNotPresent();
     assertThat(transactionPool.getTransactionByHash(nextTransaction.getHash())).isPresent();
+  }
+
+  @Test
+  public void changesOfARejectedTxAreNotCommittedWithTheNextTxWhenAPluginSelectorFailsOnIt() {
+    final Transaction failingTransaction = createTransaction(0, Wei.of(20), 21_000, SENDER1);
+    final Transaction inclusionListTransaction = createTransaction(0, Wei.of(10), 21_000, SENDER2);
+    List.of(failingTransaction, inclusionListTransaction)
+        .forEach(this::ensureTransactionIncrementsSenderNonce);
+    final PluginTransactionSelectorFactory transactionSelectorFactory =
+        mock(PluginTransactionSelectorFactory.class);
+    when(transactionSelectorFactory.create(any(), any()))
+        .thenReturn(pluginSelectorFailingOnRejectionOf(failingTransaction));
+    transactionSelectionService.registerPluginTransactionSelectorFactory(
+        transactionSelectorFactory);
+
+    final BlockTransactionSelector selector =
+        createBlockSelectorAndSetupTxPool(
+            defaultTestMiningConfiguration,
+            transactionProcessor,
+            createBlock(300_000),
+            AddressHelpers.ofValue(1),
+            Wei.ZERO,
+            transactionSelectionService,
+            List.of(inclusionListTransaction));
+    transactionPool.addRemoteTransactions(List.of(failingTransaction));
+
+    final TransactionSelectionResults results = selector.buildTransactionListForBlock();
+
+    // the inclusion list tx is committed after the failed pool selection, without the changes of
+    // the rejected tx
+    assertThat(results.getSelectedTransactions()).containsExactly(inclusionListTransaction);
+    assertThat(worldState.get(SENDER1.address()).getNonce()).isZero();
+    assertThat(worldState.get(SENDER2.address()).getNonce()).isOne();
   }
 
   @Test
@@ -1339,6 +1340,75 @@ public abstract class AbstractBlockTransactionSelectorTest {
     assertThat(results.getSelectedTransactions()).containsExactly(poolTx);
     assertThat(results.getCumulativeExecutionGasUsed()).isEqualTo(150_000);
     assertThat(worldState.get(SENDER3.address()).getNonce()).isOne();
+  }
+
+  @Test
+  public void failedCommitIsRolledBackWhenThePluginCatchesItsException() {
+    final Transaction bundleTx1 = createTransaction(0, Wei.of(10), 100_000, SENDER1);
+    final Transaction bundleTx2 = createTransaction(0, Wei.of(10), 100_000, SENDER2);
+    final Transaction nextBundleTx = createTransaction(0, Wei.of(10), 50_000, SENDER3);
+    final Transaction poolTx = createTransaction(0, Wei.of(10), 100_000, SENDER4);
+    List.of(bundleTx1, bundleTx2, nextBundleTx, poolTx)
+        .forEach(this::ensureTransactionIncrementsSenderNonce);
+    final PluginTransactionSelector pluginSelector =
+        pluginSelectorFailingOnSelectionOf(bundleTx2, 1);
+
+    // the plugin catches the failed commit of its first bundle, and goes on with the next one
+    transactionSelectionService.registerPluginTransactionSelectorFactory(
+        new PluginTransactionSelectorFactory() {
+          @Override
+          public PluginTransactionSelector create(
+              final org.hyperledger.besu.plugin.data.ProcessableBlockHeader pendingBlockHeader,
+              final SelectorsStateManager selectorsStateManager) {
+            return pluginSelector;
+          }
+
+          @Override
+          public void selectPendingTransactions(
+              final BlockTransactionSelectionService blockTransactionSelectionService,
+              final org.hyperledger.besu.plugin.data.ProcessableBlockHeader pendingBlockHeader,
+              final List<? extends PendingTransaction> candidatePendingTransactions) {
+            List.of(bundleTx1, bundleTx2)
+                .forEach(tx -> evaluate(blockTransactionSelectionService, tx));
+            try {
+              blockTransactionSelectionService.commit();
+            } catch (final IllegalStateException e) {
+              // go on with the next bundle
+            }
+            evaluate(blockTransactionSelectionService, nextBundleTx);
+            blockTransactionSelectionService.commit();
+          }
+
+          private void evaluate(
+              final BlockTransactionSelectionService blockTransactionSelectionService,
+              final Transaction tx) {
+            blockTransactionSelectionService.evaluatePendingTransaction(
+                new org.hyperledger.besu.ethereum.eth.transactions.PendingTransaction.Local(tx));
+          }
+        });
+
+    final BlockTransactionSelector selector =
+        createBlockSelectorAndSetupTxPool(
+            defaultTestMiningConfiguration,
+            transactionProcessor,
+            createBlock(300_000),
+            AddressHelpers.ofValue(1),
+            Wei.ZERO,
+            transactionSelectionService,
+            List.of());
+    transactionPool.addRemoteTransactions(List.of(poolTx));
+
+    final TransactionSelectionResults results = selector.buildTransactionListForBlock();
+
+    // nothing of the failed bundle is left for the next commit: not its txs, nor its state changes
+    assertThat(results.getSelectedTransactions()).containsExactly(nextBundleTx, poolTx);
+    assertThat(results.getCumulativeExecutionGasUsed()).isEqualTo(150_000);
+    assertThat(results.getNotSelectedTransactions())
+        .containsOnly(entry(bundleTx1, SELECTED_ROLLBACK), entry(bundleTx2, SELECTED_ROLLBACK));
+    assertThat(worldState.get(SENDER1.address()).getNonce()).isZero();
+    assertThat(worldState.get(SENDER2.address()).getNonce()).isZero();
+    assertThat(worldState.get(SENDER3.address()).getNonce()).isOne();
+    assertThat(worldState.get(SENDER4.address()).getNonce()).isOne();
   }
 
   @Test
@@ -2720,6 +2790,16 @@ public abstract class AbstractBlockTransactionSelectorTest {
   /** Selects every transaction, but fails when notified that the given one is selected. */
   private static PluginTransactionSelector pluginSelectorFailingOnSelectionOf(
       final Transaction failingTransaction) {
+    return pluginSelectorFailingOnSelectionOf(failingTransaction, Integer.MAX_VALUE);
+  }
+
+  /**
+   * Selects every transaction, but fails the given number of times when notified that the given one
+   * is selected.
+   */
+  private static PluginTransactionSelector pluginSelectorFailingOnSelectionOf(
+      final Transaction failingTransaction, final int failures) {
+    final AtomicInteger remainingFailures = new AtomicInteger(failures);
     return new PluginTransactionSelector() {
       @Override
       public TransactionSelectionResult evaluateTransactionPreProcessing(
@@ -2738,6 +2818,37 @@ public abstract class AbstractBlockTransactionSelectorTest {
       public void onTransactionSelected(
           final TransactionEvaluationContext evaluationContext,
           final org.hyperledger.besu.plugin.data.TransactionProcessingResult processingResult) {
+        if (evaluationContext.getPendingTransaction().getTransaction().equals(failingTransaction)
+            && remainingFailures.getAndDecrement() > 0) {
+          throw new IllegalStateException("plugin failure");
+        }
+      }
+    };
+  }
+
+  /** Rejects the given transaction, and then fails when notified of its rejection. */
+  private static PluginTransactionSelector pluginSelectorFailingOnRejectionOf(
+      final Transaction failingTransaction) {
+    return new PluginTransactionSelector() {
+      @Override
+      public TransactionSelectionResult evaluateTransactionPreProcessing(
+          final TransactionEvaluationContext evaluationContext) {
+        return SELECTED;
+      }
+
+      @Override
+      public TransactionSelectionResult evaluateTransactionPostProcessing(
+          final TransactionEvaluationContext evaluationContext,
+          final org.hyperledger.besu.plugin.data.TransactionProcessingResult processingResult) {
+        return evaluationContext.getPendingTransaction().getTransaction().equals(failingTransaction)
+            ? PluginTransactionSelectionResult.GENERIC_PLUGIN_INVALID_TRANSIENT
+            : SELECTED;
+      }
+
+      @Override
+      public void onTransactionNotSelected(
+          final TransactionEvaluationContext evaluationContext,
+          final TransactionSelectionResult transactionSelectionResult) {
         if (evaluationContext.getPendingTransaction().getTransaction().equals(failingTransaction)) {
           throw new IllegalStateException("plugin failure");
         }
