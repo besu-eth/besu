@@ -151,7 +151,7 @@ public class ExtraStorageOptions implements CLIOptions<ExtraStorageConfiguration
         names = {STATE_PROOFS_ENABLED},
         fallbackValue = "true",
         description =
-            "Enables eth_getProof for historical blocks backed by the bonsai archive trie-node store. Requires --data-storage-format=X_BONSAI_ARCHIVE and a full sync from genesis with this option enabled. (default: ${DEFAULT-VALUE})")
+            "Keeps trie node history so eth_getProof works for historical blocks. Requires --data-storage-format=X_BONSAI_ARCHIVE. History starts at the first block executed with this option enabled, so a snap synced node proves blocks from its pivot up. (default: ${DEFAULT-VALUE})")
     private Boolean bonsaiArchiveStateProofsEnabled = DEFAULT_BONSAI_ARCHIVE_STATE_PROOFS_ENABLED;
 
     /** Default Constructor. */

@@ -26,6 +26,7 @@ import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.BlockHeaderTestFixture;
 import org.hyperledger.besu.ethereum.core.InMemoryKeyValueStorageProvider;
 import org.hyperledger.besu.ethereum.proof.WorldStateProof;
+import org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueSegmentIdentifier;
 import org.hyperledger.besu.ethereum.trie.forest.ForestWorldStateArchive;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.flat.ArchiveHistoricalStorage;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.code.BonsaiCodeCache;
@@ -33,6 +34,7 @@ import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiSnapsho
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiWorldStateKeyValueStorage;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.BonsaiWorldState;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.accumulator.preload.BonsaiCachedMerkleTrieLoader;
+import org.hyperledger.besu.ethereum.worldstate.DataStorageConfiguration;
 import org.hyperledger.besu.ethereum.worldstate.ImmutableDataStorageConfiguration;
 import org.hyperledger.besu.ethereum.worldstate.ImmutableExtraStorageConfiguration;
 import org.hyperledger.besu.ethereum.worldstate.WorldStateQueryParams;
@@ -42,6 +44,7 @@ import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 import org.hyperledger.besu.plugin.services.storage.DataStorageFormat;
+import org.hyperledger.besu.plugin.services.storage.SegmentIdentifier;
 import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
 
 import java.util.ArrayList;
@@ -58,6 +61,8 @@ import org.apache.tuweni.units.bigints.UInt256;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * With node history on, builds chains in a Forest archive and in the Bonsai archive from the same
@@ -95,33 +100,40 @@ class BonsaiArchiveStateProofIntegrationTest {
     when(blockchain.getChainHeadBlockNumber()).thenAnswer(inv -> head);
 
     forest = InMemoryKeyValueStorageProvider.createInMemoryWorldStateArchive();
-    final var config =
-        ImmutableDataStorageConfiguration.builder()
-            .dataStorageFormat(DataStorageFormat.X_BONSAI_ARCHIVE)
-            .extraStorageConfiguration(
-                ImmutableExtraStorageConfiguration.builder()
-                    .maxLayersToLoad(MAX_LAYERS)
-                    .unstable(
-                        ImmutableExtraStorageConfiguration.Unstable.builder()
-                            .bonsaiArchiveStateProofsEnabled(true)
-                            .build())
-                    .build())
-            .build();
-    final BonsaiWorldStateKeyValueStorage storage =
-        new BonsaiWorldStateKeyValueStorage(
-            new InMemoryKeyValueStorageProvider(), new NoOpMetricsSystem(), config);
+    final var config = config();
     provider =
-        new BonsaiArchiveWorldStateProvider(
-            storage,
-            blockchain,
-            config,
-            new BonsaiCachedMerkleTrieLoader(new NoOpMetricsSystem()),
-            null,
-            EvmConfiguration.DEFAULT,
-            new BonsaiCodeCache(),
-            Optional.empty(),
-            Executors::newSingleThreadExecutor,
-            Executors.newSingleThreadExecutor());
+        newProvider(
+            new BonsaiWorldStateKeyValueStorage(
+                new InMemoryKeyValueStorageProvider(), new NoOpMetricsSystem(), config));
+  }
+
+  private DataStorageConfiguration config() {
+    return ImmutableDataStorageConfiguration.builder()
+        .dataStorageFormat(DataStorageFormat.X_BONSAI_ARCHIVE)
+        .extraStorageConfiguration(
+            ImmutableExtraStorageConfiguration.builder()
+                .maxLayersToLoad(MAX_LAYERS)
+                .unstable(
+                    ImmutableExtraStorageConfiguration.Unstable.builder()
+                        .bonsaiArchiveStateProofsEnabled(true)
+                        .build())
+                .build())
+        .build();
+  }
+
+  private BonsaiArchiveWorldStateProvider newProvider(
+      final BonsaiWorldStateKeyValueStorage storage) {
+    return new BonsaiArchiveWorldStateProvider(
+        storage,
+        blockchain,
+        config(),
+        new BonsaiCachedMerkleTrieLoader(new NoOpMetricsSystem()),
+        null,
+        EvmConfiguration.DEFAULT,
+        new BonsaiCodeCache(),
+        Optional.empty(),
+        Executors::newSingleThreadExecutor,
+        Executors.newSingleThreadExecutor());
   }
 
   @AfterEach
@@ -178,6 +190,60 @@ class BonsaiArchiveStateProofIntegrationTest {
     }
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void aSnapSyncedHeadReadsFromThePivotUp(final boolean restartedAfterSync) {
+    final long pivot = 4;
+    chainOf(pivot, 0);
+    // snap sync leaves the head state at the pivot and no history: copy only the head tables
+    final BonsaiWorldStateKeyValueStorage synced =
+        new BonsaiWorldStateKeyValueStorage(
+            new InMemoryKeyValueStorageProvider(), new NoOpMetricsSystem(), config());
+    final var source = provider.getWorldStateKeyValueStorage().getComposedWorldStateStorage();
+    provider.close();
+    // the node starts at genesis and syncs from there
+    head = 0;
+    provider = newProvider(synced);
+    for (final SegmentIdentifier segment :
+        List.of(
+            KeyValueSegmentIdentifier.ACCOUNT_INFO_STATE,
+            KeyValueSegmentIdentifier.ACCOUNT_STORAGE_STORAGE,
+            KeyValueSegmentIdentifier.CODE_STORAGE,
+            KeyValueSegmentIdentifier.TRIE_BRANCH_STORAGE)) {
+      final var tx = synced.getComposedWorldStateStorage().startTransaction();
+      try (var rows = source.stream(segment)) {
+        rows.forEach(row -> tx.put(segment, row.getKey(), row.getValue()));
+      }
+      tx.commit();
+    }
+    head = pivot;
+    if (restartedAfterSync) {
+      provider.close();
+      provider = newProvider(synced);
+    } else {
+      provider.resetArchiveStateTo(headers.get(canonical.get(pivot)));
+    }
+
+    for (long number = pivot + 1; number <= 9; number++) {
+      final BlockHeader block = addBlock(headers.get(canonical.get(number - 1)), 0, number);
+      canonical.put(number, block.getHash());
+      head = number;
+    }
+
+    assertBlocksMatchForest(pivot);
+    for (long number = 0; number < pivot; number++) {
+      final BlockHeader header = headers.get(canonical.get(number));
+      assertThat(pastState(number)).as("state at block " + number).isEmpty();
+      assertThat(
+              provider.<WorldStateProof>getAccountProof(header, A, List.of(), Function.identity()))
+          .as("proof at block " + number)
+          .isEmpty();
+      assertThat(provider.isWorldStateAvailable(header.getStateRoot(), header.getHash()))
+          .as("availability of block " + number)
+          .isFalse();
+    }
+  }
+
   @Test
   void aSiblingBlockRunOnAHistoryViewHasTheRightStateRoot() {
     chainOf(8, 0);
@@ -198,7 +264,11 @@ class BonsaiArchiveStateProofIntegrationTest {
   }
 
   private void assertAllBlocksMatchForest() {
-    for (long number = 0; number <= head; number++) {
+    assertBlocksMatchForest(0);
+  }
+
+  private void assertBlocksMatchForest(final long first) {
+    for (long number = first; number <= head; number++) {
       final BlockHeader header = headers.get(canonical.get(number));
       final MutableWorldState bonsai = pastState(number).orElseThrow();
       final MutableWorldState expected =
@@ -230,7 +300,8 @@ class BonsaiArchiveStateProofIntegrationTest {
     final WorldStateProof actual =
         provider
             .<WorldStateProof>getAccountProof(header, address, slots, Function.identity())
-            .orElseThrow();
+            .orElseThrow(
+                () -> new AssertionError("no proof at " + header.getNumber() + " " + address));
     final String where = "block " + header.getNumber() + " account " + address;
     assertThat(actual.getAccountProof()).as(where + " proof").isEqualTo(expected.getAccountProof());
     assertThat(actual.getStateTrieAccountValue())
