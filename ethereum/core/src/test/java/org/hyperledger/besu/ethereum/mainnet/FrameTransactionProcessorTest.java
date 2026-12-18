@@ -17,6 +17,7 @@ package org.hyperledger.besu.ethereum.mainnet;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import org.hyperledger.besu.crypto.KeyPair;
+import org.hyperledger.besu.crypto.LeanSphincsVerifier;
 import org.hyperledger.besu.crypto.SignatureAlgorithm;
 import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
 import org.hyperledger.besu.datatypes.Address;
@@ -32,12 +33,15 @@ import org.hyperledger.besu.ethereum.core.InMemoryKeyValueStorageProvider;
 import org.hyperledger.besu.ethereum.core.MiningConfiguration;
 import org.hyperledger.besu.ethereum.core.ProofFrames;
 import org.hyperledger.besu.ethereum.core.Transaction;
+import org.hyperledger.besu.ethereum.core.encoding.EncodingContext;
+import org.hyperledger.besu.ethereum.core.encoding.TransactionDecoder;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.AccessLocationTracker;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.PartialBlockAccessView;
 import org.hyperledger.besu.ethereum.processing.TransactionProcessingResult;
 import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 import org.hyperledger.besu.evm.account.MutableAccount;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
+import org.hyperledger.besu.evm.frame.ProofClaim;
 import org.hyperledger.besu.evm.gascalculator.BogotaGasCalculator;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
@@ -47,6 +51,8 @@ import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.List;
@@ -54,6 +60,7 @@ import java.util.Optional;
 import java.util.function.BiFunction;
 import java.util.stream.Stream;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
 import org.apache.tuweni.units.bigints.UInt256;
@@ -883,7 +890,7 @@ class FrameTransactionProcessorTest {
         executionGasLimit,
         0L,
         Wei.ZERO,
-        Bytes.concatenate(CLAIM_KEY, Bytes32.ZERO, Bytes.of(0x99)));
+        Bytes.concatenate(ProofClaim.encode(CLAIM_KEY, Bytes32.ZERO), Bytes.of(0x99)));
   }
 
   @Test
@@ -1341,9 +1348,9 @@ class FrameTransactionProcessorTest {
   }
 
   /**
-   * HASCLAIM tests the claim of a proof frame by its verifier, key and msg, the canonical signature
-   * hash for a zero msg, which a zero operand does not stand for. No later frame reads a proof
-   * frame's data.
+   * HASCLAIM tests a claim in memory against the proof frames by their verifier: a zero msg stands
+   * for the canonical signature hash, as it does in the proof frame, and another msg is another
+   * claim. No later frame reads a proof frame's data.
    */
   @Test
   void laterFramesTestTheClaimsButReadNoProof() {
@@ -1352,12 +1359,14 @@ class FrameTransactionProcessorTest {
     deploy(
         secondContractAddress,
         Bytes.concatenate(
-            // SSTORE(0, HASCLAIM(verifier, CLAIM_KEY, TXPARAM(0x08)))
-            Bytes.fromHexString("0x6008b0600c"),
+            // MSTORE8(0, 0x20); MSTORE8(1, 0x20); MSTORE(2, CLAIM_KEY), leaving a zero msg
+            Bytes.fromHexString("0x60205f53" + "6020600153" + "600c600252"),
+            // SSTORE(0, HASCLAIM(verifier, 0, 66))
+            Bytes.fromHexString("0x60425f"),
             pushVerifier,
             Bytes.fromHexString("0xb45f55"),
-            // SSTORE(1, HASCLAIM(verifier, CLAIM_KEY, 0)); STOP
-            Bytes.fromHexString("0x5f600c"),
+            // MSTORE(34, 1); SSTORE(1, HASCLAIM(verifier, 0, 66)); STOP
+            Bytes.fromHexString("0x6001602252" + "60425f"),
             pushVerifier,
             Bytes.fromHexString("0xb4600155" + "00")));
     // PUSH0 PUSH1 1 FRAMEDATALOAD STOP
@@ -1468,6 +1477,40 @@ class FrameTransactionProcessorTest {
       assertClaimOfFrameZeroDoesNotHold(
           process(ProofFrames.withProof(leanSphincsTransfer(key, 2000), 0, proofOfAnother)));
     }
+  }
+
+  // Example 4 of EIP-8141 on assets/eip-8141/mixed-signatures.json from ethereum/EIPs#12932 at
+  // 4cebdca7: the sender approves by HASCLAIM(LEANSPHINCS_VERIFIER, 0, 82) over its stored key and
+  // 40 zero bytes, which stand for the 40-byte signature hash the leanSPHINCS proof signs.
+  @Test
+  void theEipMixedSignatureVectorPassesTheLeanSphincsAccountCheck() throws IOException {
+    final Transaction transaction;
+    try (InputStream in =
+        getClass()
+            .getResourceAsStream(
+                "/org/hyperledger/besu/ethereum/core/eip8141-mixed-signatures.json")) {
+      transaction =
+          TransactionDecoder.decodeOpaqueBytes(
+              Bytes.fromHexString(new ObjectMapper().readTree(in).get("rawTransaction").asText()),
+              EncodingContext.BLOCK_BODY);
+    }
+    final Bytes storedKey =
+        transaction
+            .getFrames()
+            .orElseThrow()
+            .get(1)
+            .claim()
+            .slice(2, LeanSphincsVerifier.PUBLIC_KEY_SIZE);
+    final WorldUpdater setup = worldState.updater();
+    setup
+        .createAccount(transaction.getSender(), transaction.getNonce(), Wei.fromEth(10))
+        .setCode(ProofFrames.leanSphincsAccountCode(storedKey));
+    setup.commit();
+
+    final TransactionProcessingResult result = process(transaction);
+
+    assertThat(result.isSuccessful()).isTrue();
+    assertThat(statuses(result)).containsExactly(1, 1, 1, 1);
   }
 
   /** A transfer by the leanSPHINCS account, with a zero proof until it is signed. */
