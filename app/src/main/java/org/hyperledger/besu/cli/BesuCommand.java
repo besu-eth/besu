@@ -1655,17 +1655,6 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
           commandLine,
           "--sync-mode=SNAP2 needs --data-storage-format=BONSAI or FOREST, not " + format);
     }
-    // proof history starts at genesis, which snap sync skips
-    if (getDefaultSyncModeIfNotSet() == SyncMode.SNAP
-        && format == DataStorageFormat.X_BONSAI_ARCHIVE
-        && storageConfig
-            .getExtraStorageConfiguration()
-            .getUnstable()
-            .getBonsaiArchiveStateProofsEnabled()) {
-      throw new ParameterException(
-          commandLine,
-          ExtraStorageOptions.STATE_PROOFS_ENABLED + " needs --sync-mode=FULL, not SNAP");
-    }
   }
 
   private void validateCacheOptions() {
