@@ -67,6 +67,7 @@ import java.io.File;
 import java.io.FileReader;
 import java.io.FileWriter;
 import java.io.IOException;
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.time.Duration;
@@ -350,6 +351,16 @@ public class TransactionPool implements BlockAddedObserver {
 
   private Optional<Wei> getMaxGasPrice(final Transaction transaction) {
     return transaction.getGasPrice().map(Optional::of).orElse(transaction.getMaxFeePerGas());
+  }
+
+  private boolean exceedsFeeCap(final Transaction transaction, final Wei feeCap) {
+    // gas limit times max price can exceed 256 bits, so compare as unbounded integers
+    final BigInteger maxFee =
+        getMaxGasPrice(transaction)
+            .get()
+            .toBigInteger()
+            .multiply(BigInteger.valueOf(transaction.getGasLimit()));
+    return maxFee.compareTo(feeCap.toBigInteger()) > 0;
   }
 
   private boolean isMaxGasPriceBelowConfiguredMinGasPrice(final Transaction transaction) {
@@ -733,12 +744,12 @@ public class TransactionPool implements BlockAddedObserver {
 
     if (isLocal) {
       // Local (RPC) fee cap
-      if (getMaxGasPrice(transaction).get().greaterThan(configuration.getTxFeeCap())) {
+      if (exceedsFeeCap(transaction, configuration.getTxFeeCap())) {
         return TransactionInvalidReason.TX_FEECAP_EXCEEDED;
       }
     } else {
       // Remote (P2P) fee cap
-      if (getMaxGasPrice(transaction).get().greaterThan(configuration.getP2pTxFeeCap())) {
+      if (exceedsFeeCap(transaction, configuration.getP2pTxFeeCap())) {
         return TransactionInvalidReason.TX_FEECAP_EXCEEDED;
       }
     }

@@ -1052,11 +1052,56 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
   @ParameterizedTest
   @ValueSource(booleans = {true, false})
   public void shouldRejectLocalTransactionIfFeeCapExceeded(final boolean noLocalPriority) {
-    final Wei twoEthers = Wei.fromEth(2);
+    final Transaction transactionLocal = createTransaction(0, Wei.fromEth(2));
+    final Wei feeCap = maxFee(transactionLocal).subtract(1);
     transactionPool =
-        createTransactionPool(b -> b.txFeeCap(twoEthers).noLocalPriority(noLocalPriority));
+        createTransactionPool(b -> b.txFeeCap(feeCap).noLocalPriority(noLocalPriority));
 
-    final Transaction transactionLocal = createTransaction(0, twoEthers.add(1));
+    givenTransactionIsValid(transactionLocal);
+
+    addAndAssertTransactionViaApiInvalid(transactionLocal, TX_FEECAP_EXCEEDED);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  public void shouldAcceptLocalTransactionIfFeeEqualsFeeCap(final boolean noLocalPriority) {
+    final Transaction transactionLocal = createTransaction(0, Wei.fromEth(2));
+    final Wei feeCap = maxFee(transactionLocal);
+    transactionPool =
+        createTransactionPool(b -> b.txFeeCap(feeCap).noLocalPriority(noLocalPriority));
+
+    givenTransactionIsValid(transactionLocal);
+
+    addAndAssertTransactionViaApiValid(transactionLocal, noLocalPriority);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  public void shouldRejectLocalTransactionIfFeeCapExceededEvenWhenGasPriceIsBelowCap(
+      final boolean noLocalPriority) {
+    // the cap applies to gas limit times price, not to the price per unit of gas
+    final Transaction transactionLocal = createTransaction(0, Wei.fromEth(2));
+    final Wei feeCap = maxFee(transactionLocal).subtract(1);
+    assertThat(transactionLocal.getMaxGasPrice()).isLessThan(feeCap);
+    transactionPool =
+        createTransactionPool(b -> b.txFeeCap(feeCap).noLocalPriority(noLocalPriority));
+
+    givenTransactionIsValid(transactionLocal);
+
+    addAndAssertTransactionViaApiInvalid(transactionLocal, TX_FEECAP_EXCEEDED);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  public void shouldRejectLocalTransactionWhoseFeeOverflows256Bits(final boolean noLocalPriority) {
+    // a price just above 2^256 / gasLimit makes the fee wrap to a tiny value in 256-bit arithmetic
+    final BigInteger gasLimit = BigInteger.valueOf(createTransaction(0).getGasLimit());
+    final BigInteger overflowingPrice =
+        BigInteger.TWO.pow(256).divide(gasLimit).add(BigInteger.ONE);
+    final Transaction transactionLocal = createTransaction(0, Wei.of(overflowingPrice));
+    assertThat(overflowingPrice.multiply(gasLimit)).isGreaterThan(Wei.MAX_WEI.toBigInteger());
+    transactionPool =
+        createTransactionPool(b -> b.txFeeCap(Wei.fromEth(1)).noLocalPriority(noLocalPriority));
 
     givenTransactionIsValid(transactionLocal);
 
@@ -1066,14 +1111,14 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
   @ParameterizedTest
   @ValueSource(booleans = {true, false})
   public void shouldAcceptRemoteTransactionEvenIfFeeCapExceeded(final boolean hasPriority) {
-    final Wei twoEthers = Wei.fromEth(2);
-    final Transaction remoteTransaction = createTransaction(0, twoEthers.add(1));
+    final Transaction remoteTransaction = createTransaction(0, Wei.fromEth(2));
+    final Wei feeCap = maxFee(remoteTransaction).subtract(1);
     final Set<Address> prioritySenders =
         hasPriority ? Set.of(remoteTransaction.getSender()) : Set.of();
     // the RPC fee cap (txFeeCap) must not gate remote txs; the P2P cap is uncapped by default so it
     // does not interfere here
     transactionPool =
-        createTransactionPool(b -> b.txFeeCap(twoEthers).prioritySenders(prioritySenders));
+        createTransactionPool(b -> b.txFeeCap(feeCap).prioritySenders(prioritySenders));
 
     givenTransactionIsValid(remoteTransaction);
 
@@ -1082,10 +1127,9 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
 
   @Test
   public void shouldRejectRemoteTransactionIfP2pFeeCapExceeded() {
-    final Wei twoEthers = Wei.fromEth(2);
-    transactionPool = createTransactionPool(b -> b.p2pTxFeeCap(twoEthers));
-
-    final Transaction remoteTransaction = createTransaction(0, twoEthers.add(1));
+    final Transaction remoteTransaction = createTransaction(0, Wei.fromEth(2));
+    final Wei feeCap = maxFee(remoteTransaction).subtract(1);
+    transactionPool = createTransactionPool(b -> b.p2pTxFeeCap(feeCap));
 
     givenTransactionIsValid(remoteTransaction);
 
@@ -1095,10 +1139,9 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
 
   @Test
   public void shouldAcceptRemoteTransactionIfP2pFeeCapNotExceeded() {
-    final Wei twoEthers = Wei.fromEth(2);
-    transactionPool = createTransactionPool(b -> b.p2pTxFeeCap(twoEthers));
-
-    final Transaction remoteTransaction = createTransaction(0, twoEthers);
+    final Transaction remoteTransaction = createTransaction(0, Wei.fromEth(2));
+    final Wei feeCap = maxFee(remoteTransaction);
+    transactionPool = createTransactionPool(b -> b.p2pTxFeeCap(feeCap));
 
     givenTransactionIsValid(remoteTransaction);
 
@@ -1146,19 +1189,23 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
   public void shouldAcceptLocalTransactionEvenIfP2pFeeCapExceeded(final boolean noLocalPriority) {
     // the P2P fee cap must not leak into the local (RPC) path; use a high local cap so this holds
     // regardless of the local cap's zero-semantics
-    final Wei twoEthers = Wei.fromEth(2);
+    final Transaction localTransaction = createTransaction(0, Wei.fromEth(2));
+    final Wei p2pFeeCap = maxFee(localTransaction).subtract(1);
     transactionPool =
         createTransactionPool(
-            b ->
-                b.p2pTxFeeCap(twoEthers)
-                    .txFeeCap(Wei.fromEth(10))
-                    .noLocalPriority(noLocalPriority));
-
-    final Transaction localTransaction = createTransaction(0, twoEthers.add(1));
+            b -> b.p2pTxFeeCap(p2pFeeCap).txFeeCap(Wei.MAX_WEI).noLocalPriority(noLocalPriority));
 
     givenTransactionIsValid(localTransaction);
 
     addAndAssertTransactionViaApiValid(localTransaction, noLocalPriority);
+  }
+
+  private Wei maxFee(final Transaction transaction) {
+    return Wei.of(
+        transaction
+            .getMaxGasPrice()
+            .toBigInteger()
+            .multiply(BigInteger.valueOf(transaction.getGasLimit())));
   }
 
   @ParameterizedTest
