@@ -114,13 +114,13 @@ public class TransactionPoolOptions implements CLIOptions<TransactionPoolConfigu
   @CommandLine.Option(
       names = {RPC_TX_FEECAP},
       description =
-          "Maximum transaction fees (in Wei) accepted for transaction submitted through RPC. A value of 0 caps fees to 0, rejecting any transaction with a positive gas price (default: ${DEFAULT-VALUE})")
+          "Maximum transaction fee (in Wei, gas limit times the gas price or max fee per gas) accepted for transactions submitted through RPC. A value of 0 caps fees to 0, rejecting any transaction with a positive gas price (default: ${DEFAULT-VALUE})")
   private Wei txFeeCap = TransactionPoolConfiguration.DEFAULT_RPC_TX_FEE_CAP;
 
   @CommandLine.Option(
       names = {P2P_TX_FEECAP},
       description =
-          "Maximum transaction fees (in Wei) accepted for transactions received from peers over P2P. A value of 0 caps fees to 0, rejecting any transaction with a positive gas price (default: ${DEFAULT-VALUE})")
+          "Maximum transaction fee (in Wei, gas limit times the gas price or max fee per gas) accepted for transactions received from peers over P2P. A value of 0 caps fees to 0, rejecting any transaction with a positive gas price (default: ${DEFAULT-VALUE})")
   private Wei p2pTxFeeCap = TransactionPoolConfiguration.DEFAULT_P2P_TX_FEE_CAP;
 
   @CommandLine.Option(
