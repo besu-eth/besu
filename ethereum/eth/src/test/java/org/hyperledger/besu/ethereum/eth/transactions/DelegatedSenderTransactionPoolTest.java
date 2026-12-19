@@ -18,6 +18,7 @@ import static java.util.Collections.emptyList;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 import static org.hyperledger.besu.ethereum.core.TransactionTestFixture.createSignedCodeDelegation;
+import static org.hyperledger.besu.evm.worldstate.CodeDelegationHelper.ECDSA_DISABLED_CODE_DELEGATION_PREFIX;
 
 import org.hyperledger.besu.crypto.KeyPair;
 import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
@@ -901,6 +902,49 @@ public class DelegatedSenderTransactionPoolTest extends AbstractTransactionPoolT
     assertThat(pendingNoncesOf(authority)).hasSize(ATTACK_TXS_PER_ACCOUNT);
   }
 
+  @Test
+  public void non7702BlockTransitionToEcdsaDisabledEvictsAllParkedEcdsaTransactions() {
+    givenAllTransactionsAreValid();
+    final KeyPair sender = generateKeyPairs(1).get(0);
+    final KeyPair caller = generateKeyPairs(1).get(0);
+
+    for (int nonce = 0; nonce < 3; nonce++) {
+      transactionPool.addRemoteTransactions(List.of(attackTransaction(nonce, sender)));
+    }
+    assertThat(pendingNoncesOf(sender)).containsExactly(0L, 1L, 2L);
+
+    // A plain non-7702 transaction triggers SETSELFDELEGATE (0xA7), leaving sender with
+    // an EIP-7851 ECDSA-disabled delegation (0xef0101 || delegate).
+    final Transaction triggerTx = attackTransaction(0, caller);
+    appendBlockWithState(
+        List.of(triggerTx),
+        List.of(new AccountSeed(caller, 1, false), AccountSeed.ecdsaDisabled(sender, 0)));
+
+    await().untilAsserted(() -> assertThat(pendingNoncesOf(sender)).isEmpty());
+  }
+
+  @Test
+  public void eip7702BlockTransitionToEcdsaDisabledEvictsCurrentNonceEcdsaTransactionToo() {
+    givenAllTransactionsAreValid();
+    final KeyPair sponsor = generateKeyPairs(1).get(0);
+    final KeyPair authority = generateKeyPairs(1).get(0);
+
+    for (int nonce = 0; nonce < 3; nonce++) {
+      transactionPool.addRemoteTransactions(List.of(attackTransaction(nonce, authority)));
+    }
+    assertThat(pendingNoncesOf(authority)).containsExactly(0L, 1L, 2L);
+
+    // Type-4 bootstrap plus SETSELFDELEGATE advances authority nonce to 1 and sets 0xef0101.
+    // Unlike 0xef0100 (which preserves nonce 1), 0xef0101 must evict nonce 1 as well.
+    final Transaction delegationTx =
+        delegationTransaction(0, sponsor, signedDelegation(authority, 0L));
+    appendBlockWithState(
+        List.of(delegationTx),
+        List.of(new AccountSeed(sponsor, 1, false), AccountSeed.ecdsaDisabled(authority, 1)));
+
+    await().untilAsserted(() -> assertThat(pendingNoncesOf(authority)).isEmpty());
+  }
+
   private List<Long> pendingNoncesOf(final KeyPair keyPair) {
     final Address address = addressOf(keyPair);
     return transactionPool.getPendingTransactions().stream()
@@ -951,7 +995,26 @@ public class DelegatedSenderTransactionPoolTest extends AbstractTransactionPoolT
     return Util.publicKeyToAddress(keyPair.getPublicKey());
   }
 
-  private record AccountSeed(KeyPair keyPair, long nonce, boolean delegated) {}
+  private record AccountSeed(KeyPair keyPair, long nonce, Optional<Bytes> code) {
+    AccountSeed(final KeyPair keyPair, final long nonce, final boolean delegated) {
+      this(
+          keyPair,
+          nonce,
+          delegated
+              ? Optional.of(
+                  Bytes.concatenate(DELEGATION_INDICATOR_PREFIX, DELEGATION_TARGET.getBytes()))
+              : Optional.empty());
+    }
+
+    static AccountSeed ecdsaDisabled(final KeyPair keyPair, final long nonce) {
+      return new AccountSeed(
+          keyPair,
+          nonce,
+          Optional.of(
+              Bytes.concatenate(
+                  ECDSA_DISABLED_CODE_DELEGATION_PREFIX, DELEGATION_TARGET.getBytes())));
+    }
+  }
 
   /**
    * Appends a new block to the chain, where the state contains the passed accounts, already
@@ -982,10 +1045,7 @@ public class DelegatedSenderTransactionPoolTest extends AbstractTransactionPoolT
     for (final AccountSeed seed : accounts) {
       final MutableAccount account =
           updater.createAccount(addressOf(seed.keyPair()), seed.nonce(), Wei.fromEth(100));
-      if (seed.delegated()) {
-        account.setCode(
-            Bytes.concatenate(DELEGATION_INDICATOR_PREFIX, DELEGATION_TARGET.getBytes()));
-      }
+      seed.code().ifPresent(account::setCode);
     }
     updater.commit();
     worldState.persist(null);
