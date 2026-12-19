@@ -143,16 +143,58 @@ public class SenderBalanceCheckerTest extends BaseTransactionPoolTest {
   }
 
   @Test
-  public void zeroCostTransactionIsAcceptedAfterRejectedTransactionZeroesCachedBalance() {
+  public void zeroCostTransactionIsAcceptedAfterRejectedTransaction() {
     final var tooExpensiveTx =
         createTransaction(TransactionType.FRONTIER, 0, Wei.of(10), 0, null, KEYS1);
     final var zeroCostTx = createZeroCostTransaction(1);
-    // not enough balance for the paying transaction: the rejection sets the cached balance to zero
+    // not enough balance for the paying transaction
     setSenderBalance(Wei.ONE);
 
     assertThat(balanceChecker.hasEnoughBalanceFor(createRemotePendingTransaction(tooExpensiveTx)))
         .isFalse();
     assertThat(balanceChecker.hasEnoughBalanceFor(createRemotePendingTransaction(zeroCostTx)))
+        .isTrue();
+  }
+
+  @Test
+  public void replenishingAReplacedTransactionLetsItsReplacementBeChargedInItsPlace() {
+    final var original = createTransaction(TransactionType.FRONTIER, 0, Wei.of(10), 0, null, KEYS1);
+    final var feeBump = createTransaction(TransactionType.FRONTIER, 0, Wei.of(20), 0, null, KEYS1);
+    // enough balance for the fee bump alone, not for both
+    setSenderBalance(feeBump.getUpfrontCost(0L));
+
+    final var originalPendingTx = createRemotePendingTransaction(original);
+    assertThat(balanceChecker.hasEnoughBalanceFor(originalPendingTx)).isTrue();
+    balanceChecker.replenish(originalPendingTx);
+    assertThat(balanceChecker.hasEnoughBalanceFor(createRemotePendingTransaction(feeBump)))
+        .isTrue();
+  }
+
+  @Test
+  public void replenishingAnUncachedSenderDoesNotRaiseItsBalance() {
+    final var payingTx = createTransaction(TransactionType.FRONTIER, 0, Wei.of(10), 0, null, KEYS1);
+    // not enough balance: replenishing before the sender is cached must not credit it
+    setSenderBalance(Wei.ONE);
+
+    balanceChecker.replenish(createRemotePendingTransaction(payingTx));
+    assertThat(balanceChecker.hasEnoughBalanceFor(createRemotePendingTransaction(payingTx)))
+        .isFalse();
+  }
+
+  @Test
+  public void rejectionLeavesTheCachedBalanceAsItIs() {
+    final var tx0 = createTransaction(TransactionType.FRONTIER, 0, Wei.of(10), 0, null, KEYS1);
+    final var tx1 = createTransaction(TransactionType.FRONTIER, 1, Wei.of(30), 0, null, KEYS1);
+    final var feeBump = createTransaction(TransactionType.FRONTIER, 0, Wei.of(20), 0, null, KEYS1);
+    // enough balance for the fee bump, but not for both tx0 and tx1
+    setSenderBalance(tx0.getUpfrontCost(0L).add(tx1.getUpfrontCost(0L)).subtract(Wei.ONE));
+
+    final var tx0PendingTx = createRemotePendingTransaction(tx0);
+    assertThat(balanceChecker.hasEnoughBalanceFor(tx0PendingTx)).isTrue();
+    assertThat(balanceChecker.hasEnoughBalanceFor(createRemotePendingTransaction(tx1))).isFalse();
+    // so giving back the cost of tx0 restores the whole balance
+    balanceChecker.replenish(tx0PendingTx);
+    assertThat(balanceChecker.hasEnoughBalanceFor(createRemotePendingTransaction(feeBump)))
         .isTrue();
   }
 }

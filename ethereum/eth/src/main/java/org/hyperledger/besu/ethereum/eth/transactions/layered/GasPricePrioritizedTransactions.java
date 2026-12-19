@@ -34,7 +34,6 @@ import java.util.function.BiFunction;
  * <p>This class is safe for use across multiple threads.
  */
 public class GasPricePrioritizedTransactions extends AbstractPrioritizedTransactions {
-  private final SenderBalanceChecker senderBalanceChecker;
 
   public GasPricePrioritizedTransactions(
       final TransactionPoolConfiguration poolConfig,
@@ -53,8 +52,8 @@ public class GasPricePrioritizedTransactions extends AbstractPrioritizedTransact
         transactionReplacementTester,
         blobCache,
         miningConfiguration,
+        senderBalanceChecker,
         eventEmitter);
-    this.senderBalanceChecker = senderBalanceChecker;
   }
 
   @Override
@@ -68,22 +67,22 @@ public class GasPricePrioritizedTransactions extends AbstractPrioritizedTransact
 
   @Override
   protected void internalBlockAdded(final BlockHeader blockHeader, final FeeMarket feeMarket) {
-    senderBalanceChecker.clear();
+    reapplyPromotionFilter();
   }
 
   @Override
   protected boolean promotionFilter(final PendingTransaction pendingTransaction) {
-
-    if (!senderBalanceChecker.hasEnoughBalanceFor(pendingTransaction)) {
-      return false;
-    }
-
-    return pendingTransaction.hasPriority()
-        || pendingTransaction
+    // the balance check goes last, since it charges the sender's cached balance
+    if (!pendingTransaction.hasPriority()
+        && !pendingTransaction
             .getTransaction()
             .getGasPrice()
             .map(getAndLogMinTransactionGasPrice()::lessOrEqualThan)
-            .orElse(false);
+            .orElse(false)) {
+      return false;
+    }
+
+    return senderBalanceChecker.hasEnoughBalanceFor(pendingTransaction);
   }
 
   @Override

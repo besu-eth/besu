@@ -14,7 +14,10 @@
  */
 package org.hyperledger.besu.ethereum.eth.transactions.layered;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import org.hyperledger.besu.crypto.KeyPair;
@@ -27,8 +30,10 @@ import org.hyperledger.besu.ethereum.eth.transactions.BlobCache;
 import org.hyperledger.besu.ethereum.eth.transactions.PendingTransaction;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPoolConfiguration;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPoolMetrics;
+import org.hyperledger.besu.ethereum.mainnet.feemarket.FeeMarket;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.function.BiFunction;
 import java.util.stream.IntStream;
@@ -79,6 +84,30 @@ public class GasPricePrioritizedTransactionsTest extends AbstractPrioritizedTran
       final Transaction originalTransaction, final KeyPair keys) {
     return createTransaction(
         originalTransaction.getNonce(), originalTransaction.getMaxGasPrice().multiply(2), keys);
+  }
+
+  @Test
+  public void blockAddedDemotesFromTheFirstTransactionNoLongerPassingThePromotionFilter() {
+    final List<Transaction> senderTxs =
+        IntStream.range(0, 3)
+            .mapToObj(nonce -> createTransaction(nonce, DEFAULT_MIN_GAS_PRICE.multiply(2), KEYS1))
+            .toList();
+    senderTxs.forEach(this::prioritizeTransaction);
+    senderTxs.forEach(this::assertTransactionPrioritized);
+
+    // after the new block the sender can no longer afford the second one
+    when(senderBalanceChecker.hasEnoughBalanceFor(
+            argThat(pt -> pt.getTransaction().equals(senderTxs.get(1)))))
+        .thenReturn(false);
+    transactions.blockAdded(FeeMarket.legacy(), mockBlockHeader(), Map.of());
+
+    verify(senderBalanceChecker).clear();
+    assertTransactionPrioritized(senderTxs.get(0));
+    assertTransactionNotPrioritized(senderTxs.get(1));
+    assertTransactionNotPrioritized(senderTxs.get(2));
+    assertThat(evictCollector.getEvictedTransactions())
+        .map(PendingTransaction::getTransaction)
+        .containsExactlyInAnyOrder(senderTxs.get(1), senderTxs.get(2));
   }
 
   @Test
