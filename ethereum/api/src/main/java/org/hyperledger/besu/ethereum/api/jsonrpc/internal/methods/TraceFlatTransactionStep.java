@@ -66,10 +66,14 @@ public class TraceFlatTransactionStep
                       filterParameter
                           .get()
                           .matchesTraceAddresses(
+                              // SELFDESTRUCT uses address and refundAddress.
                               Optional.ofNullable(trace.getAction().getFrom())
+                                  .or(() -> Optional.ofNullable(trace.getAction().getAddress()))
                                   .map(Address::fromHexString),
-                              // a reward has no recipient but its author
                               Optional.ofNullable(trace.getAction().getTo())
+                                  .or(
+                                      () ->
+                                          Optional.ofNullable(trace.getAction().getRefundAddress()))
                                   .or(() -> Optional.ofNullable(trace.getAction().getAuthor()))
                                   .map(Address::fromHexString))));
 
