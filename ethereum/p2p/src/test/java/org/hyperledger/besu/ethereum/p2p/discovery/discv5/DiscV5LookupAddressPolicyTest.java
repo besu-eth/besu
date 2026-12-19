@@ -224,10 +224,23 @@ class DiscV5LookupAddressPolicyTest {
   }
 
   private static NodeRecord craftedRecord(final String ip, final int udp, final int tcp) {
-    return new NodeRecordBuilder()
-        .signer(randomSigner())
-        .address(ip, udp, Optional.of(tcp), Optional.empty())
-        .build();
+    final Signer signer = randomSigner();
+    return withEthEntry(
+        new NodeRecordBuilder()
+            .signer(signer)
+            .address(ip, udp, Optional.of(tcp), Optional.empty())
+            .build(),
+        signer);
+  }
+
+  /**
+   * Adds an {@code eth} fork ID entry, as an execution client advertises, and signs the record
+   * again. Without it, the record is not dialed.
+   */
+  static NodeRecord withEthEntry(final NodeRecord record, final Signer signer) {
+    record.set("eth", List.of(List.of(Bytes.fromHexString("0x01020304"), Bytes.EMPTY)));
+    record.sign(signer);
+    return record;
   }
 
   static int freeUdpPort() throws Exception {
