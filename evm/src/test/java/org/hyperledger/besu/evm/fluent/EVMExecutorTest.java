@@ -22,6 +22,7 @@ import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.evm.EVM;
 import org.hyperledger.besu.evm.EvmSpecVersion;
+import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.gascalculator.FrontierGasCalculator;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
@@ -41,9 +42,12 @@ import java.util.Set;
 import jakarta.validation.constraints.NotNull;
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
+import org.apache.tuweni.units.bigints.UInt256;
 import org.junit.jupiter.api.Test;
 
 class EVMExecutorTest {
+
+  private static final Address SELF_DESTRUCTING_CONTRACT = Address.fromHexString("0x500");
 
   @Test
   void customEVM() {
@@ -141,6 +145,55 @@ class EVMExecutorTest {
             .accessListWarmStorage(new HashSet<>())
             .execute();
     assertThat(result).isNotNull();
+  }
+
+  @Test
+  void selfDestructDeletesAccountBeforeAmsterdam() {
+    final SimpleWorld simpleWorld = createSimpleWorld();
+
+    executeSelfDestructingCreation(EvmSpecVersion.PRAGUE, simpleWorld, Wei.fromEth(1));
+
+    assertThat(simpleWorld.get(SELF_DESTRUCTING_CONTRACT)).isNull();
+  }
+
+  @Test
+  void selfDestructPreservesBalanceFromAmsterdam() {
+    final SimpleWorld simpleWorld = createSimpleWorld();
+
+    executeSelfDestructingCreation(EvmSpecVersion.AMSTERDAM, simpleWorld, Wei.fromEth(1));
+
+    final Account account = simpleWorld.get(SELF_DESTRUCTING_CONTRACT);
+    assertThat(account).isNotNull();
+    assertThat(account.getBalance()).isEqualTo(Wei.fromEth(1));
+    assertThat(account.getNonce()).isZero();
+    assertThat(account.getCode()).isEqualTo(Bytes.EMPTY);
+    assertThat(account.getStorageValue(UInt256.ZERO)).isEqualTo(UInt256.ZERO);
+  }
+
+  @Test
+  void selfDestructWithZeroBalanceDeletesAccountFromAmsterdam() {
+    final SimpleWorld simpleWorld = createSimpleWorld();
+
+    executeSelfDestructingCreation(EvmSpecVersion.AMSTERDAM, simpleWorld, Wei.ZERO);
+
+    assertThat(simpleWorld.get(SELF_DESTRUCTING_CONTRACT)).isNull();
+  }
+
+  private static void executeSelfDestructingCreation(
+      final EvmSpecVersion specVersion, final SimpleWorld simpleWorld, final Wei value) {
+    // Init code PUSH1 1 PUSH1 0 SSTORE ADDRESS SELFDESTRUCT: store a slot, then send the
+    // new contract's balance to itself.
+    new EVMExecutor(EvmSpec.evmSpec(specVersion))
+        .worldUpdater(simpleWorld.updater())
+        .messageFrameType(MessageFrame.Type.CONTRACT_CREATION)
+        .sender(Address.fromHexString("0x200"))
+        .contract(SELF_DESTRUCTING_CONTRACT)
+        .receiver(SELF_DESTRUCTING_CONTRACT)
+        .ethValue(value)
+        .gas(1_000_000L)
+        .code(Bytes.fromHexString("0x600160005530ff"))
+        .commitWorldState()
+        .execute();
   }
 
   @NotNull
