@@ -72,18 +72,27 @@ public class GasPricePrioritizedTransactions extends AbstractPrioritizedTransact
   }
 
   @Override
+  protected void releaseSenderBalance(final PendingTransaction pendingTransaction) {
+    senderBalanceChecker.replenish(pendingTransaction);
+  }
+
+  @Override
+  protected void clearSenderBalanceCache() {
+    senderBalanceChecker.clear();
+  }
+
+  @Override
   protected boolean promotionFilter(final PendingTransaction pendingTransaction) {
-
-    if (!senderBalanceChecker.hasEnoughBalanceFor(pendingTransaction)) {
-      return false;
-    }
-
-    return pendingTransaction.hasPriority()
-        || pendingTransaction
-            .getTransaction()
-            .getGasPrice()
-            .map(getAndLogMinTransactionGasPrice()::lessOrEqualThan)
-            .orElse(false);
+    // Check the min gas price before the balance, so a transaction this filter rejects is not
+    // charged to the sender.
+    final boolean feeOk =
+        pendingTransaction.hasPriority()
+            || pendingTransaction
+                .getTransaction()
+                .getGasPrice()
+                .map(getAndLogMinTransactionGasPrice()::lessOrEqualThan)
+                .orElse(false);
+    return feeOk && senderBalanceChecker.hasEnoughBalanceFor(pendingTransaction);
   }
 
   @Override
