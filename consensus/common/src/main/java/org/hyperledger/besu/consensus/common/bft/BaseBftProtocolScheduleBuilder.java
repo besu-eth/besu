@@ -151,6 +151,9 @@ public abstract class BaseBftProtocolScheduleBuilder {
       throw new IllegalArgumentException("Bft Block reward in config cannot be negative");
     }
 
+    final BlockRewardProcessor mainnetRewardProcessor =
+        BlockRewardProcessor.of(Wei.of(configOptions.getBlockRewardWei()));
+
     return builder
         .blockHeaderValidatorBuilder(
             (feeMarket, gasCalculator, gasLimitCalculator) ->
@@ -173,7 +176,17 @@ public abstract class BaseBftProtocolScheduleBuilder {
         // from BftConfigOptions (BlockTimer), not from ProtocolSpec.slotDuration.
         .slotDuration(blockPeriodDuration(configOptions))
         .blockHeaderFunctions(BftBlockHeaderFunctions.forOnchainBlock(bftExtraDataCodec))
-        .blockRewardProcessor(BlockRewardProcessor.of(Wei.of(configOptions.getBlockRewardWei())))
+        .blockRewardProcessorBuilder(
+            transactionProcessor ->
+                // Only a configured beneficiary contract and a non-zero reward change anything.
+                // Otherwise the reward is paid exactly as before.
+                configOptions.getBeneficiariesContractAddress().isPresent()
+                        && !mainnetRewardProcessor.getBlockReward().isZero()
+                    ? new ContractBeneficiaryBlockRewardProcessor(
+                        transactionProcessor,
+                        configOptions.getBeneficiariesContractAddress().get(),
+                        mainnetRewardProcessor)
+                    : mainnetRewardProcessor)
         .withdrawalsValidator(new WithdrawalsValidator.NotApplicableWithdrawals())
         .miningBeneficiaryCalculator(
             header -> configOptions.getMiningBeneficiary().orElseGet(header::getCoinbase))
