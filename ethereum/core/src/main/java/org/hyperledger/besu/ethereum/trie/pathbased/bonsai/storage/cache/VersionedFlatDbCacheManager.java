@@ -17,6 +17,7 @@ package org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.cache;
 import static org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueSegmentIdentifier.ACCOUNT_INFO_STATE;
 import static org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueSegmentIdentifier.ACCOUNT_STORAGE_STORAGE;
 import static org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueSegmentIdentifier.TRIE_BRANCH_STORAGE;
+import static org.hyperledger.besu.ethereum.worldstate.ExtraStorageConfiguration.Unstable.DEFAULT_BONSAI_CROSS_BLOCK_CACHE_TRIE_NODE_SIZE;
 
 import org.hyperledger.besu.metrics.BesuMetricCategory;
 import org.hyperledger.besu.plugin.services.MetricsSystem;
@@ -57,8 +58,6 @@ public class VersionedFlatDbCacheManager implements FlatDbCacheManager, Closeabl
 
   /** Upper bound for Caffeine {@code initialCapacity} (must fit in a positive int). */
   private static final long MAX_INITIAL_CAPACITY = Integer.MAX_VALUE;
-
-  private static final long TRIE_NODE_CACHE_SIZE = 300_000;
 
   private final AtomicLong globalVersion = new AtomicLong(0);
 
@@ -103,7 +102,33 @@ public class VersionedFlatDbCacheManager implements FlatDbCacheManager, Closeabl
    */
   public VersionedFlatDbCacheManager(
       final long accountCacheSize, final long storageCacheSize, final MetricsSystem metricsSystem) {
-    this(accountCacheSize, storageCacheSize, metricsSystem, DEFAULT_DRAIN_THRESHOLD);
+    this(
+        accountCacheSize,
+        storageCacheSize,
+        DEFAULT_BONSAI_CROSS_BLOCK_CACHE_TRIE_NODE_SIZE,
+        metricsSystem,
+        DEFAULT_DRAIN_THRESHOLD);
+  }
+
+  /**
+   * Creates a new VersionedFlatDbCacheManager with the default drain threshold.
+   *
+   * @param accountCacheSize maximum number of entries in the account cache
+   * @param storageCacheSize maximum number of entries in the storage cache
+   * @param trieNodeCacheSize maximum number of entries in the trie node cache
+   * @param metricsSystem the metrics system for instrumentation
+   */
+  public VersionedFlatDbCacheManager(
+      final long accountCacheSize,
+      final long storageCacheSize,
+      final long trieNodeCacheSize,
+      final MetricsSystem metricsSystem) {
+    this(
+        accountCacheSize,
+        storageCacheSize,
+        trieNodeCacheSize,
+        metricsSystem,
+        DEFAULT_DRAIN_THRESHOLD);
   }
 
   /**
@@ -111,17 +136,20 @@ public class VersionedFlatDbCacheManager implements FlatDbCacheManager, Closeabl
    *
    * @param accountCacheSize maximum number of entries in the account cache
    * @param storageCacheSize maximum number of entries in the storage cache
+   * @param trieNodeCacheSize maximum number of entries in the trie node cache
    * @param metricsSystem the metrics system for instrumentation
    * @param drainThreshold number of pending maintenance tasks before automatic drain is triggered
    */
   public VersionedFlatDbCacheManager(
       final long accountCacheSize,
       final long storageCacheSize,
+      final long trieNodeCacheSize,
       final MetricsSystem metricsSystem,
       final int drainThreshold) {
 
     requirePositiveCacheMaxSize("accountCacheSize", accountCacheSize);
     requirePositiveCacheMaxSize("storageCacheSize", storageCacheSize);
+    requirePositiveCacheMaxSize("trieNodeCacheSize", trieNodeCacheSize);
 
     this.maintenanceWorker =
         Executors.newSingleThreadExecutor(
@@ -135,7 +163,7 @@ public class VersionedFlatDbCacheManager implements FlatDbCacheManager, Closeabl
 
     this.accountCache = createCache(accountCacheSize);
     this.storageCache = createCache(storageCacheSize);
-    this.trieNodeCache = createCache(TRIE_NODE_CACHE_SIZE);
+    this.trieNodeCache = createCache(trieNodeCacheSize);
 
     this.cacheRequestCounter =
         metricsSystem.createCounter(

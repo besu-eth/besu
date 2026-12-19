@@ -15,6 +15,7 @@
 package org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.cache;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 import static org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueSegmentIdentifier.ACCOUNT_INFO_STATE;
 import static org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueSegmentIdentifier.TRIE_BRANCH_STORAGE;
@@ -106,6 +107,34 @@ class VersionedFlatDbCacheManagerTest {
         .hasValueSatisfying(cv -> assertThat(cv.isRemoval()).isTrue());
     assertThat(cacheManager.getCachedValue(ACCOUNT_INFO_STATE, keyC))
         .hasValueSatisfying(cv -> assertThat(cv.getValue()).isEqualTo(valueC));
+  }
+
+  @Test
+  void trieNodeCache_keepsAtMostItsConfiguredSize() throws Exception {
+    try (VersionedFlatDbCacheManager smallTrieNodeCache =
+        new VersionedFlatDbCacheManager(100, 100, 2, new NoOpMetricsSystem())) {
+      final List<TrieNode> nodes = new ArrayList<>();
+      for (int i = 0; i < 4; i++) {
+        final Bytes node = Bytes.of(0xc1, i);
+        nodes.add(new TrieNode(Bytes32.wrap(Hash.hash(node).getBytes()), node));
+      }
+
+      smallTrieNodeCache.putTrieNodes(nodes);
+
+      await()
+          .untilAsserted(
+              () -> {
+                smallTrieNodeCache.scheduleAsyncMaintenance();
+                assertThat(smallTrieNodeCache.getCacheSize(TRIE_BRANCH_STORAGE)).isEqualTo(2);
+              });
+    }
+  }
+
+  @Test
+  void nonPositiveTrieNodeCacheSize_isRejected() {
+    assertThatThrownBy(() -> new VersionedFlatDbCacheManager(100, 100, 0, new NoOpMetricsSystem()))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("trieNodeCacheSize");
   }
 
   @Test

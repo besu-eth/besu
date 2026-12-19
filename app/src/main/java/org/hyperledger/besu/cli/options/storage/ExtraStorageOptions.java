@@ -26,6 +26,7 @@ import static org.hyperledger.besu.ethereum.worldstate.ExtraStorageConfiguration
 import static org.hyperledger.besu.ethereum.worldstate.ExtraStorageConfiguration.Unstable.DEFAULT_BONSAI_CROSS_BLOCK_CACHE_ACCOUNT_SIZE;
 import static org.hyperledger.besu.ethereum.worldstate.ExtraStorageConfiguration.Unstable.DEFAULT_BONSAI_CROSS_BLOCK_CACHE_ENABLED;
 import static org.hyperledger.besu.ethereum.worldstate.ExtraStorageConfiguration.Unstable.DEFAULT_BONSAI_CROSS_BLOCK_CACHE_STORAGE_SIZE;
+import static org.hyperledger.besu.ethereum.worldstate.ExtraStorageConfiguration.Unstable.DEFAULT_BONSAI_CROSS_BLOCK_CACHE_TRIE_NODE_SIZE;
 import static org.hyperledger.besu.ethereum.worldstate.ExtraStorageConfiguration.Unstable.DEFAULT_CODE_USING_CODE_HASH_ENABLED;
 import static org.hyperledger.besu.ethereum.worldstate.ExtraStorageConfiguration.Unstable.DEFAULT_FULL_FLAT_DB_ENABLED;
 
@@ -163,6 +164,15 @@ public class ExtraStorageOptions implements CLIOptions<ExtraStorageConfiguration
 
     @Option(
         hidden = true,
+        names = "--Xbonsai-cross-block-cache-trie-node-max-size",
+        paramLabel = "<LONG>",
+        description =
+            "Maximum trie node entries when the cross-block cache is enabled (default: ${DEFAULT-VALUE}).")
+    private Long bonsaiCrossBlockCacheTrieNodeSize =
+        DEFAULT_BONSAI_CROSS_BLOCK_CACHE_TRIE_NODE_SIZE;
+
+    @Option(
+        hidden = true,
         names = {STATE_PROOFS_ENABLED},
         fallbackValue = "true",
         description =
@@ -285,6 +295,8 @@ public class ExtraStorageOptions implements CLIOptions<ExtraStorageConfiguration
         domainObject.getUnstable().getBonsaiCrossBlockCacheAccountSize();
     dataStorageOptions.unstableOptions.bonsaiCrossBlockCacheStorageSize =
         domainObject.getUnstable().getBonsaiCrossBlockCacheStorageSize();
+    dataStorageOptions.unstableOptions.bonsaiCrossBlockCacheTrieNodeSize =
+        domainObject.getUnstable().getBonsaiCrossBlockCacheTrieNodeSize();
     dataStorageOptions.unstableOptions.bonsaiArchiveStateProofsEnabled =
         domainObject.getUnstable().getBonsaiArchiveStateProofsEnabled();
     dataStorageOptions.unstableOptions.bonsaiArchiveShallowCheckpointInterval =
@@ -314,6 +326,8 @@ public class ExtraStorageOptions implements CLIOptions<ExtraStorageConfiguration
                 .bonsaiCrossBlockCacheEnabled(unstableOptions.bonsaiCrossBlockCacheEnabled)
                 .bonsaiCrossBlockCacheAccountSize(unstableOptions.bonsaiCrossBlockCacheAccountSize)
                 .bonsaiCrossBlockCacheStorageSize(unstableOptions.bonsaiCrossBlockCacheStorageSize)
+                .bonsaiCrossBlockCacheTrieNodeSize(
+                    unstableOptions.bonsaiCrossBlockCacheTrieNodeSize)
                 .bonsaiArchiveStateProofsEnabled(unstableOptions.bonsaiArchiveStateProofsEnabled)
                 .bonsaiArchiveShallowCheckpointInterval(
                     unstableOptions.bonsaiArchiveShallowCheckpointInterval)

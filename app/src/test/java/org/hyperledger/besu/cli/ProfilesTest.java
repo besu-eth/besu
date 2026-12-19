@@ -17,9 +17,11 @@ package org.hyperledger.besu.cli;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.verify;
 
 import org.hyperledger.besu.cli.config.InternalProfileName;
 import org.hyperledger.besu.cli.util.ProfileFinder;
+import org.hyperledger.besu.ethereum.worldstate.DataStorageConfiguration;
 import org.hyperledger.besu.plugin.services.PicoCLIOptions;
 import org.hyperledger.besu.services.BesuPluginContextImpl;
 
@@ -125,6 +127,37 @@ public class ProfilesTest extends CommandTestAbstract {
     assertThat(commandOutput.toString(UTF_8)).isEmpty();
     assertThat(commandErrorOutput.toString(UTF_8))
         .contains("Unable to load external profile: non_existent_profile");
+  }
+
+  @Test
+  @DisplayName("Performance profile raises the cross-block trie node cache size")
+  public void performanceProfile_raisesTrieNodeCacheSize() {
+    parseCommand("--profile", "performance");
+
+    assertThat(trieNodeCacheSize()).isEqualTo(3_000_000L);
+    assertThat(commandErrorOutput.toString(UTF_8)).isEmpty();
+  }
+
+  @Test
+  @DisplayName("Trie node cache size option overrides the performance profile")
+  public void trieNodeCacheSizeOption_overridesPerformanceProfile() {
+    parseCommand(
+        "--profile", "performance", "--Xbonsai-cross-block-cache-trie-node-max-size", "500000");
+
+    assertThat(trieNodeCacheSize()).isEqualTo(500_000L);
+    assertThat(commandErrorOutput.toString(UTF_8)).isEmpty();
+  }
+
+  private long trieNodeCacheSize() {
+    verify(mockControllerBuilder)
+        .dataStorageConfiguration(dataStorageConfigurationArgumentCaptor.capture());
+
+    final DataStorageConfiguration dataStorageConfiguration =
+        dataStorageConfigurationArgumentCaptor.getValue();
+    return dataStorageConfiguration
+        .getExtraStorageConfiguration()
+        .getUnstable()
+        .getBonsaiCrossBlockCacheTrieNodeSize();
   }
 
   @AfterAll

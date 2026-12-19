@@ -179,6 +179,10 @@ public class BonsaiWorldStateKeyValueStorage implements WorldStateKeyValueStorag
               .getExtraStorageConfiguration()
               .getUnstable()
               .getBonsaiCrossBlockCacheStorageSize(),
+          dataStorageConfiguration
+              .getExtraStorageConfiguration()
+              .getUnstable()
+              .getBonsaiCrossBlockCacheTrieNodeSize(),
           metricsSystem);
     } else {
       return FlatDbCacheManager.NO_OP_CACHE;

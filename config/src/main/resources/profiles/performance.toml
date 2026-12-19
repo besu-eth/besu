@@ -1,2 +1,3 @@
 Xplugin-rocksdb-high-spec-enabled=true
 bonsai-parallel-tx-processing-enabled=true
+Xbonsai-cross-block-cache-trie-node-max-size=3000000
