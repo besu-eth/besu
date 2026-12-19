@@ -17,16 +17,20 @@ package org.hyperledger.besu.ethereum.eth.transactions;
 import static java.time.Instant.now;
 import static org.hyperledger.besu.ethereum.core.Transaction.toHashList;
 
+import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.eth.manager.EthPeer;
 import org.hyperledger.besu.ethereum.eth.messages.TransactionsMessage;
+import org.hyperledger.besu.ethereum.mainnet.ValidationResult;
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.messages.DisconnectMessage.DisconnectReason;
 import org.hyperledger.besu.ethereum.rlp.RLPException;
+import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -36,6 +40,7 @@ class TransactionsMessageProcessor {
   static final String METRIC_LABEL = "transactions";
   private final PeerTransactionTracker transactionTracker;
   private final TransactionPool transactionPool;
+  private final FrameClaimCheck frameClaimCheck;
 
   private final TransactionPoolMetrics metrics;
   private final int maxTransactionsPerMessage;
@@ -43,10 +48,12 @@ class TransactionsMessageProcessor {
   public TransactionsMessageProcessor(
       final PeerTransactionTracker transactionTracker,
       final TransactionPool transactionPool,
+      final FrameClaimCheck frameClaimCheck,
       final TransactionPoolMetrics metrics,
       final int maxTransactionsPerMessage) {
     this.transactionTracker = transactionTracker;
     this.transactionPool = transactionPool;
+    this.frameClaimCheck = frameClaimCheck;
     this.metrics = metrics;
     this.maxTransactionsPerMessage = maxTransactionsPerMessage;
     metrics.initExpiredMessagesCounter(METRIC_LABEL);
@@ -91,20 +98,11 @@ class TransactionsMessageProcessor {
           transactionsMessage.transactions(
               maxTransactionsPerMessage, transactionPool.codeDelegationListLimit());
 
-      final Collection<Transaction> freshTransactions =
-          transactionTracker.receivedTransactions(peer, incomingTransactions);
-
-      metrics.incrementAlreadySeenTransactions(
-          METRIC_LABEL, incomingTransactions.size() - freshTransactions.size());
-      LOG.atTrace()
-          .setMessage("Received transactions message: peer={} incoming hashes={}, fresh hashes={}")
-          .addArgument(peer)
-          .addArgument(() -> toHashList(incomingTransactions))
-          .addArgument(() -> toHashList(freshTransactions))
-          .log();
-
-      transactionPool.addRemoteTransactions(freshTransactions);
-
+      if (!frameClaimCheck.admit(
+          peer, incomingTransactions, admitted -> addFreshTransactions(peer, admitted))) {
+        LOG.debug("Proof whose claim does not hold received, disconnecting: {}", peer);
+        peer.disconnect(DisconnectReason.SUBPROTOCOL_TRIGGERED_INVALID_PROOF);
+      }
     } catch (final RLPException ex) {
       if (peer != null) {
         LOG.debug(
@@ -122,5 +120,22 @@ class TransactionsMessageProcessor {
         peer.disconnect(DisconnectReason.BREACH_OF_PROTOCOL_MALFORMED_MESSAGE_RECEIVED);
       }
     }
+  }
+
+  private Map<Hash, ValidationResult<TransactionInvalidReason>> addFreshTransactions(
+      final EthPeer peer, final List<Transaction> transactions) {
+    final Collection<Transaction> freshTransactions =
+        transactionTracker.receivedTransactions(peer, transactions);
+
+    metrics.incrementAlreadySeenTransactions(
+        METRIC_LABEL, transactions.size() - freshTransactions.size());
+    LOG.atTrace()
+        .setMessage("Received transactions message: peer={} incoming hashes={}, fresh hashes={}")
+        .addArgument(peer)
+        .addArgument(() -> toHashList(transactions))
+        .addArgument(() -> toHashList(freshTransactions))
+        .log();
+
+    return transactionPool.addRemoteTransactions(freshTransactions);
   }
 }

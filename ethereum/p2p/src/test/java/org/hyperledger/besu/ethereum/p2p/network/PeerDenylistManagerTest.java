@@ -183,6 +183,16 @@ public class PeerDenylistManagerTest {
     checkPermissions(denylist, peer.getPeer(), true);
   }
 
+  @Test
+  public void doesNotDenylistPeerForInvalidProof() {
+    final PeerConnection peer = generatePeerConnection();
+
+    checkPermissions(denylist, peer.getPeer(), true);
+    peerDenylistManager.onDisconnect(
+        peer, DisconnectReason.SUBPROTOCOL_TRIGGERED_INVALID_PROOF, false);
+    checkPermissions(denylist, peer.getPeer(), true);
+  }
+
   private void checkPermissions(
       final PeerPermissionsDenylist denylist, final Peer remotePeer, final boolean expectedResult) {
     for (PeerPermissions.Action action : PeerPermissions.Action.values()) {

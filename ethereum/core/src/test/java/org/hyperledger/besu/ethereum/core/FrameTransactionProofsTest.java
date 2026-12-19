@@ -80,6 +80,7 @@ class FrameTransactionProofsTest {
     final Transaction transaction = transaction();
 
     assertThat(transaction.proofsHoldUnder(precompiles)).isFalse();
+    assertThat(transaction.proofsHold()).isFalse();
     assertThat(transaction.verifyProofs(precompiles)).isEmpty();
     assertThat(transaction.verifyProofs(precompiles)).isEmpty();
     assertThat(transaction.proofsHoldUnder(precompiles)).isTrue();
@@ -87,6 +88,7 @@ class FrameTransactionProofsTest {
 
     final PrecompileContractRegistry otherPrecompiles = precompiles(verifier);
     assertThat(transaction.proofsHoldUnder(otherPrecompiles)).isFalse();
+    assertThat(transaction.proofsHold()).isTrue();
     assertThat(transaction.verifyProofs(otherPrecompiles)).isEmpty();
     assertThat(verifier.calls).isEqualTo(2);
   }
@@ -100,6 +102,7 @@ class FrameTransactionProofsTest {
     assertThat(transaction.verifyProofs(precompiles)).hasValue(0);
     assertThat(transaction.verifyProofs(precompiles)).hasValue(0);
     assertThat(transaction.proofsHoldUnder(precompiles)).isFalse();
+    assertThat(transaction.proofsHold()).isFalse();
     assertThat(verifier.calls).isEqualTo(2);
   }
 
