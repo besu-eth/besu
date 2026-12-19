@@ -263,6 +263,14 @@ public sealed class EngineForkchoiceUpdatedV1<
       return handleNonValidForkchoiceUpdate(requestId, forkChoice, forkchoiceResult);
     }
 
+    // Decode failures for payloadAttributes (e.g. non-QUANTITY timestamp) are deferred until after
+    // forkchoice is applied, per Engine API ordering.
+    if (requestParameters.deferredPayloadAttributesError().isPresent()) {
+      logger().warn("Invalid payload attributes: deferred decode failure after forkchoice update");
+      return new JsonRpcErrorResponse(
+          requestId, requestParameters.deferredPayloadAttributesError().get());
+    }
+
     PayloadIdentifier payloadId = null;
     if (maybePayloadAttributes.isPresent()) {
       final PA attrs = maybePayloadAttributes.get();
@@ -340,19 +348,28 @@ public sealed class EngineForkchoiceUpdatedV1<
 
     logger().debug("Forkchoice parameters {}", forkChoice);
 
-    final Optional<PA> maybePayloadAttributes;
+    Optional<PA> maybePayloadAttributes = Optional.empty();
+    RpcErrorType deferredPayloadAttributesError = null;
     try {
       maybePayloadAttributes =
           requestContext.getOptionalParameter(
               1, getPayloadAttributesClass(), FAIL_ON_UNKNOWN_BUT_NULL);
     } catch (JsonRpcParameter.JsonRpcParameterException e) {
-      throw new InvalidRequestParametersException(
-          "Invalid payload attributes parameter (index 1)", getInvalidPayloadAttributesError(), e);
+      // Spec: malformed payloadAttributes (including a non-QUANTITY timestamp) -> -38003, but only
+      // after forkchoiceState has been applied successfully. Defer the error so updateForkChoice
+      // still runs.
+      deferredPayloadAttributesError = getInvalidPayloadAttributesError();
+      logger()
+          .debug(
+              "Deferring invalid payload attributes parameter (index 1) until after forkchoice: {}",
+              e.toString());
     }
 
     logger().debug("Payload attributes {}", maybePayloadAttributes);
 
-    return (FRP) new ForkchoiceUpdatedRequestParametersV1<>(forkChoice, maybePayloadAttributes);
+    return (FRP)
+        new ForkchoiceUpdatedRequestParametersV1<>(
+            forkChoice, maybePayloadAttributes, deferredPayloadAttributesError);
   }
 
   /**

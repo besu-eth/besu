@@ -27,7 +27,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.SerializerProvider;
 import com.fasterxml.jackson.databind.deser.std.StdDeserializer;
 import com.fasterxml.jackson.databind.ser.std.StdSerializer;
-import org.apache.tuweni.units.bigints.UInt64;
 
 public final class WithdrawalJson {
 
@@ -68,10 +67,10 @@ public final class WithdrawalJson {
         throws IOException {
       final JsonNode node = jsonParser.getCodec().readTree(jsonParser);
       return new Withdrawal(
-          UInt64.fromHexString(requiredText(node, "index")),
-          UInt64.fromHexString(requiredText(node, "validatorIndex")),
+          QuantityJson.parseUint64Value(requiredText(node, "index")),
+          QuantityJson.parseUint64Value(requiredText(node, "validatorIndex")),
           Address.fromHexString(requiredText(node, "address")),
-          GWei.fromHexString(requiredText(node, "amount")));
+          GWei.of(QuantityJson.parseUint64Value(requiredText(node, "amount"))));
     }
 
     private static String requiredText(final JsonNode node, final String fieldName) {
