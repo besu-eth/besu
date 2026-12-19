@@ -69,6 +69,7 @@ import org.hyperledger.besu.ethereum.api.ImmutableApiConfiguration;
 import org.hyperledger.besu.ethereum.api.graphql.GraphQLConfiguration;
 import org.hyperledger.besu.ethereum.api.handlers.TimeoutOptions;
 import org.hyperledger.besu.ethereum.api.jsonrpc.JsonRpcConfiguration;
+import org.hyperledger.besu.ethereum.api.jsonrpc.authentication.JwtAlgorithm;
 import org.hyperledger.besu.ethereum.api.jsonrpc.websocket.WebSocketConfiguration;
 import org.hyperledger.besu.ethereum.core.ChainId;
 import org.hyperledger.besu.ethereum.core.Difficulty;
@@ -1830,6 +1831,122 @@ public class BesuCommandTest extends CommandTestAbstract {
         "--rpc-http-enabled", "--engine-jwt-disabled", "--engine-jwt-secret", "/tmp/fakeKey.hex");
     verify(mockRunnerBuilder).engineJsonRpcConfiguration(jsonRpcConfigArgumentCaptor.capture());
     assertThat(jsonRpcConfigArgumentCaptor.getValue().isAuthenticationEnabled()).isFalse();
+    assertThat(commandOutput.toString(UTF_8)).isEmpty();
+    assertThat(commandErrorOutput.toString(UTF_8)).isEmpty();
+  }
+
+  @Test
+  public void engineApiDoesNotInheritHttpJwtPublicKeyFile(final @TempDir Path dir)
+      throws Exception {
+    // Regression for #12282: HTTP JWT public-key auth must not become the Engine HMAC secret file.
+    final Path publicKey = dir.resolve("rpc-http-jwt-public.pem");
+    Files.writeString(
+        publicKey,
+        "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A\n-----END PUBLIC KEY-----\n");
+
+    parseCommand(
+        "--rpc-http-enabled",
+        "--rpc-http-authentication-enabled",
+        "--rpc-http-authentication-jwt-public-key-file",
+        publicKey.toString(),
+        "--engine-rpc-enabled");
+
+    verify(mockRunnerBuilder).engineJsonRpcConfiguration(jsonRpcConfigArgumentCaptor.capture());
+    final var engineConfig = jsonRpcConfigArgumentCaptor.getValue();
+    assertThat(engineConfig.isAuthenticationEnabled()).isTrue();
+    assertThat(engineConfig.getAuthenticationPublicKeyFile()).isNull();
+    assertThat(engineConfig.getAuthenticationCredentialsFile()).isNull();
+
+    assertThat(commandOutput.toString(UTF_8)).isEmpty();
+    assertThat(commandErrorOutput.toString(UTF_8)).isEmpty();
+  }
+
+  @Test
+  public void engineJwtDisabledOverridesHttpAuthenticationEnabled(final @TempDir Path dir)
+      throws Exception {
+    // Regression for #12282: --engine-jwt-disabled must win over --rpc-http-authentication-enabled.
+    final Path publicKey = dir.resolve("rpc-http-jwt-public.pem");
+    Files.writeString(
+        publicKey,
+        "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A\n-----END PUBLIC KEY-----\n");
+
+    parseCommand(
+        "--rpc-http-enabled",
+        "--rpc-http-authentication-enabled",
+        "--rpc-http-authentication-jwt-public-key-file",
+        publicKey.toString(),
+        "--engine-rpc-enabled",
+        "--engine-jwt-disabled");
+
+    verify(mockRunnerBuilder).engineJsonRpcConfiguration(jsonRpcConfigArgumentCaptor.capture());
+    final var engineConfig = jsonRpcConfigArgumentCaptor.getValue();
+    assertThat(engineConfig.isAuthenticationEnabled()).isFalse();
+    assertThat(engineConfig.getAuthenticationPublicKeyFile()).isNull();
+    assertThat(engineConfig.getAuthenticationCredentialsFile()).isNull();
+
+    assertThat(commandOutput.toString(UTF_8)).isEmpty();
+    assertThat(commandErrorOutput.toString(UTF_8)).isEmpty();
+  }
+
+  @Test
+  public void engineApiDoesNotInheritHttpCorsOrigins() {
+    // Regression for #12282: Engine CORS must not copy --rpc-http-cors-origins.
+    parseCommand(
+        "--rpc-http-enabled",
+        "--rpc-http-cors-origins",
+        "https://example.com",
+        "--engine-rpc-enabled");
+
+    verify(mockRunnerBuilder).jsonRpcConfiguration(jsonRpcConfigArgumentCaptor.capture());
+    assertThat(jsonRpcConfigArgumentCaptor.getValue().getCorsAllowedDomains())
+        .containsExactly("https://example.com");
+
+    verify(mockRunnerBuilder).engineJsonRpcConfiguration(jsonRpcConfigArgumentCaptor.capture());
+    assertThat(jsonRpcConfigArgumentCaptor.getValue().getCorsAllowedDomains()).isEmpty();
+
+    assertThat(commandOutput.toString(UTF_8)).isEmpty();
+    assertThat(commandErrorOutput.toString(UTF_8)).isEmpty();
+  }
+
+  @Test
+  public void engineApiDoesNotInheritHttpApiMethodsNoAuth() {
+    // Regression for #12282: Engine must not copy --rpc-http-api-methods-no-auth. The Engine port
+    // exposes ETH, so an exempted eth_* method would be reachable without the engine JWT.
+    parseCommand(
+        "--rpc-http-enabled",
+        "--rpc-http-api-methods-no-auth",
+        "eth_blockNumber",
+        "--engine-rpc-enabled");
+
+    verify(mockRunnerBuilder).jsonRpcConfiguration(jsonRpcConfigArgumentCaptor.capture());
+    assertThat(jsonRpcConfigArgumentCaptor.getValue().getNoAuthRpcApis())
+        .containsExactly("eth_blockNumber");
+
+    verify(mockRunnerBuilder).engineJsonRpcConfiguration(jsonRpcConfigArgumentCaptor.capture());
+    assertThat(jsonRpcConfigArgumentCaptor.getValue().getNoAuthRpcApis()).isEmpty();
+
+    assertThat(commandOutput.toString(UTF_8)).isEmpty();
+    assertThat(commandErrorOutput.toString(UTF_8)).isEmpty();
+  }
+
+  @Test
+  public void engineApiDoesNotInheritHttpJwtAlgorithm() {
+    // Regression for #12282: Engine must not keep --rpc-http-authentication-jwt-algorithm.
+    // jsonRpcConfiguration() copies it; Engine auth always uses HS256 (createEngineDefault).
+    parseCommand(
+        "--rpc-http-enabled",
+        "--rpc-http-authentication-jwt-algorithm",
+        "RS256",
+        "--engine-rpc-enabled");
+
+    verify(mockRunnerBuilder).jsonRpcConfiguration(jsonRpcConfigArgumentCaptor.capture());
+    assertThat(jsonRpcConfigArgumentCaptor.getValue().getAuthenticationAlgorithm())
+        .isEqualTo(JwtAlgorithm.RS256);
+
+    verify(mockRunnerBuilder).engineJsonRpcConfiguration(jsonRpcConfigArgumentCaptor.capture());
+    assertThat(jsonRpcConfigArgumentCaptor.getValue().getAuthenticationAlgorithm())
+        .isEqualTo(JwtAlgorithm.HS256);
+
     assertThat(commandOutput.toString(UTF_8)).isEmpty();
     assertThat(commandErrorOutput.toString(UTF_8)).isEmpty();
   }
