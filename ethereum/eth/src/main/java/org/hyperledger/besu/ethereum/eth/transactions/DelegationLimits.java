@@ -18,6 +18,7 @@ import static org.hyperledger.besu.ethereum.eth.transactions.TransactionAddedRes
 import static org.hyperledger.besu.ethereum.eth.transactions.TransactionAddedResult.NONCE_ALREADY_CONSUMED_FOR_SENDER;
 import static org.hyperledger.besu.ethereum.eth.transactions.TransactionAddedResult.NONCE_TOO_FAR_IN_FUTURE_FOR_SENDER;
 import static org.hyperledger.besu.evm.worldstate.CodeDelegationHelper.hasCodeDelegation;
+import static org.hyperledger.besu.evm.worldstate.CodeDelegationHelper.hasEcdsaEnabledCodeDelegation;
 
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
@@ -33,7 +34,6 @@ import org.hyperledger.besu.evm.worldstate.WorldState;
 
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.NavigableSet;
@@ -153,7 +153,8 @@ class DelegationLimits {
   synchronized void blockAdded(
       final BlockHeader blockHeader, final List<Transaction> confirmedTransactions) {
     purgeAndForgetDropped(
-        blockHeader, () -> authoritiesWithPendingTransactions(confirmedTransactions));
+        blockHeader,
+        () -> confirmedTransactions.isEmpty() ? Set.of() : pendingTransactions.getSenders());
   }
 
   /**
@@ -185,23 +186,6 @@ class DelegationLimits {
     forgetDroppedDelegations();
   }
 
-  // only the authorities that have pending transactions need to be looked up in the state
-  private Set<Address> authoritiesWithPendingTransactions(
-      final List<Transaction> confirmedTransactions) {
-    final Set<Address> authoritiesWithPendingTxs = new HashSet<>();
-    confirmedTransactions.stream()
-        .filter(tx -> tx.getType().supportsDelegateCode())
-        .flatMap(tx -> PendingDelegations.authoritiesOf(tx).keySet().stream())
-        .filter(
-            authority ->
-                !pendingTransactions
-                    .getPendingTransactionsFor(authority)
-                    .pendingTransactions()
-                    .isEmpty())
-        .forEach(authoritiesWithPendingTxs::add);
-    return authoritiesWithPendingTxs;
-  }
-
   private void purgeDelegatedAuthorities(
       final BlockHeader blockHeader, final Set<Address> authoritiesWithPendingTxs) {
     if (authoritiesWithPendingTxs.isEmpty()) {
@@ -227,16 +211,26 @@ class DelegationLimits {
         for (final Address authority : authoritiesWithPendingTxs) {
           final Account account = worldState.get(authority);
           // whether the tuple of the authority was applied or not, an authority that is delegated
-          // after the block is limited like any other delegated account
+          // after the block is limited like any other delegated account. Under EIP-7851, an
+          // ECDSA-disabled delegation (0xef0101) cannot authorize any ECDSA transaction, so all
+          // parked non-frame transactions are evicted while EIP-8141 frame transactions remain.
           if (account != null && isDelegated(account)) {
+            final boolean ecdsaDisabled = isEcdsaDisabledDelegation(account);
             final var pendingTxs =
                 pendingTransactions.getPendingTransactionsFor(authority).pendingTransactions();
             // from the highest nonce, so no gaps are created
             for (int i = pendingTxs.size() - 1; i >= 0; --i) {
-              if (pendingTxs.get(i).getNonce() <= account.getNonce()) {
-                break;
+              final PendingTransaction pendingTx = pendingTxs.get(i);
+              if (ecdsaDisabled) {
+                if (!pendingTx.getTransaction().getType().supportsFrames()) {
+                  toPurge.add(pendingTx);
+                }
+              } else {
+                if (pendingTx.getNonce() <= account.getNonce()) {
+                  break;
+                }
+                toPurge.add(pendingTx);
               }
-              toPurge.add(pendingTxs.get(i));
             }
           }
         }
@@ -464,5 +458,10 @@ class DelegationLimits {
   private static boolean isDelegated(final Account account) {
     final var code = account.getCode();
     return code != null && hasCodeDelegation(code);
+  }
+
+  private static boolean isEcdsaDisabledDelegation(final Account account) {
+    final var code = account.getCode();
+    return code != null && hasCodeDelegation(code) && !hasEcdsaEnabledCodeDelegation(code);
   }
 }
