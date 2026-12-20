@@ -17,7 +17,7 @@ package org.hyperledger.besu.consensus.merge.blockcreation;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.entry;
 import static org.hyperledger.besu.ethereum.core.InMemoryKeyValueStorageProvider.createInMemoryBlockchain;
-import static org.hyperledger.besu.ethereum.core.MiningConfiguration.Unstable.DEFAULT_POS_VALIDATED_BLOCK_CACHE_SIZE;
+import static org.hyperledger.besu.ethereum.core.MiningConfiguration.Unstable.DEFAULT_POS_SKIP_BUILT_BLOCK_EXECUTION;
 import static org.hyperledger.besu.ethereum.eth.transactions.PendingTransaction.MAX_SCORE;
 import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.ArgumentMatchers.any;
@@ -115,8 +115,6 @@ import org.mockito.quality.Strictness;
 @MockitoSettings(strictness = Strictness.LENIENT)
 public class MergeCoordinatorCacheReorgTest implements MergeGenesisConfigHelper {
 
-  private static final long BUILT_BLOCK_CACHE_SIZE = 4;
-
   private static final com.google.common.base.Supplier<SignatureAlgorithm> SIGNATURE_ALGORITHM =
       Suppliers.memoize(SignatureAlgorithmFactory::getInstance);
 
@@ -170,12 +168,12 @@ public class MergeCoordinatorCacheReorgTest implements MergeGenesisConfigHelper 
   private CompletableFuture<Void> blockCreationTask = CompletableFuture.completedFuture(null);
   private TransactionPool transactionPool;
 
-  private MergeCoordinator createCoordinator(final long builtBlockCacheSize) {
-    return createCoordinator(builtBlockCacheSize, mock(ServiceManager.class));
+  private MergeCoordinator createCoordinator(final boolean skipBuiltBlockExecution) {
+    return createCoordinator(skipBuiltBlockExecution, mock(ServiceManager.class));
   }
 
   private MergeCoordinator createCoordinator(
-      final long builtBlockCacheSize, final ServiceManager pluginContext) {
+      final boolean skipBuiltBlockExecution, final ServiceManager pluginContext) {
     when(mergeContext.as(MergeContext.class)).thenReturn(mergeContext);
     when(mergeContext.getTerminalTotalDifficulty())
         .thenReturn(genesisState.getBlock().getHeader().getDifficulty().plus(1L));
@@ -258,7 +256,7 @@ public class MergeCoordinatorCacheReorgTest implements MergeGenesisConfigHelper 
                 Unstable.builder()
                     .posBlockCreationMaxTime(1)
                     .posBlockCreationRepetitionMinDuration(1)
-                    .posValidatedBlockCacheSize(builtBlockCacheSize)
+                    .posSkipBuiltBlockExecution(skipBuiltBlockExecution)
                     .build())
             .build();
 
@@ -290,7 +288,7 @@ public class MergeCoordinatorCacheReorgTest implements MergeGenesisConfigHelper 
    */
   @Test
   public void rememberBlockShouldNotFailWithStaleNonceAfterReorg() throws Exception {
-    coordinator = createCoordinator(DEFAULT_POS_VALIDATED_BLOCK_CACHE_SIZE);
+    coordinator = createCoordinator(DEFAULT_POS_SKIP_BUILT_BLOCK_EXECUTION);
 
     // === Step 1: Build block A1 with tx (nonce 0, value 1) ===
     Block blockA1 = buildBlockWithTransaction(Wei.of(1), Bytes32.ZERO);
@@ -334,7 +332,7 @@ public class MergeCoordinatorCacheReorgTest implements MergeGenesisConfigHelper 
 
   @Test
   public void rememberBlockLeavesStoringAValidBlockToTheWriter() throws Exception {
-    coordinator = createCoordinator(DEFAULT_POS_VALIDATED_BLOCK_CACHE_SIZE);
+    coordinator = createCoordinator(DEFAULT_POS_SKIP_BUILT_BLOCK_EXECUTION);
     final Block block = buildBlockWithTransaction(Wei.of(1), Bytes32.ZERO);
     final List<Runnable> writes = new ArrayList<>();
 
@@ -354,7 +352,7 @@ public class MergeCoordinatorCacheReorgTest implements MergeGenesisConfigHelper 
 
   @Test
   public void rememberBlockStoresBlockBuiltByThisNodeWithoutExecutingIt() throws Exception {
-    coordinator = createCoordinator(BUILT_BLOCK_CACHE_SIZE);
+    coordinator = createCoordinator(true);
     final Block block = buildBlockWithTransaction(Wei.of(1), Bytes32.ZERO);
     // building the block resolved its protocol spec too, so never() below must see only later calls
     clearInvocations(protocolSchedule);
@@ -382,7 +380,7 @@ public class MergeCoordinatorCacheReorgTest implements MergeGenesisConfigHelper 
 
   @Test
   public void builtBlockHasTheAccessedAncestorsOfExecutingIt() throws Exception {
-    coordinator = createCoordinator(BUILT_BLOCK_CACHE_SIZE);
+    coordinator = createCoordinator(true);
     final Block block1 =
         buildBlock(
             genesisState.getBlock().getHeader(), createLocalTransaction(0, Wei.ONE), Bytes32.ZERO);
@@ -421,7 +419,7 @@ public class MergeCoordinatorCacheReorgTest implements MergeGenesisConfigHelper 
 
   @Test
   public void rememberBlockExecutesBlockBuiltByThisNodeWhenCacheIsDisabled() throws Exception {
-    coordinator = createCoordinator(DEFAULT_POS_VALIDATED_BLOCK_CACHE_SIZE);
+    coordinator = createCoordinator(DEFAULT_POS_SKIP_BUILT_BLOCK_EXECUTION);
     final Block block = buildBlockWithTransaction(Wei.of(1), Bytes32.ZERO);
     clearInvocations(protocolSchedule);
 
@@ -438,7 +436,7 @@ public class MergeCoordinatorCacheReorgTest implements MergeGenesisConfigHelper 
     when(pluginContext.getService(TrieLogService.class))
         .thenReturn(Optional.of(customTrieLogService));
     when(customTrieLogService.getTrieLogFactory()).thenReturn(Optional.of(customTrieLogFactory));
-    coordinator = createCoordinator(BUILT_BLOCK_CACHE_SIZE, pluginContext);
+    coordinator = createCoordinator(true, pluginContext);
 
     final Block block = buildBlockWithTransaction(Wei.of(1), Bytes32.ZERO);
     // Bonsai cannot defer writes for a plugin-supplied factory. Persisting the state here would
@@ -457,7 +455,7 @@ public class MergeCoordinatorCacheReorgTest implements MergeGenesisConfigHelper 
 
   @Test
   public void rememberBlockExecutesBuiltBlockWithDifferentBlockAccessList() throws Exception {
-    coordinator = createCoordinator(BUILT_BLOCK_CACHE_SIZE);
+    coordinator = createCoordinator(true);
     final Block block = buildBlockWithTransaction(Wei.of(1), Bytes32.ZERO);
     clearInvocations(protocolSchedule);
 
@@ -468,7 +466,7 @@ public class MergeCoordinatorCacheReorgTest implements MergeGenesisConfigHelper 
 
   @Test
   public void rememberBlockDoesNotExecuteBuiltBlockThatIncludesInclusionList() throws Exception {
-    coordinator = createCoordinator(BUILT_BLOCK_CACHE_SIZE);
+    coordinator = createCoordinator(true);
     final Block block = buildBlockWithTransaction(Wei.of(1), Bytes32.ZERO);
     clearInvocations(protocolSchedule);
 
@@ -481,7 +479,7 @@ public class MergeCoordinatorCacheReorgTest implements MergeGenesisConfigHelper 
   @Test
   public void rememberBlockExecutesBuiltBlockThatLeavesOutInclusionListTransaction()
       throws Exception {
-    coordinator = createCoordinator(BUILT_BLOCK_CACHE_SIZE);
+    coordinator = createCoordinator(true);
     final Block block = buildBlockWithTransaction(Wei.of(1), Bytes32.ZERO);
     clearInvocations(protocolSchedule);
 

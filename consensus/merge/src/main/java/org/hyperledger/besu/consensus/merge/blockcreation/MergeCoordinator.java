@@ -265,7 +265,7 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
     this.builtBlockCacheEnabled = builtBlockCacheEnabled(miningParams);
     this.builtBlockCache =
         CacheBuilder.newBuilder()
-            .maximumSize(miningParams.getUnstable().getPosValidatedBlockCacheSize())
+            .maximumSize(miningParams.getUnstable().getPosBuiltBlockCacheSize())
             .build();
 
     this.mergeBlockCreatorFactory = mergeBlockCreatorFactory;
@@ -278,7 +278,7 @@ public class MergeCoordinator implements MergeMiningCoordinator, BadChainListene
   }
 
   private static boolean builtBlockCacheEnabled(final MiningConfiguration miningParams) {
-    return miningParams.getUnstable().getPosValidatedBlockCacheSize() > 0;
+    return miningParams.getUnstable().getPosSkipBuiltBlockExecution();
   }
 
   @Override
