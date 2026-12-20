@@ -123,8 +123,8 @@ public class JsonRpcArrayExecutor extends AbstractJsonRpcExecutor {
   }
 
   private boolean isBatchSizeValid(final JsonArray batchJsonRequest) {
-    return !(jsonRpcConfiguration.getMaxBatchSize() > 0
-        && batchJsonRequest.size() > jsonRpcConfiguration.getMaxBatchSize());
+    return !JsonRpcConfiguration.exceedsMaxBatchSize(
+        jsonRpcConfiguration.getMaxBatchSize(), batchJsonRequest.size());
   }
 
   private JsonArray getRequestBodyAsJsonArray(final RoutingContext ctx) {

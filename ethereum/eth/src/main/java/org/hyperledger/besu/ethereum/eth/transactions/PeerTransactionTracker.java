@@ -47,6 +47,7 @@ import java.util.stream.IntStream;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.BiMap;
 import com.google.common.collect.HashBiMap;
+import org.apache.commons.collections4.map.HashedMap;
 import org.apache.commons.collections4.map.LRUMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -61,12 +62,13 @@ public class PeerTransactionTracker
   private final EthScheduler ethScheduler;
   private final int maxSendQueueSizePerPeer;
   private final boolean forgetEvictedTxsEnabled;
-  private final FixedCapacityLRUMap<Hash, PeersSeenState> peersSeenStateByHash;
+  private final FixedCapacityLRUMap<TransactionHashKey, PeersSeenState> peersSeenStateByHash;
   private final Map<EthPeer, SequencedSet<Transaction>> transactionsToSend = new HashMap<>();
   private final Map<EthPeer, SequencedSet<Transaction>> announcementsToSend = new HashMap<>();
   private final Map<EthPeer, LRUMap<Hash, TransactionAnnouncement>> announcementsToRequestByHash =
       new HashMap<>();
-  private final Set<Hash> inProgressAnnouncements = new HashSet<>();
+  private final Set<Hash> inProgressAnnouncements =
+      Collections.newSetFromMap(new SeededHashedMap<>());
   private final BiMap<EthPeer, Integer> peerToSlotIndexMap;
 
   /** The stamp of a slot index that has never been handed to a peer. */
@@ -134,7 +136,7 @@ public class PeerTransactionTracker
       seenHashes.forEach(
           hash ->
               peersSeenStateByHash.compute(
-                  hash,
+                  new TransactionHashKey(hash),
                   (unused, peersSeenState) -> {
                     final PeersSeenState computed = newReconciledState(peersSeenState);
                     computed.transactionSeen(slot);
@@ -154,7 +156,7 @@ public class PeerTransactionTracker
           .forEach(
               hash ->
                   peersSeenStateByHash.compute(
-                      hash,
+                      new TransactionHashKey(hash),
                       (unused, peersSeenState) -> {
                         final PeersSeenState computed = newReconciledState(peersSeenState);
                         computed.announcementSeen(slot);
@@ -173,7 +175,7 @@ public class PeerTransactionTracker
           .forEach(
               hash ->
                   peersSeenStateByHash.compute(
-                      hash,
+                      new TransactionHashKey(hash),
                       (unused, peersSeenState) -> {
                         final PeersSeenState computed = newReconciledState(peersSeenState);
                         computed.announcementSeen(slot);
@@ -307,7 +309,7 @@ public class PeerTransactionTracker
   }
 
   public synchronized boolean alreadySeenTransaction(final Hash txHash) {
-    final PeersSeenState peersSeenState = reconciledStateOf(txHash);
+    final PeersSeenState peersSeenState = reconciledStateOf(new TransactionHashKey(txHash));
 
     return (peersSeenState != null && peersSeenState.anyHasSeenTransaction());
   }
@@ -317,20 +319,20 @@ public class PeerTransactionTracker
   }
 
   public synchronized boolean hasPeerSeenTransaction(final EthPeer peer, final Hash txHash) {
-    final PeersSeenState peersSeenState = reconciledStateOf(txHash);
+    final PeersSeenState peersSeenState = reconciledStateOf(new TransactionHashKey(txHash));
     return peersSeenState != null
         && peersSeenState.hasSeenTransaction(peerToSlotIndexMap.get(peer));
   }
 
   public synchronized boolean hasPeerSeenAnnouncement(final EthPeer peer, final Hash txHash) {
-    final PeersSeenState peersSeenState = reconciledStateOf(txHash);
+    final PeersSeenState peersSeenState = reconciledStateOf(new TransactionHashKey(txHash));
     return peersSeenState != null
         && peersSeenState.hasSeenAnnouncement(peerToSlotIndexMap.get(peer));
   }
 
   public synchronized boolean hasPeerSeenTransactionOrAnnouncement(
       final EthPeer peer, final Hash txHash) {
-    final PeersSeenState peersSeenState = reconciledStateOf(txHash);
+    final PeersSeenState peersSeenState = reconciledStateOf(new TransactionHashKey(txHash));
     final Integer peerIdx = peerToSlotIndexMap.get(peer);
 
     return peersSeenState != null
@@ -349,8 +351,8 @@ public class PeerTransactionTracker
         });
   }
 
-  private static <K, V> LRUMap<K, V> boundedLRUMap(final int initialCapacity, final int maxSize) {
-    return new LRUMap<>(maxSize, Math.min(initialCapacity, maxSize));
+  private static <V> LRUMap<Hash, V> boundedLRUMap(final int initialCapacity, final int maxSize) {
+    return new SeededHashLRUMap<>(maxSize, Math.min(initialCapacity, maxSize));
   }
 
   @Override
@@ -450,8 +452,8 @@ public class PeerTransactionTracker
   }
 
   /** Returns an entry brought up to date, or null if the hash is not tracked. */
-  private PeersSeenState reconciledStateOf(final Hash txHash) {
-    final PeersSeenState peersSeenState = peersSeenStateByHash.get(txHash);
+  private PeersSeenState reconciledStateOf(final TransactionHashKey key) {
+    final PeersSeenState peersSeenState = peersSeenStateByHash.get(key);
     return peersSeenState == null ? null : reconciled(peersSeenState);
   }
 
@@ -483,7 +485,7 @@ public class PeerTransactionTracker
     }
 
     if (reason.stopTracking() && forgetEvictedTxsEnabled) {
-      peersSeenStateByHash.remove(transaction.getHash());
+      peersSeenStateByHash.remove(new TransactionHashKey(transaction.getHash()));
     }
   }
 
@@ -500,7 +502,7 @@ public class PeerTransactionTracker
               confirmedTxHashes.forEach(
                   hash ->
                       peersSeenStateByHash.compute(
-                          hash,
+                          new TransactionHashKey(hash),
                           (unused, peersSeenState) -> {
                             final PeersSeenState computed = newReconciledState(peersSeenState);
                             computed.transactionSeenAll();
@@ -650,6 +652,38 @@ public class PeerTransactionTracker
     @Override
     protected void checkCapacity() {
       // no-op since the fixed map never needs to resize
+    }
+  }
+
+  /**
+   * An {@link LRUMap} keyed by transaction hashes, which it buckets by {@link
+   * TransactionHashKey#seededHashCode(Hash)} rather than by the {@link Hash#hashCode()} that peers
+   * can make collide. Its values hold the same {@link Hash}, so the key costs nothing per entry.
+   */
+  @VisibleForTesting
+  static final class SeededHashLRUMap<V> extends LRUMap<Hash, V> {
+
+    SeededHashLRUMap(final int maxSize, final int initialSize) {
+      super(maxSize, initialSize);
+    }
+
+    @Override
+    protected int hash(final Object key) {
+      return key instanceof Hash hash ? TransactionHashKey.seededHashCode(hash) : super.hash(key);
+    }
+  }
+
+  /**
+   * A {@link HashedMap} keyed by transaction hashes, which it buckets by {@link
+   * TransactionHashKey#seededHashCode(Hash)} rather than by the {@link Hash#hashCode()} that peers
+   * can make collide.
+   */
+  @VisibleForTesting
+  static final class SeededHashedMap<V> extends HashedMap<Hash, V> {
+
+    @Override
+    protected int hash(final Object key) {
+      return key instanceof Hash hash ? TransactionHashKey.seededHashCode(hash) : super.hash(key);
     }
   }
 }
