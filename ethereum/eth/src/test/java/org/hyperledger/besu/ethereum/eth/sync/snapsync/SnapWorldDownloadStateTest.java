@@ -18,9 +18,12 @@ import static java.util.Collections.emptyList;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -56,9 +59,12 @@ import org.hyperledger.besu.services.tasks.InMemoryTasksPriorityQueues;
 import org.hyperledger.besu.testutil.TestClock;
 
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiConsumer;
 import java.util.stream.Stream;
 
@@ -542,5 +548,67 @@ public class SnapWorldDownloadStateTest {
     downloadState.requestComplete(false);
 
     assertThat(future).isNotCompleted();
+  }
+
+  @ParameterizedTest
+  @ArgumentsSource(SnapWorldDownloadStateTestArguments.class)
+  public void abandonedAttemptMustNotClearTheFlatDatabaseWhenABlockIsAdded(
+      final DataStorageFormat storageFormat, final boolean isFlatDbHealingEnabled) {
+    setUp(storageFormat);
+    final Map<Long, BlockAddedObserver> listening = new HashMap<>();
+    final AtomicLong nextObserverId = new AtomicLong(1);
+    when(blockchain.observeBlockAdded(any()))
+        .thenAnswer(
+            invocation -> {
+              final long observerId = nextObserverId.getAndIncrement();
+              listening.put(observerId, invocation.getArgument(0));
+              return observerId;
+            });
+    when(blockchain.removeObserver(anyLong()))
+        .thenAnswer(invocation -> listening.remove(invocation.getArgument(0)) != null);
+
+    final WorldStateStorageCoordinator storageCoordinator = spy(worldStateStorageCoordinator);
+    final SnapWorldDownloadState attempt =
+        new SnapWorldDownloadState(
+            storageCoordinator,
+            snapContext,
+            blockchain,
+            snapSyncState,
+            new InMemoryTasksPriorityQueues<>(),
+            MAX_REQUESTS_WITHOUT_PROGRESS,
+            MIN_MILLIS_BEFORE_STALLING,
+            metricsManager,
+            clock,
+            ethContext,
+            SyncDurationMetrics.NO_OP_SYNC_DURATION_METRICS);
+    attempt.setPivotBlockSelector(dynamicPivotBlockManager);
+    attempt.setRootNodeData(ROOT_NODE_DATA);
+
+    when(snapSyncState.isHealTrieInProgress()).thenReturn(true);
+    when(snapSyncState.getPivotBlockHeader()).thenReturn(Optional.of(header));
+    doAnswer(
+            invocation -> {
+              BiConsumer<BlockHeader, Boolean> callback = invocation.getArgument(0);
+              callback.accept(header, true);
+              return null;
+            })
+        .when(dynamicPivotBlockManager)
+        .check(any());
+
+    attempt.getDownloadFuture().cancel(true);
+    assertThat(attempt.isDownloading()).isFalse();
+    assertThat(listening).isEmpty();
+
+    final BlockAddedEvent blockAdded =
+        BlockAddedEvent.createForHeadAdvancement(
+            new Block(
+                new BlockHeaderTestFixture().number(500).buildHeader(),
+                new BlockBody(emptyList(), emptyList())),
+            Collections.emptyList(),
+            Collections.emptyList());
+    listening.values().forEach(observer -> observer.onBlockAdded(blockAdded));
+
+    verify(storageCoordinator, never()).applyOnMatchingStrategies(any(), any());
+    verify(snapSyncState, never()).setHealTrieStatus(false);
   }
 }
