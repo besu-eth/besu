@@ -82,29 +82,55 @@ class WarmStorageHashDosTest {
     private static final int SLOT_LANES = 8;
     private static final int ADDRESS_LANES = 5;
     private static final int BASE_LANE = SLOT_LANES + ADDRESS_LANES;
-    private static final int SOLVER_LANE = 0;
-    private static final int NONCE_LOW_LANE = 1;
-    private static final int NONCE_HIGH_LANE = 2;
     private static final int COLLIDING_HASH_CODE = 0x2BADF00D;
     private static final int MAX_NONCE_RETRIES = 64;
     private static final BigInteger TWO_64 = BigInteger.ONE.shiftLeft(64);
     private static final BigInteger TWO_32 = BigInteger.ONE.shiftLeft(32);
     private static final BigInteger MASK_64 = TWO_64.subtract(BigInteger.ONE);
     private static long[] seeds;
+    private static Solver solver;
     private static final Map<Address, Crafter> CRAFTERS = new HashMap<>();
+
+    /** Solves on the slot lane whose seed's lattice is closest to square; see the jmh helper. */
+    private record Solver(
+        int lane,
+        int nonceLowLane,
+        int nonceHighLane,
+        BigInteger multiplier,
+        BigInteger[][] basis) {
+      static Solver choose(final long[] s) {
+        int bestLane = -1;
+        BigInteger bestShortest = null;
+        BigInteger[][] bestBasis = null;
+        for (int lane = 0; lane < SLOT_LANES; lane++) {
+          final BigInteger[][] basis =
+              reduce(
+                  new BigInteger[][] {
+                    {BigInteger.ONE, unsigned(s[lane])}, {BigInteger.ZERO, TWO_64}
+                  });
+          final BigInteger shortest = norm(basis[0]).min(norm(basis[1]));
+          if (bestShortest == null || shortest.compareTo(bestShortest) > 0) {
+            bestLane = lane;
+            bestShortest = shortest;
+            bestBasis = basis;
+          }
+        }
+        return new Solver(
+            bestLane,
+            (bestLane + 1) % SLOT_LANES,
+            (bestLane + 2) % SLOT_LANES,
+            unsigned(s[bestLane]),
+            bestBasis);
+      }
+    }
 
     private static final class Crafter {
       private final long addressPart;
-      private final BigInteger multiplier;
-      private final BigInteger[][] basis;
       private final List<Bytes32> collidingPool = new ArrayList<>();
       private long collidingNonce;
 
-      Crafter(final long addressPart, final BigInteger multiplier) {
+      Crafter(final long addressPart) {
         this.addressPart = addressPart;
-        this.multiplier = multiplier;
-        this.basis =
-            reduce(new BigInteger[][] {{BigInteger.ONE, multiplier}, {BigInteger.ZERO, TWO_64}});
       }
     }
 
@@ -113,8 +139,17 @@ class WarmStorageHashDosTest {
         final Field field = AddressStorageSlotKey.class.getDeclaredField("SEEDS");
         field.setAccessible(true);
         seeds = ((long[]) field.get(null)).clone();
+        solver = Solver.choose(seeds);
       }
       return seeds;
+    }
+
+    /** Bijective nonce scrambler (SplitMix64 finalizer) so successive nonces move K randomly. */
+    private static long mix(final long nonce) {
+      long z = nonce;
+      z = (z ^ (z >>> 30)) * 0xBF58476D1CE4E5B9L;
+      z = (z ^ (z >>> 27)) * 0x94D049BB133111EBL;
+      return z ^ (z >>> 31);
     }
 
     private static synchronized Crafter crafter(final Address address) throws Exception {
@@ -128,7 +163,7 @@ class WarmStorageHashDosTest {
           addressPart +=
               Integer.toUnsignedLong(bytes.getInt(lane * Integer.BYTES)) * s[SLOT_LANES + lane];
         }
-        crafter = new Crafter(addressPart, unsigned(s[SOLVER_LANE]));
+        crafter = new Crafter(addressPart);
         CRAFTERS.put(address, crafter);
       }
       return crafter;
@@ -160,22 +195,23 @@ class WarmStorageHashDosTest {
         throws Exception {
       final long[] s = seeds();
       final int[] lanes = new int[SLOT_LANES];
-      lanes[NONCE_LOW_LANE] = (int) nonce;
-      lanes[NONCE_HIGH_LANE] = (int) (nonce >>> 32);
+      final long mixed = mix(nonce);
+      lanes[solver.nonceLowLane()] = (int) mixed;
+      lanes[solver.nonceHighLane()] = (int) (mixed >>> 32);
 
       long fixed = crafter.addressPart;
       for (int lane = 0; lane < SLOT_LANES; lane++) {
-        if (lane != SOLVER_LANE) {
+        if (lane != solver.lane()) {
           fixed += Integer.toUnsignedLong(lanes[lane]) * s[lane];
         }
       }
 
       final BigInteger window = BigInteger.valueOf(Integer.toUnsignedLong(hashCode)).shiftLeft(32);
-      final long solved = solve(unsigned(fixed), crafter.multiplier, window, crafter.basis);
+      final long solved = solve(unsigned(fixed), solver.multiplier(), window, solver.basis());
       if (solved < 0) {
         return null;
       }
-      lanes[SOLVER_LANE] = (int) solved;
+      lanes[solver.lane()] = (int) solved;
 
       final ByteBuffer slot =
           ByteBuffer.wrap(new byte[Bytes32.SIZE]).order(ByteOrder.LITTLE_ENDIAN);
