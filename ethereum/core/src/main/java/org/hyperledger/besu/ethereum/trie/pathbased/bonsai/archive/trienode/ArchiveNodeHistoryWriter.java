@@ -45,7 +45,7 @@ import org.slf4j.LoggerFactory;
  * strategy call goes to the strategy it wraps.
  *
  * <p>A row holds a node as it was before the block, whole, as a diff against the node's next
- * version, or as an absent marker, under {@code nodeKey ‖ 0x10 ‖ block(8) ‖ blockHash[0..4)}. A
+ * version, or as an absent marker, under {@code nodeKey ‖ 0x10 ‖ block(8) ‖ blockHash[0..8)}. A
  * block is captured each time it is computed, frozen or not, so a fork block validated on a frozen
  * copy has rows when it later becomes canonical; reads skip rows whose block is not canonical.
  *
@@ -68,7 +68,8 @@ public class ArchiveNodeHistoryWriter implements TrieNodeStrategy, AutoCloseable
   /** A row marking a node that did not exist before the block. */
   public static final byte NODE_ABSENT = 0x02;
 
-  private static final int TAG_BYTES = 4;
+  // as long as the value history's tag, for the same reason
+  private static final int TAG_BYTES = 8;
   private static final int FULL_INTERVAL = 16;
   private static final int LOG_INTERVAL_SECONDS = 60;
 
