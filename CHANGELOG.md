@@ -5,6 +5,7 @@
 ### Breaking Changes
 - `eth_simulateV1` with `validation` disabled computes the blob base fee from the block's excess blob gas, as the execution-apis spec now requires, instead of using 0. `BLOBBASEFEE` returns that value, and a blob call with a non-zero `maxFeePerBlobGas` pays the blob fee. A blob call that omits `maxFeePerBlobGas` or sets it to zero still pays no blob fee, as in `eth_call`. [#12331](https://github.com/besu-eth/besu/pull/12331)
 - `debug_traceCall` answers a call that fails transaction validation with the error code for the validation reason, as `eth_call` and `trace_call` do, and the reason is now in `message` instead of `data`. For example, a sender that cannot pay the up-front cost gets `-32004` with message `Upfront gas cost exceeds account balance (...)`. Previously it answered `Internal error` (`-32603`) with the reason in `data`. Callers that matched on `-32603` or read `data` should read `code` and `message` instead. [#12189](https://github.com/besu-eth/besu/pull/12189)
+- `eth_subscribe("logs")` filters live notifications by `blockHash` and returns `Invalid filter params` (`-32602`) if a request combines `blockHash` with `fromBlock` or `toBlock`. It previously ignored the hash. [#12289](https://github.com/besu-eth/besu/pull/12289)
 
 ### Upcoming Breaking Changes
 - Plugin API

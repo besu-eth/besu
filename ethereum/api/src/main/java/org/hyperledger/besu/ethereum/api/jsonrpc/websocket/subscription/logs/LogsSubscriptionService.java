@@ -18,6 +18,7 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.FilterParam
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.LogResult;
 import org.hyperledger.besu.ethereum.api.jsonrpc.websocket.subscription.SubscriptionManager;
 import org.hyperledger.besu.ethereum.api.jsonrpc.websocket.subscription.request.SubscriptionType;
+import org.hyperledger.besu.ethereum.api.query.LogsQuery;
 import org.hyperledger.besu.ethereum.chain.BlockAddedEvent;
 import org.hyperledger.besu.ethereum.chain.BlockAddedObserver;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
@@ -52,6 +53,11 @@ public class LogsSubscriptionService implements BlockAddedObserver {
         .filter(
             logsSubscription -> {
               final FilterParameter filterParameter = logsSubscription.getFilterParameter();
+              if (!LogsQuery.matchesBlockHash(
+                  filterParameter.getBlockHash(), logWithMetadata.getBlockHash())) {
+                return false;
+              }
+
               final long blockNumber = logWithMetadata.getBlockNumber();
               return filterParameter
                           .getFromBlock()
