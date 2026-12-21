@@ -15,6 +15,8 @@
 package org.hyperledger.besu.ethereum.eth.sync.backwardsync;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.ethereum.chain.MutableBlockchain;
@@ -28,8 +30,14 @@ import org.hyperledger.besu.ethereum.core.InMemoryKeyValueStorageProvider;
 import org.hyperledger.besu.ethereum.core.ProtocolScheduleFixture;
 import org.hyperledger.besu.ethereum.core.TransactionReceipt;
 import org.hyperledger.besu.ethereum.core.encoding.receipt.SyncTransactionReceiptEncoder;
+import org.hyperledger.besu.ethereum.core.encoding.receipt.TransactionReceiptEncoder;
+import org.hyperledger.besu.ethereum.core.encoding.receipt.TransactionReceiptEncodingConfiguration;
+import org.hyperledger.besu.ethereum.eth.EthProtocolVersion;
+import org.hyperledger.besu.ethereum.eth.manager.ChainState;
 import org.hyperledger.besu.ethereum.eth.manager.EthPeer;
+import org.hyperledger.besu.ethereum.eth.manager.PeerReputation;
 import org.hyperledger.besu.ethereum.eth.messages.EthProtocolMessages;
+import org.hyperledger.besu.ethereum.eth.messages.GetPaginatedReceiptsMessage;
 import org.hyperledger.besu.ethereum.eth.sync.snap2.ChainSender;
 import org.hyperledger.besu.ethereum.eth.sync.snap2.net.RequestSender;
 import org.hyperledger.besu.ethereum.eth.sync.snap2.net.SyncRequest;
@@ -38,6 +46,10 @@ import org.hyperledger.besu.ethereum.eth.sync.snap2.net.SyncRequest.Protocol;
 import org.hyperledger.besu.ethereum.mainnet.BodyValidation;
 import org.hyperledger.besu.ethereum.mainnet.MainnetBlockHeaderFunctions;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
+import org.hyperledger.besu.ethereum.p2p.rlpx.connections.PeerConnection;
+import org.hyperledger.besu.ethereum.p2p.rlpx.wire.MessageData;
+import org.hyperledger.besu.ethereum.p2p.rlpx.wire.RawMessage;
+import org.hyperledger.besu.ethereum.rlp.BytesValueRLPOutput;
 import org.hyperledger.besu.ethereum.rlp.SimpleNoCopyRlpEncoder;
 import org.hyperledger.besu.testutil.DeterministicEthScheduler;
 
@@ -50,7 +62,10 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
+import org.apache.tuweni.bytes.Bytes;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -74,7 +89,7 @@ class DownloadBlockDataStepTest {
       appendBlock(number, true);
     }
     chainSender = new ChainSender(chain);
-    sender = new TestSender(chainSender);
+    sender = new TestSender(chainSender, receipts);
   }
 
   @Test
@@ -170,6 +185,40 @@ class DownloadBlockDataStepTest {
     assertThat(sender.unanswered).singleElement().matches(CompletableFuture::isCancelled);
   }
 
+  @Test
+  void asksTheRestOfACutBlockOfThePeerThatCutIt() {
+    sender.cutNextReceipts = true;
+
+    final BlockBatch batch = step(2).apply(headers()).join();
+
+    assertThat(batch.receipts())
+        .containsEntry(hash(0), receipts.get(hash(0)))
+        .containsEntry(hash(1), receipts.get(hash(1)));
+    assertThat(sender.receiptsAskedFrom).containsExactly(0, 1);
+    assertThat(sender.receiptsSentTo).containsExactly(Optional.empty(), Optional.of(sender.peer));
+    assertThat(sender.receiptsServers)
+        .containsExactly(Set.of(sender.peer, sender.otherPeer), Set.of(sender.peer));
+  }
+
+  @Test
+  void asksACutBlockAgainFromItsFirstReceiptWhenItsPeerFailsTheRest() {
+    sender.cutNextReceipts = true;
+    chainSender.fail(DownloadBlockDataStepTest::isRestOfACutBlock);
+
+    final BlockBatch batch = step(2).apply(headers()).join();
+
+    assertThat(batch.receipts())
+        .containsEntry(hash(0), receipts.get(hash(0)))
+        .containsEntry(hash(1), receipts.get(hash(1)));
+    assertThat(sender.receiptsAskedFrom).containsExactly(0, 1, 0);
+    assertThat(sender.receiptsSentTo)
+        .containsExactly(Optional.empty(), Optional.of(sender.peer), Optional.empty());
+    // the restart leaves out the peer that failed to complete the block
+    assertThat(sender.receiptsServers)
+        .containsExactly(
+            Set.of(sender.peer, sender.otherPeer), Set.of(sender.peer), Set.of(sender.otherPeer));
+  }
+
   private DownloadBlockDataStep step(final long finalizedNumber) {
     return step(finalizedNumber, 1);
   }
@@ -221,19 +270,44 @@ class DownloadBlockDataStepTest {
     return chainSender.requests().stream().filter(message -> message.getCode() == code).count();
   }
 
-  /** Answers from the chain, and can shorten the answers or hold some back. */
+  private static boolean isRestOfACutBlock(final MessageData message) {
+    return message.getCode() == EthProtocolMessages.GET_RECEIPTS
+        && GetPaginatedReceiptsMessage.readFrom(message).firstBlockReceiptIndex() > 0;
+  }
+
+  private static EthPeer peer() {
+    final EthPeer peer = mock(EthPeer.class);
+    when(peer.getAgreedCapabilities()).thenReturn(Set.of(EthProtocolVersion.V70.getCapability()));
+    when(peer.chainState()).thenReturn(new ChainState());
+    when(peer.getReputation()).thenReturn(new PeerReputation());
+    when(peer.getConnection()).thenReturn(mock(PeerConnection.class));
+    return peer;
+  }
+
+  /** Answers from the chain as one peer, and can shorten the answers or hold some back. */
   private static final class TestSender implements RequestSender {
 
     private final ChainSender chain;
+    private final Map<Hash, List<TransactionReceipt>> receiptsByHash;
     private final List<Set<EthPeer>> excludedByBalRequest = new ArrayList<>();
     private final List<CompletableFuture<?>> unanswered = new ArrayList<>();
     private final List<Priority> priorities = new ArrayList<>();
+    // for each receipts request: the receipt of the first block it starts from, the peer it was
+    // sent to alone, and which of the two peers serve it
+    private final List<Integer> receiptsAskedFrom = new ArrayList<>();
+    private final List<Optional<EthPeer>> receiptsSentTo = new ArrayList<>();
+    private final List<Set<EthPeer>> receiptsServers = new ArrayList<>();
+    private final EthPeer peer = peer();
+    private final EthPeer otherPeer = peer();
+    private Optional<EthPeer> sentTo = Optional.empty();
     private boolean firstItemOnly;
+    // the next receipts answer stops after the first receipt of its first block
+    private boolean cutNextReceipts;
     private int unansweredBalRequests;
-    private EthPeer peer;
 
-    TestSender(final ChainSender chain) {
+    TestSender(final ChainSender chain, final Map<Hash, List<TransactionReceipt>> receiptsByHash) {
       this.chain = chain;
+      this.receiptsByHash = receiptsByHash;
     }
 
     @Override
@@ -241,6 +315,19 @@ class DownloadBlockDataStepTest {
     public <T> CompletableFuture<Response<T>> submit(
         final SyncRequest<T> request, final Set<EthPeer> excluded) {
       priorities.add(request.priority());
+      if (request.name().equals("receipts")) {
+        final MessageData message = request.message(peer);
+        receiptsAskedFrom.add(
+            GetPaginatedReceiptsMessage.readFrom(message).firstBlockReceiptIndex());
+        receiptsSentTo.add(sentTo);
+        receiptsServers.add(
+            Stream.of(peer, otherPeer).filter(request::canServe).collect(Collectors.toSet()));
+        if (cutNextReceipts) {
+          cutNextReceipts = false;
+          return CompletableFuture.completedFuture(
+              new Response<>(request.decode(firstReceiptOnly(message), peer), peer));
+        }
+      }
       if (request.name().equals("block_access_lists")) {
         excludedByBalRequest.add(Set.copyOf(excluded));
         if (unansweredBalRequests > 0) {
@@ -254,13 +341,43 @@ class DownloadBlockDataStepTest {
           .submit(request, excluded)
           .thenApply(
               response -> {
-                peer = response.peer();
                 return firstItemOnly
                         && response.value() instanceof List<?> items
                         && items.size() > 1
-                    ? new Response<>((T) List.of(items.getFirst()), response.peer())
-                    : response;
+                    ? new Response<>((T) List.of(items.getFirst()), peer)
+                    : new Response<>(response.value(), peer);
               });
+    }
+
+    // the first receipt of the first block asked, as an eth/70 peer that cuts the block after it
+    private MessageData firstReceiptOnly(final MessageData request) {
+      final Hash first =
+          GetPaginatedReceiptsMessage.readFrom(request).blockHashes().iterator().next();
+      final BytesValueRLPOutput lastBlockIncomplete = new BytesValueRLPOutput();
+      lastBlockIncomplete.writeLongScalar(1);
+      final BytesValueRLPOutput page = new BytesValueRLPOutput();
+      page.startList();
+      page.startList();
+      TransactionReceiptEncoder.writeTo(
+          receiptsByHash.get(first).getFirst(),
+          page,
+          TransactionReceiptEncodingConfiguration.ETH69_RECEIPT_CONFIGURATION);
+      page.endList();
+      page.endList();
+      return new RawMessage(
+          EthProtocolMessages.RECEIPTS,
+          Bytes.concatenate(lastBlockIncomplete.encoded(), page.encoded()));
+    }
+
+    @Override
+    public <T> CompletableFuture<Response<T>> submitTo(
+        final SyncRequest<T> request, final EthPeer target) {
+      sentTo = Optional.of(target);
+      try {
+        return submit(request, Set.of());
+      } finally {
+        sentTo = Optional.empty();
+      }
     }
 
     @Override

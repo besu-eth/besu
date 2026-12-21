@@ -27,6 +27,7 @@ import org.hyperledger.besu.ethereum.core.encoding.receipt.SyncTransactionReceip
 import org.hyperledger.besu.ethereum.core.encoding.receipt.TransactionReceiptDecoder;
 import org.hyperledger.besu.ethereum.eth.manager.EthPeer;
 import org.hyperledger.besu.ethereum.eth.manager.EthScheduler;
+import org.hyperledger.besu.ethereum.eth.manager.peertask.task.CutBlockContinuation;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.task.GetBlockAccessListsFromPeerTask;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.task.GetSyncBlockBodiesFromPeerTask;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.task.GetSyncReceiptsFromPeerTask;
@@ -246,25 +247,32 @@ class DownloadBlockDataStep implements Function<List<BlockHeader>, CompletableFu
           finalized.stream()
               .filter(block -> !receipts.containsKey(block.getHeader().getHash()))
               .toList();
-      return inRequests(toRequest, chunk -> requestReceipts(chunk, List.of()));
+      return inRequests(toRequest, chunk -> requestReceipts(chunk, new CutBlockContinuation()));
     }
 
-    // a peer may send the receipts of the first blocks only, or part of those of a block
+    // the rest of a block a peer cut is asked of that peer alone, and from the start if it fails
     private CompletableFuture<Void> requestReceipts(
-        final List<SyncBlock> chunk, final List<SyncTransactionReceipt> partial) {
+        final List<SyncBlock> chunk, final CutBlockContinuation continuation) {
+      continuation.restartAtLimit(chunk.getFirst().getHeader());
+      final Optional<EthPeer> cutBy = continuation.peer();
       final GetSyncReceiptsFromPeerTask.Request request =
-          new GetSyncReceiptsFromPeerTask.Request(chunk, partial);
+          new GetSyncReceiptsFromPeerTask.Request(
+              chunk, continuation.partialReceipts(), cutBy, continuation.excludedPeers());
+      final PeerTaskRequest<GetSyncReceiptsFromPeerTask.Response> receiptsRequest =
+          new PeerTaskRequest<>(
+              () -> new GetSyncReceiptsFromPeerTask(request, protocolSchedule, receiptEncoder),
+              priority,
+              "receipts");
       return track(
-              sender.submitWithRetries(
-                  new PeerTaskRequest<>(
-                      () ->
-                          new GetSyncReceiptsFromPeerTask(
-                              request, protocolSchedule, receiptEncoder),
-                      priority,
-                      "receipts"),
-                  OPTIONAL_ATTEMPTS))
+              cutBy.isPresent()
+                  ? sender.submitTo(receiptsRequest, cutBy.get())
+                  : sender.submitWithRetries(receiptsRequest, OPTIONAL_ATTEMPTS))
           .handle(
               (response, error) -> {
+                if (error != null && cutBy.isPresent() && !abandoned) {
+                  continuation.restartWithoutPeer();
+                  return requestReceipts(chunk, continuation);
+                }
                 if (error != null || abandoned) {
                   return DONE;
                 }
@@ -275,10 +283,10 @@ class DownloadBlockDataStep implements Function<List<BlockHeader>, CompletableFu
                   receipts.put(
                       block.getHeader().getHash(), answer.completeReceiptsByBlock().get(block));
                 }
+                continuation.onAnswer(answer, Optional.of(response.peer()));
                 return complete >= chunk.size()
                     ? DONE
-                    : requestReceipts(
-                        chunk.subList(complete, chunk.size()), answer.lastBlockPartialReceipts());
+                    : requestReceipts(chunk.subList(complete, chunk.size()), continuation);
               })
           .thenCompose(Function.identity());
     }
