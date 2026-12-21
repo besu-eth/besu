@@ -14,6 +14,7 @@
  */
 package org.hyperledger.besu.tests.acceptance.dsl.transaction.bft;
 
+import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.tests.acceptance.dsl.node.BesuNode;
 
@@ -28,6 +29,11 @@ public class BftTransactions {
 
   public BftPropose createAddProposal(final BesuNode node) {
     return propose(node.getAddress().toString(), true);
+  }
+
+  // For a network migrating between BFT protocols, where both RPC groups are served
+  public BftPropose createAddProposal(final Address address, final ConsensusType consensusType) {
+    return new BftPropose(address.toString(), true, Optional.of(consensusType));
   }
 
   public BftProposals createProposals() {

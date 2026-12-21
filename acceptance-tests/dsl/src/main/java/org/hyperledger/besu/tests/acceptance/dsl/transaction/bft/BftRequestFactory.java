@@ -52,8 +52,13 @@ public class BftRequestFactory {
   }
 
   Request<?, ProposeResponse> propose(final String address, final Boolean auth) {
+    return propose(address, auth, bftType);
+  }
+
+  Request<?, ProposeResponse> propose(
+      final String address, final Boolean auth, final ConsensusType consensusType) {
     return new Request<>(
-        bftType.getName() + "_proposeValidatorVote",
+        consensusType.getName() + "_proposeValidatorVote",
         Arrays.asList(address, auth.toString()),
         web3jService,
         ProposeResponse.class);

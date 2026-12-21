@@ -20,20 +20,31 @@ import org.hyperledger.besu.tests.acceptance.dsl.transaction.NodeRequests;
 import org.hyperledger.besu.tests.acceptance.dsl.transaction.Transaction;
 
 import java.io.IOException;
+import java.util.Optional;
 
 public class BftPropose implements Transaction<Boolean> {
   private final String address;
   private final boolean auth;
+  private final Optional<ConsensusType> consensusType;
 
   public BftPropose(final String address, final boolean auth) {
+    this(address, auth, Optional.empty());
+  }
+
+  public BftPropose(
+      final String address, final boolean auth, final Optional<ConsensusType> consensusType) {
     this.address = address;
     this.auth = auth;
+    this.consensusType = consensusType;
   }
 
   @Override
   public Boolean execute(final NodeRequests node) {
     try {
-      final BftRequestFactory.ProposeResponse result = node.bft().propose(address, auth).send();
+      final BftRequestFactory.ProposeResponse result =
+          consensusType.isPresent()
+              ? node.bft().propose(address, auth, consensusType.get()).send()
+              : node.bft().propose(address, auth).send();
       assertThat(result).isNotNull();
       assertThat(result.hasError()).isFalse();
       return result.getResult();

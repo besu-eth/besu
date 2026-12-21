@@ -18,6 +18,7 @@ import org.hyperledger.besu.consensus.common.BlockInterface;
 import org.hyperledger.besu.consensus.common.EpochManager;
 import org.hyperledger.besu.consensus.common.bft.BftBlockInterface;
 import org.hyperledger.besu.consensus.common.bft.BftContext;
+import org.hyperledger.besu.consensus.common.bft.ChainHeadValidatorProvider;
 import org.hyperledger.besu.consensus.common.validator.ValidatorProvider;
 import org.hyperledger.besu.consensus.common.validator.blockbased.BlockValidatorProvider;
 import org.hyperledger.besu.consensus.ibft.jsonrpc.methods.IbftDiscardValidatorVote;
@@ -73,8 +74,9 @@ public class IbftJsonRpcMethods extends ApiGroupJsonRpcMethods {
             protocolSchedule, blockchain, context.getWorldStateArchive(), miningConfiguration);
     final BftContext bftContext = context.getConsensusContext(BftContext.class);
     final BlockInterface blockInterface = bftContext.getBlockInterface();
-    final ValidatorProvider validatorProvider =
-        context.getConsensusContext(BftContext.class).getValidatorProvider();
+    // Looked up per call: during an IBFT2 to QBFT migration the consensus context changes at the
+    // migration block, and votes must go to the vote queue of the mechanism producing blocks.
+    final ValidatorProvider validatorProvider = new ChainHeadValidatorProvider(context);
 
     // Must create our own voteTallyCache as using this would pollute the main voteTallyCache
     final ValidatorProvider readOnlyValidatorProvider =
