@@ -21,13 +21,17 @@ import java.util.Optional;
 import org.apache.tuweni.bytes.Bytes;
 
 /**
- * The keys of the archive's history rows: {@code accountHash[‖slotHash] ‖ block(8) ‖ tag(4)}, where
+ * The keys of the archive's history rows: {@code accountHash[‖slotHash] ‖ block(8) ‖ tag(8)}, where
  * the tag is the first bytes of the block hash. Rows of one account or slot sort by block, so a
  * read at a block seeks to the first row after it.
+ *
+ * <p>Two blocks at one height whose tags match write the same keys, and the later write wins. For
+ * siblings that is harmless, as both rows hold their shared parent's values; for a deeper fork it
+ * would replace canonical history, so the tag is long enough that no one can grind a match.
  */
 final class ArchiveFlatHistoryKeys {
   private static final int BLOCK_BYTES = 8;
-  static final int TAG_BYTES = 4;
+  static final int TAG_BYTES = 8;
   static final int SUFFIX_BYTES = BLOCK_BYTES + TAG_BYTES;
   private static final Bytes NO_TAG = Bytes.wrap(new byte[TAG_BYTES]);
 
@@ -36,7 +40,7 @@ final class ArchiveFlatHistoryKeys {
 
     /**
      * Whether the row's tag matches this block hash. Pass the hash of the block at the row's
-     * height: a tag is short, so another block at that height can match too.
+     * height, as the tag only tells apart blocks of one height.
      *
      * @param blockHash the block's hash
      * @return true if the tag matches the block hash
