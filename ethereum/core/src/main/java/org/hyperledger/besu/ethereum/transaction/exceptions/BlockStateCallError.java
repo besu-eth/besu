@@ -20,6 +20,8 @@ package org.hyperledger.besu.ethereum.transaction.exceptions;
  * <p>These errors are returned as JSON-RPC errors.
  */
 public enum BlockStateCallError {
+  /** No block state calls. */
+  EMPTY_BLOCK_STATE_CALLS(-32602, "empty input"),
   /** Too many block calls. */
   TOO_MANY_BLOCK_CALLS(-38026, "Too many block calls"),
   /** The block number is not ascending. */

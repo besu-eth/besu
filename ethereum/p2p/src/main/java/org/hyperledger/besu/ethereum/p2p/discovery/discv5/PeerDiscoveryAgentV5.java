@@ -305,14 +305,21 @@ public final class PeerDiscoveryAgentV5 implements PeerDiscoveryAgent {
   /**
    * Checks whether a discovered peer is compatible with the local fork ID.
    *
+   * <p>With ENR fork ID filtering enabled (the default), a peer with no fork ID is rejected. A
+   * record without an {@code eth} entry is usually a consensus client's, whose TCP port is libp2p
+   * and not RLPx, so dialling it can only fail.
+   *
    * @param peer the discovered peer
-   * @return {@code true} if the peer is fork-compatible or does not advertise a fork ID, {@code
-   *     false} if it is incompatible or its advertised fork ID can't be decoded
+   * @return {@code true} if the peer is fork-compatible, or does not advertise a fork ID and ENR
+   *     fork ID filtering is disabled; {@code false} otherwise, including when its advertised fork
+   *     ID can't be decoded
    */
   @Override
   public boolean checkForkId(final DiscoveryPeer peer) {
     return !peer.hasMalformedForkId()
-        && peer.getForkId().map(forkIdManager::peerCheck).orElse(true);
+        && peer.getForkId()
+            .map(forkIdManager::peerCheck)
+            .orElse(!discoveryConfig.isFilterOnEnrForkIdEnabled());
   }
 
   /**
