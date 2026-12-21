@@ -15,13 +15,14 @@
 package org.hyperledger.besu.tests.acceptance.plugins;
 
 import org.hyperledger.besu.plugin.BesuPlugin;
-import org.hyperledger.besu.plugin.ServiceManager;
+import org.hyperledger.besu.plugin.RegistrationContext;
+import org.hyperledger.besu.plugin.RunningContext;
+import org.hyperledger.besu.plugin.StartContext;
 import org.hyperledger.besu.plugin.services.PicoCLIOptions;
+import org.hyperledger.besu.plugin.services.p2p.P2PService;
 
 import java.io.File;
-import java.io.IOException;
-import java.nio.file.Files;
-import java.util.Collections;
+import java.util.List;
 
 import com.google.auto.service.AutoService;
 import org.slf4j.Logger;
@@ -34,10 +35,8 @@ public class TestPicoCLIPlugin implements BesuPlugin {
 
   private static final String UNSET = "UNSET";
   private static final String FAIL_REGISTER = "FAILREGISTER";
-  private static final String FAIL_BEFORE_EXTERNAL_SERVICES = "FAILBEFOREEXTERNALSERVICES";
   private static final String FAIL_START = "FAILSTART";
-  private static final String FAIL_AFTER_EXTERNAL_SERVICE_POST_MAIN_LOOP =
-      "FAILAFTEREXTERNALSERVICEPOSTMAINLOOP";
+  private static final String FAIL_AFTER_MAIN_LOOP = "FAILAFTERMAINLOOP";
   private static final String FAIL_STOP = "FAILSTOP";
   private static final String PLUGIN_LIFECYCLE_PREFIX = "pluginLifecycle.";
 
@@ -57,7 +56,15 @@ public class TestPicoCLIPlugin implements BesuPlugin {
   private File callbackDir;
 
   @Override
-  public void register(final ServiceManager context) {
+  public void defineOptions(final PicoCLIOptions options) {
+    LOG.info("Defining options.  Test Option is '{}'", testOption);
+    state = "definingOptions";
+    options.addPicoCLIOptions("test", this);
+    state = "optionsDefined";
+  }
+
+  @Override
+  public void register(final RegistrationContext context) {
     LOG.info("Registering.  Test Option is '{}'", testOption);
     state = "registering";
 
@@ -66,31 +73,13 @@ public class TestPicoCLIPlugin implements BesuPlugin {
       throw new RuntimeException("I was told to fail at registration");
     }
 
-    context
-        .getService(PicoCLIOptions.class)
-        .ifPresent(picoCLIOptions -> picoCLIOptions.addPicoCLIOptions("test", this));
-
-    callbackDir = new File(System.getProperty("besu.plugins.dir", "plugins"));
+    callbackDir = PluginCallbackDir.resolve(context);
     writeSignal("registered");
     state = "registered";
   }
 
   @Override
-  public void beforeExternalServices() {
-    LOG.info("Before external services. Test Option is '{}'", testOption);
-    state = "beforeExternalServices";
-
-    if (FAIL_BEFORE_EXTERNAL_SERVICES.equals(testOption)) {
-      state = "failbeforeExternalServices";
-      throw new RuntimeException("I was told to fail before external services");
-    }
-
-    writeSignal("beforeExternalServices");
-    state = "beforeExternalServicesFinished";
-  }
-
-  @Override
-  public void start() {
+  public void start(final StartContext context) {
     LOG.info("Starting.  Test Option is '{}'", testOption);
     state = "starting";
 
@@ -104,17 +93,21 @@ public class TestPicoCLIPlugin implements BesuPlugin {
   }
 
   @Override
-  public void afterExternalServicePostMainLoop() {
-    LOG.info("After external services post main loop. Test Option is '{}'", testOption);
-    state = "afterExternalServicePostMainLoop";
+  public void afterMainLoop(final RunningContext context) {
+    LOG.info("After main loop. Test Option is '{}'", testOption);
+    state = "afterMainLoop";
 
-    if (FAIL_AFTER_EXTERNAL_SERVICE_POST_MAIN_LOOP.equals(testOption)) {
-      state = "failafterExternalServicePostMainLoop";
-      throw new RuntimeException("I was told to fail after external services post main loop");
+    if (FAIL_AFTER_MAIN_LOOP.equals(testOption)) {
+      state = "failafterMainLoop";
+      throw new RuntimeException("I was told to fail after the main loop");
     }
 
-    writeSignal("afterExternalServicePostMainLoop");
-    state = "afterExternalServicePostMainLoopFinished";
+    // a running-tier lookup: if it failed, the hook would throw and the signal would never appear
+    final int peerCount = context.getBesuService(P2PService.class).getPeerCount();
+    LOG.info("Peer count after the main loop: {}", peerCount);
+
+    writeSignal("afterMainLoop");
+    state = "afterMainLoopFinished";
   }
 
   @Override
@@ -127,7 +120,10 @@ public class TestPicoCLIPlugin implements BesuPlugin {
       throw new RuntimeException("I was told to fail at stop");
     }
 
-    writeSignal("stopped");
+    // written from the shutdown hook: a file registered for deletion at exit would be gone before
+    // the test can look at it
+    PluginCallbackDir.writeKept(
+        callbackDir, PLUGIN_LIFECYCLE_PREFIX + "stopped", signalLines("stopped"));
     state = "stopped";
   }
 
@@ -137,21 +133,11 @@ public class TestPicoCLIPlugin implements BesuPlugin {
   }
 
   /** This is used to signal to the acceptance test that certain tasks were completed. */
-  @SuppressWarnings("ResultOfMethodCallIgnored")
   private void writeSignal(final String signal) {
-    try {
-      final File callbackFile = new File(callbackDir, PLUGIN_LIFECYCLE_PREFIX + signal);
-      if (!callbackFile.getParentFile().exists()) {
-        callbackFile.getParentFile().mkdirs();
-        callbackFile.getParentFile().deleteOnExit();
-      }
-      Files.write(
-          callbackFile.toPath(),
-          Collections.singletonList(
-              signal + "\ntestOption=" + testOption + "\nid=" + System.identityHashCode(this)));
-      callbackFile.deleteOnExit();
-    } catch (final IOException ioe) {
-      throw new RuntimeException(ioe);
-    }
+    PluginCallbackDir.write(callbackDir, PLUGIN_LIFECYCLE_PREFIX + signal, signalLines(signal));
+  }
+
+  private List<String> signalLines(final String signal) {
+    return List.of(signal, "testOption=" + testOption, "id=" + System.identityHashCode(this));
   }
 }

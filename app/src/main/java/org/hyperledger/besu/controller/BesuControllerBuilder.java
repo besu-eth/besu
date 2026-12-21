@@ -49,6 +49,7 @@ import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.Difficulty;
 import org.hyperledger.besu.ethereum.core.MiningConfiguration;
 import org.hyperledger.besu.ethereum.core.Synchronizer;
+import org.hyperledger.besu.ethereum.core.plugins.PluginProvidedServices;
 import org.hyperledger.besu.ethereum.eth.EthProtocol;
 import org.hyperledger.besu.ethereum.eth.EthProtocolConfiguration;
 import org.hyperledger.besu.ethereum.eth.SnapProtocol;
@@ -108,7 +109,6 @@ import org.hyperledger.besu.ethereum.worldstate.WorldStateArchive;
 import org.hyperledger.besu.ethereum.worldstate.WorldStateStorageCoordinator;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.metrics.ObservableMetricsSystem;
-import org.hyperledger.besu.plugin.ServiceManager;
 import org.hyperledger.besu.plugin.services.permissioning.NodeMessagePermissioningProvider;
 import org.hyperledger.besu.plugin.services.storage.DataStorageFormat;
 import org.hyperledger.besu.plugin.services.storage.WorldStateKeyValueStorage;
@@ -690,15 +690,18 @@ public abstract class BesuControllerBuilder implements MiningConfigurationOverri
 
     final List<Closeable> closeables = new ArrayList<>();
     final ProtocolSchedule protocolSchedule = createProtocolSchedule();
-    final boolean snap2Requested = syncConfig.getSyncMode() == SyncMode.SNAP2;
-    syncConfig =
-        Snap2SyncFactory.snap2OrSnap(
-            syncConfig, amsterdamOrLaterMilestone(protocolSchedule), clock, dataDirectory);
-
     final VariablesStorage variablesStorage = storageProvider.createVariablesStorage();
 
     final WorldStateStorageCoordinator worldStateStorageCoordinator =
         storageProvider.createWorldStateStorageCoordinator(dataStorageConfiguration);
+
+    syncConfig =
+        Snap2SyncFactory.snap2OrSnap(
+            syncConfig,
+            worldStateStorageCoordinator,
+            amsterdamOrLaterMilestone(protocolSchedule),
+            clock,
+            dataDirectory);
 
     final BlockchainStorage blockchainStorage =
         storageProvider.createBlockchainStorage(
@@ -810,12 +813,7 @@ public abstract class BesuControllerBuilder implements MiningConfigurationOverri
 
     final ProtocolContext protocolContext =
         createProtocolContext(
-            blockchain,
-            worldStateArchive,
-            consensusContext,
-            besuComponent
-                .map(BesuComponent::getBesuPluginContext)
-                .orElse(new BesuPluginContextImpl()));
+            blockchain, worldStateArchive, consensusContext, pluginProvidedServices());
     validateContext(protocolContext);
 
     final EthMessages ethMessages = new EthMessages();
@@ -946,12 +944,10 @@ public abstract class BesuControllerBuilder implements MiningConfigurationOverri
             snapMessages,
             scheduler,
             synchronizer);
-    // a SNAP2 node that syncs with SNAP serves block access lists over snap/2 once it holds them,
-    // through the snap server, which only runs on Bonsai
-    if (snap2Requested
-        && syncConfig.getSyncMode() == SyncMode.SNAP
-        && syncConfig.getSnapSyncConfiguration().isSnapServerEnabled()
-        && dataStorageConfiguration.getDataStorageFormat().isBonsaiFormat()) {
+    if (startsSnap2Advertiser(
+        syncConfig.getSyncMode(),
+        syncConfig.getSnapSyncConfiguration().isSnapServerEnabled(),
+        dataStorageConfiguration.getDataStorageFormat())) {
       maybeSnapProtocolManager.ifPresent(
           snapProtocolManager -> Snap2Advertiser.start(snapProtocolManager, syncState, blockchain));
     }
@@ -1408,25 +1404,38 @@ public abstract class BesuControllerBuilder implements MiningConfigurationOverri
   }
 
   /**
+   * The services plugins published during registration, which the world state and the block
+   * processor consume.
+   *
+   * @return the plugin-provided services, empty when the node runs without a plugin context
+   */
+  private PluginProvidedServices pluginProvidedServices() {
+    return besuComponent
+        .map(BesuComponent::getBesuPluginContext)
+        .map(BesuPluginContextImpl::pluginProvidedServices)
+        .orElse(PluginProvidedServices.NONE);
+  }
+
+  /**
    * Create protocol context protocol context.
    *
    * @param blockchain the blockchain
    * @param worldStateArchive the world state archive
    * @param consensusContext the consensus context
-   * @param serviceManager plugin service manager
+   * @param pluginProvidedServices the services plugins published during registration
    * @return the protocol context
    */
   protected ProtocolContext createProtocolContext(
       final MutableBlockchain blockchain,
       final WorldStateArchive worldStateArchive,
       final ConsensusContext consensusContext,
-      final ServiceManager serviceManager) {
+      final PluginProvidedServices pluginProvidedServices) {
     return new ProtocolContext.Builder()
         .withBlockchain(blockchain)
         .withWorldStateArchive(worldStateArchive)
         .withConsensusContext(consensusContext)
         .withBadBlockManager(badBlockManager)
-        .withServiceManager(serviceManager)
+        .withPluginProvidedServices(pluginProvidedServices)
         .build();
   }
 
@@ -1466,6 +1475,12 @@ public abstract class BesuControllerBuilder implements MiningConfigurationOverri
         .min(Long::compareUnsigned);
   }
 
+  // a SNAP2 node advertises snap/2 from the start, any other once it holds block access lists
+  static boolean startsSnap2Advertiser(
+      final SyncMode syncMode, final boolean snapServerEnabled, final DataStorageFormat format) {
+    return syncMode != SyncMode.SNAP2 && snapServerEnabled && format.isBonsaiFormat();
+  }
+
   WorldStateArchive createWorldStateArchive(
       final WorldStateStorageCoordinator worldStateStorageCoordinator,
       final Blockchain blockchain,
@@ -1483,7 +1498,7 @@ public abstract class BesuControllerBuilder implements MiningConfigurationOverri
             blockchain,
             dataStorageConfiguration.getExtraStorageConfiguration(),
             bonsaiCachedMerkleTrieLoader,
-            besuComponent.map(BesuComponent::getBesuPluginContext).orElse(null),
+            pluginProvidedServices(),
             evmConfiguration,
             codeCache,
             amsterdamMilestone);
@@ -1497,7 +1512,7 @@ public abstract class BesuControllerBuilder implements MiningConfigurationOverri
             blockchain,
             dataStorageConfiguration,
             bonsaiCachedMerkleTrieLoader,
-            besuComponent.map(BesuComponent::getBesuPluginContext).orElse(null),
+            pluginProvidedServices(),
             evmConfiguration,
             codeCache,
             metricsSystem,

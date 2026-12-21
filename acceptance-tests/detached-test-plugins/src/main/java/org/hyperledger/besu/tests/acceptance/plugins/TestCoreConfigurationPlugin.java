@@ -16,11 +16,10 @@ package org.hyperledger.besu.tests.acceptance.plugins;
 
 import org.hyperledger.besu.plugin.BesuPlugin;
 import org.hyperledger.besu.plugin.CoreConfiguration;
-import org.hyperledger.besu.plugin.ServiceManager;
+import org.hyperledger.besu.plugin.RegistrationContext;
+import org.hyperledger.besu.plugin.StartContext;
 
 import java.io.File;
-import java.io.IOException;
-import java.nio.file.Files;
 
 import com.google.auto.service.AutoService;
 import org.slf4j.Logger;
@@ -29,37 +28,22 @@ import org.slf4j.LoggerFactory;
 @AutoService(BesuPlugin.class)
 public class TestCoreConfigurationPlugin implements BesuPlugin {
   private static final Logger LOG = LoggerFactory.getLogger(TestCoreConfigurationPlugin.class);
-  private ServiceManager serviceManager;
   private File callbackDir;
 
   @Override
-  public void register(final ServiceManager serviceManager) {
+  public void register(final RegistrationContext context) {
     LOG.info("Registering TestCoreConfigurationPlugin");
-    this.serviceManager = serviceManager;
-    callbackDir = new File(System.getProperty("besu.plugins.dir", "plugins"));
+    callbackDir = PluginCallbackDir.resolve(context);
   }
 
   @Override
-  public void start() {
+  public void start(final StartContext context) {
     LOG.info("Starting TestCoreConfigurationPlugin");
-    final var coreConfiguration = serviceManager.getService(CoreConfiguration.class).orElseThrow();
-    writeDataPath(coreConfiguration.getDataPath().toString());
+    final var coreConfiguration = context.getBesuService(CoreConfiguration.class);
+    PluginCallbackDir.write(
+        callbackDir, "coreConfiguration.dataPath", coreConfiguration.getDataPath().toString());
   }
 
   @Override
   public void stop() {}
-
-  private void writeDataPath(final String dataPath) {
-    try {
-      final File callbackFile = new File(callbackDir, "coreConfiguration.dataPath");
-      if (!callbackFile.getParentFile().exists()) {
-        callbackFile.getParentFile().mkdirs();
-        callbackFile.getParentFile().deleteOnExit();
-      }
-      Files.writeString(callbackFile.toPath(), dataPath);
-      callbackFile.deleteOnExit();
-    } catch (final IOException ioe) {
-      throw new RuntimeException(ioe);
-    }
-  }
 }
