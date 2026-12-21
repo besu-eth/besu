@@ -30,24 +30,15 @@ import java.util.function.ToLongBiFunction;
 public class BlockStateCalls {
   private static final long MAX_BLOCK_CALL_SIZE = 256;
 
-  /** Standard Ethereum slot duration used for eth_simulateV1 timestamp auto-increment. */
-  private static final long SLOT_DURATION_SECONDS = 12;
-
   /**
    * Normalizes a list of BlockStateCalls by filling gaps and setting the correct block number and
    * timestamp.
    *
    * @param blockStateCalls the list of BlockStateCalls to normalize
    * @param header the initial block header
+   * @param timestampStepSeconds selects the timestamp step in seconds for each generated block
    * @return a normalized list of BlockStateCalls
    */
-  public static List<BlockStateCall> fillBlockStateCalls(
-      final List<? extends BlockStateCall> blockStateCalls, final BlockHeader header) {
-    return fillBlockStateCalls(
-        blockStateCalls, header, (blockNumber, timestamp) -> SLOT_DURATION_SECONDS);
-  }
-
-  /** Normalizes calls using a timestamp step selected for each generated block. */
   public static List<BlockStateCall> fillBlockStateCalls(
       final List<? extends BlockStateCall> blockStateCalls,
       final BlockHeader header,
