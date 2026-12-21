@@ -14,6 +14,8 @@
  */
 package org.hyperledger.besu.evm.frame;
 
+import static com.google.common.base.Preconditions.checkArgument;
+
 import org.hyperledger.besu.collections.undo.UndoScalar;
 import org.hyperledger.besu.collections.undo.UndoTable;
 import org.hyperledger.besu.datatypes.Address;
@@ -105,12 +107,12 @@ public class FrameTransactionContext {
     }
   }
 
-  private record Claim(Bytes32 verifier, Bytes32 key, Bytes32 msg) {}
+  private record Claim(Bytes32 verifier, Bytes resolvedClaim) {}
 
   private final List<FrameInfo> frames;
   private final Set<Claim> claims;
   private final Address sender;
-  private final Bytes32 signatureHash;
+  private final Bytes signatureHash;
   private final long nonce;
   private final Wei maxPriorityFeePerGas;
   private final Wei maxFee;
@@ -138,7 +140,7 @@ public class FrameTransactionContext {
    *
    * @param frames the transaction frames with resolved targets
    * @param sender the transaction sender
-   * @param signatureHash the canonical transaction signature hash
+   * @param signatureHash the 40-byte signature hash, EIP-8141 {@code compute_sig_hash_40}
    * @param nonce the transaction nonce
    * @param maxPriorityFeePerGas the max priority fee per gas
    * @param maxFee the total fee budget, in wei
@@ -147,21 +149,21 @@ public class FrameTransactionContext {
   public FrameTransactionContext(
       final List<FrameInfo> frames,
       final Address sender,
-      final Bytes32 signatureHash,
+      final Bytes signatureHash,
       final long nonce,
       final Wei maxPriorityFeePerGas,
       final Wei maxFee,
       final Wei maxCost) {
+    checkArgument(
+        signatureHash.size() == ProofClaim.SIGNATURE_HASH_SIZE, "signature hash must be 40 bytes");
     this.frames = frames;
     this.claims = new HashSet<>();
     for (final FrameInfo frame : frames) {
-      if (frame.isProof()) {
-        final Bytes32 msg = Bytes32.wrap(frame.data().slice(Bytes32.SIZE, Bytes32.SIZE));
+      if (frame.isProof() && ProofClaim.length(frame.data()).isPresent()) {
         claims.add(
             new Claim(
                 Bytes32.leftPad(frame.resolvedTarget().getBytes()),
-                Bytes32.wrap(frame.data().slice(0, Bytes32.SIZE)),
-                msg.isZero() ? signatureHash : msg));
+                ProofClaim.resolve(frame.data(), signatureHash)));
       }
     }
     this.sender = sender;
@@ -208,12 +210,11 @@ public class FrameTransactionContext {
    * Whether a proof frame proves the claim.
    *
    * @param verifier the verifier address, left-padded to 32 bytes
-   * @param key the key
-   * @param msg the message the verifier checked
-   * @return true if some proof frame proves the claim
+   * @param resolvedClaim the resolved claim {@code k || m || key || msg}, byte for byte
+   * @return true if some proof frame's resolved claim is this one under this verifier
    */
-  public boolean hasClaim(final Bytes32 verifier, final Bytes32 key, final Bytes32 msg) {
-    return claims.contains(new Claim(verifier, key, msg));
+  public boolean hasClaim(final Bytes32 verifier, final Bytes resolvedClaim) {
+    return claims.contains(new Claim(verifier, resolvedClaim));
   }
 
   /**
@@ -236,12 +237,30 @@ public class FrameTransactionContext {
   }
 
   /**
-   * The canonical signature hash.
+   * The canonical 32-byte signature hash, the first 32 bytes of {@link #wideSignatureHash}.
    *
    * @return the signature hash
    */
   public Bytes32 signatureHash() {
+    return Bytes32.wrap(signatureHash.slice(0, Bytes32.SIZE));
+  }
+
+  /**
+   * The 40-byte signature hash, EIP-8141 {@code compute_sig_hash_40}.
+   *
+   * @return the 40-byte signature hash
+   */
+  public Bytes wideSignatureHash() {
     return signatureHash;
+  }
+
+  /**
+   * The last 32 bytes of the 40-byte signature hash, which {@code TXPARAM(0x10)} returns.
+   *
+   * @return bytes 8 to 40 of {@link #wideSignatureHash}
+   */
+  public Bytes32 wideSignatureHashLast32() {
+    return Bytes32.wrap(signatureHash.slice(signatureHash.size() - Bytes32.SIZE));
   }
 
   /**
