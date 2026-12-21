@@ -154,6 +154,25 @@ public class BonsaiWorldStateKeyValueStorage implements WorldStateKeyValueStorag
     this.trieNodeStrategy = trieNodeStrategy;
   }
 
+  /**
+   * Whether this storage serves a past block from history rather than a head or a cached state, so
+   * it must not be kept as a cached layer or served as the state of a root.
+   *
+   * @return true for a history view
+   */
+  public boolean isHistorical() {
+    return false;
+  }
+
+  /**
+   * A layer over this storage that keeps writes in memory, for a frozen world state.
+   *
+   * @return the layer
+   */
+  public BonsaiWorldStateLayerStorage newLayer() {
+    return new BonsaiWorldStateLayerStorage(this);
+  }
+
   public BonsaiWorldStateKeyValueStorage withTrieNodeStrategy(final TrieNodeStrategy strategy) {
     return new BonsaiWorldStateKeyValueStorage(
         flatDbStrategyProvider,
@@ -468,21 +487,6 @@ public class BonsaiWorldStateKeyValueStorage implements WorldStateKeyValueStorag
     flatDbStrategyProvider.upgradeToFullFlatDbMode(composedWorldStateStorage);
     cacheManager.clear(ACCOUNT_INFO_STATE);
     cacheManager.clear(ACCOUNT_STORAGE_STORAGE);
-  }
-
-  public void upgradeToArchiveFlatDbMode() {
-    flatDbStrategyProvider.upgradeToArchiveFlatDbMode(composedWorldStateStorage);
-    // Invalidate cached world state snapshots that were created under the previous strategy.
-    // Snapshots share the flatDbStrategyProvider, so after the switch they would use the new
-    // ARCHIVE read path against stale snapshot data that lacks complete archive-keyed entries.
-    subscribers.forEach(
-        subscriber -> {
-          try {
-            subscriber.onClearFlatDatabaseStorage();
-          } catch (final Exception e) {
-            LOG.error("Error notifying subscriber of flat database storage upgrade", e);
-          }
-        });
   }
 
   @Override
