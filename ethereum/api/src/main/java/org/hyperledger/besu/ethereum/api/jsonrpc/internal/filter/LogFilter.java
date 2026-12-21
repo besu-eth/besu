@@ -67,9 +67,8 @@ class LogFilter extends Filter {
     if (blockHash.isEmpty()) {
       this.logs.addAll(logs);
     } else {
-      final Hash requiredHash = blockHash.get();
       logs.stream()
-          .filter(log -> requiredHash.getBytes().equals(log.getBlockHash().getBytes()))
+          .filter(log -> LogsQuery.matchesBlockHash(blockHash, log.getBlockHash()))
           .forEachOrdered(this.logs::add);
     }
   }

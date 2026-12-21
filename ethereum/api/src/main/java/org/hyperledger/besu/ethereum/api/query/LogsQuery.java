@@ -18,6 +18,7 @@ import static java.util.Collections.emptyList;
 import static java.util.stream.Collectors.toUnmodifiableList;
 
 import org.hyperledger.besu.datatypes.Address;
+import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.Log;
 import org.hyperledger.besu.datatypes.LogTopic;
 import org.hyperledger.besu.datatypes.LogsBloomFilter;
@@ -28,6 +29,7 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -89,6 +91,10 @@ public class LogsQuery {
 
   public boolean matches(final Log log) {
     return matchesAddresses(log.getLogger()) && matchesTopics(log.getTopics());
+  }
+
+  public static boolean matchesBlockHash(final Optional<Hash> requestedHash, final Hash logHash) {
+    return requestedHash.isEmpty() || requestedHash.get().getBytes().equals(logHash.getBytes());
   }
 
   private boolean matchesAddresses(final Address address) {
