@@ -34,6 +34,7 @@ import org.hyperledger.besu.evm.worldstate.WorldState;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.NavigableSet;
@@ -153,8 +154,7 @@ class DelegationLimits {
   synchronized void blockAdded(
       final BlockHeader blockHeader, final List<Transaction> confirmedTransactions) {
     purgeAndForgetDropped(
-        blockHeader,
-        () -> confirmedTransactions.isEmpty() ? Set.of() : pendingTransactions.getSenders());
+        blockHeader, () -> authoritiesWithPendingTransactions(confirmedTransactions));
   }
 
   /**
@@ -184,6 +184,30 @@ class DelegationLimits {
     // the purge, and the confirmed transactions removed by the pool, leave dropped transactions
     // tracked, and this is after them, so the next block does not find them stale
     forgetDroppedDelegations();
+  }
+
+  // Only addresses this block could have delegated or transitioned to 0xef0101 (confirmed-tx
+  // senders including frame-tx senders, direct call targets, and EIP-7702 authorities) that also
+  // have pending transactions need a world-state lookup.
+  private Set<Address> authoritiesWithPendingTransactions(
+      final List<Transaction> confirmedTransactions) {
+    final Set<Address> candidates = new HashSet<>();
+    for (final Transaction tx : confirmedTransactions) {
+      addIfHasPendingTransactions(candidates, tx.getSender());
+      tx.getTo().ifPresent(to -> addIfHasPendingTransactions(candidates, to));
+      if (tx.getType().supportsDelegateCode()) {
+        for (final Address authority : PendingDelegations.authoritiesOf(tx).keySet()) {
+          addIfHasPendingTransactions(candidates, authority);
+        }
+      }
+    }
+    return candidates;
+  }
+
+  private void addIfHasPendingTransactions(final Set<Address> candidates, final Address address) {
+    if (!pendingTransactions.getPendingTransactionsFor(address).pendingTransactions().isEmpty()) {
+      candidates.add(address);
+    }
   }
 
   private void purgeDelegatedAuthorities(
@@ -222,7 +246,11 @@ class DelegationLimits {
             for (int i = pendingTxs.size() - 1; i >= 0; --i) {
               final PendingTransaction pendingTx = pendingTxs.get(i);
               if (ecdsaDisabled) {
-                if (!pendingTx.getTransaction().getType().supportsFrames()) {
+                // Keep at most a frame transaction at the account's current nonce: evict all
+                // higher-nonce transactions (preventing nonce gaps and matching checkLimits
+                // admission) as well as any non-frame transaction at the current nonce.
+                if (pendingTx.getNonce() > account.getNonce()
+                    || !pendingTx.getTransaction().getType().supportsFrames()) {
                   toPurge.add(pendingTx);
                 }
               } else {

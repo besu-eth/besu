@@ -913,12 +913,12 @@ public class DelegatedSenderTransactionPoolTest extends AbstractTransactionPoolT
     }
     assertThat(pendingNoncesOf(sender)).containsExactly(0L, 1L, 2L);
 
-    // A plain non-7702 transaction triggers SETSELFDELEGATE (0xA7), leaving sender with
-    // an EIP-7851 ECDSA-disabled delegation (0xef0101 || delegate).
-    final Transaction triggerTx = attackTransaction(0, caller);
+    // A plain non-7702 transaction from sender triggers SETSELFDELEGATE (0xA7), leaving sender
+    // with an EIP-7851 ECDSA-disabled delegation (0xef0101 || delegate) at nonce 1.
+    final Transaction triggerTx = attackTransaction(0, sender);
     appendBlockWithState(
         List.of(triggerTx),
-        List.of(new AccountSeed(caller, 1, false), AccountSeed.ecdsaDisabled(sender, 0)));
+        List.of(new AccountSeed(caller, 0, false), AccountSeed.ecdsaDisabled(sender, 1)));
 
     await().untilAsserted(() -> assertThat(pendingNoncesOf(sender)).isEmpty());
   }
