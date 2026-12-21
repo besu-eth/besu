@@ -16,6 +16,7 @@ package org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.trienode;
 
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.ethereum.trie.NodeLoader;
+import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.trienode.TrieNodeCapture;
 import org.hyperledger.besu.plugin.data.BlockHeader;
 import org.hyperledger.besu.plugin.services.storage.SegmentedKeyValueStorage;
 import org.hyperledger.besu.plugin.services.storage.SegmentedKeyValueStorageTransaction;
@@ -61,4 +62,23 @@ public interface TrieNodeStrategy {
       final SegmentedKeyValueStorageTransaction transaction) {}
 
   default void onRollback(final SegmentedKeyValueStorageTransaction transaction) {}
+
+  /**
+   * Whether a persist should capture the trie nodes its state root computation loads and writes,
+   * for {@link #onNodesCaptured}. Frozen persists capture too, since a block validated on a frozen
+   * copy is not computed again when it later becomes canonical.
+   *
+   * @return true if captures are wanted
+   */
+  default boolean capturesNodes() {
+    return false;
+  }
+
+  /**
+   * Called with a block's capture once its state root is verified, before the persist commits.
+   *
+   * @param blockHeader the block
+   * @param capture the nodes the block's state root computation loaded and wrote
+   */
+  default void onNodesCaptured(final BlockHeader blockHeader, final TrieNodeCapture capture) {}
 }
