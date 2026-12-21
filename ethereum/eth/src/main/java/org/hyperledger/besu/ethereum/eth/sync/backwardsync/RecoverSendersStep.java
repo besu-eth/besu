@@ -39,6 +39,8 @@ class RecoverSendersStep implements Function<BlockBatch, CompletableFuture<Block
     final CompletableFuture<?>[] recoveries =
         batch.blocks().stream()
             .map(block -> scheduler.scheduleComputationTask(() -> recoverSenders(block)))
+            // the block validation rejects a block whose signature does not recover
+            .map(recovery -> recovery.exceptionally(error -> null))
             .toArray(CompletableFuture[]::new);
     return CompletableFuture.allOf(recoveries).thenApply(recovered -> batch);
   }
