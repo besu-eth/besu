@@ -40,21 +40,21 @@ class HeaderStore {
     this.blockHeaderFunctions = blockHeaderFunctions;
   }
 
-  void putAll(final List<BlockHeader> headers) {
+  synchronized void putAll(final List<BlockHeader> headers) {
     final KeyValueStorageTransaction transaction = storage.startTransaction();
     headers.forEach(
         header -> transaction.put(key(header.getNumber()), RLP.encode(header::writeTo).toArray()));
     transaction.commit();
   }
 
-  Optional<BlockHeader> get(final long number) {
+  synchronized Optional<BlockHeader> get(final long number) {
     return storage
         .get(key(number))
         .map(rlp -> BlockHeader.readFrom(RLP.input(Bytes.wrap(rlp)), blockHeaderFunctions));
   }
 
   /** Returns the headers of blocks {@code first} to {@code last}, all expected to be stored. */
-  List<BlockHeader> getRange(final long first, final long last) {
+  synchronized List<BlockHeader> getRange(final long first, final long last) {
     return LongStream.rangeClosed(first, last).mapToObj(this::getStored).toList();
   }
 
@@ -62,7 +62,8 @@ class HeaderStore {
     return get(number).orElseThrow(() -> new IllegalStateException("No header #" + number));
   }
 
-  void clear() {
+  // every access holds the lock: on RocksDB a clear frees the handle a read in flight uses
+  synchronized void clear() {
     storage.clear();
   }
 
