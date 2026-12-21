@@ -435,6 +435,45 @@ class Eip7851CodeControlledDelegationTest {
     assertThat(worldState.get(created)).isNull();
   }
 
+  static Stream<Arguments> failingNestedInitcodeEndings() {
+    return Stream.of(false, true)
+        .flatMap(
+            evmV2 ->
+                Stream.of(
+                    // PUSH0 PUSH0 REVERT: only the rollback of the creation clears the entry.
+                    Arguments.of(evmV2, "reverts", Bytes.fromHexString("0x5f5ffd")),
+                    // PUSH1 1 PUSH0 RETURN: the deposit takes the entry, then fails.
+                    Arguments.of(evmV2, "returns data", Bytes.fromHexString("0x60015ff3"))));
+  }
+
+  /**
+   * A nested creation that fails after its initcode recorded a delegation discards it with its
+   * other state changes, so the write at the end of the top-level frame, which still succeeds, sets
+   * no code.
+   */
+  @ParameterizedTest(name = "evmV2={0}: the initcode {1}")
+  @MethodSource("failingNestedInitcodeEndings")
+  void aFailedNestedCreationLeavesNoDelegationForTheTopLevelWrite(
+      final boolean evmV2, final String name, final Bytes initcodeEnding) {
+    useEvm(evmV2);
+    deploy(AUTHORITY_WALLET, FORWARDING_WALLET);
+    deploy(CALLER_CONTRACT, CREATE_AND_CALL_FACTORY);
+    final Address wouldBeCreated =
+        Address.contractAddress(CALLER_CONTRACT, worldState.get(CALLER_CONTRACT).getNonce());
+    final Transaction transaction =
+        eip1559Builder(0, CALLER_CONTRACT)
+            .payload(selfDelegateThroughLibrary(NEW_DELEGATE, initcodeEnding))
+            .signAndBuild(senderKeys);
+
+    assertThat(process(transaction).isSuccessful()).isTrue();
+
+    // CREATE pushed 0, which the factory stored.
+    assertThat(worldState.get(CALLER_CONTRACT).getStorageValue(UInt256.ZERO))
+        .isEqualTo(UInt256.ZERO);
+    final var account = worldState.get(wouldBeCreated);
+    assertThat(account == null ? Bytes.EMPTY : account.getCode()).isEqualTo(Bytes.EMPTY);
+  }
+
   /**
    * Creates a contract from its call data, calls it, and stores its address in slot 0.
    *
