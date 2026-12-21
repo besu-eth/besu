@@ -29,7 +29,9 @@ public class RequestValidatorProvider {
     final BlockHeader blockHeader =
         BlockHeaderBuilder.createDefault()
             .timestamp(blockTimestamp)
-            .number(blockNumber)
+            // a uint64 block number above Long.MAX_VALUE, carried as a negative long, which the
+            // builder rejects, is past every block milestone just as Long.MAX_VALUE is
+            .number(blockNumber < 0 ? Long.MAX_VALUE : blockNumber)
             .buildBlockHeader();
     return Optional.ofNullable(protocolSchedule.getByBlockHeader(blockHeader))
         .map(ProtocolSpec::getRequestsValidator)

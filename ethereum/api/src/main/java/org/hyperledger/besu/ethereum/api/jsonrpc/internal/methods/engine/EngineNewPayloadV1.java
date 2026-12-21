@@ -61,9 +61,11 @@ import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.Executor;
+import java.util.stream.Stream;
 
 import com.fasterxml.jackson.databind.JsonMappingException;
 import org.jspecify.annotations.NonNull;
@@ -162,6 +164,12 @@ public sealed class EngineNewPayloadV1<
     if (maybeTransactionCountError.isPresent()) {
       // the payload is invalid whatever its hash, which has not been checked
       return respondWithInvalid(reqId, blockParam, null, INVALID, maybeTransactionCountError.get());
+    }
+
+    final Optional<String> maybeOutOfRangeError = validateHeaderQuantities(blockParam);
+    if (maybeOutOfRangeError.isPresent()) {
+      // the header cannot be built, so neither the hash nor the latest valid ancestor is known
+      return respondWithInvalid(reqId, blockParam, null, INVALID, maybeOutOfRangeError.get());
     }
 
     // 2. Client software MUST validate blockHash value as being equivalent to
@@ -585,6 +593,31 @@ public sealed class EngineNewPayloadV1<
               transactionCount, Long.toUnsignedString(gasLimit), maxTransactions));
     }
     return Optional.empty();
+  }
+
+  /**
+   * Rejects a payload whose block number, gas limit or gas used is 2^63 or more.
+   *
+   * <p>These are uint64 values carried in longs, and the block header holds none above {@link
+   * Long#MAX_VALUE}. Besu imports no block with one: its header rules cap the gas limit at {@code
+   * 2^63 - 1}, the gas used is at most the gas limit, and the block number is one more than the
+   * parent's.
+   *
+   * @param blockParam the execution payload
+   * @return the validation error if a value is out of range, empty otherwise
+   */
+  private static Optional<String> validateHeaderQuantities(final ExecutionPayloadV1 blockParam) {
+    return Stream.of(
+            Map.entry("blockNumber", blockParam.getBlockNumber()),
+            Map.entry("gasLimit", blockParam.getGasLimit()),
+            Map.entry("gasUsed", blockParam.getGasUsed()))
+        .filter(field -> field.getValue() < 0)
+        .findFirst()
+        .map(
+            field ->
+                String.format(
+                    "Payload %s %s is above the maximum %d",
+                    field.getKey(), Long.toUnsignedString(field.getValue()), Long.MAX_VALUE));
   }
 
   private long boundingGasLimit(
