@@ -27,8 +27,8 @@ import org.apache.tuweni.bytes.Bytes;
  */
 final class ArchiveFlatHistoryKeys {
   private static final int BLOCK_BYTES = 8;
-  private static final int TAG_BYTES = 4;
-  private static final int SUFFIX_BYTES = BLOCK_BYTES + TAG_BYTES;
+  static final int TAG_BYTES = 4;
+  static final int SUFFIX_BYTES = BLOCK_BYTES + TAG_BYTES;
   private static final Bytes NO_TAG = Bytes.wrap(new byte[TAG_BYTES]);
 
   /** The block and tag of a history row. */

@@ -1433,10 +1433,10 @@ public abstract class BesuControllerBuilder implements MiningConfigurationOverri
             codeCache,
             metricsSystem,
             amsterdamMilestone,
-            () ->
-                MonitoredExecutors.newFixedThreadPool(
-                    "trie-capture", syncConfig.getComputationParallelism(), metricsSystem),
             // bounded, so the importer writes history itself when the writers fall behind
+            () ->
+                MonitoredExecutors.newBoundedThreadPool(
+                    "archive-node-history", ARCHIVE_HISTORY_WRITERS, 64, metricsSystem),
             MonitoredExecutors.newBoundedThreadPool(
                 "archive-flat-history", ARCHIVE_HISTORY_WRITERS, 64, metricsSystem),
             genesisConfigOptions,
