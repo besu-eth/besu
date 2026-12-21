@@ -129,6 +129,7 @@ import org.hyperledger.besu.evm.operation.SarOperation;
 import org.hyperledger.besu.evm.operation.SarOperationOptimized;
 import org.hyperledger.besu.evm.operation.SelfBalanceOperation;
 import org.hyperledger.besu.evm.operation.SelfDestructOperation;
+import org.hyperledger.besu.evm.operation.SendAllOperation;
 import org.hyperledger.besu.evm.operation.SetSelfDelegateOperation;
 import org.hyperledger.besu.evm.operation.ShlOperation;
 import org.hyperledger.besu.evm.operation.ShlOperationOptimized;
@@ -1287,6 +1288,9 @@ public class MainnetEVMs {
 
     // EIP-7851: SETSELFDELEGATE
     registry.put(new SetSelfDelegateOperation(gasCalculator));
+
+    // EIP-4758: SENDALL replaces SELFDESTRUCT
+    registry.put(new SendAllOperation(gasCalculator));
   }
 
   // Opcodes that halt in the EIP-8141 pure context.
