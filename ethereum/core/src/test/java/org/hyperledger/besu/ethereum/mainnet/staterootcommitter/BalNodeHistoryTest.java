@@ -176,7 +176,7 @@ class BalNodeHistoryTest {
     // the block's own rows: keys end with its number and a 4 byte hash tag
     try (var entries = storage.stream(TRIE_BRANCH_STORAGE_ARCHIVE)) {
       return entries
-          .filter(e -> Bytes.wrap(e.getKey()).slice(e.getKey().length - 12, 8).toLong() == 1)
+          .filter(e -> Bytes.wrap(e.getKey()).slice(e.getKey().length - 16, 8).toLong() == 1)
           .collect(Collectors.toMap(e -> Bytes.wrap(e.getKey()), e -> Bytes.wrap(e.getValue())));
     }
   }

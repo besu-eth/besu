@@ -199,7 +199,7 @@ class ArchiveNodeHistoryWriterTest {
                 key,
                 ArchiveNodeHistoryWriter.NODE_SEPARATOR,
                 Bytes.ofUnsignedLong(header.getNumber()),
-                header.getBlockHash().getBytes().slice(0, 4))
+                header.getBlockHash().getBytes().slice(0, 8))
             .toArrayUnsafe());
   }
 
