@@ -266,12 +266,18 @@ public final class RequestScheduler implements RequestSender {
   @Override
   public <T> CompletableFuture<RequestSender.Response<T>> submit(
       final SyncRequest<T> request, final Set<EthPeer> excluded) {
-    return enqueue(request, excluded);
+    return enqueue(request, excluded, Optional.empty());
+  }
+
+  @Override
+  public <T> CompletableFuture<RequestSender.Response<T>> submitTo(
+      final SyncRequest<T> request, final EthPeer peer) {
+    return enqueue(request, Set.of(), Optional.of(peer));
   }
 
   private <T> CompletableFuture<RequestSender.Response<T>> enqueue(
-      final SyncRequest<T> request, final Set<EthPeer> excluded) {
-    final Pending<T> pending = new Pending<>(request, new HashSet<>(excluded));
+      final SyncRequest<T> request, final Set<EthPeer> excluded, final Optional<EthPeer> only) {
+    final Pending<T> pending = new Pending<>(request, new HashSet<>(excluded), only);
     track(pending.future);
 
     // tracked first, so that a concurrent stop either fails it or is seen here
@@ -298,10 +304,21 @@ public final class RequestScheduler implements RequestSender {
   @Override
   public <T> CompletableFuture<RequestSender.Response<T>> submitWithRetries(
       final SyncRequest<T> request, final int attempts) {
+    return submitWithRetries(request, Set.of(), attempts);
+  }
+
+  @Override
+  public <T> CompletableFuture<RequestSender.Response<T>> submitWithRetries(
+      final SyncRequest<T> request, final Set<EthPeer> excluded) {
+    return submitWithRetries(request, excluded, DEFAULT_ATTEMPTS);
+  }
+
+  private <T> CompletableFuture<RequestSender.Response<T>> submitWithRetries(
+      final SyncRequest<T> request, final Set<EthPeer> excluded, final int attempts) {
     final CompletableFuture<RequestSender.Response<T>> result = new CompletableFuture<>();
     // also failed by a stop during the pause between two attempts
     track(result);
-    attempt(request, new HashSet<>(), attempts, result);
+    attempt(request, new HashSet<>(excluded), attempts, result);
     return result;
   }
 
@@ -310,7 +327,7 @@ public final class RequestScheduler implements RequestSender {
       final Set<EthPeer> excluded,
       final int attemptsLeft,
       final CompletableFuture<RequestSender.Response<T>> result) {
-    enqueue(request, excluded)
+    enqueue(request, excluded, Optional.empty())
         .whenComplete(
             (response, error) -> {
               if (error == null) {
@@ -484,6 +501,13 @@ public final class RequestScheduler implements RequestSender {
       final List<PeerState> candidates,
       final long now,
       final List<Pending<?>> deferred) {
+    if (pending.only.isPresent() && pending.only.get().isDisconnected()) {
+      // the one peer that serves it is gone, and no other will
+      countRequest(pending.request.name(), Outcome.NO_PEER);
+      pending.future.completeExceptionally(
+          failure(NO_PEER, null, "the only peer that serves " + pending.request.name() + " left"));
+      return;
+    }
     final PeerState peer = select(pending, candidates, now);
     if (peer != null) {
       send(pending, peer);
@@ -568,6 +592,7 @@ public final class RequestScheduler implements RequestSender {
         && !state.peer.isDisconnected()
         && lane.isOpen(now)
         && !pending.excluded.contains(state.peer)
+        && (pending.only.isEmpty() || pending.only.get().equals(state.peer))
         && serves(state.peer, pending.request);
   }
 
@@ -575,7 +600,9 @@ public final class RequestScheduler implements RequestSender {
     boolean excluded = false;
     for (final PeerState state : candidates) {
       final EthPeer peer = state.peer;
-      if (peer.isDisconnected() || !serves(peer, pending.request)) {
+      if (peer.isDisconnected()
+          || pending.only.filter(only -> !only.equals(peer)).isPresent()
+          || !serves(peer, pending.request)) {
         continue;
       }
       if (!pending.excluded.contains(peer)) {
@@ -870,14 +897,18 @@ public final class RequestScheduler implements RequestSender {
   private static final class Pending<T> {
     private final SyncRequest<T> request;
     private final Set<EthPeer> excluded;
+    // the one peer it may go to, if any
+    private final Optional<EthPeer> only;
     private final CompletableFuture<RequestSender.Response<T>> future = new CompletableFuture<>();
     private long sequence;
     // when it was queued, or last found waiting for a busy peer
     private long waitingSince;
 
-    private Pending(final SyncRequest<T> request, final Set<EthPeer> excluded) {
+    private Pending(
+        final SyncRequest<T> request, final Set<EthPeer> excluded, final Optional<EthPeer> only) {
       this.request = request;
       this.excluded = excluded;
+      this.only = only;
     }
   }
 

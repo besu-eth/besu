@@ -201,7 +201,7 @@ public class JsonRpcHttpOptions {
       names = {"--rpc-http-max-batch-size"},
       paramLabel = DefaultCommandValues.MANDATORY_INTEGER_FORMAT_HELP,
       description =
-          "Specifies the maximum number of requests in a single RPC batch request via RPC. -1 specifies no limit  (default: ${DEFAULT-VALUE})")
+          "Specifies the maximum number of requests in a single JSON-RPC batch request, on the HTTP, WebSocket and IPC transports. -1 specifies no limit (default: ${DEFAULT-VALUE})")
   private final Integer rpcHttpMaxBatchSize = DefaultCommandValues.DEFAULT_HTTP_MAX_BATCH_SIZE;
 
   @CommandLine.Option(
