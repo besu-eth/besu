@@ -33,6 +33,7 @@ import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.core.BlockHeaderTestFixture;
 import org.hyperledger.besu.ethereum.rlp.RLP;
 import org.hyperledger.besu.ethereum.trie.common.PatriciaTrieAccountValue;
+import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.ArchiveHistoryCoverage;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.trielog.TrieLogAddedEvent;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.trielog.TrieLogLayer;
 import org.hyperledger.besu.plugin.data.BlockHeader;
@@ -72,6 +73,7 @@ class ArchiveFlatHistoryWriterTest {
 
   private final ArchiveFlatHistoryKeys keys = new ArchiveFlatHistoryKeys();
   private SegmentedInMemoryKeyValueStorage db;
+  private ArchiveHistoryCoverage coverage;
   private ArchiveFlatHistoryWriter writer;
   private final CountDownLatch release = new CountDownLatch(1);
 
@@ -380,7 +382,7 @@ class ArchiveFlatHistoryWriterTest {
     assertTimeoutPreemptively(
         TIMEOUT,
         () ->
-            assertThat(writer.awaitSnapshot(db, 0, 5, TIMEOUT))
+            assertThat(coverage.awaitSnapshot(db, 0, 5, TIMEOUT))
                 .isPresent()
                 .get()
                 .satisfies(s -> closeQuietly(s)));
@@ -394,15 +396,15 @@ class ArchiveFlatHistoryWriterTest {
     save(header(5, 0), accountLog(1, 2));
 
     // a write of block 5 is in flight: a read at 4 would miss its row
-    assertThat(writer.awaitSnapshot(db, 4, 5, SHORT)).isEmpty();
+    assertThat(coverage.awaitSnapshot(db, 4, 5, SHORT)).isEmpty();
     // a read at 5 needs nothing above it
-    assertThat(writer.awaitSnapshot(db, 5, 5, SHORT))
+    assertThat(coverage.awaitSnapshot(db, 5, 5, SHORT))
         .isPresent()
         .get()
         .satisfies(s -> closeQuietly(s));
 
     final CompletableFuture<Optional<SnappedKeyValueStorage>> waiting =
-        CompletableFuture.supplyAsync(() -> writer.awaitSnapshot(db, 4, 5, TIMEOUT));
+        CompletableFuture.supplyAsync(() -> coverage.awaitSnapshot(db, 4, 5, TIMEOUT));
     release.countDown();
     final SnappedKeyValueStorage snapshot =
         waiting.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS).get();
@@ -416,7 +418,7 @@ class ArchiveFlatHistoryWriterTest {
     holdWriterThreads();
     save(header(5, 0), accountLog(1, 2));
 
-    assertThat(writer.awaitSnapshot(db, 3, 4, SHORT))
+    assertThat(coverage.awaitSnapshot(db, 3, 4, SHORT))
         .isPresent()
         .get()
         .satisfies(s -> closeQuietly(s));
@@ -429,7 +431,7 @@ class ArchiveFlatHistoryWriterTest {
     save(header(5, 0), accountLog(1, 2));
 
     Thread.currentThread().interrupt();
-    assertThat(writer.awaitSnapshot(db, 4, 5, TIMEOUT)).isEmpty();
+    assertThat(coverage.awaitSnapshot(db, 4, 5, TIMEOUT)).isEmpty();
     assertThat(Thread.interrupted()).isTrue();
   }
 
@@ -437,7 +439,8 @@ class ArchiveFlatHistoryWriterTest {
   void aWriteThePoolRejectsRunsOnTheImporter() {
     final ExecutorService rejecting = mock(ExecutorService.class);
     doThrow(new RejectedExecutionException("full")).when(rejecting).execute(any());
-    writer = new ArchiveFlatHistoryWriter(db, 9, rejecting);
+    coverage = new ArchiveHistoryCoverage(db);
+    writer = new ArchiveFlatHistoryWriter(db, coverage, 9, rejecting);
 
     save(header(10, 0), accountLog(1, 2));
 
@@ -472,7 +475,8 @@ class ArchiveFlatHistoryWriterTest {
               t.setDaemon(true);
               return t;
             });
-    writer = new ArchiveFlatHistoryWriter(db, chainHead, writers);
+    coverage = new ArchiveHistoryCoverage(db);
+    writer = new ArchiveFlatHistoryWriter(db, coverage, chainHead, writers);
   }
 
   // the state at this block can be rebuilt from history, and at the block before it can't
