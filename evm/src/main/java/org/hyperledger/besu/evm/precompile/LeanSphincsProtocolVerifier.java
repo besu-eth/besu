@@ -22,21 +22,21 @@ import org.apache.tuweni.bytes.Bytes;
 
 /**
  * The EIP-8141 {@code LEANSPHINCS_VERIFIER} protocol verifier: the key is the hash of a leanSPHINCS
- * public key, {@code keccak256(pk)}, and the proof is {@code pk || signature}, the 36-byte public
- * key {@code PK.seed || PK.root} then a 5646-byte leanSPHINCS signature of {@code msg} followed by
- * four zero bytes.
+ * public key, {@code keccak256(pk)}, and the proof is {@code pk || signature}, the 40-byte public
+ * key {@code PK.seed || PK.root} then a 6772-byte leanSPHINCS signature of {@code msg} followed by
+ * eight zero bytes.
  */
 public class LeanSphincsProtocolVerifier extends ProtocolVerifier {
 
   /** Gas a proof frame must cover. */
-  public static final long GAS_COST = 21_200L;
+  public static final long GAS_COST = 23_500L;
 
   private static final int PUBLIC_KEY_OFFSET = KEY_SIZE + MSG_SIZE;
   private static final int SIGNATURE_OFFSET =
       PUBLIC_KEY_OFFSET + LeanSphincsVerifier.PUBLIC_KEY_SIZE;
   private static final int INPUT_SIZE = SIGNATURE_OFFSET + LeanSphincsVerifier.SIGNATURE_SIZE;
 
-  // The scheme signs 36-byte messages: msg followed by these zero bytes.
+  // The scheme signs 40-byte messages: msg followed by these zero bytes.
   private static final Bytes MESSAGE_PADDING =
       Bytes.wrap(new byte[LeanSphincsVerifier.MESSAGE_SIZE - MSG_SIZE]);
 
