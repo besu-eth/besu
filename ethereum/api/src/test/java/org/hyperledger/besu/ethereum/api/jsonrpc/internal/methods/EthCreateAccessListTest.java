@@ -26,6 +26,8 @@ import static org.mockito.Mockito.when;
 
 import org.hyperledger.besu.datatypes.AccessListEntry;
 import org.hyperledger.besu.datatypes.Address;
+import org.hyperledger.besu.datatypes.StateOverride;
+import org.hyperledger.besu.datatypes.StateOverrideMap;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.JsonRpcRequest;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.JsonRpcRequestContext;
@@ -39,6 +41,9 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.CreateAccessLi
 import org.hyperledger.besu.ethereum.api.query.BlockchainQueries;
 import org.hyperledger.besu.ethereum.chain.Blockchain;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
+import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
+import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
+import org.hyperledger.besu.ethereum.mainnet.TransactionValidationParams;
 import org.hyperledger.besu.ethereum.mainnet.ValidationResult;
 import org.hyperledger.besu.ethereum.processing.TransactionProcessingResult;
 import org.hyperledger.besu.ethereum.transaction.CallParameter;
@@ -47,10 +52,13 @@ import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 import org.hyperledger.besu.ethereum.transaction.TransactionSimulator;
 import org.hyperledger.besu.ethereum.transaction.TransactionSimulatorResult;
 import org.hyperledger.besu.ethereum.worldstate.WorldStateArchive;
+import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
 import org.hyperledger.besu.evm.tracing.AccessListOperationTracer;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
@@ -72,6 +80,12 @@ public class EthCreateAccessListTest {
   private static final long TX_GAS_LIMIT_CAP = 1_000_000L;
   private static final long BLOCK_GAS_LIMIT = 2_000_000L;
   private static final String METHOD = "eth_createAccessList";
+  private static final Address SENDER =
+      Address.fromHexString("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+  private static final Address RECIPIENT =
+      Address.fromHexString("0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+  private static final Address PRECOMPILE =
+      Address.fromHexString("0x0000000000000000000000000000000000000001");
 
   private EthCreateAccessList method;
 
@@ -83,6 +97,9 @@ public class EthCreateAccessListTest {
   @Mock private BlockchainQueries blockchainQueries;
   @Mock private TransactionSimulator transactionSimulator;
   @Mock private WorldStateArchive worldStateArchive;
+  @Mock private ProtocolSchedule protocolSchedule;
+  @Mock private ProtocolSpec protocolSpec;
+  @Mock private PrecompileContractRegistry precompileContractRegistry;
 
   @BeforeEach
   public void setUp() {
@@ -107,8 +124,122 @@ public class EthCreateAccessListTest {
     when(pendingBlockHeader.getNumber()).thenReturn(3L);
     when(transactionSimulator.simulatePendingBlockHeader()).thenReturn(pendingBlockHeader);
     when(worldStateArchive.isWorldStateAvailable(any(), any())).thenReturn(true);
+    when(protocolSchedule.getByBlockHeader(any())).thenReturn(protocolSpec);
+    when(protocolSpec.getPrecompileContractRegistry()).thenReturn(precompileContractRegistry);
+    when(precompileContractRegistry.getPrecompileAddresses()).thenReturn(Set.of());
 
-    method = new EthCreateAccessList(blockchainQueries, transactionSimulator);
+    method = new EthCreateAccessList(blockchainQueries, transactionSimulator, protocolSchedule);
+  }
+
+  @Test
+  public void shouldCreateAccessListForSenderFundedOnlyByBalanceOverride() {
+    when(blockchainQueries.accountBalance(any(), any())).thenReturn(Optional.of(Wei.ZERO));
+    mockSimulationWithAnyOverrides();
+
+    final JsonRpcResponse response =
+        method.response(
+            ethCreateAccessListRequestWithOverrides(
+                legacyTransactionCallParameter(Wei.of(10)), balanceOverride(Wei.of(1_000_000))));
+
+    assertThat(response)
+        .usingRecursiveComparison()
+        .isEqualTo(
+            new JsonRpcSuccessResponse(
+                null, new CreateAccessListResult(List.of(), MIN_TX_GAS_COST, Optional.empty())));
+  }
+
+  @Test
+  public void shouldRejectAccessListWhenBalanceOverrideCannotPayForMinimumGas() {
+    mockSimulationWithAnyOverrides();
+
+    final JsonRpcResponse response =
+        method.response(
+            ethCreateAccessListRequestWithOverrides(
+                legacyTransactionCallParameter(Wei.of(10)), balanceOverride(Wei.of(100))));
+
+    assertThat(response)
+        .usingRecursiveComparison()
+        .isEqualTo(
+            new JsonRpcErrorResponse(
+                null, RpcErrorType.TRANSACTION_UPFRONT_GAS_COST_EXCEEDS_BALANCE));
+  }
+
+  @Test
+  public void shouldCreateAccessListAtLatestForSenderFundedOnlyByBalanceOverride() {
+    when(blockchainQueries.accountBalance(any(), any())).thenReturn(Optional.of(Wei.ZERO));
+    mockSimulationWithAnyOverrides();
+    final TransactionProcessingResult processingResult = mock(TransactionProcessingResult.class);
+    when(processingResult.getRevertReason()).thenReturn(Optional.empty());
+    final TransactionSimulatorResult simulatorResult = mock(TransactionSimulatorResult.class);
+    when(simulatorResult.result()).thenReturn(processingResult);
+    when(simulatorResult.isSuccessful()).thenReturn(true);
+    when(simulatorResult.getGasEstimate()).thenReturn(MIN_TX_GAS_COST);
+    when(transactionSimulator.process(
+            any(), any(), any(TransactionValidationParams.class), any(), eq(latestBlockHeader)))
+        .thenReturn(Optional.of(simulatorResult));
+
+    final JsonRpcResponse response =
+        method.response(
+            new JsonRpcRequestContext(
+                new JsonRpcRequest(
+                    "2.0",
+                    METHOD,
+                    new Object[] {
+                      legacyTransactionCallParameter(Wei.of(10)),
+                      "latest",
+                      balanceOverride(Wei.of(1_000_000))
+                    })));
+
+    assertThat(response)
+        .usingRecursiveComparison()
+        .isEqualTo(
+            new JsonRpcSuccessResponse(
+                null, new CreateAccessListResult(List.of(), MIN_TX_GAS_COST, Optional.empty())));
+  }
+
+  @Test
+  public void shouldRejectAccessListWhenBalanceOverrideIsForAnotherAddress() {
+    when(blockchainQueries.accountBalance(any(), any())).thenReturn(Optional.of(Wei.ZERO));
+    mockSimulationWithAnyOverrides();
+    final StateOverrideMap overrides = new StateOverrideMap();
+    overrides.put(
+        Address.fromHexString("0x1"),
+        new StateOverride.Builder().withBalance(Wei.of(1_000_000)).build());
+
+    final JsonRpcResponse response =
+        method.response(
+            ethCreateAccessListRequestWithOverrides(
+                legacyTransactionCallParameter(Wei.of(10)), overrides));
+
+    assertThat(response)
+        .usingRecursiveComparison()
+        .isEqualTo(
+            new JsonRpcErrorResponse(
+                null, RpcErrorType.TRANSACTION_UPFRONT_GAS_COST_EXCEEDS_BALANCE));
+  }
+
+  private JsonRpcRequestContext ethCreateAccessListRequestWithOverrides(
+      final CallParameter callParameter, final StateOverrideMap overrides) {
+    return new JsonRpcRequestContext(
+        new JsonRpcRequest("2.0", METHOD, new Object[] {callParameter, "pending", overrides}));
+  }
+
+  private StateOverrideMap balanceOverride(final Wei balance) {
+    final StateOverrideMap overrides = new StateOverrideMap();
+    overrides.put(
+        Address.fromHexString("0x0"), new StateOverride.Builder().withBalance(balance).build());
+    return overrides;
+  }
+
+  private void mockSimulationWithAnyOverrides() {
+    final TransactionProcessingResult processingResult = mock(TransactionProcessingResult.class);
+    when(processingResult.getRevertReason()).thenReturn(Optional.empty());
+    final TransactionSimulatorResult simulatorResult = mock(TransactionSimulatorResult.class);
+    when(simulatorResult.result()).thenReturn(processingResult);
+    when(simulatorResult.isSuccessful()).thenReturn(true);
+    when(simulatorResult.getGasEstimate()).thenReturn(MIN_TX_GAS_COST);
+    when(transactionSimulator.processOnPending(any(), any(), any(), any(), eq(pendingBlockHeader)))
+        .thenReturn(Optional.of(simulatorResult));
   }
 
   @Test
@@ -122,7 +253,7 @@ public class EthCreateAccessListTest {
   }
 
   private JsonRpcRequestContext ethCreateAccessListRequest(
-      final CallParameter callParameter, final String blockParam) {
+      final CallParameter callParameter, final Object blockParam) {
     return new JsonRpcRequestContext(
         new JsonRpcRequest("2.0", METHOD, new Object[] {callParameter, blockParam}));
   }
@@ -168,6 +299,21 @@ public class EthCreateAccessListTest {
     assertThat(method.response(request)).usingRecursiveComparison().isEqualTo(expectedResponse);
     verify(transactionSimulator, times(1))
         .process(any(), eq(Optional.empty()), any(), any(), eq(latestBlockHeader));
+  }
+
+  @Test
+  public void blockNumberObjectEstimateOnThatBlock() {
+    final JsonRpcRequestContext request =
+        ethCreateAccessListRequest(
+            legacyTransactionCallParameter(Wei.ZERO), Map.of("blockNumber", "0x1"));
+    mockTransactionSimulatorResult(true, false, MIN_TX_GAS_COST, finalizedBlockHeader);
+
+    final JsonRpcResponse expectedResponse =
+        new JsonRpcSuccessResponse(null, new CreateAccessListResult(List.of(), MIN_TX_GAS_COST));
+
+    assertThat(method.response(request)).usingRecursiveComparison().isEqualTo(expectedResponse);
+    verify(transactionSimulator, times(1))
+        .process(any(), eq(Optional.empty()), any(), any(), eq(finalizedBlockHeader));
   }
 
   @Test
@@ -474,6 +620,7 @@ public class EthCreateAccessListTest {
     try (final MockedStatic<AccessListOperationTracer> tracerMockedStatic =
         Mockito.mockStatic(AccessListOperationTracer.class)) {
       tracerMockedStatic.when(AccessListOperationTracer::create).thenReturn(tracer);
+      tracerMockedStatic.when(() -> AccessListOperationTracer.create(any())).thenReturn(tracer);
       return method.response(request);
     }
   }
@@ -555,5 +702,54 @@ public class EthCreateAccessListTest {
   private List<AccessListEntry> generateRandomAccessList() {
     return List.of(
         new AccessListEntry(Address.wrap(Bytes.random(Address.SIZE)), List.of(Bytes32.random())));
+  }
+
+  @Test
+  public void senderIsExcludedFromAccessList() {
+    mockTransactionSimulatorResult(true, false, MIN_TX_GAS_COST, pendingBlockHeader);
+    assertThat(captureExcludedAddresses(callParameterWithSenderAndTo(SENDER, RECIPIENT)))
+        .contains(SENDER);
+  }
+
+  @Test
+  public void recipientIsExcludedFromAccessList() {
+    mockTransactionSimulatorResult(true, false, MIN_TX_GAS_COST, pendingBlockHeader);
+    assertThat(captureExcludedAddresses(callParameterWithSenderAndTo(SENDER, RECIPIENT)))
+        .contains(RECIPIENT);
+  }
+
+  @Test
+  public void precompileIsExcludedFromAccessList() {
+    when(precompileContractRegistry.getPrecompileAddresses()).thenReturn(Set.of(PRECOMPILE));
+    mockTransactionSimulatorResult(true, false, MIN_TX_GAS_COST, pendingBlockHeader);
+    assertThat(captureExcludedAddresses(callParameterWithSenderAndTo(SENDER, RECIPIENT)))
+        .contains(PRECOMPILE);
+  }
+
+  @SuppressWarnings("unchecked")
+  private Set<Address> captureExcludedAddresses(final CallParameter callParams) {
+    final ArgumentCaptor<Set<Address>> captor = ArgumentCaptor.forClass(Set.class);
+    final AccessListOperationTracer tracer = mock(AccessListOperationTracer.class);
+    when(tracer.getAccessList()).thenReturn(List.of());
+    try (final MockedStatic<AccessListOperationTracer> tracerMockedStatic =
+        Mockito.mockStatic(AccessListOperationTracer.class)) {
+      tracerMockedStatic
+          .when(() -> AccessListOperationTracer.create(captor.capture()))
+          .thenReturn(tracer);
+      method.response(ethCreateAccessListRequest(callParams));
+      return captor.getValue();
+    }
+  }
+
+  private CallParameter callParameterWithSenderAndTo(final Address sender, final Address to) {
+    return ImmutableCallParameter.builder()
+        .sender(sender)
+        .to(to)
+        .gas(0L)
+        .gasPrice(Wei.ZERO)
+        .value(Wei.ZERO)
+        .input(Bytes.EMPTY)
+        .strict(true)
+        .build();
   }
 }
