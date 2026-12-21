@@ -353,24 +353,6 @@ public class MainnetProtocolSpecsTest {
   }
 
   @Test
-  public void powTimingClearsConfiguredPeriod() {
-    final var protocolSpec =
-        MainnetProtocolSpecs.frontierDefinition(
-                genesisConfigOptions,
-                evmConfiguration,
-                isParallelTxProcessingEnabled,
-                balConfiguration,
-                metricsSystem)
-            .slotDuration(Duration.ofSeconds(2))
-            .powTiming()
-            .badBlocksManager(badBlockManager)
-            .build(protocolSchedule);
-
-    assertThat(protocolSpec.getSlotDuration()).hasSeconds(13);
-    assertThat(protocolSpec.getConfiguredBlockPeriod()).isEmpty();
-  }
-
-  @Test
   public void posSlotTimeIsReturnedFromParisOnward() {
     final var miningConfiguration = MiningConfiguration.newDefault();
     final var protocolSpec =

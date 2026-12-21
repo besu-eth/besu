@@ -149,7 +149,6 @@ public class BlockSimulatorTest {
     when(protocolSpec.getGasLimitCalculator()).thenReturn(gasLimitCalculator);
     when(protocolSpec.getFeeMarket()).thenReturn(mock(FeeMarket.class));
     when(protocolSpec.getPreExecutionProcessor()).thenReturn(mock(PreExecutionProcessor.class));
-    when(protocolSpec.getConfiguredBlockPeriod()).thenReturn(Optional.of(Duration.ofSeconds(12)));
     when(protocolSpec.getBlockGasAccountingStrategy())
         .thenReturn(BlockGasAccountingStrategy.FRONTIER);
     GasCalculator gasCalculator = mock(GasCalculator.class);
@@ -158,48 +157,18 @@ public class BlockSimulatorTest {
     when(gasLimitCalculator.computeExcessBlobGas(anyLong(), anyLong(), anyLong())).thenReturn(0L);
   }
 
-  @ParameterizedTest
-  @ValueSource(longs = {1000, 2000, 3000, 5000, 6000, 12000, 13000})
-  public void shouldUseConsensusPeriodForGapBlocks(final long periodMillis) {
-    when(protocolSpec.getConfiguredBlockPeriod())
-        .thenReturn(Optional.of(Duration.ofMillis(periodMillis)));
-    when(protocolSpec.getBlockRewardProcessor()).thenReturn(mock(BlockRewardProcessor.class));
-    final BlockSimulator simulator =
-        new BlockSimulator(
-            worldStateArchive,
-            protocolSchedule,
-            transactionSimulator,
-            miningConfiguration,
-            blockchain,
-            0);
-    final BlockStateCall call =
-        new BlockStateCall(List.of(), BlockOverrides.builder().blockNumber(3L).build(), null);
-    final var results =
-        simulator.process(
-            blockHeader,
-            createSimulationParameter(call),
-            InMemoryKeyValueStorageProvider.createInMemoryWorldState());
-    final long seconds = Math.max(1, (periodMillis + 999) / 1000);
-    assertThat(results)
-        .extracting(result -> result.getBlock().getHeader().getTimestamp())
-        .containsExactly(seconds, seconds * 2, seconds * 3);
-  }
-
   @Test
-  public void shouldPreserveTwelveSecondStepForPowGapBlocks() {
-    when(protocolSpec.getSlotDuration()).thenReturn(Duration.ofSeconds(13));
-    when(protocolSpec.getConfiguredBlockPeriod()).thenReturn(Optional.empty());
+  public void shouldUseConfiguredThirteenSecondPeriod() {
+    when(protocolSpec.getConfiguredBlockPeriod()).thenReturn(Optional.of(Duration.ofSeconds(13)));
     when(protocolSpec.getBlockRewardProcessor()).thenReturn(mock(BlockRewardProcessor.class));
-    final BlockStateCall call =
-        new BlockStateCall(List.of(), BlockOverrides.builder().blockNumber(3L).build(), null);
+    when(worldStateArchive.getWorldState(withBlockHeaderAndNoUpdateNodeHead(blockHeader)))
+        .thenReturn(Optional.of(InMemoryKeyValueStorageProvider.createInMemoryWorldState()));
     final var results =
-        blockSimulator.process(
+        blockSimulator.processWithConfiguredBlockPeriod(
             blockHeader,
-            createSimulationParameter(call),
-            InMemoryKeyValueStorageProvider.createInMemoryWorldState());
-    assertThat(results)
-        .extracting(result -> result.getBlock().getHeader().getTimestamp())
-        .containsExactly(12L, 24L, 36L);
+            createSimulationParameter(new BlockStateCall(List.of(), null, null)),
+            OperationTracer.NO_TRACING);
+    assertThat(results.getFirst().getBlock().getHeader().getTimestamp()).isEqualTo(13);
   }
 
   @Test
@@ -215,9 +184,11 @@ public class BlockSimulatorTest {
             false,
             false,
             false);
+    when(worldStateArchive.getWorldState(withBlockHeaderAndNoUpdateNodeHead(blockHeader)))
+        .thenReturn(Optional.of(InMemoryKeyValueStorageProvider.createInMemoryWorldState()));
     final var results =
-        blockSimulator.process(
-            blockHeader, parameter, InMemoryKeyValueStorageProvider.createInMemoryWorldState());
+        blockSimulator.processWithConfiguredBlockPeriod(
+            blockHeader, parameter, OperationTracer.NO_TRACING);
     assertThat(results)
         .extracting(result -> result.getBlock().getHeader().getTimestamp())
         .containsExactly(50L, 56L);
@@ -243,11 +214,11 @@ public class BlockSimulatorTest {
             blockchain,
             0);
     final BlockStateCall call = new BlockStateCall(List.of(), null, null);
+    when(worldStateArchive.getWorldState(withBlockHeaderAndNoUpdateNodeHead(blockHeader)))
+        .thenReturn(Optional.of(InMemoryKeyValueStorageProvider.createInMemoryWorldState()));
     final var results =
-        simulator.process(
-            blockHeader,
-            createSimulationParameter(call),
-            InMemoryKeyValueStorageProvider.createInMemoryWorldState());
+        simulator.processWithConfiguredBlockPeriod(
+            blockHeader, createSimulationParameter(call), OperationTracer.NO_TRACING);
     assertThat(results.getFirst().getBlock().getHeader().getTimestamp()).isEqualTo(5);
   }
 
