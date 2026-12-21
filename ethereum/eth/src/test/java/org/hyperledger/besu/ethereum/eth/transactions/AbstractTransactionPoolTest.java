@@ -71,6 +71,7 @@ import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 import org.hyperledger.besu.evm.gascalculator.AmsterdamGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.CancunGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.OsakaGasCalculator;
+import org.hyperledger.besu.plugin.services.OrderingGroup;
 import org.hyperledger.besu.plugin.services.TransactionPoolValidatorService;
 import org.hyperledger.besu.testutil.DeterministicEthScheduler;
 import org.hyperledger.besu.testutil.MockExecutorService;
@@ -627,8 +628,10 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
 
     final PendingTransactionDroppedListener droppedListener =
         mock(PendingTransactionDroppedListener.class);
-    transactionPool.subscribePendingTransactionsAsync(listener);
-    transactionPool.subscribeDroppedTransactionsAsync(droppedListener);
+    // the events of different listeners are delivered in order only within an ordering group
+    final OrderingGroup orderingGroup =
+        transactionPool.subscribePendingTransactionsAsync(listener).orderingGroup();
+    transactionPool.subscribeDroppedTransactionsAsync(droppedListener, "dropped", orderingGroup);
 
     final MockExecutorService servicesExecutor =
         ((DeterministicEthScheduler) ethScheduler).mockServiceExecutor();
@@ -659,8 +662,8 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
 
     final PendingTransactionDroppedListener droppedListener =
         mock(PendingTransactionDroppedListener.class);
-    final long addedId = transactionPool.subscribePendingTransactionsAsync(listener);
-    final long droppedId = transactionPool.subscribeDroppedTransactionsAsync(droppedListener);
+    final long addedId = transactionPool.subscribePendingTransactionsAsync(listener).id();
+    final long droppedId = transactionPool.subscribeDroppedTransactionsAsync(droppedListener).id();
 
     addAndAssertRemoteTransactionsValid(transaction0a);
     addAndAssertRemoteTransactionsValid(transaction0b);
@@ -734,11 +737,13 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
     // the pool subscribes the broadcaster as dropped listener, it must survive unsubscribing
     // listeners subscribed later
     transactionPool.unsubscribeDroppedTransactions(
-        transactionPool.subscribeDroppedTransactionsAsync(
-            mock(PendingTransactionDroppedListener.class)));
+        transactionPool
+            .subscribeDroppedTransactionsAsync(mock(PendingTransactionDroppedListener.class))
+            .id());
     transactionPool.unsubscribeDroppedTransactions(
-        transactionPool.subscribeDroppedTransactionsAsync(
-            mock(PendingTransactionDroppedListener.class)));
+        transactionPool
+            .subscribeDroppedTransactionsAsync(mock(PendingTransactionDroppedListener.class))
+            .id());
 
     addAndAssertRemoteTransactionsValid(transaction0a);
     addAndAssertRemoteTransactionsValid(transaction0b);

@@ -46,6 +46,7 @@ import org.hyperledger.besu.ethereum.core.kzg.KZGProof;
 import org.hyperledger.besu.ethereum.eth.manager.EthContext;
 import org.hyperledger.besu.ethereum.eth.manager.EthPeer;
 import org.hyperledger.besu.ethereum.eth.manager.EthScheduler;
+import org.hyperledger.besu.ethereum.eth.transactions.TransactionEventNotifier.ListenerSubscription;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
 import org.hyperledger.besu.ethereum.mainnet.TransactionValidationParams;
@@ -60,6 +61,7 @@ import org.hyperledger.besu.ethereum.trie.MerkleTrieException;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.BonsaiWorldState;
 import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.plugin.data.AddedBlockContext.EventType;
+import org.hyperledger.besu.plugin.services.OrderingGroup;
 
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
@@ -399,13 +401,22 @@ public class TransactionPool implements BlockAddedObserver {
     return eventNotifier.subscribePendingTransactionAdded(listener);
   }
 
-  public long subscribePendingTransactionsAsync(final PendingTransactionAddedListener listener) {
+  public ListenerSubscription subscribePendingTransactionsAsync(
+      final PendingTransactionAddedListener listener) {
     return eventNotifier.subscribePendingTransactionAddedAsync(listener);
   }
 
-  public long subscribePendingTransactionsAsync(
+  public ListenerSubscription subscribePendingTransactionsAsync(
       final PendingTransactionAddedListener listener, final String listenerName) {
     return eventNotifier.subscribePendingTransactionAddedAsync(listener, listenerName);
+  }
+
+  public ListenerSubscription subscribePendingTransactionsAsync(
+      final PendingTransactionAddedListener listener,
+      final String listenerName,
+      final OrderingGroup orderingGroup) {
+    return eventNotifier.subscribePendingTransactionAddedAsync(
+        listener, listenerName, orderingGroup);
   }
 
   public void unsubscribePendingTransactions(final long id) {
@@ -416,13 +427,22 @@ public class TransactionPool implements BlockAddedObserver {
     return eventNotifier.subscribePendingTransactionDropped(listener);
   }
 
-  public long subscribeDroppedTransactionsAsync(final PendingTransactionDroppedListener listener) {
+  public ListenerSubscription subscribeDroppedTransactionsAsync(
+      final PendingTransactionDroppedListener listener) {
     return eventNotifier.subscribePendingTransactionDroppedAsync(listener);
   }
 
-  public long subscribeDroppedTransactionsAsync(
+  public ListenerSubscription subscribeDroppedTransactionsAsync(
       final PendingTransactionDroppedListener listener, final String listenerName) {
     return eventNotifier.subscribePendingTransactionDroppedAsync(listener, listenerName);
+  }
+
+  public ListenerSubscription subscribeDroppedTransactionsAsync(
+      final PendingTransactionDroppedListener listener,
+      final String listenerName,
+      final OrderingGroup orderingGroup) {
+    return eventNotifier.subscribePendingTransactionDroppedAsync(
+        listener, listenerName, orderingGroup);
   }
 
   public void unsubscribeDroppedTransactions(final long id) {
