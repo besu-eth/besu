@@ -39,6 +39,8 @@ class StoreHeadersStepTest {
   private final List<BlockHeader> otherChain = chain(10, Bytes.of(1));
   private final List<Hash> requestedByHash = new ArrayList<>();
   private int peerAnswerSize = Integer.MAX_VALUE;
+  // the answers with headers, the peers answer nothing after them
+  private int answersLeft = Integer.MAX_VALUE;
   private Hash finalizedBlockHash = Hash.ZERO;
 
   @Test
@@ -59,6 +61,20 @@ class StoreHeadersStepTest {
     step.accept(descending(chain, 9, 5));
 
     step.accept(descending(otherChain, 4, 1));
+
+    assertThat(requestedByHash).containsExactly(chain.get(4).getHash());
+    assertThat(headerStore.getRange(1, 9)).isEqualTo(chain.subList(1, 10));
+    assertThat(step.lowest()).isEqualTo(chain.get(1));
+  }
+
+  @Test
+  void downloadsByHashABatchThatLeavesTheChainBelowItsTop() {
+    final StoreHeadersStep step = step();
+    step.accept(descending(chain, 9, 5));
+    final List<BlockHeader> batch = new ArrayList<>(descending(chain, 4, 3));
+    batch.addAll(descending(otherChain, 2, 1));
+
+    step.accept(batch);
 
     assertThat(requestedByHash).containsExactly(chain.get(4).getHash());
     assertThat(headerStore.getRange(1, 9)).isEqualTo(chain.subList(1, 10));
@@ -88,6 +104,20 @@ class StoreHeadersStepTest {
         .isInstanceOf(IllegalStateException.class);
     assertThat(headerStore.get(4)).isEmpty();
     assertThat(step.lowest()).isEqualTo(chain.get(5));
+  }
+
+  @Test
+  void keepsTheParentsStoredBeforeAByHashDownloadFails() {
+    peerAnswerSize = 2;
+    answersLeft = 1;
+    final StoreHeadersStep step = step();
+
+    assertThatThrownBy(() -> step.accept(descending(otherChain, 9, 2)))
+        .isInstanceOf(IllegalStateException.class);
+    assertThat(requestedByHash).containsExactly(chain.get(9).getHash(), chain.get(7).getHash());
+    assertThat(headerStore.getRange(8, 9)).isEqualTo(chain.subList(8, 10));
+    assertThat(headerStore.get(7)).isEmpty();
+    assertThat(step.lowest()).isEqualTo(chain.get(8));
   }
 
   @Test
@@ -145,7 +175,7 @@ class StoreHeadersStepTest {
                 .findFirst()
                 .orElseThrow()
                 .getNumber();
-    final int size = Math.min(count, peerAnswerSize);
+    final int size = answersLeft-- > 0 ? Math.min(count, peerAnswerSize) : 0;
     return size == 0 ? List.of() : descending(chain, top, top - size + 1);
   }
 

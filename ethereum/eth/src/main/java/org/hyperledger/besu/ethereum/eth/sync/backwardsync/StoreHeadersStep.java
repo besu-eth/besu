@@ -14,10 +14,13 @@
  */
 package org.hyperledger.besu.ethereum.eth.sync.backwardsync;
 
+import static org.hyperledger.besu.util.log.LogUtil.throttledLog;
+
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -38,15 +41,15 @@ class StoreHeadersStep implements Consumer<List<BlockHeader>> {
   }
 
   private static final Logger LOG = LoggerFactory.getLogger(StoreHeadersStep.class);
-  private static final long LOG_INTERVAL_MILLIS = 10_000;
+  private static final int LOG_INTERVAL_SECONDS = 10;
 
   private final HeaderStore headerStore;
   private final Supplier<Hash> finalizedBlockHash;
   private final HeadersByHash headersByHash;
   private final long targetNumber;
+  private final AtomicBoolean shouldLog = new AtomicBoolean(true);
   private BlockHeader lowest;
   private long finalizedNumber;
-  private long lastLogMillis;
 
   /**
    * @param target the header of the head to sync to, already stored
@@ -125,13 +128,13 @@ class StoreHeadersStep implements Consumer<List<BlockHeader>> {
   }
 
   private void logProgress() {
-    final long now = System.currentTimeMillis();
-    if (now - lastLogMillis >= LOG_INTERVAL_MILLIS) {
-      lastLogMillis = now;
-      LOG.info(
-          String.format(
-              "Backward sync downloaded %,d headers, down to #%,d",
-              targetNumber - lowest.getNumber() + 1, lowest.getNumber()));
-    }
+    throttledLog(
+        () ->
+            LOG.info(
+                String.format(
+                    "Backward sync downloaded %,d headers, down to #%,d",
+                    targetNumber - lowest.getNumber() + 1, lowest.getNumber())),
+        shouldLog,
+        LOG_INTERVAL_SECONDS);
   }
 }
