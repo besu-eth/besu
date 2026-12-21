@@ -21,15 +21,17 @@ import java.util.Optional;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
+import org.jspecify.annotations.Nullable;
 
 public class StoredNode<V> implements Node<V> {
 
   private final NodeFactory<V> nodeFactory;
-  private final Bytes location;
+  private final @Nullable Bytes location;
   private final Bytes32 hash;
-  private Node<V> loaded;
+  private @Nullable Node<V> loaded;
 
-  public StoredNode(final NodeFactory<V> nodeFactory, final Bytes location, final Bytes32 hash) {
+  public StoredNode(
+      final NodeFactory<V> nodeFactory, final @Nullable Bytes location, final Bytes32 hash) {
     this.nodeFactory = nodeFactory;
     this.location = location;
     this.hash = hash;
@@ -47,13 +49,13 @@ public class StoredNode<V> implements Node<V> {
    */
   public static <V> StoredNode<V> branchChild(
       final NodeFactory<V> nodeFactory,
-      final Bytes branchLocation,
+      final @Nullable Bytes branchLocation,
       final int index,
       final Bytes32 hash) {
     return new StoredBranchChild<>(nodeFactory, branchLocation, (byte) index, hash);
   }
 
-  Bytes location() {
+  @Nullable Bytes location() {
     return location;
   }
 
@@ -150,7 +152,7 @@ public class StoredNode<V> implements Node<V> {
 
   private Node<V> load() {
     if (loaded == null) {
-      final Bytes nodeLocation = location();
+      final @Nullable Bytes nodeLocation = location();
       loaded =
           nodeFactory
               .retrieve(nodeLocation, hash)
