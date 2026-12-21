@@ -141,7 +141,7 @@ public class ArchiveHistoryCoverage {
     private boolean unnumbered;
 
     private Range(final String keyPrefix, final String name, final long chainHead) {
-      // Short keys never match a history row, whose keys are a hash and a 12 byte suffix.
+      // Short keys never match a history row, whose keys are a hash and a 16 byte suffix.
       this.lowKey = (keyPrefix + "-low").getBytes(UTF_8);
       this.highKey = (keyPrefix + "-high").getBytes(UTF_8);
       this.name = name;
