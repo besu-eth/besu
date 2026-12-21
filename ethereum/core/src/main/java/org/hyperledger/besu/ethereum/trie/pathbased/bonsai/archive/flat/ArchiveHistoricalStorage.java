@@ -18,10 +18,18 @@ import static org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueSegmentIden
 import static org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueSegmentIdentifier.ACCOUNT_INFO_STATE_ARCHIVE;
 import static org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueSegmentIdentifier.ACCOUNT_STORAGE_ARCHIVE;
 import static org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueSegmentIdentifier.ACCOUNT_STORAGE_STORAGE;
+import static org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueSegmentIdentifier.TRIE_BRANCH_STORAGE;
+import static org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueSegmentIdentifier.TRIE_BRANCH_STORAGE_ARCHIVE;
+import static org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.ArchiveHistoryTag.TAG_BYTES;
+import static org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.trienode.ArchiveNodeHistoryWriter.NODE_DIFF;
+import static org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.trienode.ArchiveNodeHistoryWriter.NODE_FULL;
+import static org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.trienode.ArchiveNodeHistoryWriter.NODE_SEPARATOR;
 
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.StorageSlotKey;
+import org.hyperledger.besu.ethereum.trie.MerkleTrie;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.ArchiveHistoryTag;
+import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.trienode.BinaryDiffCodec;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiWorldStateKeyValueStorage;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiWorldStateLayerStorage;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.cache.FlatDbCacheManager;
@@ -29,23 +37,29 @@ import org.hyperledger.besu.plugin.services.storage.KeyValueStorage;
 import org.hyperledger.besu.plugin.services.storage.SegmentIdentifier;
 import org.hyperledger.besu.plugin.services.storage.SegmentedKeyValueStorage.NearestKeyValue;
 import org.hyperledger.besu.plugin.services.storage.SnappedKeyValueStorage;
+import org.hyperledger.besu.plugin.services.worldstate.TrieBranchType;
 import org.hyperledger.besu.services.kvstore.InMemoryKeyValueStorage;
 import org.hyperledger.besu.services.kvstore.LayeredKeyValueStorage;
 import org.hyperledger.besu.services.kvstore.SegmentedInMemoryKeyValueStorage;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.Supplier;
 
 import org.apache.tuweni.bytes.Bytes;
+import org.apache.tuweni.bytes.Bytes32;
 
 /**
  * Read-only state at one past block, served from the value history written by {@link
- * ArchiveFlatHistoryWriter}. A key's value at the block is the prior value in its first canonical
- * history row after the block, or its head value if no canonical block after it changed it.
+ * ArchiveFlatHistoryWriter} and the node history written by {@link
+ * org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.trienode.ArchiveNodeHistoryWriter}. A
+ * key's value at the block is the prior value in its first canonical history row after the block,
+ * or its head value if no canonical block after it changed it.
  */
 public class ArchiveHistoricalStorage extends BonsaiWorldStateKeyValueStorage {
 
@@ -57,6 +71,7 @@ public class ArchiveHistoricalStorage extends BonsaiWorldStateKeyValueStorage {
 
   private final SnappedKeyValueStorage db;
   private final long block;
+  private final long head;
   private final CanonicalHashes canonical;
   private final ArchiveHistoryTag tags;
   private final ArchiveFlatHistoryKeys keys = new ArchiveFlatHistoryKeys();
@@ -68,6 +83,7 @@ public class ArchiveHistoricalStorage extends BonsaiWorldStateKeyValueStorage {
    * @param head the head storage, which supplies the flat DB strategy and the trie log storage
    * @param snapshot a snapshot of the head storage that holds the history after {@code block}
    * @param block the block to read at
+   * @param headBlock the block the snapshot's head state is at: no history row is above it
    * @param canonical the canonical chain, which tells the history rows that belong to it
    * @param tags the tag that names blocks in history rows
    */
@@ -75,6 +91,7 @@ public class ArchiveHistoricalStorage extends BonsaiWorldStateKeyValueStorage {
       final BonsaiWorldStateKeyValueStorage head,
       final SnappedKeyValueStorage snapshot,
       final long block,
+      final long headBlock,
       final CanonicalHashes canonical,
       final ArchiveHistoryTag tags) {
     super(
@@ -86,6 +103,7 @@ public class ArchiveHistoricalStorage extends BonsaiWorldStateKeyValueStorage {
         head.getTrieNodeStrategy());
     this.db = snapshot;
     this.block = block;
+    this.head = headBlock;
     this.canonical = canonical;
     this.tags = tags;
   }
@@ -94,28 +112,35 @@ public class ArchiveHistoricalStorage extends BonsaiWorldStateKeyValueStorage {
     final SegmentIdentifier head =
         history.equals(ACCOUNT_STORAGE_ARCHIVE) ? ACCOUNT_STORAGE_STORAGE : ACCOUNT_INFO_STATE;
     // empty: no canonical change after the block, so the head value holds; else the prior value
-    final Optional<byte[]> prior = firstCanonicalAfter(history, key);
+    final Optional<Bytes> prior = firstCanonicalAfter(history, key, block).map(this::valueOf);
     if (prior.isPresent()) {
-      return prior.get().length == 0 ? Optional.empty() : Optional.of(Bytes.wrap(prior.get()));
+      return prior.filter(value -> !value.isEmpty());
     }
     return db.get(head, key.toArrayUnsafe()).map(Bytes::wrap);
   }
 
-  private Optional<byte[]> firstCanonicalAfter(
-      final SegmentIdentifier history, final Bytes prefix) {
-    Optional<NearestKeyValue> row = rowFrom(history, prefix, keys.firstKeyAfter(prefix, block));
+  private Optional<NearestKeyValue> firstCanonicalAfter(
+      final SegmentIdentifier history, final Bytes prefix, final long after) {
+    Optional<NearestKeyValue> row = rowFrom(history, prefix, keys.firstKeyAfter(prefix, after));
     while (row.isPresent() && !isCanonical(prefix, row.get().key())) {
-      // step past a row of a block off the canonical chain
+      // step past a row of a block off the canonical chain, or of another node
       row = rowFrom(history, prefix, Bytes.concatenate(row.get().key(), Bytes.of(0)));
     }
-    return row.map(found -> found.value().orElse(new byte[0]));
+    return row;
   }
 
-  // the first history row of the prefix at or after a key
+  // The first row at or after a key that starts with the prefix, up to the head block. A storage
+  // trie node's key starts with an account hash, so an account node's prefix can match its rows.
   private Optional<NearestKeyValue> rowFrom(
       final SegmentIdentifier history, final Bytes prefix, final Bytes from) {
     return db.getNearestAfter(history, from)
-        .filter(row -> keys.parseSuffix(prefix, row.key()).isPresent());
+        .filter(row -> row.key().size() >= prefix.size() + Long.BYTES)
+        .filter(row -> row.key().slice(0, prefix.size()).equals(prefix))
+        .filter(row -> Long.compareUnsigned(row.key().getLong(prefix.size()), head) <= 0);
+  }
+
+  private Bytes valueOf(final NearestKeyValue row) {
+    return row.value().map(Bytes::wrap).orElse(Bytes.EMPTY);
   }
 
   private boolean isCanonical(final Bytes prefix, final Bytes key) {
@@ -160,6 +185,108 @@ public class ArchiveHistoricalStorage extends BonsaiWorldStateKeyValueStorage {
   }
 
   /**
+   * The node at the block with this hash. A head node with that hash is the answer. Otherwise the
+   * key's versions after the block are read in one pass without canonical checks; if that misses
+   * and some version walked was not canonical, they are read again skipping those.
+   */
+  @Override
+  public Optional<Bytes> getTrieNode(final Bytes key, final Bytes32 nodeHash) {
+    if (nodeHash.equals(MerkleTrie.EMPTY_TRIE_NODE_HASH)) {
+      return Optional.of(MerkleTrie.EMPTY_TRIE_NODE);
+    }
+    final Optional<Bytes> head = db.get(TRIE_BRANCH_STORAGE, key.toArrayUnsafe()).map(Bytes::wrap);
+    if (head.filter(n -> hasHash(n, nodeHash)).isPresent()) {
+      return head;
+    }
+    final Bytes prefix = Bytes.concatenate(key, NODE_SEPARATOR);
+    final List<Bytes> walked = new ArrayList<>();
+    final Optional<Bytes> node = nodeAtFast(prefix, head, walked).filter(n -> hasHash(n, nodeHash));
+    if (node.isPresent() || walked.stream().allMatch(row -> isCanonical(prefix, row))) {
+      return node;
+    }
+    return nodeAt(key, block).filter(n -> hasHash(n, nodeHash));
+  }
+
+  @Override
+  public Optional<Bytes> getTrieNodeFromCacheOrStorage(final Bytes key, final Bytes32 nodeHash) {
+    return getTrieNode(key, nodeHash);
+  }
+
+  @Override
+  public Optional<Bytes> getTrieNodeUnsafe(final Bytes key) {
+    return nodeAt(key, block);
+  }
+
+  private static boolean hasHash(final Bytes node, final Bytes32 nodeHash) {
+    return Hash.hash(node).getBytes().equals(nodeHash);
+  }
+
+  // The node's first canonical version after a block, or the head node if it has none.
+  private Optional<Bytes> nodeAt(final Bytes key, final long at) {
+    final Bytes prefix = Bytes.concatenate(key, NODE_SEPARATOR);
+    final Optional<NearestKeyValue> row =
+        firstCanonicalAfter(TRIE_BRANCH_STORAGE_ARCHIVE, prefix, at);
+    if (row.isEmpty()) {
+      return db.get(TRIE_BRANCH_STORAGE, key.toArrayUnsafe()).map(Bytes::wrap);
+    }
+    final Bytes value = valueOf(row.get());
+    final Bytes body = value.slice(1);
+    return switch (value.get(0)) {
+      case NODE_FULL -> Optional.of(body);
+      case NODE_DIFF ->
+          nodeAt(key, row.get().key().getLong(prefix.size()))
+              .map(newer -> BinaryDiffCodec.apply(newer, body));
+      default -> Optional.empty();
+    };
+  }
+
+  // Every version after the block up to the head in one pass, with no canonical checks. A hash
+  // mismatch sends the caller to check the versions walked.
+  private Optional<Bytes> nodeAtFast(
+      final Bytes prefix, final Optional<Bytes> headNode, final List<Bytes> walked) {
+    // both bounds are full row keys: the in-memory store orders keys of different length by length
+    final byte[] from = keys.firstKeyAfter(prefix, block).toArrayUnsafe();
+    final byte[] to =
+        Bytes.concatenate(prefix, Bytes.ofUnsignedLong(head), Bytes.repeat((byte) 0xff, TAG_BYTES))
+            .toArrayUnsafe();
+    final Deque<Bytes> patches = new ArrayDeque<>();
+    Bytes whole = null;
+    try (var rows = db.streamFromKey(TRIE_BRANCH_STORAGE_ARCHIVE, from, to)) {
+      final var iterator = rows.iterator();
+      while (iterator.hasNext()) {
+        final var row = iterator.next();
+        final Bytes rowKey = Bytes.wrap(row.getKey());
+        // another node whose key starts with this one
+        if (keys.parseSuffix(prefix, rowKey).isEmpty()) {
+          continue;
+        }
+        walked.add(rowKey);
+        final byte[] value = row.getValue();
+        if (value[0] == NODE_DIFF) {
+          patches.push(Bytes.wrap(value, 1, value.length - 1));
+          continue;
+        }
+        if (value[0] != NODE_FULL) {
+          return Optional.empty();
+        }
+        whole = Bytes.wrap(value, 1, value.length - 1);
+        break;
+      }
+    }
+    Optional<Bytes> node = whole != null ? Optional.of(whole) : headNode;
+    try {
+      while (!patches.isEmpty() && node.isPresent()) {
+        final Bytes patch = patches.pop();
+        node = node.map(n -> BinaryDiffCodec.apply(n, patch));
+      }
+    } catch (final IllegalArgumentException e) {
+      // a diff from a reorged-out fork doesn't fit its base: a miss, so the caller walks canonical
+      return Optional.empty();
+    }
+    return node;
+  }
+
+  /**
    * A block can be run on a past state, for a fork off it. The world state is frozen, so nothing it
    * writes is kept: the updater writes to memory that is dropped.
    */
@@ -171,6 +298,14 @@ public class ArchiveHistoricalStorage extends BonsaiWorldStateKeyValueStorage {
         getFlatDbStrategy(),
         db,
         getTrieNodeStrategy());
+  }
+
+  // The provider hands out a view only for a canonical block at or above the coverage floor. The
+  // head's root and a kept trie log say nothing about this block: a synced head has no trie logs.
+  @Override
+  public boolean isWorldStateAvailable(
+      final TrieBranchType trieBranchType, final Bytes32 rootHash, final Hash blockHash) {
+    return true;
   }
 
   @Override
@@ -241,6 +376,46 @@ public class ArchiveHistoricalStorage extends BonsaiWorldStateKeyValueStorage {
               persistent ->
                   parentWorldStateStorage.getStorageValueByStorageSlotKey(
                       storageRootSupplier, accountHash, storageSlotKey));
+    }
+
+    @Override
+    public Optional<Bytes> getTrieNode(final Bytes key, final Bytes32 nodeHash) {
+      if (nodeHash.equals(MerkleTrie.EMPTY_TRIE_NODE_HASH)) {
+        return Optional.of(MerkleTrie.EMPTY_TRIE_NODE);
+      }
+      if (isClosedGet()) {
+        return Optional.empty();
+      }
+      // what the frozen block wrote, else the history at the parent's block
+      return getComposedWorldStateStorage()
+          .get(
+              TRIE_BRANCH_STORAGE,
+              key,
+              persistent -> parentWorldStateStorage.getTrieNode(key, nodeHash))
+          .filter(n -> hasHash(n, nodeHash));
+    }
+
+    @Override
+    public Optional<Bytes> getTrieNodeFromCacheOrStorage(final Bytes key, final Bytes32 nodeHash) {
+      return getTrieNode(key, nodeHash);
+    }
+
+    @Override
+    public Optional<Bytes> getTrieNodeUnsafe(final Bytes key) {
+      if (isClosedGet()) {
+        return Optional.empty();
+      }
+      return getComposedWorldStateStorage()
+          .get(
+              TRIE_BRANCH_STORAGE,
+              key,
+              persistent -> parentWorldStateStorage.getTrieNodeUnsafe(key));
+    }
+
+    @Override
+    public boolean isWorldStateAvailable(
+        final TrieBranchType trieBranchType, final Bytes32 rootHash, final Hash blockHash) {
+      return true;
     }
 
     @Override

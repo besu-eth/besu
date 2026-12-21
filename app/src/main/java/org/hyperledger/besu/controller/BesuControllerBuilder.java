@@ -1433,10 +1433,10 @@ public abstract class BesuControllerBuilder implements MiningConfigurationOverri
             codeCache,
             metricsSystem,
             amsterdamMilestone,
+            // the writers queue at most 16 blocks each, as a full bounded pool drops tasks
             () ->
-                MonitoredExecutors.newFixedThreadPool(
-                    "trie-capture", syncConfig.getComputationParallelism(), metricsSystem),
-            // the writer queues at most 16 blocks, as a full bounded pool drops tasks
+                MonitoredExecutors.newBoundedThreadPool(
+                    "archive-node-history", ARCHIVE_HISTORY_WRITERS, 64, metricsSystem),
             MonitoredExecutors.newBoundedThreadPool(
                 "archive-flat-history", ARCHIVE_HISTORY_WRITERS, 64, metricsSystem),
             genesisConfigOptions,

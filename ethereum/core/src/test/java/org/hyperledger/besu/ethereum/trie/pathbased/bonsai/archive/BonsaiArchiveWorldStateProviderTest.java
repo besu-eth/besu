@@ -24,29 +24,18 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import org.hyperledger.besu.config.GenesisConfig;
-import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
-import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.chain.Blockchain;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.BlockHeaderTestFixture;
 import org.hyperledger.besu.ethereum.core.InMemoryKeyValueStorageProvider;
-import org.hyperledger.besu.ethereum.rlp.RLP;
 import org.hyperledger.besu.ethereum.trie.MerkleTrieException;
-import org.hyperledger.besu.ethereum.trie.common.PatriciaTrieAccountValue;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.flat.ArchiveHistoricalStorage;
-import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.trienode.ArchiveNodeHistoryStore;
-import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.trienode.ArchiveNodeHistoryStore.ArchivedBlock;
-import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.trienode.ArchiveNodeKey;
-import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.trienode.ArchiveTrieNodeCodec;
-import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.trienode.ArchiveTrieNodeStrategy;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.code.BonsaiCodeCache;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiSnapshotWorldStateKeyValueStorage;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiWorldStateKeyValueStorage;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.flat.BonsaiFullFlatDbStrategy;
-import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.trienode.BonsaiTrieNodeStrategy;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.BonsaiWorldState;
-import org.hyperledger.besu.ethereum.trie.patricia.SimpleMerklePatriciaTrie;
 import org.hyperledger.besu.ethereum.worldstate.ImmutableDataStorageConfiguration;
 import org.hyperledger.besu.ethereum.worldstate.ImmutableExtraStorageConfiguration;
 import org.hyperledger.besu.ethereum.worldstate.WorldStateQueryParams;
@@ -55,21 +44,20 @@ import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 import org.hyperledger.besu.plugin.services.storage.DataStorageFormat;
 
 import java.nio.charset.StandardCharsets;
-import java.util.List;
+import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
-import java.util.function.Supplier;
 
 import org.apache.tuweni.bytes.Bytes;
-import org.apache.tuweni.bytes.Bytes32;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 public class BonsaiArchiveWorldStateProviderTest {
 
+  private static final String FLAT_COVERAGE = "archive-flat-coverage-1";
+  private static final String NODE_COVERAGE = "archive-node-coverage-1";
   private static final long MAX_LAYERS = 512L;
   private static final long CHAIN_HEAD = 10000L;
 
@@ -77,13 +65,11 @@ public class BonsaiArchiveWorldStateProviderTest {
   private BlockHeader chainHeadHeader;
   private BonsaiArchiveWorldStateProvider provider;
   private BonsaiWorldStateKeyValueStorage worldStateStorage;
-  private Long seededProgress;
   // history starts at this block and runs to the head
   private long coverageFloor = 1;
-  private boolean seedWorldStateBlockHash = true;
+  private long nodeCoverageFloor = 1;
   private String genesisConfig = "{\"config\":{}}";
   private LongSupplier networkHead = () -> CHAIN_HEAD;
-  private Supplier<ExecutorService> capturePool = () -> Executors.newFixedThreadPool(2);
 
   @BeforeEach
   void setup() {
@@ -166,8 +152,7 @@ public class BonsaiArchiveWorldStateProviderTest {
   }
 
   @Test
-  void historyViewIsTrieDisabledWithProofsOn() {
-    seededProgress = 4L;
+  void historyViewHasATrieWithProofsOn() {
     final BonsaiArchiveWorldStateProvider proofsProvider = createProvider(true);
     final BlockHeader past = canonicalPastBlock(5);
 
@@ -177,8 +162,67 @@ public class BonsaiArchiveWorldStateProviderTest {
                 .getWorldState(WorldStateQueryParams.withBlockHeaderAndNoUpdateNodeHead(past))
                 .orElseThrow();
 
-    assertThat(worldState.isTrieDisabled()).isTrue();
+    assertThat(worldState.isTrieDisabled()).isFalse();
     proofsProvider.close();
+  }
+
+  @Test
+  void uncachedParentInsideTheWindowIsServedFromHistoryWithProofsOn() {
+    final BonsaiArchiveWorldStateProvider proofsProvider = createProvider(true);
+    final BlockHeader parent = canonicalPastBlock(CHAIN_HEAD - 1);
+
+    final BonsaiWorldState worldState =
+        (BonsaiWorldState)
+            proofsProvider
+                .getWorldState(WorldStateQueryParams.withBlockHeaderAndNoUpdateNodeHead(parent))
+                .orElseThrow();
+
+    assertThat(
+            ((BonsaiSnapshotWorldStateKeyValueStorage) worldState.getWorldStateStorage())
+                .getParentWorldStateStorage())
+        .isInstanceOf(ArchiveHistoricalStorage.class);
+    proofsProvider.close();
+  }
+
+  @Test
+  void aBlockWithValueHistoryButNoNodeHistoryIsNotServedWithProofsOn() {
+    nodeCoverageFloor = 5;
+    final BonsaiArchiveWorldStateProvider proofsProvider = createProvider(true);
+    final BlockHeader covered = canonicalPastBlock(4);
+    final BlockHeader uncovered = canonicalPastBlock(3);
+
+    assertThat(proofsProvider.isWorldStateAvailable(covered.getStateRoot(), covered.getHash()))
+        .isTrue();
+    assertThat(
+            proofsProvider.getWorldState(
+                WorldStateQueryParams.withBlockHeaderAndNoUpdateNodeHead(covered)))
+        .isPresent();
+    assertThat(proofsProvider.isWorldStateAvailable(uncovered.getStateRoot(), uncovered.getHash()))
+        .isFalse();
+    assertThat(
+            proofsProvider.getWorldState(
+                WorldStateQueryParams.withBlockHeaderAndNoUpdateNodeHead(uncovered)))
+        .isEmpty();
+    proofsProvider.close();
+  }
+
+  @Test
+  void clearingTheWorldStateDropsValueAndNodeHistory() {
+    final BonsaiArchiveWorldStateProvider proofsProvider = createProvider(true);
+
+    worldStateStorage.clear();
+
+    assertThat(storedFloor(FLAT_COVERAGE)).isEqualTo(CHAIN_HEAD + 1);
+    assertThat(storedFloor(NODE_COVERAGE)).isEqualTo(CHAIN_HEAD + 1);
+    proofsProvider.close();
+  }
+
+  private long storedFloor(final String coverage) {
+    return worldStateStorage
+        .getComposedWorldStateStorage()
+        .get(ACCOUNT_INFO_STATE_ARCHIVE, coverage.getBytes(StandardCharsets.UTF_8))
+        .map(value -> Bytes.wrap(value).getLong(0))
+        .orElseThrow();
   }
 
   private void setCoverageStart(final long block) {
@@ -218,220 +262,9 @@ public class BonsaiArchiveWorldStateProviderTest {
         .isInstanceOf(BonsaiFullFlatDbStrategy.class);
   }
 
-  @Test
-  void archiveProof_failurePropagates() {
-    final long queryBlockNumber = CHAIN_HEAD - MAX_LAYERS - 1;
-    final BlockHeader historicalHeader =
-        new BlockHeaderTestFixture().number(queryBlockNumber).buildHeader();
-    final var liveStorage = worldStateStorage.getComposedWorldStateStorage();
-    final var tx = liveStorage.startTransaction();
-    new ArchiveNodeHistoryStore(liveStorage)
-        .saveArchiveProgress(
-            tx, new ArchivedBlock(queryBlockNumber, historicalHeader.getBlockHash()));
-    tx.commit();
-    when(blockchain.getBlockHashByNumber(queryBlockNumber))
-        .thenReturn(Optional.of(historicalHeader.getBlockHash()));
-
-    final RuntimeException failure = new RuntimeException("proof failure");
-    assertThatThrownBy(
-            () ->
-                provider.getAccountProof(
-                    historicalHeader,
-                    Address.ZERO,
-                    List.of(),
-                    proof -> {
-                      throw failure;
-                    }))
-        .isSameAs(failure);
-  }
-
-  @Test
-  void archiveProof_blockBelowCoverageIsServedFromArchive() {
-    final long queryBlockNumber = CHAIN_HEAD - MAX_LAYERS - 1;
-    final BlockHeader historicalHeader =
-        new BlockHeaderTestFixture().number(queryBlockNumber).buildHeader();
-    archiveThrough(new BlockHeaderTestFixture().number(queryBlockNumber + 1).buildHeader());
-    canonical(historicalHeader);
-
-    final RuntimeException served = new RuntimeException("served from archive");
-    assertThatThrownBy(
-            () ->
-                provider.getAccountProof(
-                    historicalHeader,
-                    Address.ZERO,
-                    List.of(),
-                    proof -> {
-                      throw served;
-                    }))
-        .isSameAs(served);
-  }
-
-  @Test
-  void archiveProof_blockAboveCoverageFallsBackToRollback() {
-    final long queryBlockNumber = CHAIN_HEAD - MAX_LAYERS - 1;
-    final BlockHeader historicalHeader =
-        new BlockHeaderTestFixture().number(queryBlockNumber).buildHeader();
-    archiveThrough(new BlockHeaderTestFixture().number(queryBlockNumber - 1).buildHeader());
-
-    // The archived path would run the mapper; the rollback fallback can't reach this block.
-    final Optional<Object> result =
-        provider.getAccountProof(
-            historicalHeader,
-            Address.ZERO,
-            List.of(),
-            proof -> {
-              throw new AssertionError("archived proof served past coverage");
-            });
-
-    assertThat(result).isEmpty();
-  }
-
-  @Test
-  void archiveProof_provesAccountFromArchivedRoot() {
-    final BlockHeader header = archiveSingleAccountRoot(Wei.of(7));
-
-    assertThat(provider.getAccountProof(header, Address.ZERO, List.of(), proof -> proof))
-        .hasValueSatisfying(
-            proof ->
-                assertThat(proof.getStateTrieAccountValue())
-                    .hasValueSatisfying(
-                        account -> assertThat(account.getBalance()).isEqualTo(Wei.of(7))));
-  }
-
-  @Test
-  void archiveProof_reorgPastTheArchiveFails() {
-    final BlockHeader archived = archiveSingleAccountRoot(Wei.of(7));
-    // the canonical block at the archived height after a reorg the archive missed
-    final BlockHeader reorged =
-        new BlockHeaderTestFixture()
-            .number(archived.getNumber())
-            .stateRoot(Hash.hash(Bytes.of(1)))
-            .buildHeader();
-    canonical(reorged);
-
-    assertThatThrownBy(
-            () -> provider.getAccountProof(reorged, Address.ZERO, List.of(), proof -> proof))
-        .isInstanceOf(MerkleTrieException.class);
-  }
-
-  // Archives a one-account world state as the canonical block below the head's trie-log window.
-  private BlockHeader archiveSingleAccountRoot(final Wei balance) {
-    final SimpleMerklePatriciaTrie<Bytes32, Bytes> trie = new SimpleMerklePatriciaTrie<>(b -> b);
-    final Bytes account =
-        RLP.encode(
-            new PatriciaTrieAccountValue(0, balance, Hash.EMPTY_TRIE_HASH, Hash.EMPTY)::writeTo);
-    final Bytes32 key = Bytes32.wrap(Address.ZERO.addressHash().getBytes());
-    trie.put(key, account);
-    // a single-leaf trie's root is the only node in the proof
-    final Bytes rootNode = trie.getValueWithProof(key).getProofRelatedNodes().getFirst();
-    final BlockHeader header =
-        new BlockHeaderTestFixture()
-            .number(CHAIN_HEAD - MAX_LAYERS - 1)
-            .stateRoot(Hash.wrap(trie.getRootHash()))
-            .buildHeader();
-    final var liveStorage = worldStateStorage.getComposedWorldStateStorage();
-    final var tx = liveStorage.startTransaction();
-    final ArchiveNodeHistoryStore historyStore = new ArchiveNodeHistoryStore(liveStorage);
-    historyStore.putEncoded(
-        tx,
-        ArchiveNodeKey.historyKey(ArchiveNodeKey.account(Bytes.EMPTY), header.getNumber()),
-        ArchiveNodeHistoryStore.encodeStoredValue(0, ArchiveTrieNodeCodec.encodeFull(rootNode)));
-    historyStore.saveArchiveProgress(tx, new ArchivedBlock(header.getNumber(), header.getHash()));
-    tx.commit();
-    canonical(header);
-    return header;
-  }
-
-  private void archiveThrough(final BlockHeader last) {
-    final var liveStorage = worldStateStorage.getComposedWorldStateStorage();
-    final var tx = liveStorage.startTransaction();
-    new ArchiveNodeHistoryStore(liveStorage)
-        .saveArchiveProgress(tx, new ArchivedBlock(last.getNumber(), last.getHash()));
-    tx.commit();
-    canonical(last);
-  }
-
   private void canonical(final BlockHeader header) {
     when(blockchain.getBlockHashByNumber(header.getNumber()))
         .thenReturn(Optional.of(header.getHash()));
-  }
-
-  @Test
-  void archiveProof_forkBlockAtArchivedHeightIsNotServedFromArchive() {
-    final long queryBlockNumber = CHAIN_HEAD - MAX_LAYERS - 1;
-    final BlockHeader fork =
-        new BlockHeaderTestFixture().number(queryBlockNumber).extraData(Bytes.of(9)).buildHeader();
-    archiveThrough(new BlockHeaderTestFixture().number(queryBlockNumber + 1).buildHeader());
-    canonical(new BlockHeaderTestFixture().number(queryBlockNumber).buildHeader());
-
-    // The archived path would run the mapper; the rollback fallback can't reach this block.
-    final Optional<Object> result =
-        provider.getAccountProof(
-            fork,
-            Address.ZERO,
-            List.of(),
-            proof -> {
-              throw new AssertionError("canonical archived proof served for a fork block");
-            });
-
-    assertThat(result).isEmpty();
-  }
-
-  @Test
-  void archiveProof_servedWhileLastArchivedBlockIsNotAppendedYet() {
-    final long queryBlockNumber = CHAIN_HEAD - MAX_LAYERS - 1;
-    final BlockHeader historicalHeader =
-        new BlockHeaderTestFixture().number(queryBlockNumber).buildHeader();
-    // a block is archived with its world state, before it's appended to the chain
-    final BlockHeader archivedNotAppended =
-        new BlockHeaderTestFixture().number(CHAIN_HEAD + 1).buildHeader();
-    final var liveStorage = worldStateStorage.getComposedWorldStateStorage();
-    final var tx = liveStorage.startTransaction();
-    new ArchiveNodeHistoryStore(liveStorage)
-        .saveArchiveProgress(
-            tx, new ArchivedBlock(archivedNotAppended.getNumber(), archivedNotAppended.getHash()));
-    tx.commit();
-    when(blockchain.getBlockHashByNumber(archivedNotAppended.getNumber()))
-        .thenReturn(Optional.empty());
-    canonical(historicalHeader);
-
-    final RuntimeException served = new RuntimeException("served from archive");
-    assertThatThrownBy(
-            () ->
-                provider.getAccountProof(
-                    historicalHeader,
-                    Address.ZERO,
-                    List.of(),
-                    proof -> {
-                      throw served;
-                    }))
-        .isSameAs(served);
-  }
-
-  @Test
-  void installsInlineStrategyWhenProofsEnabled() {
-    seededProgress = 4L;
-    final BonsaiArchiveWorldStateProvider proofsProvider = createProvider(true);
-
-    assertThat(proofsProvider.getWorldStateKeyValueStorage().getTrieNodeStrategy())
-        .isInstanceOf(ArchiveTrieNodeStrategy.class);
-    proofsProvider.close();
-  }
-
-  @Test
-  void closeShutsDownTheCapturePool() {
-    seededProgress = 4L;
-    final ExecutorService pool = Executors.newFixedThreadPool(2);
-    capturePool = () -> pool;
-    createProvider(true).close();
-
-    assertThat(pool.isShutdown()).isTrue();
-  }
-
-  @Test
-  void leavesDefaultStrategyWhenProofsDisabled() {
-    assertThat(provider.getWorldStateKeyValueStorage().getTrieNodeStrategy())
-        .isInstanceOf(BonsaiTrieNodeStrategy.class);
   }
 
   @Test
@@ -519,47 +352,6 @@ public class BonsaiArchiveWorldStateProviderTest {
     assertThat(depthProvider.isFinal(1000L - CONFIRMATION_DEPTH + 1)).isFalse();
   }
 
-  @Test
-  void startupFailsWhenProofsEnabledPastGenesisWithoutCoverage() {
-    when(blockchain.getChainHeadBlockNumber()).thenReturn(5L);
-
-    assertThatThrownBy(() -> createProvider(true))
-        .isInstanceOf(IllegalStateException.class)
-        .hasMessageContaining("no proof history");
-  }
-
-  @Test
-  void startupFailsWhenGenesisWasPersistedWithoutProofs() {
-    when(blockchain.getChainHeadBlockNumber()).thenReturn(0L);
-
-    assertThatThrownBy(() -> createProvider(true))
-        .isInstanceOf(IllegalStateException.class)
-        .hasMessageContaining("no proof history");
-  }
-
-  @Test
-  void startupSucceedsOnFreshChain() {
-    when(blockchain.getChainHeadBlockNumber()).thenReturn(0L);
-    seedWorldStateBlockHash = false;
-
-    createProvider(true).close();
-  }
-
-  @Test
-  void startupSucceedsWithCoverageFromGenesis() {
-    when(blockchain.getChainHeadBlockNumber()).thenReturn(5L);
-    seededProgress = 4L;
-
-    createProvider(true).close();
-  }
-
-  @Test
-  void startupIgnoresCoverageWhenProofsDisabled() {
-    when(blockchain.getChainHeadBlockNumber()).thenReturn(5L);
-
-    createProvider();
-  }
-
   private BonsaiArchiveWorldStateProvider createProvider() {
     return createProvider(false);
   }
@@ -584,22 +376,19 @@ public class BonsaiArchiveWorldStateProviderTest {
     // Seed the chain head block hash so the head world state is cached under it,
     // allowing non-historical queries to find it via worldStateCacheManager.
     final var tx = worldStateStorage.getComposedWorldStateStorage().startTransaction();
-    if (seedWorldStateBlockHash) {
-      tx.put(
-          TRIE_BRANCH_STORAGE,
-          WORLD_BLOCK_HASH_KEY,
-          chainHeadHeader.getHash().getBytes().toArrayUnsafe());
-    }
-    // the floor and the last block seen, with no block pending
     tx.put(
-        ACCOUNT_INFO_STATE_ARCHIVE,
-        "archive-flat-coverage-1".getBytes(StandardCharsets.UTF_8),
-        Bytes.concatenate(Bytes.ofUnsignedLong(coverageFloor), Bytes.ofUnsignedLong(CHAIN_HEAD))
-            .toArrayUnsafe());
-    if (seededProgress != null) {
-      new ArchiveNodeHistoryStore(worldStateStorage.getComposedWorldStateStorage())
-          .saveArchiveProgress(tx, new ArchivedBlock(seededProgress, Hash.ZERO));
-    }
+        TRIE_BRANCH_STORAGE,
+        WORLD_BLOCK_HASH_KEY,
+        chainHeadHeader.getHash().getBytes().toArrayUnsafe());
+    // the floor and the last block seen of each history, with no block pending
+    Map.of(FLAT_COVERAGE, coverageFloor, NODE_COVERAGE, nodeCoverageFloor)
+        .forEach(
+            (key, floor) ->
+                tx.put(
+                    ACCOUNT_INFO_STATE_ARCHIVE,
+                    key.getBytes(StandardCharsets.UTF_8),
+                    Bytes.concatenate(Bytes.ofUnsignedLong(floor), Bytes.ofUnsignedLong(CHAIN_HEAD))
+                        .toArrayUnsafe()));
     tx.commit();
 
     return new BonsaiArchiveWorldStateProvider(
@@ -612,7 +401,7 @@ public class BonsaiArchiveWorldStateProviderTest {
         new BonsaiCodeCache(),
         new NoOpMetricsSystem(),
         Optional.empty(),
-        capturePool,
+        () -> Executors.newFixedThreadPool(2),
         Executors.newFixedThreadPool(2),
         GenesisConfig.fromConfig(genesisConfig).getConfigOptions(),
         networkHead);
