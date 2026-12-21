@@ -53,6 +53,9 @@ public class MainnetTransactionValidator implements TransactionValidator {
 
   public static final BigInteger TWO_POW_256 = BigInteger.TWO.pow(256);
 
+  // EIP-8141 bounds both fee fields of a frame transaction below 2^128.
+  private static final BigInteger TWO_POW_128 = BigInteger.TWO.pow(128);
+
   private final GasCalculator gasCalculator;
   private final GasLimitCalculator gasLimitCalculator;
   private final FeeMarket feeMarket;
@@ -212,11 +215,21 @@ public class MainnetTransactionValidator implements TransactionValidator {
 
   /**
    * EIP-8141 static validity constraints, in the order the reference implementation checks them:
-   * the blobs, the frame count, then the frames.
+   * the fees, the blobs, the frame count, then the frames.
    */
   private ValidationResult<TransactionInvalidReason> validateFrameFields(
       final Transaction transaction,
       final TransactionValidationParams transactionValidationParams) {
+    // Both fee fields fit 128 bits, so no fee product overflows 256.
+    if (atLeastTwoPow128(transaction.getMaxFee())) {
+      return ValidationResult.invalid(
+          TransactionInvalidReason.INVALID_TRANSACTION_FORMAT, "max fee must be less than 2^128");
+    }
+    if (atLeastTwoPow128(transaction.getMaxPriorityFeePerGas())) {
+      return ValidationResult.invalid(
+          TransactionInvalidReason.INVALID_TRANSACTION_FORMAT,
+          "max priority fee per gas must be less than 2^128");
+    }
     // Frame transactions are not required to carry blobs; blob rules apply only when they do.
     if (transaction.getBlobCount() > 0) {
       final ValidationResult<TransactionInvalidReason> blobsResult =
@@ -300,6 +313,10 @@ public class MainnetTransactionValidator implements TransactionValidator {
       }
     }
     return ValidationResult.valid();
+  }
+
+  private static boolean atLeastTwoPow128(final Optional<Wei> fee) {
+    return fee.map(wei -> wei.getAsBigInteger().compareTo(TWO_POW_128) >= 0).orElse(false);
   }
 
   /** EIP-8141 static rules of a proof frame. */
