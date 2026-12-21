@@ -727,6 +727,9 @@ public interface GasCalculator {
   /**
    * Calculate the gas refund for a transaction.
    *
+   * <p>The transaction processor calls {@link #calculateGasRefundDetails} directly. Override that
+   * method to customize refunds. The processor ignores overrides of this method.
+   *
    * @param transaction the transaction
    * @param initialFrame the initial frame
    * @param codeDelegationRefund the code delegation refund
