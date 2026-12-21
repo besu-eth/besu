@@ -37,8 +37,12 @@ import org.hyperledger.besu.ethereum.chain.MutableBlockchain;
 import org.hyperledger.besu.ethereum.core.Block;
 import org.hyperledger.besu.ethereum.core.BlockDataGenerator;
 import org.hyperledger.besu.ethereum.core.BlockDataGenerator.BlockOptions;
+import org.hyperledger.besu.ethereum.core.BlockchainSetupUtil;
+import org.hyperledger.besu.ethereum.core.MiningConfiguration;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
+import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.provider.PathBasedWorldStateProvider;
+import org.hyperledger.besu.plugin.services.storage.DataStorageFormat;
 
 import java.util.Optional;
 
@@ -50,7 +54,9 @@ public class DebugReplayBlockTest {
   private final BlockDataGenerator blockDataGenerator = new BlockDataGenerator();
   private final Block block =
       blockDataGenerator.block(new BlockOptions().setBlockNumber(BLOCK_NUMBER));
-  private final Hash originalHead = block.getHeader().getParentHash();
+  // the head is normally at or above the replayed block, so use a hash that is not the parent's,
+  // which is where the replay rewinds to
+  private final Hash originalHead = blockDataGenerator.header(BLOCK_NUMBER + 5).getHash();
 
   private final BlockchainQueries blockchainQueries = mock(BlockchainQueries.class);
   private final Blockchain queriesBlockchain = mock(Blockchain.class);
@@ -109,8 +115,47 @@ public class DebugReplayBlockTest {
     final JsonRpcErrorResponse response = (JsonRpcErrorResponse) request();
 
     assertThat(response.getErrorType()).isEqualTo(RpcErrorType.BLOCK_IMPORT_ERROR);
+    verify(mutableBlockchain).rewindToBlock(BLOCK_NUMBER - 1);
     verify(mutableBlockchain).rewindToBlock(originalHead);
     verify(mutableBlockchain, never()).forwardToBlock(any());
+  }
+
+  @Test
+  public void shouldRestoreHeadOfRealBlockchainWhenReplayFails() {
+    final BlockchainSetupUtil setup = BlockchainSetupUtil.forTesting(DataStorageFormat.BONSAI);
+    setup.importAllBlocks();
+    final MutableBlockchain blockchain = setup.getBlockchain();
+    final Hash headBeforeReplay = blockchain.getChainHeadHash();
+    final long replayedBlockNumber = 10L;
+    assertThat(blockchain.getChainHeadBlockNumber()).isGreaterThan(replayedBlockNumber + 5);
+
+    // without the head's trie log the world state cannot be rolled back to the replayed block's
+    // parent, so the replay fails after the chain head has been rewound
+    ((PathBasedWorldStateProvider) setup.getWorldArchive())
+        .getWorldStateKeyValueStorage()
+        .pruneTrieLog(headBeforeReplay);
+
+    final DebugReplayBlock realMethod =
+        new DebugReplayBlock(
+            new BlockchainQueries(
+                setup.getProtocolSchedule(),
+                blockchain,
+                setup.getWorldArchive(),
+                MiningConfiguration.newDefault()),
+            setup.getProtocolContext(),
+            setup.getProtocolSchedule());
+
+    final JsonRpcErrorResponse response =
+        (JsonRpcErrorResponse)
+            realMethod.response(
+                new JsonRpcRequestContext(
+                    new JsonRpcRequest(
+                        "2.0",
+                        "debug_replayBlock",
+                        new Object[] {"0x" + Long.toHexString(replayedBlockNumber)})));
+
+    assertThat(response.getErrorType()).isEqualTo(RpcErrorType.BLOCK_IMPORT_ERROR);
+    assertThat(blockchain.getChainHeadHash()).isEqualTo(headBeforeReplay);
   }
 
   @Test
