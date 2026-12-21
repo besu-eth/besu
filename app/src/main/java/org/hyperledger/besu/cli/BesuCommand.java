@@ -2355,6 +2355,14 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
     engineConfig.setCorsAllowedDomains(Collections.emptyList());
     engineConfig.setNoAuthRpcApis(Collections.emptyList());
     engineConfig.setAuthenticationAlgorithm(JwtAlgorithm.HS256);
+    if (engineRPCConfig.isEngineAuthDisabled()
+        && jsonRpcConfiguration != null
+        && jsonRpcConfiguration.isAuthenticationEnabled()) {
+      logger.warn(
+          "--engine-jwt-disabled leaves the Engine API unauthenticated while"
+              + " --rpc-http-authentication-enabled is set. Remove --engine-jwt-disabled unless"
+              + " the Engine port is intentionally open without a JWT.");
+    }
     if (!engineRPCConfig.isEngineAuthDisabled()) {
       engineConfig.setAuthenticationEnabled(true);
       if (Objects.nonNull(engineRPCConfig.engineJwtKeyFile())

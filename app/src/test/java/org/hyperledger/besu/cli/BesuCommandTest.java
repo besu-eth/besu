@@ -1831,6 +1831,11 @@ public class BesuCommandTest extends CommandTestAbstract {
         "--rpc-http-enabled", "--engine-jwt-disabled", "--engine-jwt-secret", "/tmp/fakeKey.hex");
     verify(mockRunnerBuilder).engineJsonRpcConfiguration(jsonRpcConfigArgumentCaptor.capture());
     assertThat(jsonRpcConfigArgumentCaptor.getValue().isAuthenticationEnabled()).isFalse();
+    verify(mockLogger, never())
+        .warn(
+            "--engine-jwt-disabled leaves the Engine API unauthenticated while"
+                + " --rpc-http-authentication-enabled is set. Remove --engine-jwt-disabled unless"
+                + " the Engine port is intentionally open without a JWT.");
     assertThat(commandOutput.toString(UTF_8)).isEmpty();
     assertThat(commandErrorOutput.toString(UTF_8)).isEmpty();
   }
@@ -1883,6 +1888,11 @@ public class BesuCommandTest extends CommandTestAbstract {
     assertThat(engineConfig.isAuthenticationEnabled()).isFalse();
     assertThat(engineConfig.getAuthenticationPublicKeyFile()).isNull();
     assertThat(engineConfig.getAuthenticationCredentialsFile()).isNull();
+    verify(mockLogger)
+        .warn(
+            "--engine-jwt-disabled leaves the Engine API unauthenticated while"
+                + " --rpc-http-authentication-enabled is set. Remove --engine-jwt-disabled unless"
+                + " the Engine port is intentionally open without a JWT.");
 
     assertThat(commandOutput.toString(UTF_8)).isEmpty();
     assertThat(commandErrorOutput.toString(UTF_8)).isEmpty();
