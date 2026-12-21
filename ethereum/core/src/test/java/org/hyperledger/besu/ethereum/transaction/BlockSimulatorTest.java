@@ -149,7 +149,7 @@ public class BlockSimulatorTest {
     when(protocolSpec.getGasLimitCalculator()).thenReturn(gasLimitCalculator);
     when(protocolSpec.getFeeMarket()).thenReturn(mock(FeeMarket.class));
     when(protocolSpec.getPreExecutionProcessor()).thenReturn(mock(PreExecutionProcessor.class));
-    when(protocolSpec.getSlotDuration()).thenReturn(Duration.ofSeconds(12));
+    when(protocolSpec.getConfiguredBlockPeriod()).thenReturn(Optional.of(Duration.ofSeconds(12)));
     when(protocolSpec.getBlockGasAccountingStrategy())
         .thenReturn(BlockGasAccountingStrategy.FRONTIER);
     GasCalculator gasCalculator = mock(GasCalculator.class);
@@ -161,7 +161,8 @@ public class BlockSimulatorTest {
   @ParameterizedTest
   @ValueSource(longs = {1000, 2000, 3000, 5000, 6000, 12000, 13000})
   public void shouldUseConsensusPeriodForGapBlocks(final long periodMillis) {
-    when(protocolSpec.getSlotDuration()).thenReturn(Duration.ofMillis(periodMillis));
+    when(protocolSpec.getConfiguredBlockPeriod())
+        .thenReturn(Optional.of(Duration.ofMillis(periodMillis)));
     when(protocolSpec.getBlockRewardProcessor()).thenReturn(mock(BlockRewardProcessor.class));
     final BlockSimulator simulator =
         new BlockSimulator(
@@ -185,8 +186,25 @@ public class BlockSimulatorTest {
   }
 
   @Test
+  public void shouldPreserveTwelveSecondStepForPowGapBlocks() {
+    when(protocolSpec.getSlotDuration()).thenReturn(Duration.ofSeconds(13));
+    when(protocolSpec.getConfiguredBlockPeriod()).thenReturn(Optional.empty());
+    when(protocolSpec.getBlockRewardProcessor()).thenReturn(mock(BlockRewardProcessor.class));
+    final BlockStateCall call =
+        new BlockStateCall(List.of(), BlockOverrides.builder().blockNumber(3L).build(), null);
+    final var results =
+        blockSimulator.process(
+            blockHeader,
+            createSimulationParameter(call),
+            InMemoryKeyValueStorageProvider.createInMemoryWorldState());
+    assertThat(results)
+        .extracting(result -> result.getBlock().getHeader().getTimestamp())
+        .containsExactly(12L, 24L, 36L);
+  }
+
+  @Test
   public void shouldHonorExplicitTimestampWithScheduledPeriod() {
-    when(protocolSpec.getSlotDuration()).thenReturn(Duration.ofSeconds(6));
+    when(protocolSpec.getConfiguredBlockPeriod()).thenReturn(Optional.of(Duration.ofSeconds(6)));
     when(protocolSpec.getBlockRewardProcessor()).thenReturn(mock(BlockRewardProcessor.class));
     final var parameter =
         new BlockSimulationParameter(
@@ -208,8 +226,8 @@ public class BlockSimulatorTest {
   @Test
   public void shouldUseLongerPeriodAtTimestampTransition() {
     final ProtocolSpec longerPeriod = mock(ProtocolSpec.class, delegatesTo(protocolSpec));
-    doReturn(Duration.ofSeconds(5)).when(longerPeriod).getSlotDuration();
-    when(protocolSpec.getSlotDuration()).thenReturn(Duration.ofSeconds(2));
+    doReturn(Optional.of(Duration.ofSeconds(5))).when(longerPeriod).getConfiguredBlockPeriod();
+    when(protocolSpec.getConfiguredBlockPeriod()).thenReturn(Optional.of(Duration.ofSeconds(2)));
     when(protocolSpec.getBlockRewardProcessor()).thenReturn(mock(BlockRewardProcessor.class));
     when(protocolSpec.getHardforkId())
         .thenReturn(org.hyperledger.besu.datatypes.HardforkId.MainnetHardforkId.FRONTIER);

@@ -15,7 +15,7 @@
 package org.hyperledger.besu.consensus.ibft;
 
 import static java.util.Collections.singletonList;
-import static org.assertj.core.api.AssertionsForClassTypes.assertThat;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.hyperledger.besu.consensus.common.bft.BftContextBuilder.setupContextWithBftExtraDataEncoder;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -101,6 +101,33 @@ public class IbftProtocolScheduleTest {
     assertThat(validateHeader(schedule, parentHeader, blockHeader, 0)).isTrue();
     assertThat(validateHeader(schedule, parentHeader, blockHeader, 1)).isTrue();
     assertThat(validateHeader(schedule, parentHeader, blockHeader, 2)).isTrue();
+  }
+
+  @Test
+  public void configuredThirteenSecondPeriodIsPreservedAfterShanghai() {
+    final ObjectNode genesisConfigNode = JsonUtil.createEmptyObjectNode();
+    genesisConfigNode.put("shanghaitime", 0);
+    final MutableBftConfigOptions options =
+        new MutableBftConfigOptions(JsonBftConfigOptions.DEFAULT);
+    options.setBlockPeriodSeconds(13);
+    final BftProtocolSchedule schedule =
+        IbftProtocolScheduleBuilder.create(
+            JsonGenesisConfigOptions.fromJsonObject(genesisConfigNode),
+            new ForksSchedule<>(List.of(new ForkSpec<>(0, options))),
+            false,
+            component.bftExtraDataCodec(),
+            EvmConfiguration.DEFAULT,
+            MiningConfiguration.MINING_DISABLED,
+            new BadBlockManager(),
+            false,
+            BalConfiguration.DEFAULT,
+            new NoOpMetricsSystem(),
+            8_000_000L);
+
+    final ProtocolSpec spec = schedule.getByBlockNumberOrTimestamp(1, 0);
+    assertThat(spec.isPoS()).isFalse();
+    assertThat(spec.getSlotDuration()).hasSeconds(13);
+    assertThat(spec.getConfiguredBlockPeriod()).contains(Duration.ofSeconds(13));
   }
 
   @Test

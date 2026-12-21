@@ -27,6 +27,7 @@ import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.chain.BadBlockManager;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.BlockHeaderTestFixture;
+import org.hyperledger.besu.ethereum.core.ImmutableMiningConfiguration;
 import org.hyperledger.besu.ethereum.core.MiningConfiguration;
 import org.hyperledger.besu.ethereum.mainnet.BalConfiguration;
 import org.hyperledger.besu.ethereum.mainnet.BlockRewardProcessor;
@@ -41,8 +42,11 @@ import org.hyperledger.besu.evm.operation.Push0Operation;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 
 import java.math.BigInteger;
+import java.time.Duration;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 public class MergeProtocolScheduleTest {
 
@@ -207,6 +211,37 @@ public class MergeProtocolScheduleTest {
 
     assertThat(london.getHardforkId()).isEqualTo(PARIS);
     assertProofOfStakeConfigIsEnabled(london);
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {6, 12})
+  public void configuredPeriodSurvivesParisToShanghaiTransition(final int periodSeconds) {
+    final var miningConfiguration =
+        ImmutableMiningConfiguration.builder()
+            .unstable(
+                ImmutableMiningConfiguration.Unstable.builder()
+                    .posSlotDuration(periodSeconds)
+                    .build())
+            .build();
+    final ProtocolSchedule schedule =
+        MergeProtocolSchedule.create(
+            GenesisConfig.mainnet().getConfigOptions(),
+            false,
+            miningConfiguration,
+            new BadBlockManager(),
+            false,
+            BalConfiguration.DEFAULT,
+            new NoOpMetricsSystem(),
+            EvmConfiguration.DEFAULT);
+
+    final ProtocolSpec paris = schedule.getByBlockHeader(blockHeader(17034869L));
+    final ProtocolSpec shanghai =
+        schedule.getByBlockHeader(new BlockHeaderTestFixture().timestamp(1681338455).buildHeader());
+
+    assertThat(paris.getHardforkId()).isEqualTo(PARIS);
+    assertThat(shanghai.getHardforkId()).isEqualTo(SHANGHAI);
+    assertThat(paris.getConfiguredBlockPeriod()).contains(Duration.ofSeconds(periodSeconds));
+    assertThat(shanghai.getConfiguredBlockPeriod()).contains(Duration.ofSeconds(periodSeconds));
   }
 
   private static void assertProofOfStakeConfigIsEnabled(final ProtocolSpec spec) {

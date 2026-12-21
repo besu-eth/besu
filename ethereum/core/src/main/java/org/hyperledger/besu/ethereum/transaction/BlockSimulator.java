@@ -144,8 +144,13 @@ public class BlockSimulator {
             .timestamp(timestamp)
             .blockHeaderFunctions(new MainnetBlockHeaderFunctions())
             .buildBlockHeader();
-    final var duration = protocolSchedule.getByBlockHeader(lookupHeader).getSlotDuration();
-    return Math.max(1L, duration.toSeconds());
+    // Preserve the existing 12-second simulation step when no configured period exists.
+    // PoW's slot duration is an estimate, not a configured block period.
+    return protocolSchedule
+        .getByBlockHeader(lookupHeader)
+        .getConfiguredBlockPeriod()
+        .map(duration -> Math.max(1L, duration.toSeconds()))
+        .orElse(12L);
   }
 
   /**

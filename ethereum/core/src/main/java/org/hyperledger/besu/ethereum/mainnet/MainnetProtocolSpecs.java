@@ -143,7 +143,6 @@ public abstract class MainnetProtocolSpecs {
   private static final HashSet<Address> SPURIOUS_DRAGON_FORCE_DELETE_WHEN_EMPTY_ADDRESSES;
 
   private static final Logger LOG = LoggerFactory.getLogger(MainnetProtocolSpecs.class);
-  private static final int POW_SLOT_TIME_ESTIMATION = 13;
 
   static {
     SPURIOUS_DRAGON_FORCE_DELETE_WHEN_EMPTY_ADDRESSES = new HashSet<>();
@@ -158,7 +157,7 @@ public abstract class MainnetProtocolSpecs {
       final boolean isParallelTxProcessingEnabled,
       final BalConfiguration balConfiguration,
       final MetricsSystem metricsSystem) {
-    return new ProtocolSpecBuilder()
+    return configureSlotDurationFromGenesis(new ProtocolSpecBuilder(), genesisConfigOptions)
         .gasCalculator(FrontierGasCalculator::new)
         .gasLimitCalculatorBuilder(
             (feeMarket, gasCalculator, blobSchedule) -> new FrontierTargetingGasLimitCalculator())
@@ -211,29 +210,30 @@ public abstract class MainnetProtocolSpecs {
         .miningBeneficiaryCalculator(BlockHeader::getCoinbase)
         .evmConfiguration(evmConfiguration)
         .preExecutionProcessor(new FrontierPreExecutionProcessor())
-        .slotDuration(getSlotDurationFromGenesis(genesisConfigOptions))
         .hardforkId(FRONTIER);
   }
 
-  private static Duration getSlotDurationFromGenesis(
-      final GenesisConfigOptions genesisConfigOptions) {
+  private static ProtocolSpecBuilder configureSlotDurationFromGenesis(
+      final ProtocolSpecBuilder builder, final GenesisConfigOptions genesisConfigOptions) {
 
     if (genesisConfigOptions.isIbft2()) {
-      return Duration.ofSeconds(genesisConfigOptions.getBftConfigOptions().getBlockPeriodSeconds());
+      return builder.slotDuration(
+          Duration.ofSeconds(genesisConfigOptions.getBftConfigOptions().getBlockPeriodSeconds()));
     }
     if (genesisConfigOptions.isQbft()) {
-      return Duration.ofSeconds(
-          genesisConfigOptions.getQbftConfigOptions().getBlockPeriodSeconds());
+      return builder.slotDuration(
+          Duration.ofSeconds(genesisConfigOptions.getQbftConfigOptions().getBlockPeriodSeconds()));
     }
     if (genesisConfigOptions.isClique()) {
-      return Duration.ofSeconds(
-          genesisConfigOptions.getCliqueConfigOptions().getBlockPeriodSeconds());
+      return builder.slotDuration(
+          Duration.ofSeconds(
+              genesisConfigOptions.getCliqueConfigOptions().getBlockPeriodSeconds()));
     }
     // if no hints are present in the genesis file, then we are in PoW and there is not predefined
     // block period, so just return an estimation.
     // We also get here if we are in PoS mode, but the right value for PoS slot duration will
     // override this value.
-    return Duration.ofSeconds(POW_SLOT_TIME_ESTIMATION);
+    return builder.powTiming();
   }
 
   public static ProtocolSpecBuilder homesteadDefinition(
