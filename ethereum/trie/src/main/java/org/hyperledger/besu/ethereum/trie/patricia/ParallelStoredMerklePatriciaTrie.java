@@ -41,6 +41,7 @@ import java.util.stream.Collectors;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
+import org.jspecify.annotations.Nullable;
 
 /**
  * A parallel implementation of StoredMerklePatriciaTrie that processes updates in parallel.
@@ -347,8 +348,10 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
                 Collectors.partitioningBy(
                     entry -> entry.getValue().size() > 1 && groupedUpdates.size() > 1,
                     Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue)));
-    final Map<Byte, List<UpdateEntry<V>>> largeGroups = partitionedGroups.get(true);
-    final Map<Byte, List<UpdateEntry<V>>> smallGroups = partitionedGroups.get(false);
+    final Map<Byte, List<UpdateEntry<V>>> largeGroups =
+        Objects.requireNonNull(partitionedGroups.get(true));
+    final Map<Byte, List<UpdateEntry<V>>> smallGroups =
+        Objects.requireNonNull(partitionedGroups.get(false));
 
     final List<ForkJoinTask<Void>> forkJoinTasks = new ArrayList<>();
 
@@ -375,19 +378,26 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
       }
     }
 
-    // Process small groups sequentially in current thread
-    for (final Map.Entry<Byte, List<UpdateEntry<V>>> entry : smallGroups.entrySet()) {
-      final byte nibble = entry.getKey();
-      final List<UpdateEntry<V>> childUpdates = entry.getValue();
-      final Bytes childLocation = TrieBytes.append(location, nibble);
+    try {
+      // Process small groups sequentially in current thread
+      for (final Map.Entry<Byte, List<UpdateEntry<V>>> entry : smallGroups.entrySet()) {
+        final byte nibble = entry.getKey();
+        final List<UpdateEntry<V>> childUpdates = entry.getValue();
+        final Bytes childLocation = TrieBytes.append(location, nibble);
 
-      final Node<V> currentChild = branchWrapper.getPendingChildren().get(nibble);
-      final Node<V> updatedChild =
-          processNode(currentChild, childLocation, depth, childUpdates, maybeCommitCache);
-      branchWrapper.setChild(nibble, updatedChild);
+        final Node<V> currentChild = branchWrapper.getPendingChildren().get(nibble);
+        final Node<V> updatedChild =
+            processNode(currentChild, childLocation, depth, childUpdates, maybeCommitCache);
+        branchWrapper.setChild(nibble, updatedChild);
+      }
+    } finally {
+      // Wait for every forked child even when this thread or a sibling failed, so that no subtask
+      // outlives the traversal and keeps reading through a node loader whose storage the caller
+      // may close as soon as the exception reaches it.
+      forkJoinTasks.forEach(ForkJoinTask::quietlyJoin);
     }
 
-    // Join all tasks
+    // Rethrow the first failure among the forked children
     forkJoinTasks.forEach(ForkJoinTask::join);
 
     // Apply all child updates
@@ -671,7 +681,7 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
       final Bytes remainingPath = entry.path.slice(pathOffset);
       final PathNodeVisitor<V> visitor =
           entry.isMerge()
-              ? getDeferredPutVisitor(entry.merger())
+              ? getDeferredPutVisitor(Objects.requireNonNull(entry.merger()))
               : (entry.value.isPresent() ? getPutVisitor(entry.value.get()) : getRemoveVisitor());
       updatedNode = updatedNode.accept(visitor, remainingPath);
     }
@@ -768,7 +778,7 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
    *     traversal
    */
   private record UpdateEntry<V>(
-      Bytes path, Optional<V> value, Function<Optional<V>, Optional<V>> merger) {
+      Bytes path, Optional<V> value, @Nullable Function<Optional<V>, Optional<V>> merger) {
     boolean isMerge() {
       return merger != null;
     }
@@ -807,8 +817,10 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
   private static class CommitCache {
     private final Map<Bytes, NodeData> cache = new ConcurrentHashMap<>();
 
-    void store(final Bytes location, final Bytes32 hash, final Bytes encodedBytes) {
-      cache.put(location, new NodeData(hash, encodedBytes));
+    void store(final @Nullable Bytes location, final Bytes32 hash, final Bytes encodedBytes) {
+      // Bonsai paths always pass a location; Bytes.EMPTY is the root. Mapping null to EMPTY would
+      // silently overwrite the root cache entry.
+      cache.put(Objects.requireNonNull(location, "location"), new NodeData(hash, encodedBytes));
     }
 
     void flushTo(final NodeUpdater nodeUpdater) {

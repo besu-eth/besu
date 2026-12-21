@@ -17,6 +17,7 @@ package org.hyperledger.besu.ethereum.api.jsonrpc.ipc;
 import static org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType.INVALID_REQUEST;
 
 import org.hyperledger.besu.ethereum.api.handlers.JsonRpcParserHandler;
+import org.hyperledger.besu.ethereum.api.jsonrpc.JsonRpcConfiguration;
 import org.hyperledger.besu.ethereum.api.jsonrpc.JsonRpcObjectMapperFactory;
 import org.hyperledger.besu.ethereum.api.jsonrpc.execution.JsonRpcExecutor;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.JsonRpcRequest;
@@ -65,6 +66,7 @@ public class JsonRpcIpcService {
   private final Path path;
   private final JsonRpcExecutor jsonRpcExecutor;
   private final Optional<SubscriptionManager> subscriptionManager;
+  private final int maxBatchSize;
   private NetServer netServer;
 
   public JsonRpcIpcService(final Vertx vertx, final Path path, final JsonRpcExecutor rpcExecutor) {
@@ -76,10 +78,31 @@ public class JsonRpcIpcService {
       final Path path,
       final JsonRpcExecutor rpcExecutor,
       final Optional<SubscriptionManager> subscriptionManager) {
+    this(
+        vertx, path, rpcExecutor, subscriptionManager, JsonRpcConfiguration.DEFAULT_MAX_BATCH_SIZE);
+  }
+
+  /**
+   * Creates a service that rejects batches larger than {@code maxBatchSize}, as the HTTP transport
+   * does.
+   *
+   * @param vertx the vertx instance
+   * @param path the path of the IPC socket
+   * @param rpcExecutor the executor for the requests
+   * @param subscriptionManager the subscription manager, if subscriptions are enabled
+   * @param maxBatchSize the maximum number of requests in a batch; zero or less means no limit
+   */
+  public JsonRpcIpcService(
+      final Vertx vertx,
+      final Path path,
+      final JsonRpcExecutor rpcExecutor,
+      final Optional<SubscriptionManager> subscriptionManager,
+      final int maxBatchSize) {
     this.vertx = vertx;
     this.path = path;
     this.jsonRpcExecutor = rpcExecutor;
     this.subscriptionManager = subscriptionManager;
+    this.maxBatchSize = maxBatchSize;
   }
 
   public Future<NetServer> start() {
@@ -180,6 +203,8 @@ public class JsonRpcIpcService {
       final AtomicBoolean closedSocket) {
     if (batchJsonRpcRequest.isEmpty()) {
       errorReturn(socket, null, RpcErrorType.INVALID_REQUEST);
+    } else if (JsonRpcConfiguration.exceedsMaxBatchSize(maxBatchSize, batchJsonRpcRequest.size())) {
+      errorReturn(socket, null, RpcErrorType.EXCEEDS_RPC_MAX_BATCH_SIZE);
     } else {
       vertx
           .<List<JsonRpcResponse>>executeBlocking(

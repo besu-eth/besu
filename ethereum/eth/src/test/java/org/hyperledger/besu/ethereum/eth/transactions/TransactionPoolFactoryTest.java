@@ -366,7 +366,7 @@ public class TransactionPoolFactoryTest {
                 EthProtocolConfiguration.DEFAULT_MAX_TRANSACTIONS_MESSAGE_SIZE + 1)));
 
     verify(peer).disconnect(DisconnectReason.BREACH_OF_PROTOCOL_MALFORMED_MESSAGE_RECEIVED);
-    verify(ethScheduler, never()).scheduleTxWorkerTask(any());
+    verify(ethScheduler, never()).scheduleTxWorkerTask(any(), any());
   }
 
   @Test
@@ -381,7 +381,7 @@ public class TransactionPoolFactoryTest {
                 EthProtocolConfiguration.DEFAULT_MAX_TRANSACTIONS_MESSAGE_SIZE)));
 
     verify(peer, never()).disconnect(any());
-    verify(ethScheduler).scheduleTxWorkerTask(any());
+    verify(ethScheduler).scheduleTxWorkerTask(any(), any());
   }
 
   @Test
@@ -397,7 +397,7 @@ public class TransactionPoolFactoryTest {
                     + 1)));
 
     verify(peer).disconnect(DisconnectReason.BREACH_OF_PROTOCOL_MALFORMED_MESSAGE_RECEIVED);
-    verify(ethScheduler, never()).scheduleTxWorkerTask(any());
+    verify(ethScheduler, never()).scheduleTxWorkerTask(any(), any());
   }
 
   @Test
@@ -412,7 +412,7 @@ public class TransactionPoolFactoryTest {
                 EthProtocolConfiguration.DEFAULT.getMaxNewPooledTransactionHashesMessageSize())));
 
     verify(peer, never()).disconnect(any());
-    verify(ethScheduler).scheduleTxWorkerTask(any());
+    verify(ethScheduler).scheduleTxWorkerTask(any(), any());
   }
 
   private NewPooledTransactionHashesMessageHandler enabledAnnouncementsMessageHandler() {

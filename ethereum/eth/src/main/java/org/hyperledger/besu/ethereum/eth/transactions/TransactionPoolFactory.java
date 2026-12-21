@@ -76,7 +76,7 @@ public class TransactionPoolFactory {
             transactionTracker, ethProtocolConfiguration.getMaxAnnouncementsPerMessage());
 
     final TransactionEventNotifier transactionEventNotifier =
-        new TransactionEventNotifier(ethContext.getScheduler());
+        new TransactionEventNotifier(ethContext.getScheduler(), metrics);
 
     return createTransactionPool(
         protocolSchedule,
@@ -130,7 +130,9 @@ public class TransactionPoolFactory {
                 ethContext,
                 transactionTracker,
                 transactionsMessageSender,
-                newPooledTransactionHashesMessageSender),
+                newPooledTransactionHashesMessageSender,
+                transactionPoolConfiguration.getUnstable().getFullBroadcastMaxPeers(),
+                transactionPoolConfiguration.getUnstable().getRelayRemoteAsHashes()),
             ethContext,
             metrics,
             transactionPoolConfiguration,
@@ -145,6 +147,7 @@ public class TransactionPoolFactory {
                 transactionPool,
                 metrics,
                 ethProtocolConfiguration.getMaxTransactionsPerMessage()),
+            metrics,
             transactionPoolConfiguration.getUnstable().getTxMessageKeepAliveSeconds(),
             ethProtocolConfiguration.getMaxTransactionsMessageSize());
 
@@ -159,6 +162,7 @@ public class TransactionPoolFactory {
                 metrics,
                 ethProtocolConfiguration.getMaxTransactionsMessageSize(),
                 ethProtocolConfiguration.getMaxAnnouncementsPerMessage()),
+            metrics,
             transactionPoolConfiguration.getUnstable().getTxMessageKeepAliveSeconds(),
             ethProtocolConfiguration.getMaxNewPooledTransactionHashesMessageSize());
 
