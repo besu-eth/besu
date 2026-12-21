@@ -24,6 +24,7 @@ import org.hyperledger.besu.ethereum.trie.MerkleTrie;
 import org.hyperledger.besu.ethereum.trie.MerkleTrieException;
 import org.hyperledger.besu.ethereum.trie.RangeManager;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.account.BonsaiAccount;
+import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.trienode.TrieNodeCapture;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.trienode.TrieNodeKey;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.BonsaiWorldState;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.accumulator.BonsaiValue;
@@ -45,6 +46,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.function.BiFunction;
+import java.util.function.Function;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
@@ -173,8 +175,10 @@ public class DefaultStateRootCommitter implements StateRootCommitter {
         }
       }
 
-      sink.commitTrie(
-          accountTrie, (location, hash, value) -> u -> u.putTrieNode(location, hash, value));
+      commitTrie(
+          accountTrie,
+          Function.identity(),
+          (location, hash, value) -> u -> u.putTrieNode(location, hash, value));
       writeSink.addAll(writes);
       return Hash.wrap(accountTrie.getRootHash());
     }
@@ -234,12 +238,37 @@ public class DefaultStateRootCommitter implements StateRootCommitter {
       }
 
       if (!accountDeleted) {
-        sink.commitTrie(
+        commitTrie(
             storageTrie,
+            location -> TrieNodeKey.of(updatedAddressHash, location),
             (location, nodeHash, value) ->
                 u -> u.putTrieNode(TrieNodeKey.of(updatedAddressHash, location), nodeHash, value));
       }
       return accountDeleted ? Hash.EMPTY_TRIE_HASH : Hash.wrap(storageTrie.getRootHash());
+    }
+
+    /**
+     * Commits the trie through the sink, and records the nodes it writes when node history is kept.
+     * Frozen storage is included: a block run on a frozen copy is the one whose history is kept, so
+     * its commit still runs, in memory.
+     */
+    private void commitTrie(
+        final MerkleTrie<Bytes, Bytes> trie,
+        final Function<Bytes, Bytes> keyOf,
+        final TrieWriteOf writeOf) {
+      final TrieNodeCapture capture = bonsai.getNodeCapture();
+      if (capture == null) {
+        sink.commitTrie(trie, writeOf);
+      } else if (sink.isFrozen()) {
+        trie.commit((location, hash, value) -> capture.written(keyOf.apply(location), value));
+      } else {
+        sink.commitTrie(
+            trie,
+            (location, hash, value) -> {
+              capture.written(keyOf.apply(location), value);
+              return writeOf.apply(location, hash, value);
+            });
+      }
     }
 
     /** The root of the account's storage trie before the block's slot changes. */

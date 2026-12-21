@@ -38,6 +38,7 @@ import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList.S
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessListAccountLookup;
 import org.hyperledger.besu.ethereum.trie.MerkleTrie;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiWorldStateKeyValueStorage;
+import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.trienode.BonsaiTrieNodeStrategy;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.BonsaiWorldState;
 import org.hyperledger.besu.ethereum.trie.patricia.ParallelStoredMerklePatriciaTrie;
 import org.hyperledger.besu.ethereum.trie.patricia.StoredMerklePatriciaTrie;
@@ -128,6 +129,7 @@ class BalStateRootCommitterCancellationTest {
     final BonsaiWorldStateKeyValueStorage storage = mock(BonsaiWorldStateKeyValueStorage.class);
     when(storage.getAccount(any())).thenReturn(Optional.empty());
     when(parentWorldState.getWorldStateStorage()).thenReturn(storage);
+    when(storage.getTrieNodeStrategy()).thenReturn(new BonsaiTrieNodeStrategy());
     when(parentWorldState.createAccountStateTrie())
         .thenAnswer(
             invocation ->
