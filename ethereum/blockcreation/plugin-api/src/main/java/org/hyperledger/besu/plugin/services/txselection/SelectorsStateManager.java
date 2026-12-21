@@ -126,6 +126,24 @@ public class SelectorsStateManager {
   }
 
   /**
+   * Commits the working state, then runs the action. If it throws a RuntimeException, the commit is
+   * undone.
+   *
+   * @param afterCommit the action to run once the state is committed
+   */
+  public void commit(final Runnable afterCommit) {
+    final var previousCommittedState = committedState;
+    commit();
+    try {
+      afterCommit.run();
+    } catch (final RuntimeException e) {
+      committedState = previousCommittedState;
+      rollback();
+      throw e;
+    }
+  }
+
+  /**
    * Discards the current working state and prepare a new working state based on the just committed
    * state
    */
