@@ -1145,7 +1145,8 @@ class FrameTransactionProcessorTest {
     assertThat(result.getValidationResult().getErrorMessage()).isEqualTo("VERIFY frame 1 failed");
   }
 
-  private static final Bytes SET_DELEGATE_SELECTOR = Bytes.fromHexString("0xca5eb5e1");
+  // EIP-8141 SET_DELEGATE_SELECTOR
+  private static final Bytes SET_DELEGATE_SELECTOR = Bytes.of(0x00);
   private static final long AUTH_BASE_STATE_GAS = 23L * 1530L;
 
   private static Bytes setDelegateData(final Address delegate) {
@@ -1244,7 +1245,7 @@ class FrameTransactionProcessorTest {
   static Stream<Arguments> invalidSetDelegateData() {
     final Address delegate = Address.fromHexString("0x2000000000000000000000000000000000000002");
     return Stream.of(
-        Arguments.of("short", setDelegateData(delegate).slice(0, 23)),
+        Arguments.of("short", setDelegateData(delegate).slice(0, 20)),
         Arguments.of("long", Bytes.concatenate(setDelegateData(delegate), Bytes.of(0))),
         Arguments.of("zero_delegate", setDelegateData(Address.ZERO)),
         Arguments.of("default_account", setDelegateData(DefaultCode.DEFAULT_ACCOUNT)));
@@ -1328,9 +1329,7 @@ class FrameTransactionProcessorTest {
   void otherSenderFramesRunAsEmptyCode() {
     final Frame otherSelector =
         setDelegateFrame(
-            0,
-            STATE_LIMIT,
-            Bytes.concatenate(Bytes.fromHexString("0xca5eb5e0"), contractAddress.getBytes()));
+            0, STATE_LIMIT, Bytes.concatenate(Bytes.of(0x03), contractAddress.getBytes()));
     final Frame otherTarget =
         new Frame(
             Frame.MODE_SENDER,
@@ -1381,7 +1380,8 @@ class FrameTransactionProcessorTest {
   }
 
   private static Bytes setKeyData(final Address verifier, final Bytes key) {
-    return Bytes.concatenate(DefaultCode.SET_KEY_SELECTOR, verifier.getBytes(), key);
+    // EIP-8141 SET_KEY_SELECTOR
+    return Bytes.concatenate(Bytes.of(0x01), verifier.getBytes(), key);
   }
 
   /** Makes the sender a keyed account with the key stored in its storage. */
@@ -1431,35 +1431,50 @@ class FrameTransactionProcessorTest {
   }
 
   /**
-   * An account with {@code 0xef0100 || DEFAULT_ACCOUNT} keeps its ECDSA key: its frames run the
-   * default code without loading the delegate, and set-delegate replaces the indicator without new
-   * state.
+   * An EIP-7702 delegation {@code 0xef0100 || DEFAULT_ACCOUNT} does not run the default code: its
+   * frames follow it to the empty code at DEFAULT_ACCOUNT, so its VERIFY frame returns without
+   * approving.
    */
   @Test
-  void anEcdsaDelegationToTheDefaultCodeRunsTheDefaultCodeWithoutTheDelegate() {
+  void anEcdsaDelegationToTheDefaultAccountCannotApprove() {
     deploy(sender, delegation("0xef0100", DefaultCode.DEFAULT_ACCOUNT));
-    final Transaction transaction =
-        signedFrameTransaction(
-            0,
-            List.of(
-                selfVerifyFrame(),
-                bodyFrame(Frame.MODE_DEFAULT, 0, sender),
-                setDelegateFrame(0, STATE_LIMIT, setDelegateData(contractAddress))));
 
     final TransactionProcessingResult result =
-        process(transaction, Optional.of(new AccessLocationTracker(1, false)));
+        process(signedFrameTransaction(0, List.of(selfVerifyFrame())));
+
+    assertThat(result.isInvalid()).isTrue();
+    assertThat(result.getValidationResult().getErrorMessage())
+        .isEqualTo("no frame approved payment for the transaction");
+  }
+
+  /**
+   * A frame at an account with {@code 0xef0100 || DEFAULT_ACCOUNT} follows the delegation as for
+   * any address without code: it pays the access to DEFAULT_ACCOUNT and records it, which a frame
+   * at a keyed account does not.
+   */
+  @Test
+  void aFrameFollowsAnEcdsaDelegationToTheDefaultAccount() {
+    deploy(secondContractAddress, delegation("0xef0100", DefaultCode.DEFAULT_ACCOUNT));
+    deploy(contractAddress, delegation("0xef0101", DefaultCode.DEFAULT_ACCOUNT));
+
+    final TransactionProcessingResult result =
+        process(
+            signedFrameTransaction(
+                0,
+                List.of(
+                    selfVerifyFrame(),
+                    bodyFrame(Frame.MODE_DEFAULT, 0, secondContractAddress),
+                    bodyFrame(Frame.MODE_DEFAULT, 0, contractAddress))),
+            Optional.of(new AccessLocationTracker(1, false)));
 
     assertThat(result.isSuccessful()).isTrue();
     assertThat(statuses(result)).containsOnly(FrameReceipt.STATUS_SUCCESS);
-    // Only the warm entry access: nothing is charged for DEFAULT_ACCOUNT.
-    assertThat(receipt(result, 1).executionGasUsed()).isEqualTo(100L);
-    assertThat(receipt(result, 2).executionGasUsed()).isEqualTo(100L);
-    assertThat(receipt(result, 3).executionGasUsed()).isEqualTo(100L + 9_000L);
-    assertThat(receipt(result, 3).stateGasUsed()).isZero();
-    assertThat(worldState.get(sender).getCode()).isEqualTo(delegation("0xef0101", contractAddress));
+    // The cold entry access, and for the ECDSA delegation the cold access to DEFAULT_ACCOUNT.
+    assertThat(receipt(result, 2).executionGasUsed()).isEqualTo(2 * GAS.getColdAccountAccessCost());
+    assertThat(receipt(result, 3).executionGasUsed()).isEqualTo(GAS.getColdAccountAccessCost());
     assertThat(result.getPartialBlockAccessView().orElseThrow().accountChanges())
         .extracting(PartialBlockAccessView.AccountChanges::getAddress)
-        .doesNotContain(DefaultCode.DEFAULT_ACCOUNT);
+        .contains(DefaultCode.DEFAULT_ACCOUNT);
   }
 
   /** A keyed account approves with a proof of its stored key, read as two cold SLOADs. */
@@ -1601,21 +1616,12 @@ class FrameTransactionProcessorTest {
         .isEqualTo(delegation("0xef0101", DefaultCode.DEFAULT_ACCOUNT));
   }
 
-  static Stream<Arguments> setKeyStartingCode() {
-    return Stream.of(
-        Arguments.of("no_code", Bytes.EMPTY, AUTH_BASE_STATE_GAS),
-        Arguments.of("ecdsa_delegation", delegation("0xef0100", DefaultCode.DEFAULT_ACCOUNT), 0L));
-  }
-
   /**
    * Set-key turns the sender's ECDSA key off and stores a new key, which the next transaction
-   * proves instead. An indicator the sender already holds is replaced without new state.
+   * proves instead. A sender that is not keyed has no code, so the indicator is always new state.
    */
-  @ParameterizedTest(name = "{0}")
-  @MethodSource("setKeyStartingCode")
-  void setKeyMakesTheSenderAKeyedAccount(
-      final String name, final Bytes startingCode, final long indicatorStateGas) {
-    deploy(sender, startingCode);
+  @Test
+  void setKeyMakesTheSenderAKeyedAccount() {
     final Bytes newKey = Bytes32.leftPad(keyAddress.getBytes());
     final Transaction transaction =
         ProofFrames.sign(
@@ -1648,7 +1654,7 @@ class FrameTransactionProcessorTest {
                 + sstoreCost(words.get(0), UInt256.ZERO, true)
                 + sstoreCost(words.get(1), UInt256.ZERO, true));
     assertThat(receipt(result, 3).stateGasUsed())
-        .isEqualTo(indicatorStateGas + 2 * STORAGE_SET_STATE_GAS);
+        .isEqualTo(AUTH_BASE_STATE_GAS + 2 * STORAGE_SET_STATE_GAS);
     assertThat(worldState.get(sender).getCode())
         .isEqualTo(delegation("0xef0101", DefaultCode.DEFAULT_ACCOUNT));
     assertThat(List.of(keyWord(0), keyWord(1))).isEqualTo(words);
@@ -1736,7 +1742,7 @@ class FrameTransactionProcessorTest {
         Arguments.of(
             "short",
             setKeyData(Address.SECP256K1_VERIFIER, Bytes32.leftPad(account.getBytes()))
-                .slice(0, 55)),
+                .slice(0, 52)),
         Arguments.of("long", setKeyData(account, Bytes.wrap(new byte[65]).not())),
         Arguments.of("unproven_new_key", setKeyData(account, KEY_64)),
         Arguments.of("zero_key", setKeyData(Address.SECP256K1_VERIFIER, Bytes32.ZERO)));
@@ -1840,7 +1846,7 @@ class FrameTransactionProcessorTest {
   /** A verifier cannot be delegated, to the default code either. */
   @Test
   void aProofFrameAtAnAccountDelegatedToTheDefaultCodeHalts() {
-    deploy(contractAddress, delegation("0xef0100", DefaultCode.DEFAULT_ACCOUNT));
+    deploy(contractAddress, delegation("0xef0101", DefaultCode.DEFAULT_ACCOUNT));
 
     final TransactionProcessingResult result =
         process(

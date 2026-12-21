@@ -333,9 +333,13 @@ class FrameValidationPrefixSimulationTest {
     return check(tx, worldState.updater());
   }
 
-  /** An account with 0xef0100 || DEFAULT_ACCOUNT keeps its ECDSA key, which is checked directly. */
+  /**
+   * An EIP-7702 delegation 0xef0100 || DEFAULT_ACCOUNT is an ordinary delegation to an address
+   * without code: the simulation runs that empty code, which never approves, even with a proof of
+   * the sender's ECDSA key.
+   */
   @Test
-  void anEcdsaDelegationToTheDefaultCodeIsEvaluatedDirectly() {
+  void anEcdsaDelegationToTheDefaultAccountIsSimulatedAndCannotApprove() {
     final Bytes delegation = defaultCodeDelegation(CodeDelegationHelper.CODE_DELEGATION_PREFIX);
     final Transaction signed =
         ProofFrames.sign(
@@ -343,12 +347,7 @@ class FrameValidationPrefixSimulationTest {
             0,
             SENDER_KEYS);
 
-    assertThat(check(signed, worldState.updater())).isEqualTo(ValidationResult.valid());
-    final ValidationResult<TransactionInvalidReason> unproven =
-        simulate(delegation, List.of(selfVerify()));
-    assertThat(unproven.getInvalidReason())
-        .isEqualTo(TransactionInvalidReason.FRAME_MEMPOOL_POLICY_VIOLATION);
-    assertThat(unproven.getErrorMessage()).contains("no proof frame proves");
+    assertThat(check(signed, worldState.updater()).isValid()).isFalse();
   }
 
   private static Bytes defaultCodeDelegation(final Bytes prefix) {

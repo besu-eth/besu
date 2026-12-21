@@ -47,16 +47,11 @@ public final class DefaultCode {
   public static final UInt256 KEY_SLOT =
       UInt256.fromHexString("0x4cf110af0614b7abfdf5bfd60516d2af6541bc1d8bea938b4179b8d8c495c500");
 
-  /**
-   * EIP-8141 {@code SET_KEY_SELECTOR}, the first four bytes of keccak256("setKey(address,bytes)").
-   */
-  static final Bytes SET_KEY_SELECTOR = Bytes.fromHexString("0x327ef592");
+  /** EIP-8141 {@code SET_KEY_SELECTOR}, the one-byte selector of the set-key operation. */
+  static final Bytes SET_KEY_SELECTOR = Bytes.of(0x01);
 
   /** The largest key that two words hold next to the verifier and the length byte. */
   private static final int MAX_TWO_WORD_KEY_SIZE = 2 * Bytes32.SIZE - Address.SIZE - 1;
-
-  private static final Bytes ECDSA_ENABLED_DELEGATION =
-      Bytes.concatenate(CodeDelegationHelper.CODE_DELEGATION_PREFIX, DEFAULT_ACCOUNT.getBytes());
 
   private static final Bytes KEYED_ACCOUNT_CODE =
       Bytes.concatenate(
@@ -73,22 +68,14 @@ public final class DefaultCode {
   private DefaultCode() {}
 
   /**
-   * Whether the code is a delegation indicator that designates {@link #DEFAULT_ACCOUNT}, with
-   * either prefix. A frame whose target holds it runs the default code, unless it is a proof frame.
+   * Whether the code delegates the account to the default code, which makes it a keyed account: a
+   * frame whose target holds it runs the default code, unless it is a proof frame, and the default
+   * code authenticates it against the key in its storage instead of its address. An EIP-7702
+   * delegation {@code 0xef0100 || DEFAULT_ACCOUNT} is an ordinary delegation to an address without
+   * code.
    *
    * @param code the account's code, possibly null
-   * @return true for {@code 0xef0100 || DEFAULT_ACCOUNT} and {@code 0xef0101 || DEFAULT_ACCOUNT}
-   */
-  public static boolean isDelegatedToDefaultCode(final Bytes code) {
-    return ECDSA_ENABLED_DELEGATION.equals(code) || KEYED_ACCOUNT_CODE.equals(code);
-  }
-
-  /**
-   * Whether the code makes the account a keyed account, which the default code authenticates
-   * against the key in its storage instead of its address.
-   *
-   * @param code the account's code, possibly null
-   * @return true for {@code 0xef0101 || DEFAULT_ACCOUNT}
+   * @return true only for {@code 0xef0101 || DEFAULT_ACCOUNT}
    */
   public static boolean isKeyedAccount(final Bytes code) {
     return KEYED_ACCOUNT_CODE.equals(code);

@@ -77,11 +77,13 @@ public class FrameTransactionProcessor {
 
   private static final Logger LOG = LoggerFactory.getLogger(FrameTransactionProcessor.class);
 
-  /** The first four bytes of keccak256("setDelegate(address)"). */
-  private static final Bytes SET_DELEGATE_SELECTOR = Bytes.fromHexString("0xca5eb5e1");
+  /**
+   * EIP-8141 {@code SET_DELEGATE_SELECTOR}, the one-byte selector of the set-delegate operation.
+   */
+  private static final Bytes SET_DELEGATE_SELECTOR = Bytes.of(0x00);
 
-  /** The selector followed by a 20-byte delegate. */
-  private static final int SET_DELEGATE_DATA_LENGTH = 24;
+  /** EIP-8141 {@code SET_DELEGATE_DATA_LENGTH}: the selector followed by a 20-byte delegate. */
+  private static final int SET_DELEGATE_DATA_LENGTH = 21;
 
   /** The selector, a 20-byte verifier and the shortest key. */
   private static final int MIN_SET_KEY_DATA_LENGTH =
@@ -385,12 +387,11 @@ public class FrameTransactionProcessor {
           targetAccount == null
               || targetAccount.getCodeHash() == null
               || targetAccount.getCodeHash().equals(Hash.EMPTY);
-      // EIP-8141: outside a proof frame, a delegation to the default code runs the default code,
-      // which does not follow the indicator and loads nothing from DEFAULT_ACCOUNT.
+      // EIP-8141: outside a proof frame, a keyed account (0xef0101 || DEFAULT_ACCOUNT) runs the
+      // default code, which does not follow the indicator and loads nothing from DEFAULT_ACCOUNT.
+      // An EIP-7702 0xef0100 || DEFAULT_ACCOUNT is followed as an ordinary delegation.
       final boolean delegatedToDefaultCode =
-          !isProof
-              && !hasEmptyCode
-              && DefaultCode.isDelegatedToDefaultCode(targetAccount.getCode());
+          !isProof && !hasEmptyCode && DefaultCode.isKeyedAccount(targetAccount.getCode());
       final MessageCallProcessor frameCallProcessor =
           isProof ? proofMessageCallProcessor : messageCallProcessor;
 
@@ -905,8 +906,9 @@ public class FrameTransactionProcessor {
   /**
    * Writes an ECDSA-disabled delegation for the sender, with the charges of the set-delegate
    * operation: the sender's account if it does not exist, the write, and the state of a new
-   * indicator if the sender has no code. An account delegated to the default code replaces the
-   * indicator it holds, which creates no state.
+   * indicator if the sender has no code. A keyed account replaces the indicator it holds, which
+   * creates no state. The set-key operation writes the indicator only for a sender that is not
+   * keyed, whose code is therefore empty, so it always pays for a new indicator.
    *
    * @return false if a charge is unaffordable
    */

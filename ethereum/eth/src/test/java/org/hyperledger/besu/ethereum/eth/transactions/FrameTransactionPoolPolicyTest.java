@@ -111,7 +111,7 @@ class FrameTransactionPoolPolicyTest {
             "execution limit at the cap",
             List.of(selfVerify(Optional.empty(), MAX_SELF_VERIFY_EXECUTION_GAS, 0L))),
         Arguments.of(
-            "state limit at the cap", List.of(selfVerify(Optional.empty(), 5_000L, 500_000L))),
+            "state limit at the cap", List.of(selfVerify(Optional.empty(), 5_000L, 600_000L))),
         Arguments.of("expiry_verify, self_verify", List.of(EXPIRY_VERIFY, SELF_VERIFY)),
         Arguments.of(
             "spamoor default: expiry_verify, self_verify, user_op",
@@ -218,7 +218,7 @@ class FrameTransactionPoolPolicyTest {
             "execution limit below the warm access",
             List.of(selfVerify(Optional.empty(), 99L, 0L))),
         Arguments.of(
-            "state limit of 500_001", List.of(selfVerify(Optional.empty(), 5_000L, 500_001L))),
+            "state limit of 600_001", List.of(selfVerify(Optional.empty(), 5_000L, 600_001L))),
         Arguments.of(
             "state limit of 2^64 - 1", List.of(selfVerify(Optional.empty(), 5_000L, -1L))));
   }
