@@ -37,7 +37,7 @@ class ArchiveFlatHistoryKeysTest {
     assertThat(key)
         .isEqualTo(
             Bytes.concatenate(
-                ACCOUNT.getBytes(), Bytes.ofUnsignedLong(10), BLOCK_HASH.getBytes().slice(0, 4)));
+                ACCOUNT.getBytes(), Bytes.ofUnsignedLong(10), BLOCK_HASH.getBytes().slice(0, 8)));
   }
 
   @Test
@@ -50,7 +50,7 @@ class ArchiveFlatHistoryKeysTest {
                 ACCOUNT.getBytes(),
                 SLOT.getBytes(),
                 Bytes.ofUnsignedLong(10),
-                BLOCK_HASH.getBytes().slice(0, 4)));
+                BLOCK_HASH.getBytes().slice(0, 8)));
   }
 
   @Test
@@ -62,6 +62,28 @@ class ArchiveFlatHistoryKeysTest {
     assertThat(suffix.block()).isEqualTo(10);
     assertThat(suffix.matchesTag(BLOCK_HASH)).isTrue();
     assertThat(suffix.matchesTag(OTHER_BLOCK_HASH)).isFalse();
+  }
+
+  @Test
+  void blocksWhoseHashesShareFourBytesGetDifferentKeys() {
+    final Hash canonical = Hash.fromHexString("0x" + "11223344" + "00".repeat(28));
+    final Hash ground = Hash.fromHexString("0x" + "11223344" + "ff".repeat(28));
+    final ArchiveFlatHistoryKeys.RowSuffix suffix =
+        keys.parseSuffix(ACCOUNT.getBytes(), keys.accountKey(ACCOUNT, 10, canonical)).orElseThrow();
+
+    assertThat(keys.accountKey(ACCOUNT, 10, ground))
+        .isNotEqualTo(keys.accountKey(ACCOUNT, 10, canonical));
+    assertThat(suffix.matchesTag(ground)).isFalse();
+  }
+
+  @Test
+  void parseSuffixReadsAStorageRowUnderItsAccountAndSlot() {
+    final Bytes prefix = Bytes.concatenate(ACCOUNT.getBytes(), SLOT.getBytes());
+    final ArchiveFlatHistoryKeys.RowSuffix suffix =
+        keys.parseSuffix(prefix, keys.storageKey(ACCOUNT, SLOT, 10, BLOCK_HASH)).orElseThrow();
+
+    assertThat(suffix.block()).isEqualTo(10);
+    assertThat(suffix.matchesTag(BLOCK_HASH)).isTrue();
   }
 
   @Test
@@ -84,9 +106,9 @@ class ArchiveFlatHistoryKeysTest {
   void firstKeyAfterABlockFallsBetweenItsRowsAndTheNextBlocks() {
     final Bytes seek = keys.firstKeyAfter(ACCOUNT.getBytes(), 10);
     final Bytes highestAtBlock =
-        Bytes.concatenate(ACCOUNT.getBytes(), Bytes.ofUnsignedLong(10), Bytes.repeat((byte) -1, 4));
+        Bytes.concatenate(ACCOUNT.getBytes(), Bytes.ofUnsignedLong(10), Bytes.repeat((byte) -1, 8));
     final Bytes lowestAtNextBlock =
-        Bytes.concatenate(ACCOUNT.getBytes(), Bytes.ofUnsignedLong(11), Bytes.repeat((byte) 0, 4));
+        Bytes.concatenate(ACCOUNT.getBytes(), Bytes.ofUnsignedLong(11), Bytes.repeat((byte) 0, 8));
 
     assertThat(seek.compareTo(highestAtBlock)).isPositive();
     assertThat(seek.compareTo(lowestAtNextBlock)).isNotPositive();

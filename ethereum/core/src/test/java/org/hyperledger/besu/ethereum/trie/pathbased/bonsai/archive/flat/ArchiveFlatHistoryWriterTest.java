@@ -162,7 +162,7 @@ class ArchiveFlatHistoryWriterTest {
 
     assertThat(db.streamKeys(ACCOUNT_STORAGE_ARCHIVE)).isEmpty();
     // only the coverage keys, which are shorter than any history key
-    assertThat(db.streamKeys(ACCOUNT_INFO_STATE_ARCHIVE).filter(k -> k.length >= 44)).isEmpty();
+    assertThat(db.streamKeys(ACCOUNT_INFO_STATE_ARCHIVE).filter(k -> k.length >= 48)).isEmpty();
   }
 
   @Test
@@ -178,7 +178,7 @@ class ArchiveFlatHistoryWriterTest {
 
     assertThat(db.get(ACCOUNT_INFO_STATE_ARCHIVE, accountKey(first))).isPresent();
     assertThat(db.get(ACCOUNT_INFO_STATE_ARCHIVE, accountKey(second))).isPresent();
-    assertThat(db.streamKeys(ACCOUNT_INFO_STATE_ARCHIVE).filter(k -> k.length == 44).count())
+    assertThat(db.streamKeys(ACCOUNT_INFO_STATE_ARCHIVE).filter(k -> k.length == 48).count())
         .isEqualTo(2);
   }
 
@@ -386,7 +386,7 @@ class ArchiveFlatHistoryWriterTest {
                 .isPresent()
                 .get()
                 .satisfies(s -> closeQuietly(s)));
-    assertThat(db.streamKeys(ACCOUNT_INFO_STATE_ARCHIVE).filter(k -> k.length == 44)).isEmpty();
+    assertThat(db.streamKeys(ACCOUNT_INFO_STATE_ARCHIVE).filter(k -> k.length == 48)).isEmpty();
   }
 
   @Test
@@ -457,7 +457,7 @@ class ArchiveFlatHistoryWriterTest {
     }
     writer.close();
 
-    assertThat(db.streamKeys(ACCOUNT_INFO_STATE_ARCHIVE).filter(k -> k.length == 44).count())
+    assertThat(db.streamKeys(ACCOUNT_INFO_STATE_ARCHIVE).filter(k -> k.length == 48).count())
         .isEqualTo(50);
   }
 

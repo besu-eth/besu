@@ -166,7 +166,7 @@ class ArchiveValueHistoryReadTest {
             .getWorldStateKeyValueStorage()
             .getComposedWorldStateStorage()
             .streamKeys(ACCOUNT_INFO_STATE_ARCHIVE)
-            .filter(k -> k.length == 44)
+            .filter(k -> k.length == 48)
             .filter(k -> Bytes.wrap(k, 32, 8).toLong() == 5)
             .filter(k -> Bytes.wrap(k, 0, 32).equals(accountKey))
             .count();
