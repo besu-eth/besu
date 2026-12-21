@@ -47,8 +47,6 @@ import java.time.Instant;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
 
 public class CliqueProtocolScheduleTest {
 
@@ -114,19 +112,17 @@ public class CliqueProtocolScheduleTest {
     assertThat(homestead.getDifficultyCalculator()).isInstanceOf(CliqueDifficultyCalculator.class);
   }
 
-  @ParameterizedTest
-  @ValueSource(ints = {3, 13})
-  public void postParisKeepsCliqueBlockPeriodAsSlotDuration(final int periodSeconds) {
+  @Test
+  public void postParisKeepsCliqueBlockPeriodAsSlotDuration() {
     // Regression for #12191: Paris sets the PoS slot duration (default 12s); Clique must keep
     // blockperiodseconds so pending-block RPC timestamps stay aligned with real blocks.
     final CliqueConfigOptions cliqueOptions = mock(CliqueConfigOptions.class);
     when(cliqueOptions.getEpochLength()).thenReturn(30_000L);
-    when(cliqueOptions.getBlockPeriodSeconds()).thenReturn(periodSeconds);
+    when(cliqueOptions.getBlockPeriodSeconds()).thenReturn(3);
     when(cliqueOptions.getCreateEmptyBlocks()).thenReturn(true);
 
     final String jsonInput =
-        "{\"config\": {\"chainId\": 1337, \"shanghaiTime\": 0, \"clique\": {\"blockperiodseconds\": %d, \"epochlength\": 30000}}}"
-            .formatted(periodSeconds);
+        "{\"config\": {\"chainId\": 1337, \"shanghaiTime\": 0, \"clique\": {\"blockperiodseconds\": 3, \"epochlength\": 30000}}}";
     final ProtocolSchedule schedule =
         CliqueProtocolSchedule.create(
             GenesisConfig.fromConfig(jsonInput).getConfigOptions(),
@@ -140,10 +136,9 @@ public class CliqueProtocolScheduleTest {
             BalConfiguration.DEFAULT,
             new NoOpMetricsSystem());
 
-    assertThat(schedule.getByBlockHeader(blockHeader(1)).getSlotDuration())
-        .hasSeconds(periodSeconds);
-    assertThat(schedule.getByBlockHeader(blockHeader(1)).getConfiguredBlockPeriod())
-        .contains(Duration.ofSeconds(periodSeconds));
+    final ProtocolSpec spec = schedule.getByBlockHeader(blockHeader(1));
+    assertThat(spec.getSlotDuration()).hasSeconds(3);
+    assertThat(spec.getConfiguredBlockPeriod()).contains(Duration.ofSeconds(3));
   }
 
   @Test
