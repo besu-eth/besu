@@ -295,6 +295,8 @@ public abstract class AbstractBlockCreator implements AsyncBlockCreator {
           .getPreExecutionProcessor()
           .process(blockProcessingContext, preExecutionAccessLocationTracker);
 
+      final TrieLogPersistence trieLogPersistence =
+          effectiveTrieLogPersistence(disposableWorldState);
       timings.register("preTxsSelection");
       final TransactionSelectionResults transactionResults =
           selectTransactions(
@@ -307,7 +309,8 @@ public abstract class AbstractBlockCreator implements AsyncBlockCreator {
               selectorsStateManager,
               parentHeader,
               blockAccessListBuilder,
-              inclusionListTransactions);
+              inclusionListTransactions,
+              trieLogPersistence == TrieLogPersistence.DEFERRED);
       transactionResults.logSelectionStats();
       timings.register("txsSelection");
       timings.registerValue(
@@ -370,7 +373,7 @@ public abstract class AbstractBlockCreator implements AsyncBlockCreator {
 
       // computed once on the accumulator, persist reuses it to save the trie log
       final StateRootComputation stateRoot =
-          stateRootForTrieLog(disposableWorldState, transactionResults);
+          stateRootForTrieLog(disposableWorldState, transactionResults, trieLogPersistence);
       BlockHeaderBuilder builder =
           BlockHeaderBuilder.create()
               .populateFrom(processableBlockHeader)
@@ -410,18 +413,13 @@ public abstract class AbstractBlockCreator implements AsyncBlockCreator {
 
       operationTracer.traceEndBlock(blockHeader, blockBody);
       timings.register("blockAssembled");
-      if (stateRoot != null) {
-        try {
-          disposableWorldState.persist(
-              trieLogKeyHeader(blockHeader), (ws, header, updater) -> stateRoot);
-          timings.register("trieLogSaved");
-        } catch (final RuntimeException e) {
-          // block is still valid, import will just execute it again
-          LOG.warn("Unable to save the trie log of created block {}", blockHeader.toLogString(), e);
-        }
-      }
+      final Optional<Runnable> trieLogWrite =
+          stateRoot != null
+              ? keepTrieLog(
+                  disposableWorldState, blockHeader, stateRoot, trieLogPersistence, timings)
+              : Optional.empty();
       return new BlockCreationResult(
-          block, transactionResults, timings, blockAccessList, maybeRequests);
+          block, transactionResults, timings, blockAccessList, maybeRequests, trieLogWrite);
     } catch (final SecurityModuleException ex) {
       throw new IllegalStateException("Failed to create block signature", ex);
     } catch (final CancellationException | StorageException ex) {
@@ -432,14 +430,29 @@ public abstract class AbstractBlockCreator implements AsyncBlockCreator {
     }
   }
 
-  /**
-   * Save the trie log of created blocks, so the import can use it instead of executing the block
-   * again. Only for path-based world state and blocks with transactions.
-   *
-   * @return true to save the trie log
-   */
-  protected boolean savesTrieLogOfCreatedBlocks() {
-    return false;
+  /** Controls when to write the trie log for a created block with transactions. */
+  protected enum TrieLogPersistence {
+    /** Leaves any trie log write to block import. */
+    NONE,
+    /** Writes the trie log during block creation. */
+    IMMEDIATE,
+    /** Leaves the write for the caller via {@link BlockCreationResult#getTrieLogWrite()}. */
+    DEFERRED
+  }
+
+  /** Returns the requested trie log persistence for created blocks. */
+  protected TrieLogPersistence trieLogPersistence() {
+    return TrieLogPersistence.NONE;
+  }
+
+  private TrieLogPersistence effectiveTrieLogPersistence(final MutableWorldState worldState) {
+    if (!(worldState instanceof PathBasedWorldState pathBasedWorldState)) {
+      return TrieLogPersistence.NONE;
+    }
+    final TrieLogPersistence requested = trieLogPersistence();
+    return requested == TrieLogPersistence.DEFERRED && !pathBasedWorldState.canDeferTrieLog()
+        ? TrieLogPersistence.NONE
+        : requested;
   }
 
   /**
@@ -453,12 +466,38 @@ public abstract class AbstractBlockCreator implements AsyncBlockCreator {
   }
 
   private @Nullable StateRootComputation stateRootForTrieLog(
-      final MutableWorldState worldState, final TransactionSelectionResults transactionResults) {
-    return savesTrieLogOfCreatedBlocks()
+      final MutableWorldState worldState,
+      final TransactionSelectionResults transactionResults,
+      final TrieLogPersistence trieLogPersistence) {
+    return trieLogPersistence != TrieLogPersistence.NONE
             && !transactionResults.getSelectedTransactions().isEmpty()
-            && worldState instanceof PathBasedWorldState
         ? STATE_ROOT_COMMITTER.compute(worldState, null, worldState.updater())
         : null;
+  }
+
+  private Optional<Runnable> keepTrieLog(
+      final MutableWorldState worldState,
+      final BlockHeader blockHeader,
+      final StateRootComputation stateRoot,
+      final TrieLogPersistence trieLogPersistence,
+      final BlockCreationTiming timings) {
+    if (!(worldState instanceof PathBasedWorldState pathBasedWorldState)) {
+      return Optional.empty();
+    }
+    final boolean defersTrieLog = trieLogPersistence == TrieLogPersistence.DEFERRED;
+    if (defersTrieLog) {
+      pathBasedWorldState.deferTrieLog();
+    }
+    try {
+      pathBasedWorldState.persist(
+          trieLogKeyHeader(blockHeader), (ws, header, updater) -> stateRoot);
+      timings.register(defersTrieLog ? "trieLogDeferred" : "trieLogSaved");
+      return Optional.of(pathBasedWorldState.takeTrieLogWrite());
+    } catch (final RuntimeException e) {
+      // block is still valid, import will just execute it again
+      LOG.warn("Unable to save the trie log of created block {}", blockHeader.toLogString(), e);
+      return Optional.empty();
+    }
   }
 
   record GasUsage(BlobGas excessBlobGas, BlobGas used) {}
@@ -501,7 +540,8 @@ public abstract class AbstractBlockCreator implements AsyncBlockCreator {
       final SelectorsStateManager selectorsStateManager,
       final BlockHeader parentHeader,
       final Optional<BlockAccessListBuilder> blockAccessListBuilder,
-      final Set<Transaction> inclusionListTransactions)
+      final Set<Transaction> inclusionListTransactions,
+      final boolean trackAccessedAncestors)
       throws RuntimeException {
     final MainnetTransactionProcessor transactionProcessor = protocolSpec.getTransactionProcessor();
 
@@ -526,7 +566,8 @@ public abstract class AbstractBlockCreator implements AsyncBlockCreator {
             ethScheduler,
             selectorsStateManager,
             blockAccessListBuilder,
-            inclusionListTransactions);
+            inclusionListTransactions,
+            trackAccessedAncestors);
 
     if (transactions.isPresent()) {
       return selector.evaluateTransactions(transactions.get());

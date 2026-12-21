@@ -28,6 +28,8 @@ import static org.hyperledger.besu.ethereum.core.MiningConfiguration.Unstable.DE
 import static org.hyperledger.besu.ethereum.core.MiningConfiguration.Unstable.DEFAULT_POS_BLOCK_CREATION_REPETITION_MIN_DURATION;
 import static org.hyperledger.besu.ethereum.core.MiningConfiguration.Unstable.DEFAULT_POS_BLOCK_FINALIZATION_TIMEOUT_MS;
 import static org.hyperledger.besu.ethereum.core.MiningConfiguration.Unstable.DEFAULT_POS_BLOCK_PROPOSAL_VALIDATE_EXECUTION;
+import static org.hyperledger.besu.ethereum.core.MiningConfiguration.Unstable.DEFAULT_POS_BUILT_BLOCK_CACHE_SIZE;
+import static org.hyperledger.besu.ethereum.core.MiningConfiguration.Unstable.DEFAULT_POS_SKIP_BUILT_BLOCK_EXECUTION;
 import static org.hyperledger.besu.ethereum.core.MiningConfiguration.Unstable.DEFAULT_POS_SLOT_DURATION_SECS;
 
 import org.hyperledger.besu.cli.converter.PositiveNumberConverter;
@@ -190,6 +192,22 @@ public class MiningOptions implements CLIOptions<MiningConfiguration> {
         description =
             "Gas the prewarming executes for each head, as a multiple of the block gas limit (default: ${DEFAULT-VALUE})")
     Integer mempoolPrewarmGasLimitMultiplier = DEFAULT_MEMPOOL_PREWARM_GAS_LIMIT_MULTIPLIER;
+
+    @CommandLine.Option(
+        hidden = true,
+        names = {"--Xpos-skip-built-block-execution"},
+        arity = "0..1",
+        fallbackValue = "true",
+        description =
+            "Import a block built by this node without executing it, reusing the outputs and the trie log of building it. Applies only to blocks with transactions when using Bonsai without a plugin trie log factory. Risk: if a node produces an invalid block (due to some bug), skipping execution might cause it to import this block, which other nodes reject (default: ${DEFAULT-VALUE})")
+    private Boolean posSkipBuiltBlockExecution = DEFAULT_POS_SKIP_BUILT_BLOCK_EXECUTION;
+
+    @CommandLine.Option(
+        hidden = true,
+        names = {"--Xpos-built-block-cache-size"},
+        description =
+            "Number of blocks built by this node kept for importing them without executing them. Effective only when --Xpos-skip-built-block-execution is enabled. Every block built for a payload is kept, so the size should exceed the number of blocks built after the one engine_getPayload returns (default: ${DEFAULT-VALUE})")
+    private Long posBuiltBlockCacheSize = DEFAULT_POS_BUILT_BLOCK_CACHE_SIZE;
   }
 
   private TransactionSelectionService transactionSelectionService;
@@ -279,6 +297,10 @@ public class MiningOptions implements CLIOptions<MiningConfiguration> {
           commandLine, "--Xmempool-prewarm-gas-limit-multiplier must be positive");
     }
 
+    if (unstableOptions.posBuiltBlockCacheSize < 1) {
+      throw new ParameterException(commandLine, "--Xpos-built-block-cache-size must be positive");
+    }
+
     CommandLineUtils.failIfOptionDoesntMeetRequirement(
         commandLine,
         "--block-txs-selection-max-time can only be used on networks with PoS support in the genesis file,"
@@ -358,6 +380,10 @@ public class MiningOptions implements CLIOptions<MiningConfiguration> {
         miningConfiguration.getUnstable().getMempoolPrewarmThreads();
     miningOptions.unstableOptions.mempoolPrewarmGasLimitMultiplier =
         miningConfiguration.getUnstable().getMempoolPrewarmGasLimitMultiplier();
+    miningOptions.unstableOptions.posSkipBuiltBlockExecution =
+        miningConfiguration.getUnstable().getPosSkipBuiltBlockExecution();
+    miningOptions.unstableOptions.posBuiltBlockCacheSize =
+        miningConfiguration.getUnstable().getPosBuiltBlockCacheSize();
 
     miningConfiguration.getTargetGasLimit().ifPresent(tgl -> miningOptions.targetGasLimit = tgl);
     return miningOptions;
@@ -403,6 +429,8 @@ public class MiningOptions implements CLIOptions<MiningConfiguration> {
                     unstableOptions.posBlockProposalValidateExecution)
                 .mempoolPrewarmThreads(unstableOptions.mempoolPrewarmThreads)
                 .mempoolPrewarmGasLimitMultiplier(unstableOptions.mempoolPrewarmGasLimitMultiplier)
+                .posSkipBuiltBlockExecution(unstableOptions.posSkipBuiltBlockExecution)
+                .posBuiltBlockCacheSize(unstableOptions.posBuiltBlockCacheSize)
                 .build())
         .build();
   }

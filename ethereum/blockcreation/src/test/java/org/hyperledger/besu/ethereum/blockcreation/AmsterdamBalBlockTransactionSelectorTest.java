@@ -289,7 +289,8 @@ class AmsterdamBalBlockTransactionSelectorTest {
         ethScheduler,
         selectorsStateManager,
         maybeBalBuilder,
-        Set.of());
+        Set.of(),
+        false);
   }
 
   private Transaction createTransaction(

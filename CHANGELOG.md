@@ -160,6 +160,7 @@
 - Block import hashes the transactions and receipts roots of a large block in parallel; `--Xparallel-block-roots-enabled=false` turns this off. [#11925](https://github.com/besu-eth/besu/pull/11925)
 - Bonsai rolls the world state of a deep reorg in batches, and a fork choice to a head more than 512 blocks away moves to it in the background instead of timing out, with `engine_forkchoiceUpdated` and `engine_newPayload` answering `SYNCING` until it is done. [#11585](https://github.com/besu-eth/besu/pull/11585)
 - Deep chain reorgs update the chain index in linear time and bounded memory, committed in chunks, and reorgs deeper than 64 blocks no longer return their transactions to the transaction pool. [#11586](https://github.com/besu-eth/besu/pull/11586)
+- `engine_newPayload` can import a block built by this node for `engine_getPayload` without executing it, reusing the outputs and the Bonsai trie log of building it, which cuts `engine_newPayload` latency for blocks the node proposes. It is off by default: the hidden `--Xpos-skip-built-block-execution` option enables it, and `--Xpos-built-block-cache-size`, effective only when it is enabled, sets how many built blocks are kept. Risk: if a node produces an invalid block (due to some bug), skipping execution might cause it to import this block, which other nodes reject. [#11767](https://github.com/besu-eth/besu/pull/11767)
 
 ## 26.11.3
 

@@ -119,8 +119,8 @@ public class BftBlockCreator extends AbstractBlockCreator {
   }
 
   @Override
-  protected boolean savesTrieLogOfCreatedBlocks() {
-    return saveTrieLogOfCreatedBlocks;
+  protected TrieLogPersistence trieLogPersistence() {
+    return saveTrieLogOfCreatedBlocks ? TrieLogPersistence.IMMEDIATE : TrieLogPersistence.NONE;
   }
 
   // the committed block hash, which ignores the round, so import finds it in any round

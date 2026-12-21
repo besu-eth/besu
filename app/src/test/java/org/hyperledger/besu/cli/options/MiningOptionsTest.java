@@ -19,6 +19,7 @@ import static org.hyperledger.besu.ethereum.core.MiningConfiguration.DEFAULT_PLU
 import static org.hyperledger.besu.ethereum.core.MiningConfiguration.DEFAULT_POA_BLOCK_TXS_SELECTION_MAX_TIME;
 import static org.hyperledger.besu.ethereum.core.MiningConfiguration.DEFAULT_POS_BLOCK_TXS_SELECTION_MAX_TIME;
 import static org.hyperledger.besu.ethereum.core.MiningConfiguration.Unstable.DEFAULT_POS_BLOCK_CREATION_MAX_TIME;
+import static org.hyperledger.besu.ethereum.core.MiningConfiguration.Unstable.DEFAULT_POS_BUILT_BLOCK_CACHE_SIZE;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -293,6 +294,44 @@ public class MiningOptionsTest extends AbstractCLIOptionsTest<MiningConfiguratio
   public void mempoolPrewarmThreadsMustBePositive() {
     internalTestFailure(
         "--Xmempool-prewarm-threads must be positive", "--Xmempool-prewarm-threads=0");
+  }
+
+  @Test
+  public void posSkipBuiltBlockExecutionDefaultValue() {
+    internalTestSuccess(
+        miningParams ->
+            assertThat(miningParams.getUnstable().getPosSkipBuiltBlockExecution()).isFalse());
+  }
+
+  @Test
+  public void posSkipBuiltBlockExecutionOption() {
+    internalTestSuccess(
+        miningParams ->
+            assertThat(miningParams.getUnstable().getPosSkipBuiltBlockExecution()).isTrue(),
+        "--Xpos-skip-built-block-execution");
+  }
+
+  @Test
+  public void posBuiltBlockCacheSizeDefaultValue() {
+    internalTestSuccess(
+        miningParams ->
+            assertThat(miningParams.getUnstable().getPosBuiltBlockCacheSize())
+                .isEqualTo(DEFAULT_POS_BUILT_BLOCK_CACHE_SIZE));
+  }
+
+  @Test
+  public void posBuiltBlockCacheSizeOption() {
+    internalTestSuccess(
+        miningParams ->
+            assertThat(miningParams.getUnstable().getPosBuiltBlockCacheSize()).isEqualTo(8),
+        "--Xpos-built-block-cache-size",
+        "8");
+  }
+
+  @Test
+  public void posBuiltBlockCacheSizeZero() {
+    internalTestFailure(
+        "--Xpos-built-block-cache-size must be positive", "--Xpos-built-block-cache-size", "0");
   }
 
   @Test

@@ -35,6 +35,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -84,6 +85,8 @@ import org.hyperledger.besu.ethereum.storage.keyvalue.VariablesKeyValueStorage;
 import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.code.BonsaiCodeCache;
 import org.hyperledger.besu.ethereum.worldstate.WorldStateQueryParams;
+import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
+import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.evm.internal.EvmInterruptedException;
@@ -291,6 +294,63 @@ public abstract class AbstractBlockTransactionSelectorTest {
   }
 
   @Test
+  public void cachedBlockTracksOnlyResolvedAncestorsOfCommittedTransactions() {
+    // The witness for engine_newPayloadWithWitnessV5 needs the ancestors whose hashes the block
+    // read. Selection records the oldest one only for cacheable blocks.
+    final BlockHeader grandparent = blockHeader(8);
+    final BlockHeader parent =
+        new BlockHeaderTestFixture().number(9).parentHash(grandparent.getHash()).buildHeader();
+    blockchain = spy(blockchain);
+    when(blockchain.getBlockHeader(parent.getHash())).thenReturn(Optional.of(parent));
+    when(blockchain.getBlockHeader(grandparent.getHash())).thenReturn(Optional.of(grandparent));
+    final ProcessableBlockHeader header =
+        BlockHeaderBuilder.create()
+            .populateFrom(createBlock(500_000))
+            .number(10)
+            .parentHash(parent.getHash())
+            .buildProcessableBlockHeader();
+    transactionPool = createTransactionPool();
+    final BlockTransactionSelector selector =
+        createBlockSelector(
+            defaultTestMiningConfiguration,
+            transactionProcessor,
+            header,
+            header.getCoinbase(),
+            Wei.ZERO,
+            transactionSelectionService,
+            protocolSchedule,
+            Optional.empty(),
+            List.of(),
+            true);
+
+    final Transaction selected = createTransaction(0, Wei.of(7L), 100_000);
+    final Transaction rejected = createTransaction(1, Wei.of(7L), 100_000);
+    final MessageFrame frame = mock(MessageFrame.class);
+    when(transactionProcessor.processTransaction(
+            any(), any(), any(), any(), any(), any(), any(), any(), any()))
+        .thenAnswer(
+            invocation -> {
+              final BlockHashLookup lookup = invocation.getArgument(5);
+              if (invocation.getArgument(2) == rejected) {
+                assertThat(lookup.apply(frame, 7L)).isEqualTo(grandparent.getParentHash());
+                return TransactionProcessingResult.invalid(ValidationResult.invalid(NONCE_TOO_LOW));
+              }
+              assertThat(lookup.apply(frame, 8L)).isEqualTo(grandparent.getHash());
+              assertThat(lookup.apply(frame, 9L)).isEqualTo(parent.getHash());
+              assertThat(lookup.apply(frame, 6L)).isEqualTo(Hash.ZERO);
+              return TransactionProcessingResult.successful(
+                  List.of(), 21_000L, 0L, Bytes.EMPTY, Optional.empty(), ValidationResult.valid());
+            });
+
+    final TransactionSelectionResults results =
+        selector.evaluateTransactions(List.of(selected, rejected));
+    assertThat(results.getSelectedTransactions()).containsExactly(selected);
+    assertThat(results.getNotSelectedTransactions())
+        .containsEntry(rejected, TransactionSelectionResult.invalid(NONCE_TOO_LOW.name()));
+    assertThat(results.getOldestAccessedAncestor()).hasValue(8L);
+  }
+
+  @Test
   public void validPendingTransactionIsIncludedInTheBlock() {
     final ProcessableBlockHeader blockHeader = createBlock(500_000);
     final Address miningBeneficiary = AddressHelpers.ofValue(1);
@@ -312,6 +372,7 @@ public abstract class AbstractBlockTransactionSelectorTest {
     final TransactionSelectionResults results = selector.buildTransactionListForBlock();
 
     assertThat(results.getSelectedTransactions()).containsExactly(transaction);
+    assertThat(results.getOldestAccessedAncestor()).isEmpty();
     assertThat(results.getNotSelectedTransactions()).isEmpty();
     assertThat(results.getReceipts().size()).isEqualTo(1);
     assertThat(results.getCumulativeExecutionGasUsed()).isEqualTo(99995L);
@@ -2249,10 +2310,11 @@ public abstract class AbstractBlockTransactionSelectorTest {
         transactionSelectionService,
         protocolSchedule,
         Optional.empty(),
-        inclusionListTransactions);
+        inclusionListTransactions,
+        false);
   }
 
-  protected BlockTransactionSelector createBlockSelector(
+  private BlockTransactionSelector createBlockSelector(
       final MiningConfiguration miningConfiguration,
       final MainnetTransactionProcessor transactionProcessor,
       final ProcessableBlockHeader blockHeader,
@@ -2261,7 +2323,8 @@ public abstract class AbstractBlockTransactionSelectorTest {
       final TransactionSelectionService transactionSelectionService,
       final ProtocolSchedule schedule,
       final Optional<BlockAccessList.BlockAccessListBuilder> maybeBalBuilder,
-      final List<Transaction> inclusionListTransactions) {
+      final List<Transaction> inclusionListTransactions,
+      final boolean trackAccessedAncestors) {
     ProtocolSpec protocolSpec = schedule.getByBlockHeader(blockchain.getChainHeadHeader());
     final var selectorsStateManager = new SelectorsStateManager();
     final BlockTransactionSelector selector =
@@ -2281,7 +2344,8 @@ public abstract class AbstractBlockTransactionSelectorTest {
             ethScheduler,
             selectorsStateManager,
             maybeBalBuilder,
-            new LinkedHashSet<>(inclusionListTransactions));
+            new LinkedHashSet<>(inclusionListTransactions),
+            trackAccessedAncestors);
 
     return selector;
   }
