@@ -39,8 +39,6 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 
-import org.apache.tuweni.bytes.Bytes;
-import org.apache.tuweni.bytes.Bytes32;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -314,9 +312,7 @@ public class MainnetTransactionValidator implements TransactionValidator {
     if (frame.stateGasLimit() != 0) {
       return frameInvalid("proof frame " + i + " has a state gas limit");
     }
-    final Bytes claim = frame.claim();
-    if (claim.size() < org.hyperledger.besu.ethereum.core.Frame.CLAIM_SIZE
-        || claim.slice(0, Bytes32.SIZE).isZero()) {
+    if (frame.claimLength().isEmpty()) {
       return frameInvalid("proof frame " + i + " has no claim or a zero key");
     }
     return ValidationResult.valid();
