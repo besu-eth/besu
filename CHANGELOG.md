@@ -48,6 +48,7 @@
 - `debug_accountRange` on a Forest node honours its `txIndex` parameter. It lists the accounts after that transaction, or at the start of the block when the block has no transaction at that index. On a Bonsai node the method still returns "method not enabled". [#12117](https://github.com/besu-eth/besu/pull/12117)
 - The default `--rpc-gas-cap` is now 200M, so that `eth_call`, `eth_estimateGas` and `eth_simulateV1` can use the 200M block gas limit of the Glamsterdam test networks. Calls that give no gas still use at most the block gas limit. A caller can now ask for up to 200M gas, and the total gas budget of an `eth_simulateV1` request doubles. To keep the old limit, set `--rpc-gas-cap=100000000`. [#12251](https://github.com/besu-eth/besu/pull/12251)
 - Schedule the Amsterdam fork on mainnet at timestamp `1800974423` (Tue, 26 Jan 2027, 14:40:23 UTC). [#12351](https://github.com/besu-eth/besu/pull/12351)
+- The WebSocket `newPendingTransactions` and dropped pending transaction subscriptions, and the `eth_newPendingTransactionFilter` filters, are notified on a Besu thread different from the one that changed the transaction pool, so their work is no longer done while holding the transaction pool lock. As for the plugin transaction listeners, each is notified through a queue of its own, so they don't delay each other or the plugins; the two WebSocket subscriptions share one, so a transaction's dropped event still follows its added event. Events arrive shortly after the transaction pool has changed: a subscriber can receive one when the transaction is no longer pending, and `eth_getFilterChanges` called right after `eth_sendRawTransaction` returns may not list the transaction until the next poll. [#11689](https://github.com/besu-eth/besu/pull/11689)
 
 ## 26.12.0
 
@@ -163,7 +164,6 @@
 - Block import hashes the transactions and receipts roots of a large block in parallel; `--Xparallel-block-roots-enabled=false` turns this off. [#11925](https://github.com/besu-eth/besu/pull/11925)
 - Bonsai rolls the world state of a deep reorg in batches, and a fork choice to a head more than 512 blocks away moves to it in the background instead of timing out, with `engine_forkchoiceUpdated` and `engine_newPayload` answering `SYNCING` until it is done. [#11585](https://github.com/besu-eth/besu/pull/11585)
 - Deep chain reorgs update the chain index in linear time and bounded memory, committed in chunks, and reorgs deeper than 64 blocks no longer return their transactions to the transaction pool. [#11586](https://github.com/besu-eth/besu/pull/11586)
-- The WebSocket `newPendingTransactions` and dropped pending transaction subscriptions, and the `eth_newPendingTransactionFilter` filters, are notified on a Besu thread different from the one that changed the transaction pool, as the plugin transaction listeners are, so their work is no longer done while holding the transaction pool lock. A subscriber can receive an event shortly after the transaction pool has changed, when the transaction is no longer pending. [#11689](https://github.com/besu-eth/besu/pull/11689)
 
 ## 26.11.3
 

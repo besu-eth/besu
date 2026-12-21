@@ -18,7 +18,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.hyperledger.besu.ethereum.core.InMemoryKeyValueStorageProvider.createInMemoryBlockchain;
 import static org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueSegmentIdentifier.VARIABLES;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -60,6 +63,7 @@ import org.hyperledger.besu.ethereum.eth.manager.EthContext;
 import org.hyperledger.besu.ethereum.eth.manager.EthPeers;
 import org.hyperledger.besu.ethereum.eth.manager.EthProtocolManager;
 import org.hyperledger.besu.ethereum.eth.manager.EthScheduler;
+import org.hyperledger.besu.ethereum.eth.transactions.TransactionEventNotifier.ListenerSubscription;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPool;
 import org.hyperledger.besu.ethereum.mainnet.MainnetBlockHeaderFunctions;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
@@ -77,6 +81,7 @@ import org.hyperledger.besu.metrics.prometheus.MetricsConfiguration;
 import org.hyperledger.besu.nat.NatMethod;
 import org.hyperledger.besu.plugin.data.EnodeURL;
 import org.hyperledger.besu.plugin.data.ProcessableBlockHeader;
+import org.hyperledger.besu.plugin.services.OrderingGroup;
 import org.hyperledger.besu.services.BesuPluginContextImpl;
 
 import java.math.BigInteger;
@@ -455,6 +460,13 @@ public final class RunnerBuilderTest {
     setupBlockchainAndBlock();
     final TransactionPool transactionPool = mock(TransactionPool.class, RETURNS_DEEP_STUBS);
     when(besuController.getTransactionPool()).thenReturn(transactionPool);
+    final OrderingGroup pendingTransactionsGroup = mock(OrderingGroup.class);
+    // lenient, since the pending transaction filters subscribe through another overload
+    lenient()
+        .when(
+            transactionPool.subscribePendingTransactionsAsync(
+                any(PendingTransactionSubscriptionService.class)))
+        .thenReturn(new ListenerSubscription(1L, pendingTransactionsGroup, () -> {}));
 
     final WebSocketConfiguration wsRpc = WebSocketConfiguration.createDefault();
     wsRpc.setEnabled(true);
@@ -498,11 +510,15 @@ public final class RunnerBuilderTest {
     // assert that rpc method collection has eth_subscribe in it.
     runner.stop();
 
-    // the pending transaction subscriptions are notified outside the transaction pool lock
+    // the pending transaction subscriptions are notified outside the transaction pool lock, in the
+    // same ordering group
     verify(transactionPool)
         .subscribePendingTransactionsAsync(any(PendingTransactionSubscriptionService.class));
     verify(transactionPool)
-        .subscribeDroppedTransactionsAsync(any(PendingTransactionDroppedSubscriptionService.class));
+        .subscribeDroppedTransactionsAsync(
+            any(PendingTransactionDroppedSubscriptionService.class),
+            eq(PendingTransactionDroppedSubscriptionService.class.getName()),
+            same(pendingTransactionsGroup));
     verify(transactionPool, never()).subscribePendingTransactions(any());
     verify(transactionPool, never()).subscribeDroppedTransactions(any());
   }

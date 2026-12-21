@@ -124,6 +124,7 @@ import org.hyperledger.besu.nat.upnp.UpnpNatManager;
 import org.hyperledger.besu.plugin.BesuPlugin;
 import org.hyperledger.besu.plugin.data.EnodeURL;
 import org.hyperledger.besu.plugin.services.HealthCheckService;
+import org.hyperledger.besu.plugin.services.OrderingGroup;
 import org.hyperledger.besu.services.BesuPluginContextImpl;
 import org.hyperledger.besu.util.BesuVersionUtils;
 import org.hyperledger.besu.util.NetworkUtility;
@@ -1467,9 +1468,14 @@ public class RunnerBuilder {
     final PendingTransactionDroppedSubscriptionService pendingTransactionsRemoved =
         new PendingTransactionDroppedSubscriptionService(subscriptionManager);
     // notified on a services thread, so the work for the subscribers is not done while holding the
-    // transaction pool lock
-    transactionPool.subscribePendingTransactionsAsync(pendingTransactions);
-    transactionPool.subscribeDroppedTransactionsAsync(pendingTransactionsRemoved);
+    // transaction pool lock, through one ordering group, so a client subscribed to both receives a
+    // transaction's dropped event after its added event, as the pool notifies them
+    final OrderingGroup pendingTransactionsGroup =
+        transactionPool.subscribePendingTransactionsAsync(pendingTransactions).orderingGroup();
+    transactionPool.subscribeDroppedTransactionsAsync(
+        pendingTransactionsRemoved,
+        PendingTransactionDroppedSubscriptionService.class.getName(),
+        pendingTransactionsGroup);
     vertx.deployVerticle(subscriptionManager);
 
     return subscriptionManager;
