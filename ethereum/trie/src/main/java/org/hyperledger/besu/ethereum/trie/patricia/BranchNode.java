@@ -24,6 +24,7 @@ import org.hyperledger.besu.ethereum.trie.NodeFactory;
 import org.hyperledger.besu.ethereum.trie.NodeVisitor;
 import org.hyperledger.besu.ethereum.trie.NullNode;
 import org.hyperledger.besu.ethereum.trie.PathNodeVisitor;
+import org.hyperledger.besu.ethereum.trie.StoredNode;
 
 import java.lang.ref.SoftReference;
 import java.lang.ref.WeakReference;
@@ -37,6 +38,7 @@ import java.util.function.Function;
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
 import org.apache.tuweni.bytes.MutableBytes;
+import org.jspecify.annotations.Nullable;
 
 public class BranchNode<V> implements Node<V> {
 
@@ -48,13 +50,13 @@ public class BranchNode<V> implements Node<V> {
   private final Optional<V> value;
   protected final NodeFactory<V> nodeFactory;
   private final Function<V, Bytes> valueSerializer;
-  protected WeakReference<Bytes> encodedBytes;
-  private SoftReference<Bytes32> hash;
+  protected @Nullable WeakReference<Bytes> encodedBytes;
+  private @Nullable SoftReference<Bytes32> hash;
   private boolean dirty = false;
   private boolean needHeal = false;
 
   public BranchNode(
-      final Bytes location,
+      final @Nullable Bytes location,
       final List<Node<V>> children,
       final Optional<V> value,
       final NodeFactory<V> nodeFactory,
@@ -130,7 +132,13 @@ public class BranchNode<V> implements Node<V> {
     final BytesValueRLPOutput out = new BytesValueRLPOutput();
     out.startList();
     for (int i = 0; i < maxChild(); ++i) {
-      out.writeRaw(children.get(i).getEncodedBytesRef());
+      final Node<V> child = children.get(i);
+      if (child instanceof StoredNode) {
+        // the same bytes as its getEncodedBytesRef(), without encoding the hash alone first
+        out.writeBytes(child.getHash());
+      } else {
+        out.writeRaw(child.getEncodedBytesRef());
+      }
     }
     if (value.isPresent()) {
       out.writeBytes(valueSerializer.apply(value.get()));

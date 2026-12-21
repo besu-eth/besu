@@ -96,7 +96,7 @@ public class RestoreVisitor<V> implements PathNodeVisitor<V> {
     if (!(child instanceof StoredNode)) {
       child.accept(persistVisitor);
       final PersistedNode<V> persistedNode =
-          new PersistedNode<>(null, child.getHash(), child.getEncodedBytesRef());
+          new PersistedNode<>(child.getHash(), child.getEncodedBytesRef());
       return (BranchNode<V>) parent.replaceChild(index, persistedNode);
     } else {
       return parent;
@@ -140,12 +140,11 @@ public class RestoreVisitor<V> implements PathNodeVisitor<V> {
   }
 
   static class PersistedNode<V> implements Node<V> {
-    private final Bytes path;
     private final Bytes32 hash;
     private final Bytes refRlp;
 
-    PersistedNode(final Bytes path, final Bytes32 hash, final Bytes refRlp) {
-      this.path = path;
+    // Always constructed as a stub over a restored child; path is unused and stays empty.
+    PersistedNode(final Bytes32 hash, final Bytes refRlp) {
       this.hash = hash;
       this.refRlp = refRlp;
     }
@@ -194,7 +193,7 @@ public class RestoreVisitor<V> implements PathNodeVisitor<V> {
 
     @Override
     public Bytes getPath() {
-      return path;
+      return Bytes.EMPTY;
     }
 
     @Override

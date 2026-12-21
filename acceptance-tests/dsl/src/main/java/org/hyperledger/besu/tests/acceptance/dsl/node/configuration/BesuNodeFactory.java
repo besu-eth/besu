@@ -143,17 +143,21 @@ public class BesuNodeFactory {
   public BesuNode createSnapSyncNode(final String name) throws IOException {
     final SynchronizerConfiguration snapSyncConfig =
         SynchronizerConfiguration.builder().syncMode(SyncMode.SNAP).syncMinimumPeerCount(1).build();
-    return create(
-        new BesuNodeConfigurationBuilder()
-            .name(name)
-            .jsonRpcConfiguration(node.createJsonRpcWithRpcApiEnabledConfig(ADMIN.name()))
-            .webSocketConfiguration(node.createWebSocketEnabledConfig())
-            .devMode(false)
-            .synchronizerConfiguration(snapSyncConfig)
-            .dataStorageConfiguration(DataStorageConfiguration.DEFAULT_BONSAI_CONFIG)
-            .extraCLIOptions(List.of("--snapsync-synchronizer-transaction-indexing-enabled=true"))
-            .bootnodeEligible(false)
-            .build());
+    final BesuNode snapNode =
+        create(
+            new BesuNodeConfigurationBuilder()
+                .name(name)
+                .jsonRpcConfiguration(node.createJsonRpcWithRpcApiEnabledConfig(ADMIN.name()))
+                .webSocketConfiguration(node.createWebSocketEnabledConfig())
+                .devMode(false)
+                .dataStorageConfiguration(DataStorageConfiguration.DEFAULT_BONSAI_CONFIG)
+                .extraCLIOptions(
+                    List.of("--snapsync-synchronizer-transaction-indexing-enabled=true"))
+                .bootnodeEligible(false)
+                .build());
+    // create does not pass the synchronizer configuration of the builder to the node
+    snapNode.setSynchronizerConfiguration(snapSyncConfig);
+    return snapNode;
   }
 
   public Node createQbftNodeThatMustNotBeTheBootnode(final String name) throws IOException {
@@ -534,6 +538,27 @@ public class BesuNodeFactory {
                     ? DataStorageConfiguration.DEFAULT_FOREST_CONFIG
                     : DataStorageConfiguration.DEFAULT_BONSAI_CONFIG)
             .genesisConfigProvider(GenesisConfigurationFactory::createQbftMigrationGenesisConfig)
+            .build());
+  }
+
+  public BesuNode createIbft2ToQbftMigrationNode(
+      final String name, final DataStorageFormat storageFormat) throws IOException {
+    final JsonRpcConfiguration rpcConfig =
+        node.createJsonRpcWithRpcApiEnabledConfig(IBFT.name(), QBFT.name());
+
+    return create(
+        new BesuNodeConfigurationBuilder()
+            .name(name)
+            .miningEnabled()
+            .jsonRpcConfiguration(rpcConfig)
+            .webSocketConfiguration(node.createWebSocketEnabledConfig())
+            .devMode(false)
+            .dataStorageConfiguration(
+                storageFormat == DataStorageFormat.FOREST
+                    ? DataStorageConfiguration.DEFAULT_FOREST_CONFIG
+                    : DataStorageConfiguration.DEFAULT_BONSAI_CONFIG)
+            .genesisConfigProvider(
+                GenesisConfigurationFactory::createIbft2ToQbftMigrationGenesisConfig)
             .build());
   }
 

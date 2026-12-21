@@ -87,6 +87,26 @@ public interface BlockchainStorage {
     return updater();
   }
 
+  /**
+   * Returns an updater committed as one write batch whose block data skips the write-ahead log: a
+   * crash, or closing the storage, loses it until {@link #flush()} returns. For blocks that can be
+   * downloaded again.
+   */
+  default Updater unloggedBatchUpdater() {
+    return batchUpdater();
+  }
+
+  /** Writes the block data held in memory to disk, and returns once it is there. */
+  default void flush() {}
+
+  /**
+   * Returns whether the storage is behind with putting the block data on disk. Storing more while
+   * it is can make the storage stop every write, the import of a block included.
+   */
+  default boolean isBehindOnWrites() {
+    return false;
+  }
+
   interface Updater {
 
     void putBlockHeader(Hash blockHash, BlockHeader blockHeader);

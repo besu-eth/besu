@@ -17,6 +17,7 @@ package org.hyperledger.besu.ethereum.eth.sync;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
 
+import org.hyperledger.besu.ethereum.eth.manager.EthScheduler;
 import org.hyperledger.besu.ethereum.eth.sync.snapsync.SnapSyncConfiguration;
 import org.hyperledger.besu.services.tasks.CachingTaskCollection;
 
@@ -47,6 +48,7 @@ public class SynchronizerConfiguration {
   public static final int DEFAULT_DOWNLOADER_PARALLELISM = 8;
   public static final int DEFAULT_HEADER_DOWNLOAD_PARALLELISM_FACTOR = 20;
   public static final int DEFAULT_TRANSACTIONS_PARALLELISM = 4;
+  public static final int DEFAULT_TX_WORKER_QUEUE_CAPACITY = EthScheduler.TX_WORKER_CAPACITY;
   public static final int DEFAULT_COMPUTATION_PARALLELISM = 2;
   public static final int DEFAULT_WORLD_STATE_TASK_CACHE_SIZE =
       CachingTaskCollection.DEFAULT_CACHE_SIZE;
@@ -88,6 +90,7 @@ public class SynchronizerConfiguration {
   private final int downloaderParallelism;
   private final int headerDownloadParallelismFactor;
   private final int transactionsParallelism;
+  private final int txWorkerQueueCapacity;
   private final int computationParallelism;
   private final int maxTrailingPeers;
   private final long worldStateMinMillisBeforeStalling;
@@ -123,6 +126,7 @@ public class SynchronizerConfiguration {
       final int downloaderParallelism,
       final int headerDownloadParallelismFactor,
       final int transactionsParallelism,
+      final int txWorkerQueueCapacity,
       final int computationParallelism,
       final int maxTrailingPeers,
       final long receiptsDownloadStepTimeoutMillis,
@@ -153,6 +157,7 @@ public class SynchronizerConfiguration {
     this.downloaderParallelism = downloaderParallelism;
     this.headerDownloadParallelismFactor = headerDownloadParallelismFactor;
     this.transactionsParallelism = transactionsParallelism;
+    this.txWorkerQueueCapacity = txWorkerQueueCapacity;
     this.computationParallelism = computationParallelism;
     this.maxTrailingPeers = maxTrailingPeers;
     this.forwardDownloadStepTimeoutMillis = receiptsDownloadStepTimeoutMillis;
@@ -206,6 +211,7 @@ public class SynchronizerConfiguration {
         downloaderParallelism,
         headerDownloadParallelismFactor,
         transactionsParallelism,
+        txWorkerQueueCapacity,
         computationParallelism,
         maxTrailingPeers,
         forwardDownloadStepTimeoutMillis,
@@ -283,6 +289,15 @@ public class SynchronizerConfiguration {
 
   public int getTransactionsParallelism() {
     return transactionsParallelism;
+  }
+
+  /**
+   * The capacity of the transaction gossip worker queue.
+   *
+   * @return the maximum number of queued transaction gossip tasks
+   */
+  public int getTxWorkerQueueCapacity() {
+    return txWorkerQueueCapacity;
   }
 
   public int getComputationParallelism() {
@@ -377,6 +392,7 @@ public class SynchronizerConfiguration {
     private int downloaderParallelism = DEFAULT_DOWNLOADER_PARALLELISM;
     private int headerDownloadParallelismFactor = DEFAULT_HEADER_DOWNLOAD_PARALLELISM_FACTOR;
     private int transactionsParallelism = DEFAULT_TRANSACTIONS_PARALLELISM;
+    private int txWorkerQueueCapacity = DEFAULT_TX_WORKER_QUEUE_CAPACITY;
     private int computationParallelism =
         Math.max(2, Runtime.getRuntime().availableProcessors() - 1);
     private int syncPivotDistance = DEFAULT_PIVOT_DISTANCE_FROM_HEAD;
@@ -473,6 +489,15 @@ public class SynchronizerConfiguration {
 
     public Builder transactionsParallelism(final int transactionsParallelism) {
       this.transactionsParallelism = transactionsParallelism;
+      return this;
+    }
+
+    public Builder txWorkerQueueCapacity(final int txWorkerQueueCapacity) {
+      checkArgument(
+          txWorkerQueueCapacity >= 1,
+          "--Xsynchronizer-tx-worker-queue-capacity must be at least 1, got %s",
+          txWorkerQueueCapacity);
+      this.txWorkerQueueCapacity = txWorkerQueueCapacity;
       return this;
     }
 
@@ -582,6 +607,7 @@ public class SynchronizerConfiguration {
           downloaderParallelism,
           headerDownloadParallelismFactor,
           transactionsParallelism,
+          txWorkerQueueCapacity,
           computationParallelism,
           maxTrailingPeers,
           receiptsDownloadStepTimeoutMillis,

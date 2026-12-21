@@ -21,18 +21,42 @@ import java.util.Optional;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
+import org.jspecify.annotations.Nullable;
 
 public class StoredNode<V> implements Node<V> {
 
   private final NodeFactory<V> nodeFactory;
-  private final Bytes location;
+  private final @Nullable Bytes location;
   private final Bytes32 hash;
-  private Node<V> loaded;
+  private @Nullable Node<V> loaded;
 
-  public StoredNode(final NodeFactory<V> nodeFactory, final Bytes location, final Bytes32 hash) {
+  public StoredNode(
+      final NodeFactory<V> nodeFactory, final @Nullable Bytes location, final Bytes32 hash) {
     this.nodeFactory = nodeFactory;
     this.location = location;
     this.hash = hash;
+  }
+
+  /**
+   * Creates a child of a branch, referenced by its hash.
+   *
+   * @param nodeFactory the factory that loads the child
+   * @param branchLocation the location of the branch, or null if the trie does not track locations
+   * @param index the index of the child in the branch
+   * @param hash the hash of the child
+   * @param <V> the type of the trie values
+   * @return the child
+   */
+  public static <V> StoredNode<V> branchChild(
+      final NodeFactory<V> nodeFactory,
+      final @Nullable Bytes branchLocation,
+      final int index,
+      final Bytes32 hash) {
+    return new StoredBranchChild<>(nodeFactory, branchLocation, (byte) index, hash);
+  }
+
+  @Nullable Bytes location() {
+    return location;
   }
 
   /**
@@ -86,7 +110,7 @@ public class StoredNode<V> implements Node<V> {
 
   @Override
   public Optional<Bytes> getLocation() {
-    return Optional.ofNullable(location);
+    return Optional.ofNullable(location());
   }
 
   @Override
@@ -128,18 +152,19 @@ public class StoredNode<V> implements Node<V> {
 
   private Node<V> load() {
     if (loaded == null) {
+      final @Nullable Bytes nodeLocation = location();
       loaded =
           nodeFactory
-              .retrieve(location, hash)
+              .retrieve(nodeLocation, hash)
               .orElseThrow(
                   () ->
                       new MerkleTrieException(
                           "Unable to load trie node value for hash "
                               + hash
                               + " location "
-                              + location,
+                              + nodeLocation,
                           hash,
-                          location));
+                          nodeLocation));
     }
 
     return loaded;

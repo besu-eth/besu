@@ -515,9 +515,27 @@ public class BonsaiWorldStateKeyValueStorage implements WorldStateKeyValueStorag
 
   @Override
   public Updater updater() {
+    return cachedUpdater(
+        composedWorldStateStorage.startTransaction(), trieLogStorage.startTransaction());
+  }
+
+  /**
+   * Returns an updater that commits write batches, without the conflict checks of a transaction,
+   * for a writer that no other writer races.
+   *
+   * @return the updater
+   */
+  public Updater batchUpdater() {
+    return cachedUpdater(
+        composedWorldStateStorage.startBatchTransaction(), trieLogStorage.startBatchTransaction());
+  }
+
+  private Updater cachedUpdater(
+      final SegmentedKeyValueStorageTransaction worldStateTransaction,
+      final KeyValueStorageTransaction trieLogTransaction) {
     return new CachedUpdater(
-        composedWorldStateStorage.startTransaction(),
-        trieLogStorage.startTransaction(),
+        worldStateTransaction,
+        trieLogTransaction,
         getFlatDbStrategy(),
         composedWorldStateStorage,
         trieNodeStrategy);
