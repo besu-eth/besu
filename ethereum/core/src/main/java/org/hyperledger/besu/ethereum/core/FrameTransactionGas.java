@@ -44,10 +44,10 @@ public final class FrameTransactionGas {
   private static final long FLOOR_GAS_PER_BYTE = 64L;
 
   /**
-   * Floor cost of a byte of a signature that a protocol verifier checks, until signatures are
-   * aggregated (EIP-8288).
+   * EIP-8141 floor cost of a proof byte of a proof frame that targets a protocol verifier this EIP
+   * defines.
    */
-  private static final long SIGNATURE_FLOOR_GAS_PER_BYTE = 48L;
+  private static final long PROOF_FLOOR_GAS_PER_BYTE = 48L;
 
   /** EIP-2780 cost of a top-level value transfer to an address other than the sender. */
   private static final long TX_VALUE_COST = 6_000L;
@@ -120,30 +120,30 @@ public final class FrameTransactionGas {
   /**
    * The calldata floor of a frame transaction: the base cost plus every byte of every frame, as
    * encoded in the transaction payload, at the floor price. The proof of a proof frame whose target
-   * is the secp256k1 or leanSPHINCS protocol verifier is priced at the lower signature floor. The
-   * per-frame and value transfer costs are not part of it.
+   * is the secp256k1 or leanSPHINCS protocol verifier is priced at {@code
+   * PROOF_FLOOR_GAS_PER_BYTE}. The per-frame and value transfer costs are not part of it.
    *
    * @param frames the transaction frames
    * @return the calldata floor gas (saturating)
    */
   public static long calldataFloorGas(final List<Frame> frames) {
     long contentBytes = 0L;
-    long signatureBytes = 0L;
+    long proofBytes = 0L;
     for (final Frame frame : frames) {
-      final long frameSignatureBytes = signatureBytes(frame);
+      final long frameProofBytes = proofFloorBytes(frame);
       contentBytes =
-          clampedAdd(
-              contentBytes, FrameTransactionEncoder.encodedSize(frame) - frameSignatureBytes);
-      signatureBytes = clampedAdd(signatureBytes, frameSignatureBytes);
+          clampedAdd(contentBytes, FrameTransactionEncoder.encodedSize(frame) - frameProofBytes);
+      proofBytes = clampedAdd(proofBytes, frameProofBytes);
     }
     return clampedAdd(
         clampedAdd(FRAME_TX_INTRINSIC_COST, clampedMultiply(FLOOR_GAS_PER_BYTE, contentBytes)),
-        clampedMultiply(SIGNATURE_FLOOR_GAS_PER_BYTE, signatureBytes));
+        clampedMultiply(PROOF_FLOOR_GAS_PER_BYTE, proofBytes));
   }
 
-  // A contract verifier may accept any input, so only the two protocol verifiers' proofs, which are
-  // signatures of one fixed length, take the signature floor.
-  private static long signatureBytes(final Frame frame) {
+  // EIP-8141 frame_floor_gas: a contract verifier may accept any input, so only the proofs of the
+  // two
+  // protocol verifiers, which accept one fixed length, take PROOF_FLOOR_GAS_PER_BYTE.
+  private static long proofFloorBytes(final Frame frame) {
     if (frame.isProof()
         && frame
             .target()

@@ -110,7 +110,7 @@ class FrameTransactionGasTest {
    * bytes, 132 tokens, and its 65-byte proof is priced by length, 260 tokens; the expiry data
    * 0x000000006ad1479e is 20 tokens and the VERIFY data 0x00 one: 10,900 + 413 x 4 = 12,552. Floor:
    * the frames encode to 164, 39, 11 and 31 bytes, of which the secp256k1 proof's 65 are priced at
-   * the signature floor, so 9,000 + 64 x 180 + 48 x 65 = 23,640. max_gas adds the 43,100 frame
+   * PROOF_FLOOR_GAS_PER_BYTE, so 9,000 + 64 x 180 + 48 x 65 = 23,640. max_gas adds the 43,100 frame
    * execution gas to the intrinsic gas.
    */
   @Test
@@ -167,8 +167,8 @@ class FrameTransactionGasTest {
   }
 
   /**
-   * A proof costs 16 gas per byte, zero or not. The floor prices a protocol verifier's proof at the
-   * 48-gas signature floor.
+   * A proof costs 16 gas per byte, zero or not. The floor prices a protocol verifier's proof at
+   * PROOF_FLOOR_GAS_PER_BYTE, 48 gas per byte.
    */
   @ParameterizedTest(name = "{0}")
   @CsvSource({"zero_bytes, 0x00", "nonzero_bytes, 0xab"})
@@ -190,8 +190,8 @@ class FrameTransactionGasTest {
   }
 
   /**
-   * Only the proof of a protocol verifier takes the signature floor: a contract verifier's proof,
-   * and the claim of every proof frame, stay at 64 gas per byte.
+   * Only the proof of a protocol verifier takes PROOF_FLOOR_GAS_PER_BYTE: a contract verifier's
+   * proof, and the claim of every proof frame, stay at 64 gas per byte.
    */
   @ParameterizedTest(name = "{0}")
   @CsvSource({
@@ -199,7 +199,7 @@ class FrameTransactionGasTest {
     "leansphincs_verifier, 0x00000000000000000000000000000000000081a3, 48",
     "contract_verifier, 0x2222222222222222222222222222222222222222, 64"
   })
-  void onlyProtocolVerifierProofsTakeTheSignatureFloor(
+  void onlyProtocolVerifierProofsTakeTheProofFloor(
       final String name, final String verifier, final long proofGasPerByte) {
     final Address sender = Address.fromHexString("0x1111111111111111111111111111111111111111");
     final Frame template = ProofFrames.secp256k1(sender);
