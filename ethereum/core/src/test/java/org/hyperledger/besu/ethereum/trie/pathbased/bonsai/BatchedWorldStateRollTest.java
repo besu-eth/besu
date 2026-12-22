@@ -16,6 +16,7 @@ package org.hyperledger.besu.ethereum.trie.pathbased.bonsai;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.hyperledger.besu.ethereum.worldstate.WorldStateQueryParams.withBlockHeaderAndNoUpdateNodeHead;
 import static org.hyperledger.besu.ethereum.worldstate.WorldStateQueryParams.withBlockHeaderAndUpdateNodeHead;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
@@ -42,6 +43,8 @@ import java.util.Set;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** Rolls of the head world state that span several batches of trie logs. */
 public class BatchedWorldStateRollTest extends AbstractIsolationTests {
@@ -89,6 +92,36 @@ public class BatchedWorldStateRollTest extends AbstractIsolationTests {
     assertThat(archive.getWorldStateKeyValueStorage().getWorldStateBlockHash())
         .contains(lastPersisted.getHash());
     assertHeadWorldStateAt(Optional.of(archive.getWorldState()), lastPersisted);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void rollingToABlockWithoutATrieLogSavesNone(final boolean head) {
+    final Block target = extendCanonicalChain(3).getFirst();
+    archive.getWorldStateKeyValueStorage().pruneTrieLog(target.getHash());
+    // so a read rolls too
+    archive.getWorldStateCacheManager().reset();
+
+    final Optional<MutableWorldState> rolled =
+        head
+            ? moveHeadTo(target)
+            : archive.getWorldState(withBlockHeaderAndNoUpdateNodeHead(target.getHeader()));
+
+    assertThat(rolled.orElseThrow().rootHash()).isEqualTo(target.getHeader().getStateRoot());
+    assertNoTrieLog(target);
+  }
+
+  @Test
+  void aBatchEndingAtABlockWithoutATrieLogSavesNone() {
+    final List<Block> chain = extendCanonicalChain(10);
+    // the first batch undoes blocks 10 to 8
+    final Block batchEnd = chain.get(6);
+    archive.getWorldStateKeyValueStorage().pruneTrieLog(batchEnd.getHash());
+
+    assertThatThrownBy(() -> moveHeadTo(chain.getFirst())).isInstanceOf(MerkleTrieException.class);
+
+    assertNoTrieLog(batchEnd);
+    assertHeadWorldStateAt(Optional.of(archive.getWorldState()), batchEnd);
   }
 
   @Test
@@ -156,6 +189,10 @@ public class BatchedWorldStateRollTest extends AbstractIsolationTests {
     assertThat(archive.requiresBatchedHeadRoll(chain.get(9).getHeader())).isFalse();
     assertThat(archive.requiresBatchedHeadRoll(chain.get(6).getHeader())).isFalse();
     assertThat(archive.requiresBatchedHeadRoll(chain.get(5).getHeader())).isTrue();
+  }
+
+  private void assertNoTrieLog(final Block block) {
+    assertThat(archive.getWorldStateKeyValueStorage().getTrieLog(block.getHash())).isEmpty();
   }
 
   private Optional<MutableWorldState> moveHeadTo(final Block block) {
