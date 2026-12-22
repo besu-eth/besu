@@ -37,21 +37,19 @@ public class RequestContractAddresses {
       Address.fromHexString("0x000064D678505AD48F8CCB093BC65613800E8282");
 
   /**
-   * EIP-8483 validator PQ registration request predeploy. The EIP leaves the address TBD. This is
-   * the provisional address of the ethereum/sys-asm#60 contract at e00c527b (leanVM
-   * bindings-v0.23.0-beta.3, 140-byte requests), as deployed by
-   * ethpandaops/ethereum-genesis-generator#353 for hegota-devnet-0. It changes whenever that init
-   * code does.
+   * EIP-8483 validator PQ registration request predeploy, at its EIP-7997 {@code CREATE2} address
+   * (salt 20016546) for the ethereum/sys-asm 38c6ece0 init code (leanVM bindings-v0.25.0, 150-byte
+   * records). The address changes whenever that init code does.
    */
   public static final Address DEFAULT_PQ_VALIDATOR_REGISTRATION_REQUEST_CONTRACT_ADDRESS =
-      Address.fromHexString("0x0000A087e18201ADFAb5f03b33Cb571F7E158344");
+      Address.fromHexString("0x8874C93c00294137fc7f76089058d1cdf40A8483");
 
   /**
-   * EIP-8483 builder PQ registration request predeploy. Provisional, from ethereum/sys-asm#60 and
-   * ethereum/execution-specs#4084. Its code is unchanged at sys-asm#60 e00c527b.
+   * EIP-8483 builder PQ registration request predeploy, at its EIP-7997 {@code CREATE2} address
+   * (salt 11116990) for the ethereum/sys-asm 38c6ece0 init code (108-byte records).
    */
   public static final Address DEFAULT_PQ_BUILDER_REGISTRATION_REQUEST_CONTRACT_ADDRESS =
-      Address.fromHexString("0x00001d225e8c1148b8f9C412a514727f9808ee20");
+      Address.fromHexString("0xB02e5E352e1aBbD14eBB6968110CAc90270b8483");
 
   private final Address withdrawalRequestContractAddress;
   private final Address depositContractAddress;
