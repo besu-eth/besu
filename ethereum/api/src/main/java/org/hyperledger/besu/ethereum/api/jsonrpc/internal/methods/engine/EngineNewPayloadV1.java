@@ -61,11 +61,9 @@ import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.Executor;
-import java.util.stream.Stream;
 
 import com.fasterxml.jackson.databind.JsonMappingException;
 import org.jspecify.annotations.NonNull;
@@ -566,10 +564,8 @@ public sealed class EngineNewPayloadV1<
    */
   private Optional<String> validateTransactionCount(final ExecutionPayloadV1 blockParam) {
     final int transactionCount = blockParam.countTransactions();
-    // the block number is a uint64 carried in a long, and one above Long.MAX_VALUE, which the
-    // builder rejects, is past every block milestone just as Long.MAX_VALUE is
     final long specBlockNumber =
-        blockParam.getBlockNumber() < 0 ? Long.MAX_VALUE : blockParam.getBlockNumber();
+        RequestValidatorProvider.scheduleBlockNumber(blockParam.getBlockNumber());
     // the fork has not been checked yet, so the block may fall outside the schedule
     final ProtocolSpec protocolSpec =
         protocolSchedule.getByBlockHeader(
@@ -607,17 +603,22 @@ public sealed class EngineNewPayloadV1<
    * @return the validation error if a value is out of range, empty otherwise
    */
   private static Optional<String> validateHeaderQuantities(final ExecutionPayloadV1 blockParam) {
-    return Stream.of(
-            Map.entry("blockNumber", blockParam.getBlockNumber()),
-            Map.entry("gasLimit", blockParam.getGasLimit()),
-            Map.entry("gasUsed", blockParam.getGasUsed()))
-        .filter(field -> field.getValue() < 0)
-        .findFirst()
-        .map(
-            field ->
-                String.format(
-                    "Payload %s %s is above the maximum %d",
-                    field.getKey(), Long.toUnsignedString(field.getValue()), Long.MAX_VALUE));
+    if (blockParam.getBlockNumber() < 0) {
+      return Optional.of(quantityAboveMaximum("blockNumber", blockParam.getBlockNumber()));
+    }
+    if (blockParam.getGasLimit() < 0) {
+      return Optional.of(quantityAboveMaximum("gasLimit", blockParam.getGasLimit()));
+    }
+    if (blockParam.getGasUsed() < 0) {
+      return Optional.of(quantityAboveMaximum("gasUsed", blockParam.getGasUsed()));
+    }
+    return Optional.empty();
+  }
+
+  private static String quantityAboveMaximum(final String field, final long value) {
+    return String.format(
+        "Payload %s %s is above the maximum %d",
+        field, Long.toUnsignedString(value), Long.MAX_VALUE);
   }
 
   private long boundingGasLimit(
