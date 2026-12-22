@@ -18,15 +18,27 @@ import org.hyperledger.besu.datatypes.Address;
 
 import java.util.Set;
 
-/** Gas calculator for Bogota, with the EIP-8141 protocol verifiers. */
+/**
+ * Gas calculator for Bogota, with the EIP-8141 protocol verifiers and the EIP-8483 block access
+ * list system-item allowance.
+ */
 public class BogotaGasCalculator extends AmsterdamGasCalculator {
 
   private static final Set<Address> PROTOCOL_VERIFIERS =
       Set.of(Address.SECP256K1_VERIFIER, Address.LEANSPHINCS_VERIFIER);
 
+  // EIP-8483 BAL_SYSTEM_ITEMS: covers two full PQ registration dequeues (up to 9,224 items) and
+  // the items of the other system calls and withdrawals.
+  private static final long BLOCK_ACCESS_LIST_SYSTEM_ITEMS = 12_000L;
+
   /** Instantiates a new Bogota gas calculator. */
   public BogotaGasCalculator() {
     super();
+  }
+
+  @Override
+  public long getBlockAccessListSystemItems() {
+    return BLOCK_ACCESS_LIST_SYSTEM_ITEMS;
   }
 
   @Override
