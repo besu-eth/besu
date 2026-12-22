@@ -41,6 +41,7 @@ import org.hyperledger.besu.plugin.services.MetricsSystem;
 
 import java.time.Clock;
 import java.util.function.BiFunction;
+import java.util.stream.Collectors;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -139,12 +140,25 @@ public class TransactionPoolFactory {
             blobCache,
             transactionEventNotifier);
 
+    final ProofGasBudget proofGasBudget =
+        new ProofGasBudget(
+            ethContext.getEthPeers().getMaxPeers(),
+            () ->
+                ethContext
+                    .getEthPeers()
+                    .streamAllActiveConnections()
+                    .map(connection -> connection.getPeer().getId())
+                    .collect(Collectors.toSet()));
+    protocolContext.getBlockchain().observeBlockAdded(proofGasBudget);
+    final FrameClaimCheck frameClaimCheck = new FrameClaimCheck(transactionTracker, proofGasBudget);
+
     final TransactionsMessageHandler transactionsMessageHandler =
         new TransactionsMessageHandler(
             ethContext.getScheduler(),
             new TransactionsMessageProcessor(
                 transactionTracker,
                 transactionPool,
+                frameClaimCheck,
                 metrics,
                 ethProtocolConfiguration.getMaxTransactionsPerMessage()),
             metrics,
@@ -157,6 +171,7 @@ public class TransactionPoolFactory {
             new NewPooledTransactionHashesMessageProcessor(
                 transactionTracker,
                 transactionPool,
+                frameClaimCheck,
                 transactionPoolConfiguration,
                 ethContext,
                 metrics,

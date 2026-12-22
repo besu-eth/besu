@@ -43,6 +43,7 @@ public class NewPooledTransactionHashesMessageProcessor {
 
   private final PeerTransactionTracker transactionTracker;
   private final TransactionPool transactionPool;
+  private final FrameClaimCheck frameClaimCheck;
   private final TransactionPoolConfiguration transactionPoolConfiguration;
   private final EthContext ethContext;
   private final TransactionPoolMetrics metrics;
@@ -52,6 +53,7 @@ public class NewPooledTransactionHashesMessageProcessor {
   public NewPooledTransactionHashesMessageProcessor(
       final PeerTransactionTracker transactionTracker,
       final TransactionPool transactionPool,
+      final FrameClaimCheck frameClaimCheck,
       final TransactionPoolConfiguration transactionPoolConfiguration,
       final EthContext ethContext,
       final TransactionPoolMetrics metrics,
@@ -59,6 +61,7 @@ public class NewPooledTransactionHashesMessageProcessor {
       final int maxAnnouncementsPerMessage) {
     this.transactionTracker = transactionTracker;
     this.transactionPool = transactionPool;
+    this.frameClaimCheck = frameClaimCheck;
     this.transactionPoolConfiguration = transactionPoolConfiguration;
     this.ethContext = ethContext;
     this.metrics = metrics;
@@ -132,6 +135,7 @@ public class NewPooledTransactionHashesMessageProcessor {
                               peer,
                               transactionPool,
                               transactionTracker,
+                              frameClaimCheck,
                               maxTransactionsMessageSize)),
                       transactionPoolConfiguration
                           .getUnstable()
