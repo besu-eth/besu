@@ -523,6 +523,69 @@ public class EngineNewPayloadV1Test extends AbstractScheduledApiTest {
     }
   }
 
+  @ParameterizedTest(name = "{0} = {1}")
+  @MethodSource("headerQuantitiesAboveLongMaxValue")
+  public void shouldReturnInvalidForHeaderQuantityAboveLongMaxValue(
+      final String field, final String value, final String unsignedValue) {
+    // a uint64 above Long.MAX_VALUE, carried as a negative long, which the header builder rejects
+    final BlockHeader mockHeader = setupPayloadV1(getMinSupportedTimestamp());
+    final Map<String, Object> payload = mockEnginePayloadParam(mockHeader, emptyList());
+    payload.put(field, value);
+
+    final PayloadStatusV1 res = fromSuccessResp(resp(requestParams(payload)));
+
+    assertThat(res.getStatus()).isEqualTo(INVALID);
+    assertThat(res.getLatestValidHash()).isNull();
+    assertThat(res.getError())
+        .isEqualTo(
+            "Payload " + field + " " + unsignedValue + " is above the maximum 9223372036854775807");
+    verify(mergeCoordinator, never()).rememberBlock(any(), any(), any(Executor.class));
+    verify(mergeCoordinator, never()).appendNewPayloadToSync(any(), any());
+  }
+
+  static Stream<Arguments> headerQuantitiesAboveLongMaxValue() {
+    return Stream.of("blockNumber", "gasLimit", "gasUsed")
+        .flatMap(
+            field ->
+                Stream.of(
+                    Arguments.of(field, "0x8000000000000000", "9223372036854775808"),
+                    Arguments.of(field, "0xffffffffffffffff", "18446744073709551615")));
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @ValueSource(strings = {"blockNumber", "gasLimit", "gasUsed"})
+  public void shouldValidateHeaderQuantityAtLongMaxValue(final String field) {
+    final BlockHeader mockHeader =
+        setupPayloadV1(
+            getMinSupportedTimestamp(),
+            new BlockProcessingResult(Optional.of(new BlockProcessingOutputs(null, List.of()))),
+            fixture ->
+                switch (field) {
+                  case "blockNumber" -> fixture.number(Long.MAX_VALUE);
+                  case "gasLimit" -> fixture.gasLimit(Long.MAX_VALUE);
+                  default -> fixture.gasUsed(Long.MAX_VALUE);
+                });
+    final Map<String, Object> payload = mockEnginePayloadParam(mockHeader, emptyList());
+    assertThat(payload).containsEntry(field, "0x7fffffffffffffff");
+
+    assertValidResponse(mockHeader, resp(requestParams(payload)));
+  }
+
+  @Test
+  public void shouldReturnUnsupportedForkBeforeCheckingHeaderQuantities() {
+    getMaxSupportedTimestamp()
+        .ifPresent(
+            maxSupportedTimestamp -> {
+              final BlockHeader mockHeader = setupPayloadV1(maxSupportedTimestamp + 1);
+              final Map<String, Object> payload = mockEnginePayloadParam(mockHeader, emptyList());
+              payload.put("gasLimit", "0xffffffffffffffff");
+
+              final JsonRpcError jsonRpcError = fromErrorResp(resp(requestParams(payload)));
+
+              assertThat(jsonRpcError.getCode()).isEqualTo(UNSUPPORTED_FORK.getCode());
+            });
+  }
+
   protected Object[] requestParams(final Map<String, Object> payloadParams) {
     return ArrayUtils.addAll(new Object[] {payloadParams}, getVersionSpecificDefaultParams());
   }

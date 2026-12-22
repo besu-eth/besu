@@ -29,10 +29,24 @@ public class RequestValidatorProvider {
     final BlockHeader blockHeader =
         BlockHeaderBuilder.createDefault()
             .timestamp(blockTimestamp)
-            .number(blockNumber)
+            .number(scheduleBlockNumber(blockNumber))
             .buildBlockHeader();
     return Optional.ofNullable(protocolSchedule.getByBlockHeader(blockHeader))
         .map(ProtocolSpec::getRequestsValidator)
         .orElse(v -> true);
+  }
+
+  /**
+   * Maps a payload's uint64 block number to the block number used to look up its protocol spec.
+   *
+   * <p>A block number above {@link Long#MAX_VALUE} is carried as a negative long, which the block
+   * header builder rejects. It is past every block milestone just as {@link Long#MAX_VALUE} is, so
+   * it maps to {@link Long#MAX_VALUE}.
+   *
+   * @param blockNumber the uint64 block number carried in a long
+   * @return the block number, or {@link Long#MAX_VALUE} if it is above that value
+   */
+  static long scheduleBlockNumber(final long blockNumber) {
+    return blockNumber < 0 ? Long.MAX_VALUE : blockNumber;
   }
 }

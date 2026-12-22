@@ -164,6 +164,12 @@ public sealed class EngineNewPayloadV1<
       return respondWithInvalid(reqId, blockParam, null, INVALID, maybeTransactionCountError.get());
     }
 
+    final Optional<String> maybeOutOfRangeError = validateHeaderQuantities(blockParam);
+    if (maybeOutOfRangeError.isPresent()) {
+      // the header cannot be built, so neither the hash nor the latest valid ancestor is known
+      return respondWithInvalid(reqId, blockParam, null, INVALID, maybeOutOfRangeError.get());
+    }
+
     // 2. Client software MUST validate blockHash value as being equivalent to
     // Keccak256(RLP(ExecutionBlockHeader)), where ExecutionBlockHeader is the execution layer block
     // header (the former PoW block header structure). Fields of this object are set to the
@@ -558,10 +564,8 @@ public sealed class EngineNewPayloadV1<
    */
   private Optional<String> validateTransactionCount(final ExecutionPayloadV1 blockParam) {
     final int transactionCount = blockParam.countTransactions();
-    // the block number is a uint64 carried in a long, and one above Long.MAX_VALUE, which the
-    // builder rejects, is past every block milestone just as Long.MAX_VALUE is
     final long specBlockNumber =
-        blockParam.getBlockNumber() < 0 ? Long.MAX_VALUE : blockParam.getBlockNumber();
+        RequestValidatorProvider.scheduleBlockNumber(blockParam.getBlockNumber());
     // the fork has not been checked yet, so the block may fall outside the schedule
     final ProtocolSpec protocolSpec =
         protocolSchedule.getByBlockHeader(
@@ -585,6 +589,36 @@ public sealed class EngineNewPayloadV1<
               transactionCount, Long.toUnsignedString(gasLimit), maxTransactions));
     }
     return Optional.empty();
+  }
+
+  /**
+   * Rejects a payload whose block number, gas limit or gas used is 2^63 or more.
+   *
+   * <p>These are uint64 values carried in longs, and the block header holds none above {@link
+   * Long#MAX_VALUE}. Besu imports no block with one: its header rules cap the gas limit at {@code
+   * 2^63 - 1}, the gas used is at most the gas limit, and the block number is one more than the
+   * parent's.
+   *
+   * @param blockParam the execution payload
+   * @return the validation error if a value is out of range, empty otherwise
+   */
+  private static Optional<String> validateHeaderQuantities(final ExecutionPayloadV1 blockParam) {
+    if (blockParam.getBlockNumber() < 0) {
+      return Optional.of(quantityAboveMaximum("blockNumber", blockParam.getBlockNumber()));
+    }
+    if (blockParam.getGasLimit() < 0) {
+      return Optional.of(quantityAboveMaximum("gasLimit", blockParam.getGasLimit()));
+    }
+    if (blockParam.getGasUsed() < 0) {
+      return Optional.of(quantityAboveMaximum("gasUsed", blockParam.getGasUsed()));
+    }
+    return Optional.empty();
+  }
+
+  private static String quantityAboveMaximum(final String field, final long value) {
+    return String.format(
+        "Payload %s %s is above the maximum %d",
+        field, Long.toUnsignedString(value), Long.MAX_VALUE);
   }
 
   private long boundingGasLimit(
