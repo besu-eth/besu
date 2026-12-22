@@ -19,6 +19,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.evm.internal.AddressStorageSlotKey;
 
+import java.lang.reflect.Field;
 import java.util.HashSet;
 import java.util.Random;
 import java.util.Set;
@@ -27,6 +28,7 @@ import java.util.stream.Stream;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -76,5 +78,45 @@ public class AddressStorageSlotKeyHashingTest {
 
     assertThat(slots).hasSize(KEYS);
     assertThat(hashCodes).hasSize(KEYS);
+  }
+
+  /**
+   * The seeds are drawn per JVM, so a seed set that defeats the helper only shows up as an
+   * occasional CI failure. This one did: slot lane 0's seed has a skewed lattice that leaves almost
+   * every 2^32 x 2^32 box empty, which made a helper hard-wired to lane 0 give up on every address.
+   */
+  @Test
+  void craftsSlotsForSeedsWithBadlyConditionedLane() throws Exception {
+    final long[] badSeeds = new long[14];
+    for (int i = 0; i < badSeeds.length; i++) {
+      badSeeds[i] = 0x9E3779B97F4A7C15L * (i + 1);
+    }
+    badSeeds[0] = 0x4610B597C5847960L;
+
+    final Field field = AddressStorageSlotKey.class.getDeclaredField("SEEDS");
+    field.setAccessible(true);
+    final long[] seeds = (long[]) field.get(null);
+    final long[] original = seeds.clone();
+    System.arraycopy(badSeeds, 0, seeds, 0, seeds.length);
+    AddressStorageSlotKeyHashing.reset();
+    try {
+      final int keys = 10_000;
+      final Set<Integer> distinctHashCodes = new HashSet<>();
+      final Set<Integer> collidingHashCodes = new HashSet<>();
+      final Set<Bytes32> collidingSlots = new HashSet<>();
+      for (int i = 0; i < keys; i++) {
+        final Bytes32 distinct = AddressStorageSlotKeyHashing.distinctHash(Address.ZERO, i);
+        distinctHashCodes.add(new AddressStorageSlotKey(Address.ZERO, distinct).hashCode());
+        final Bytes32 colliding = AddressStorageSlotKeyHashing.collidingHash(Address.ZERO, i);
+        collidingSlots.add(colliding);
+        collidingHashCodes.add(new AddressStorageSlotKey(Address.ZERO, colliding).hashCode());
+      }
+      assertThat(distinctHashCodes).hasSize(keys);
+      assertThat(collidingSlots).hasSize(keys);
+      assertThat(collidingHashCodes).hasSize(1);
+    } finally {
+      System.arraycopy(original, 0, seeds, 0, seeds.length);
+      AddressStorageSlotKeyHashing.reset();
+    }
   }
 }
