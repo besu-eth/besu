@@ -328,6 +328,12 @@ public class BesuController implements java.io.Closeable {
   /** The type Builder. */
   public static class Builder {
 
+    /** The warning logged at startup for a genesis that selects IBFT 2.0 without a migration. */
+    static final String IBFT2_DEPRECATION_WARNING =
+        "IBFT 2.0 is deprecated and will be removed in a future release. Migrate this network to"
+            + " QBFT before upgrading to the release that removes IBFT 2.0. See"
+            + " https://docs.besu-eth.org/private-networks/how-to/configure/consensus/migrate-from-ibft-to-qbft";
+
     private Optional<Checkpoint> checkpoint = Optional.empty();
 
     /** Instantiates a new Builder. */
@@ -384,6 +390,8 @@ public class BesuController implements java.io.Closeable {
       if (configOptions.isEthHash()) {
         builder = new MainnetBesuControllerBuilder();
       } else if (configOptions.isIbft2()) {
+        // only an IBFT 2.0-only genesis: a network that has migrated to QBFT has nothing to do
+        LOG.warn(IBFT2_DEPRECATION_WARNING);
         builder = new IbftBesuControllerBuilder();
       } else if (configOptions.isIbftLegacy()) {
         throw new IllegalStateException(
