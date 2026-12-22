@@ -16,11 +16,12 @@ package org.hyperledger.besu.ethereum.core;
 
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Wei;
+import org.hyperledger.besu.evm.frame.ProofClaim;
 
 import java.util.Optional;
+import java.util.OptionalInt;
 
 import org.apache.tuweni.bytes.Bytes;
-import org.apache.tuweni.bytes.Bytes32;
 
 /**
  * A single execution frame of an EIP-8141 frame transaction.
@@ -67,9 +68,6 @@ public record Frame(
   /** Flag bit marking the frame as atomically batched with the following frame. */
   public static final int ATOMIC_BATCH_FLAG = 0x4;
 
-  /** Size of a proof frame's claim, {@code key (32 bytes) || msg (32 bytes)}. */
-  public static final int CLAIM_SIZE = 64;
-
   /**
    * The approval scope allowed by this frame's flags.
    *
@@ -98,35 +96,46 @@ public record Frame(
   }
 
   /**
-   * The claim of a proof frame, the first {@link #CLAIM_SIZE} bytes of its data.
+   * The length of a proof frame's claim {@code k || m || key || msg}, EIP-8141 {@code
+   * claim_length}.
    *
-   * @return the claim, or all the data when it is shorter
+   * @return the claim length, or empty when the data does not start with a valid claim
+   */
+  public OptionalInt claimLength() {
+    return ProofClaim.length(data);
+  }
+
+  /**
+   * The claim of a proof frame, {@code k || m || key || msg}.
+   *
+   * @return the claim, or all the data when it does not start with a valid claim
    */
   public Bytes claim() {
-    return data.slice(0, Math.min(CLAIM_SIZE, data.size()));
+    return data.slice(0, claimLength().orElse(data.size()));
   }
 
   /**
    * The proof of a proof frame, the data after its claim.
    *
-   * @return the proof
+   * @return the proof, or empty when the data does not start with a valid claim
    */
   public Bytes proof() {
-    return data.size() <= CLAIM_SIZE ? Bytes.EMPTY : data.slice(CLAIM_SIZE);
+    return data.slice(claimLength().orElse(data.size()));
   }
 
   /**
-   * The calldata a proof frame's verifier receives: its data, with the canonical signature hash in
-   * place of a zero msg.
+   * The calldata a proof frame's verifier receives: its resolved claim, in which a zero message of
+   * 32 or 40 bytes stands for the signature hash of that length, followed by its proof.
    *
-   * @param signatureHash the canonical signature hash
-   * @return the verifier input {@code key || msg || proof}
+   * @param signatureHash the 40-byte signature hash
+   * @return the verifier input {@code k || m || key || msg || proof}, or the data when it does not
+   *     start with a valid claim
    */
-  public Bytes verifierInput(final Bytes32 signatureHash) {
-    if (data.size() < CLAIM_SIZE || !data.slice(Bytes32.SIZE, Bytes32.SIZE).isZero()) {
+  public Bytes verifierInput(final Bytes signatureHash) {
+    if (claimLength().isEmpty()) {
       return data;
     }
-    return Bytes.concatenate(data.slice(0, Bytes32.SIZE), signatureHash, proof());
+    return Bytes.concatenate(ProofClaim.resolve(data, signatureHash), proof());
   }
 
   /**

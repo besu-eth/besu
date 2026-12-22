@@ -139,6 +139,26 @@ final class TopLevelTransactionSupport {
    */
   boolean chargeTransactionEntry(
       final MessageFrame frame, final WorldUpdater worldState, final Address to) {
+    return chargeTransactionEntry(frame, worldState, to, true);
+  }
+
+  /**
+   * Charges the EIP-2780 dispatch-entry costs on a top-level call frame, as {@link
+   * #chargeTransactionEntry(MessageFrame, WorldUpdater, Address)} does, except that the access to a
+   * delegated recipient's target is charged only if the call follows the delegation.
+   *
+   * @param frame the top-level call frame
+   * @param worldState the world state
+   * @param to the recipient
+   * @param followsDelegation false for an EIP-8141 frame that runs the default code for an account
+   *     delegated to it, which loads nothing from the delegate
+   * @return true if the charges were afforded, false on out-of-gas
+   */
+  boolean chargeTransactionEntry(
+      final MessageFrame frame,
+      final WorldUpdater worldState,
+      final Address to,
+      final boolean followsDelegation) {
     final Account recipient = worldState.get(to);
     // Positive value to a non-alive recipient. Precompiles are deliberately not excluded, since
     // a zero-balance precompile is not "alive" under EIP-161 either.
@@ -149,6 +169,7 @@ final class TopLevelTransactionSupport {
     }
     // EIP-2780: the top-level access to a delegated recipient's target is warm/cold aware.
     if (followsCodeDelegation
+        && followsDelegation
         && recipient != null
         && messageCallProcessor.isDelegationIndicator(recipient.getCode())
         && !gasCalculator.isProtocolVerifier(to)) {
