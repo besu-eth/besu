@@ -235,6 +235,23 @@ public abstract class PathBasedWorldState
 
   @Override
   public void persist(final BlockHeader blockHeader, final StateRootCommitter committer) {
+    persist(blockHeader, committer, true);
+  }
+
+  /**
+   * Persists a state rolled to a block. No trie log is saved, as the changes are the roll's, not
+   * the block's own.
+   *
+   * @param blockHeader the block the state was rolled to
+   */
+  public void persistRolled(final BlockHeader blockHeader) {
+    persist(blockHeader, resolveDefaultCommitter(), false);
+  }
+
+  protected void persist(
+      final BlockHeader blockHeader,
+      final StateRootCommitter committer,
+      final boolean saveTrieLog) {
     LOG.atDebug()
         .setMessage("Persist world state for block {}")
         .addArgument(() -> Optional.ofNullable(blockHeader))
@@ -260,7 +277,7 @@ public abstract class PathBasedWorldState
         verifyWorldStateRoot(calculatedRootHash, blockHeader);
         if (deferTrieLog) {
           trieLogWrite = trieLogManager.deferTrieLog(accumulator, calculatedRootHash, blockHeader);
-        } else {
+        } else if (saveTrieLog) {
           // Trie log first, ahead of composed state, in case of an abnormal shutdown.
           trieLogManager.saveTrieLog(accumulator, calculatedRootHash, blockHeader, this);
         }

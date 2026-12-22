@@ -77,6 +77,10 @@ public class TrieLogLayer implements TrieLog {
     frozen = true; // The code never bothered me anyway 🥶
   }
 
+  public boolean isFrozen() {
+    return frozen;
+  }
+
   @Override
   public Hash getBlockHash() {
     return blockHash;

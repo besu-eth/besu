@@ -372,12 +372,16 @@ public abstract class RocksDBColumnarKeyValueStorage implements SegmentedKeyValu
                 ? ROCKSDB_BLOCKCACHE_SIZE_HIGH_SPEC
                 : config.getCacheCapacity());
     blockCaches.add(cache);
-    return new BlockBasedTableConfig()
-        .setFormatVersion(ROCKSDB_FORMAT_VERSION)
-        .setBlockCache(cache)
-        .setFilterPolicy(new BloomFilter(10, false))
-        .setCacheIndexAndFilterBlocks(segment.isCacheIndexAndFilterBlocks())
-        .setBlockSize(ROCKSDB_BLOCK_SIZE);
+    final BlockBasedTableConfig tableConfig =
+        new BlockBasedTableConfig()
+            .setFormatVersion(ROCKSDB_FORMAT_VERSION)
+            .setBlockCache(cache)
+            .setCacheIndexAndFilterBlocks(segment.isCacheIndexAndFilterBlocks())
+            .setBlockSize(ROCKSDB_BLOCK_SIZE);
+    if (segment.isBloomFilterEnabled()) {
+      tableConfig.setFilterPolicy(new BloomFilter(10, false));
+    }
+    return tableConfig;
   }
 
   /***

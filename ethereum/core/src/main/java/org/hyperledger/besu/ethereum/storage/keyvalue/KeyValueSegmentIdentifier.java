@@ -40,10 +40,11 @@ public enum KeyValueSegmentIdentifier implements SegmentIdentifier {
   // holds the Patricia trie branch
   TRIE_BRANCH_STORAGE(new byte[] {9}, EnumSet.of(BONSAI, X_BONSAI_ARCHIVE), false, true, false),
   TRIE_LOG_STORAGE(new byte[] {10}, EnumSet.of(BONSAI, X_BONSAI_ARCHIVE), true, false, true),
+  // value history, read by seeking: no blob files and no bloom filter
   ACCOUNT_INFO_STATE_ARCHIVE(
-      "ACCOUNT_INFO_STATE_ARCHIVE", EnumSet.of(X_BONSAI_ARCHIVE), true, false, true, true),
+      "ACCOUNT_INFO_STATE_ARCHIVE", EnumSet.of(X_BONSAI_ARCHIVE), false, true, false, false, false),
   ACCOUNT_STORAGE_ARCHIVE(
-      "ACCOUNT_STORAGE_ARCHIVE", EnumSet.of(X_BONSAI_ARCHIVE), true, false, true, true),
+      "ACCOUNT_STORAGE_ARCHIVE", EnumSet.of(X_BONSAI_ARCHIVE), false, true, false, false, false),
   TRIE_BRANCH_STORAGE_ARCHIVE(
       "TRIE_BRANCH_STORAGE_ARCHIVE", EnumSet.of(X_BONSAI_ARCHIVE), true, false, false, false),
   VARIABLES(new byte[] {11}), // formerly GOQUORUM_PRIVATE_WORLD_STATE
@@ -68,6 +69,7 @@ public enum KeyValueSegmentIdentifier implements SegmentIdentifier {
   private final boolean eligibleToHighSpecFlag;
   private final boolean staticDataGarbageCollectionEnabled;
   private final boolean cacheIndexAndFilterBlocks;
+  private final boolean bloomFilterEnabled;
 
   KeyValueSegmentIdentifier(final byte[] id) {
     this(id, EnumSet.allOf(DataStorageFormat.class));
@@ -81,12 +83,31 @@ public enum KeyValueSegmentIdentifier implements SegmentIdentifier {
       final boolean staticDataGarbageCollectionEnabled,
       final boolean cacheIndexAndFilterBlocks) {
     this(
+        cfName,
+        formats,
+        containsStaticData,
+        eligibleToHighSpecFlag,
+        staticDataGarbageCollectionEnabled,
+        cacheIndexAndFilterBlocks,
+        true);
+  }
+
+  KeyValueSegmentIdentifier(
+      final String cfName,
+      final EnumSet<DataStorageFormat> formats,
+      final boolean containsStaticData,
+      final boolean eligibleToHighSpecFlag,
+      final boolean staticDataGarbageCollectionEnabled,
+      final boolean cacheIndexAndFilterBlocks,
+      final boolean bloomFilterEnabled) {
+    this(
         cfName.getBytes(StandardCharsets.UTF_8),
         formats,
         containsStaticData,
         eligibleToHighSpecFlag,
         staticDataGarbageCollectionEnabled,
-        cacheIndexAndFilterBlocks);
+        cacheIndexAndFilterBlocks,
+        bloomFilterEnabled);
   }
 
   KeyValueSegmentIdentifier(final byte[] id, final EnumSet<DataStorageFormat> formats) {
@@ -115,12 +136,31 @@ public enum KeyValueSegmentIdentifier implements SegmentIdentifier {
       final boolean eligibleToHighSpecFlag,
       final boolean staticDataGarbageCollectionEnabled,
       final boolean cacheIndexAndFilterBlocks) {
+    this(
+        id,
+        formats,
+        containsStaticData,
+        eligibleToHighSpecFlag,
+        staticDataGarbageCollectionEnabled,
+        cacheIndexAndFilterBlocks,
+        true);
+  }
+
+  KeyValueSegmentIdentifier(
+      final byte[] id,
+      final EnumSet<DataStorageFormat> formats,
+      final boolean containsStaticData,
+      final boolean eligibleToHighSpecFlag,
+      final boolean staticDataGarbageCollectionEnabled,
+      final boolean cacheIndexAndFilterBlocks,
+      final boolean bloomFilterEnabled) {
     this.id = id;
     this.formats = formats;
     this.containsStaticData = containsStaticData;
     this.eligibleToHighSpecFlag = eligibleToHighSpecFlag;
     this.staticDataGarbageCollectionEnabled = staticDataGarbageCollectionEnabled;
     this.cacheIndexAndFilterBlocks = cacheIndexAndFilterBlocks;
+    this.bloomFilterEnabled = bloomFilterEnabled;
   }
 
   @Override
@@ -156,5 +196,10 @@ public enum KeyValueSegmentIdentifier implements SegmentIdentifier {
   @Override
   public boolean includeInDatabaseFormat(final DataStorageFormat format) {
     return formats.contains(format);
+  }
+
+  @Override
+  public boolean isBloomFilterEnabled() {
+    return bloomFilterEnabled;
   }
 }
