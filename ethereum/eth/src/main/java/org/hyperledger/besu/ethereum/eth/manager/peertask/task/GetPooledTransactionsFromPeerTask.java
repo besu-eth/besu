@@ -137,14 +137,14 @@ public class GetPooledTransactionsFromPeerTask implements PeerTask<List<Transact
     if (!announcementsByHash.isEmpty()) {
       // An eth/72 peer announces the size of the blob-elided form, which is what it just sent us.
       for (final Transaction tx : responseTransactions) {
-        final TransactionAnnouncement ann = announcementsByHash.get(tx.getHash());
+        final TransactionAnnouncement ann = announcementsByHash.get(tx.getPayloadHash());
         if (ann == null) {
           continue;
         }
         if (!ann.type().equals(tx.getType())) {
           throw new MalformedRlpFromPeerException(
               "Transaction type mismatch for hash "
-                  + tx.getHash()
+                  + tx.getPayloadHash()
                   + ": announced "
                   + ann.type()
                   + " but received "
@@ -156,7 +156,7 @@ public class GetPooledTransactionsFromPeerTask implements PeerTask<List<Transact
         if (ann.size() != receivedSize) {
           throw new MalformedRlpFromPeerException(
               "Transaction size mismatch for hash "
-                  + tx.getHash()
+                  + tx.getPayloadHash()
                   + ": announced "
                   + ann.size()
                   + " but received "
@@ -176,7 +176,7 @@ public class GetPooledTransactionsFromPeerTask implements PeerTask<List<Transact
   @Override
   public PeerTaskValidationResponse validateResult(final List<Transaction> result) {
     // Unavailable transactions may be omitted, but responses must preserve request order.
-    final List<Hash> responseHashes = result.stream().map(Transaction::getHash).toList();
+    final List<Hash> responseHashes = result.stream().map(Transaction::getPayloadHash).toList();
     final Set<Hash> responseHashSet = Set.copyOf(responseHashes);
     final List<Hash> requestedHashesInResponse =
         hashes.stream().filter(responseHashSet::contains).toList();

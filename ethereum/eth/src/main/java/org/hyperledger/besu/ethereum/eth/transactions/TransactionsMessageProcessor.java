@@ -15,7 +15,7 @@
 package org.hyperledger.besu.ethereum.eth.transactions;
 
 import static java.time.Instant.now;
-import static org.hyperledger.besu.ethereum.core.Transaction.toHashList;
+import static org.hyperledger.besu.ethereum.core.Transaction.toPayloadHashList;
 
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.ethereum.core.Transaction;
@@ -79,7 +79,7 @@ class TransactionsMessageProcessor {
           .addArgument(
               () -> {
                 try {
-                  return toHashList(
+                  return toPayloadHashList(
                       transactionsMessage.transactions(
                           maxTransactionsPerMessage, transactionPool.codeDelegationListLimit()));
                 } catch (final RLPException e) {
@@ -132,8 +132,8 @@ class TransactionsMessageProcessor {
     LOG.atTrace()
         .setMessage("Received transactions message: peer={} incoming hashes={}, fresh hashes={}")
         .addArgument(peer)
-        .addArgument(() -> toHashList(transactions))
-        .addArgument(() -> toHashList(freshTransactions))
+        .addArgument(() -> toPayloadHashList(transactions))
+        .addArgument(() -> toPayloadHashList(freshTransactions))
         .log();
 
     return transactionPool.addRemoteTransactions(freshTransactions);

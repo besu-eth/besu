@@ -208,7 +208,7 @@ public class TransactionsMessageProcessorTest {
         .addRemoteTransactions(
             argThat(
                 transactions ->
-                    Transaction.toHashList(transactions)
+                    Transaction.toPayloadHashList(transactions)
                         .equals(List.of(frameTransaction.getHash()))));
     assertThat(budget.reserve(PEER_ID, Hash.ZERO, ProofGasBudget.PEER_GAS)).isTrue();
   }

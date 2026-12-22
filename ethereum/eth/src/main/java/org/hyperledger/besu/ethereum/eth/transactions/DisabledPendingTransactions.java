@@ -76,6 +76,11 @@ public class DisabledPendingTransactions implements PendingTransactions {
   }
 
   @Override
+  public Optional<Transaction> getTransactionByPayloadHash(final Hash payloadHash) {
+    return Optional.empty();
+  }
+
+  @Override
   public Collection<PendingTransaction> getPendingTransactions() {
     return List.of();
   }

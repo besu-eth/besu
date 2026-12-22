@@ -14,7 +14,7 @@
  */
 package org.hyperledger.besu.ethereum.eth.transactions;
 
-import static org.hyperledger.besu.ethereum.core.Transaction.toHashList;
+import static org.hyperledger.besu.ethereum.core.Transaction.toPayloadHashList;
 
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.eth.manager.EthPeer;
@@ -53,8 +53,9 @@ class TransactionsMessageSender {
     Transaction txToSend = transactionTracker.claimTransactionToSendToPeer(peer);
     while (txToSend != null) {
 
-      if (!transactionTracker.hasPeerSeenTransactionOrAnnouncement(peer, txToSend.getHash())) {
-        transactionTracker.markTransactionsAsSeen(peer, List.of(txToSend.getHash()));
+      if (!transactionTracker.hasPeerSeenTransactionOrAnnouncement(
+          peer, txToSend.getPayloadHash())) {
+        transactionTracker.markTransactionsAsSeen(peer, List.of(txToSend.getPayloadHash()));
 
         final var added = limitedTransactionsMessageBuilder.add(txToSend);
 
@@ -74,7 +75,7 @@ class TransactionsMessageSender {
           } else {
             LOG.warn(
                 "maxTransactionsMessageSize (%d bytes) is set too small, since transaction %s does not fit"
-                    .formatted(maxTransactionsMessageSize, txToSend.getHash()));
+                    .formatted(maxTransactionsMessageSize, txToSend.getPayloadHash()));
           }
         }
       }
@@ -98,7 +99,7 @@ class TransactionsMessageSender {
                     + " this message hashes={}")
             .addArgument(peer)
             .addArgument(includedTransactions::size)
-            .addArgument(() -> toHashList(includedTransactions))
+            .addArgument(() -> toPayloadHashList(includedTransactions))
             .log();
 
         peer.send(transactionsMessage);
@@ -107,7 +108,7 @@ class TransactionsMessageSender {
             .setMessage(
                 "Peer no more connected while sending transactions: peer={}, message hashes={}")
             .addArgument(peer)
-            .addArgument(() -> toHashList(includedTransactions))
+            .addArgument(() -> toPayloadHashList(includedTransactions))
             .log();
       } catch (final Exception e) {
         LOG.debug("Failed to send transactions to peer {}", peer, e);

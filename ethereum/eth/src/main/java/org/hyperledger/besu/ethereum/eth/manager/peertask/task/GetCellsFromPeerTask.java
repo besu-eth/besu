@@ -86,7 +86,7 @@ public class GetCellsFromPeerTask implements PeerTask<List<CellsWithMask>> {
     }
 
     if (resTxHashes.isEmpty()) {
-      LOG.debug("Not received cells for tx hash {}", requestedTx.getHash());
+      LOG.debug("Not received cells for tx hash {}", requestedTx.getPayloadHash());
       return List.of();
     }
 
@@ -95,7 +95,7 @@ public class GetCellsFromPeerTask implements PeerTask<List<CellsWithMask>> {
           "Received results for %d txs, more than requested %d".formatted(resTxHashes.size(), 1));
     }
 
-    if (!resTxHashes.contains(requestedTx.getHash())) {
+    if (!resTxHashes.contains(requestedTx.getPayloadHash())) {
       throw new InvalidPeerTaskResponseException(
           "Received cells for not requested tx hashes: " + resTxHashes);
     }
@@ -107,7 +107,7 @@ public class GetCellsFromPeerTask implements PeerTask<List<CellsWithMask>> {
     }
 
     if (resCellMask.isEmpty()) {
-      LOG.debug("Received an empty cell mask for tx hash {}", requestedTx.getHash());
+      LOG.debug("Received an empty cell mask for tx hash {}", requestedTx.getPayloadHash());
       return List.of();
     }
 

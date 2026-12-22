@@ -188,7 +188,7 @@ public class GetPooledTransactionsFromPeerTaskTest extends TrustedSetupClassLoad
             PooledTransactionsMessage.createUnsafe(out.encoded()),
             Set.of(EthProtocolVersion.V72.getCapability()));
 
-    Assertions.assertEquals(List.of(transaction.getHash()), Transaction.toHashList(result));
+    Assertions.assertEquals(List.of(transaction.getHash()), Transaction.toPayloadHashList(result));
   }
 
   @Test
@@ -197,7 +197,7 @@ public class GetPooledTransactionsFromPeerTaskTest extends TrustedSetupClassLoad
     GetPooledTransactionsFromPeerTask task = new GetPooledTransactionsFromPeerTask(hashes);
 
     Transaction transaction = Mockito.mock(Transaction.class);
-    Mockito.when(transaction.getHash()).thenReturn(Hash.EMPTY);
+    Mockito.when(transaction.getPayloadHash()).thenReturn(Hash.EMPTY);
 
     PeerTaskValidationResponse validationResponse = task.validateResult(List.of(transaction));
     Assertions.assertEquals(PeerTaskValidationResponse.RESULTS_VALID_AND_GOOD, validationResponse);
@@ -209,7 +209,7 @@ public class GetPooledTransactionsFromPeerTaskTest extends TrustedSetupClassLoad
     GetPooledTransactionsFromPeerTask task = new GetPooledTransactionsFromPeerTask(hashes);
 
     Transaction transaction = Mockito.mock(Transaction.class);
-    Mockito.when(transaction.getHash()).thenReturn(Hash.EMPTY_TRIE_HASH);
+    Mockito.when(transaction.getPayloadHash()).thenReturn(Hash.EMPTY_TRIE_HASH);
 
     PeerTaskValidationResponse validationResponse = task.validateResult(List.of(transaction));
     Assertions.assertEquals(
@@ -304,7 +304,7 @@ public class GetPooledTransactionsFromPeerTaskTest extends TrustedSetupClassLoad
             .versionedHashes(Optional.of(List.of(blob.getVersionedHash())))
             .createTransaction(SignatureAlgorithmFactory.getInstance().generateKeyPair());
     final GetPooledTransactionsFromPeerTask task =
-        new GetPooledTransactionsFromPeerTask(List.of(frameTransaction.getHash()));
+        new GetPooledTransactionsFromPeerTask(List.of(frameTransaction.getPayloadHash()));
 
     final EthPeer peer = mock(EthPeer.class);
     when(peer.getAgreedCapabilities()).thenReturn(AGREED_CAPABILITIES);
@@ -321,7 +321,7 @@ public class GetPooledTransactionsFromPeerTaskTest extends TrustedSetupClassLoad
     verify(peer, never()).disconnect(any());
     assertThat(result.responseCode()).isEqualTo(PeerTaskExecutorResponseCode.SUCCESS);
     final Transaction received = result.result().orElseThrow().getFirst();
-    assertThat(received.getHash()).isEqualTo(frameTransaction.getHash());
+    assertThat(received.getPayloadHash()).isEqualTo(frameTransaction.getPayloadHash());
     assertThat(received.getBlobsWithCommitments().orElseThrow().getBlobProofBundles())
         .containsExactly(blob);
   }

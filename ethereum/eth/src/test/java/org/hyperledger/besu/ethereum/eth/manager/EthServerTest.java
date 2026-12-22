@@ -418,12 +418,13 @@ public class EthServerTest {
   @Test
   public void shouldServeTheBlobElidedFormToAnEth72Peer() {
     final Transaction cellsOnly = new CellsOnlyBlobTransactionFixture().create(1, CellMask.FULL);
-    when(transactionPool.getTransactionByHash(cellsOnly.getHash()))
+    when(transactionPool.getTransactionByPayloadHash(cellsOnly.getPayloadHash()))
         .thenReturn(Optional.of(cellsOnly));
     setupEthServer();
 
     final EthMessage request =
-        new EthMessage(ethPeer, GetPooledTransactionsMessage.create(List.of(cellsOnly.getHash())));
+        new EthMessage(
+            ethPeer, GetPooledTransactionsMessage.create(List.of(cellsOnly.getPayloadHash())));
 
     // What an eth/72 peer was announced is the size of the blob-elided form, so that is the form
     // the response has to carry. For this transaction, held only as cells, there is no other.
@@ -439,13 +440,14 @@ public class EthServerTest {
         new TransactionTestFixture()
             .type(TransactionType.FRAME)
             .createTransaction(SignatureAlgorithmFactory.getInstance().generateKeyPair());
-    when(transactionPool.getTransactionByHash(frameTransaction.getHash()))
+    when(transactionPool.getTransactionByPayloadHash(frameTransaction.getPayloadHash()))
         .thenReturn(Optional.of(frameTransaction));
     setupEthServer();
 
     final EthMessage request =
         new EthMessage(
-            ethPeer, GetPooledTransactionsMessage.create(List.of(frameTransaction.getHash())));
+            ethPeer,
+            GetPooledTransactionsMessage.create(List.of(frameTransaction.getPayloadHash())));
 
     assertThat(ethMessages.dispatch(request, EthProtocolVersion.V68.getCapability()))
         .contains(createPooledTransactionsMessage(List.of(frameTransaction)));
@@ -454,12 +456,13 @@ public class EthServerTest {
   @Test
   public void shouldOmitATransactionAPreEth72PeerCannotBeServed() {
     final Transaction cellsOnly = new CellsOnlyBlobTransactionFixture().create(1, CellMask.FULL);
-    when(transactionPool.getTransactionByHash(cellsOnly.getHash()))
+    when(transactionPool.getTransactionByPayloadHash(cellsOnly.getPayloadHash()))
         .thenReturn(Optional.of(cellsOnly));
     setupEthServer();
 
     final EthMessage request =
-        new EthMessage(ethPeer, GetPooledTransactionsMessage.create(List.of(cellsOnly.getHash())));
+        new EthMessage(
+            ethPeer, GetPooledTransactionsMessage.create(List.of(cellsOnly.getPayloadHash())));
 
     // The pre-eth/72 pooled form needs the blob payloads this node does not hold. Answering
     // without the transaction is a legitimate response; failing to encode one is not.
@@ -929,7 +932,8 @@ public class EthServerTest {
 
     final CellsMessage cells = CellsMessage.readFrom(response);
     assertThat(cells.txHashes()).hasSize(2);
-    assertThat(cells.txHashes()).containsExactly(txs.get(0).getHash(), txs.get(1).getHash());
+    assertThat(cells.txHashes())
+        .containsExactly(txs.get(0).getPayloadHash(), txs.get(1).getPayloadHash());
     assertThat(cells.cellsList()).allSatisfy(group -> assertThat(group).hasSize(2 * 128));
   }
 
@@ -953,7 +957,7 @@ public class EthServerTest {
             EthProtocolConfiguration.DEFAULT_MAX_MESSAGE_SIZE);
 
     final CellsMessage cells = CellsMessage.readFrom(response);
-    assertThat(cells.txHashes()).containsExactly(blobTxs.getFirst().getHash());
+    assertThat(cells.txHashes()).containsExactly(blobTxs.getFirst().getPayloadHash());
   }
 
   @Test
@@ -962,7 +966,8 @@ public class EthServerTest {
         new TransactionTestFixture()
             .type(TransactionType.FRAME)
             .createTransaction(SignatureAlgorithmFactory.getInstance().generateKeyPair());
-    when(transactionPool.getTransactionByHash(frameTx.getHash())).thenReturn(Optional.of(frameTx));
+    when(transactionPool.getTransactionByPayloadHash(frameTx.getPayloadHash()))
+        .thenReturn(Optional.of(frameTx));
     final List<Transaction> blobTxs = setupBlobTransactions(1, 1);
 
     final List<Transaction> requested = new ArrayList<>(List.of(frameTx));
@@ -977,7 +982,7 @@ public class EthServerTest {
             EthProtocolConfiguration.DEFAULT_MAX_MESSAGE_SIZE);
 
     final CellsMessage cells = CellsMessage.readFrom(response);
-    assertThat(cells.txHashes()).containsExactly(blobTxs.getFirst().getHash());
+    assertThat(cells.txHashes()).containsExactly(blobTxs.getFirst().getPayloadHash());
   }
 
   @Test
@@ -1001,7 +1006,7 @@ public class EthServerTest {
             EthProtocolConfiguration.DEFAULT_MAX_MESSAGE_SIZE);
 
     final CellsMessage cells = CellsMessage.readFrom(response);
-    assertThat(cells.txHashes()).containsExactly(withCells.getFirst().getHash());
+    assertThat(cells.txHashes()).containsExactly(withCells.getFirst().getPayloadHash());
   }
 
   @Test
@@ -1017,7 +1022,8 @@ public class EthServerTest {
             EthProtocolConfiguration.DEFAULT_MAX_MESSAGE_SIZE);
 
     final CellsMessage cells = CellsMessage.readFrom(response);
-    assertThat(cells.txHashes()).containsExactly(txs.get(0).getHash(), txs.get(1).getHash());
+    assertThat(cells.txHashes())
+        .containsExactly(txs.get(0).getPayloadHash(), txs.get(1).getPayloadHash());
   }
 
   @Test
@@ -1037,7 +1043,7 @@ public class EthServerTest {
             EthProtocolConfiguration.DEFAULT_MAX_MESSAGE_SIZE);
 
     final CellsMessage cells = CellsMessage.readFrom(response);
-    assertThat(cells.txHashes()).containsExactly(fullyHeld.getHash());
+    assertThat(cells.txHashes()).containsExactly(fullyHeld.getPayloadHash());
   }
 
   @Test
@@ -1102,7 +1108,7 @@ public class EthServerTest {
   private Transaction setupBlobTransactionWithoutCells() {
     final Transaction tx = mock(Transaction.class);
     final Hash hash = Hash.wrap(Bytes32.wrap(Bytes.repeat((byte) 0x7f, 32)));
-    when(tx.getHash()).thenReturn(hash);
+    when(tx.getPayloadHash()).thenReturn(hash);
     when(tx.getType()).thenReturn(TransactionType.BLOB);
     when(tx.getBlobsWithCommitments())
         .thenReturn(
@@ -1117,7 +1123,7 @@ public class EthServerTest {
                             Bytes32.wrap(
                                 Bytes.concatenate(
                                     Bytes.of((byte) 1), Bytes.repeat((byte) 0x7f, 31))))))));
-    when(transactionPool.getTransactionByHash(hash)).thenReturn(Optional.of(tx));
+    when(transactionPool.getTransactionByPayloadHash(hash)).thenReturn(Optional.of(tx));
     return tx;
   }
 
@@ -1159,14 +1165,14 @@ public class EthServerTest {
       }
       final Transaction tx = mock(Transaction.class);
       final Hash hash = Hash.wrap(Bytes32.wrap(Bytes.repeat(++blobTxSeed, 32)));
-      when(tx.getHash()).thenReturn(hash);
+      when(tx.getPayloadHash()).thenReturn(hash);
       when(tx.getType()).thenReturn(TransactionType.BLOB);
       when(tx.getBlobsWithCommitments())
           .thenReturn(
               Optional.of(
                   BlobsWithCommitments.createFromBlobCells(
                       commitments, cellsWithMasks, proofs, versionedHashes)));
-      when(transactionPool.getTransactionByHash(hash)).thenReturn(Optional.of(tx));
+      when(transactionPool.getTransactionByPayloadHash(hash)).thenReturn(Optional.of(tx));
       txs.add(tx);
     }
     return txs;
@@ -1193,7 +1199,8 @@ public class EthServerTest {
         Stream.generate(dataGenerator::transaction).limit(count).collect(Collectors.toList());
 
     for (Transaction tx : txs) {
-      when(transactionPool.getTransactionByHash(tx.getHash())).thenReturn(Optional.of(tx));
+      when(transactionPool.getTransactionByPayloadHash(tx.getPayloadHash()))
+          .thenReturn(Optional.of(tx));
     }
 
     return txs;

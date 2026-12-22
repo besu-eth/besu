@@ -71,7 +71,7 @@ public final class GetCellsMessage extends AbstractMessageData {
    */
   public static GetCellsMessage create(
       final Collection<Transaction> pooledTransactions, final CellMask cellMask) {
-    final List<Hash> hashes = Transaction.toHashList(pooledTransactions);
+    final List<Hash> hashes = Transaction.toPayloadHashList(pooledTransactions);
 
     final BytesValueRLPOutput hashesOut = new BytesValueRLPOutput();
     hashesOut.writeList(hashes, (h, w) -> w.writeBytes(h.getBytes()));

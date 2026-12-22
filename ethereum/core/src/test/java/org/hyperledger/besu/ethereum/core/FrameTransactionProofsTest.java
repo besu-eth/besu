@@ -133,6 +133,8 @@ class FrameTransactionProofsTest {
 
     assertThat(transaction.getFrameSignatureHash().getBytes()).isEqualTo(sigHash);
     assertThat(transaction.getFrameWideSignatureHash()).isEqualTo(wideSigHash);
+    assertThat(transaction.getHash().getBytes()).isEqualTo(hex(vector, "txHash"));
+    assertThat(transaction.getPayloadHash().getBytes()).isEqualTo(hex(vector, "payloadHash"));
 
     final List<Frame> frames = transaction.getFrames().orElseThrow();
     final Frame secp256k1 = frames.get(0);

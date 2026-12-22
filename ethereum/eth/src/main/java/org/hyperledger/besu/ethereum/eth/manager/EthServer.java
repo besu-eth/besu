@@ -471,7 +471,7 @@ class EthServer {
         break;
       }
       requestedCount++;
-      final Optional<Transaction> maybeTx = transactionPool.getTransactionByHash(hash);
+      final Optional<Transaction> maybeTx = transactionPool.getTransactionByPayloadHash(hash);
       if (maybeTx.isEmpty()) {
         continue;
       }
@@ -567,7 +567,7 @@ class EthServer {
       }
       requestedCount++;
 
-      final Optional<Transaction> maybeTx = transactionPool.getTransactionByHash(hash);
+      final Optional<Transaction> maybeTx = transactionPool.getTransactionByPayloadHash(hash);
       if (maybeTx.isEmpty()) {
         continue;
       }

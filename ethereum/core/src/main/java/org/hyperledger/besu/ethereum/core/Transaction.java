@@ -138,6 +138,9 @@ public class Transaction
 
   // Caches the hash used to uniquely identify the transaction.
   private volatile Hash hash;
+
+  // Only set for frame transactions, see getPayloadHash.
+  private volatile Hash payloadHash;
   // Caches the EIP-8141 40-byte signature hash of a frame transaction.
   private volatile Bytes frameWideSignatureHash;
   // The precompiles under which every EIP-8141 proof frame's claim was verified to hold.
@@ -714,6 +717,26 @@ public class Transaction
   }
 
   /**
+   * Returns the hash of the exact canonical bytes of this transaction, by which peers announce and
+   * request it.
+   *
+   * <p>It differs from {@link #getHash()} only for an EIP-8141 frame transaction, whose transaction
+   * hash is its signature hash and so is shared by variants that differ only in proofs of the same
+   * length.
+   *
+   * @return the EIP-8141 payload hash of a frame transaction, the transaction hash of any other
+   */
+  public Hash getPayloadHash() {
+    if (!transactionType.supportsFrames()) {
+      return getHash();
+    }
+    if (payloadHash == null) {
+      memoizeHashAndSizeForBlockInclusion();
+    }
+    return payloadHash;
+  }
+
+  /**
    * Returns the size in bytes of the encoded transaction.
    *
    * @return the size in bytes of the encoded transaction.
@@ -741,7 +764,7 @@ public class Transaction
 
   private void memoizeHashAndSizeForBlockInclusion() {
     final Bytes bytes = TransactionEncoder.encodeOpaqueBytes(this, EncodingContext.BLOCK_BODY);
-    hash = hashOf(bytes);
+    memoizeHashes(bytes);
     sizeForBlockInclusion = bytes.size();
     if (!transactionType.supportsBlob() || this.getBlobsWithCommitments().isEmpty()) {
       // for transactions not containing blobs the encoding is the same, so we can set this as well:
@@ -787,29 +810,18 @@ public class Transaction
       // well:
       sizeForBlockInclusion = sizeForAnnouncement;
       if (hash == null) {
-        hash = hashOf(pooledBytes);
+        memoizeHashes(pooledBytes);
       }
     }
   }
 
-  private Hash hashOf(final Bytes canonicalBytes) {
-    return transactionType.supportsFrames() ? frameTransactionHash() : Hash.hash(canonicalBytes);
-  }
-
-  private Hash frameTransactionHash() {
-    final Bytes proofDigests =
-        Bytes.concatenate(
-            getFrames().orElseThrow().stream()
-                .filter(Frame::isProof)
-                .map(frame -> Hash.hash(frame.proof()).getBytes())
-                .toArray(Bytes[]::new));
-    final BytesValueRLPOutput out = new BytesValueRLPOutput();
-    out.startList();
-    out.writeBytes(getFrameSignatureHash().getBytes());
-    out.writeBytes(Hash.hash(proofDigests).getBytes());
-    out.endList();
-    return Hash.hash(
-        Bytes.concatenate(Bytes.of(transactionType.getSerializedType()), out.encoded()));
+  private void memoizeHashes(final Bytes canonicalBytes) {
+    if (transactionType.supportsFrames()) {
+      payloadHash = Hash.hash(canonicalBytes);
+      hash = getFrameSignatureHash();
+    } else {
+      hash = Hash.hash(canonicalBytes);
+    }
   }
 
   @Override
@@ -1063,14 +1075,14 @@ public class Transaction
   }
 
   /**
-   * Return the list of transaction hashes extracted from the collection of Transaction passed as
-   * argument
+   * Return the list of payload hashes, by which peers identify transactions, extracted from the
+   * collection of Transaction passed as argument
    *
    * @param transactions a collection of transactions
-   * @return the list of transaction hashes
+   * @return the list of payload hashes
    */
-  public static List<Hash> toHashList(final Collection<Transaction> transactions) {
-    return transactions.stream().map(Transaction::getHash).toList();
+  public static List<Hash> toPayloadHashList(final Collection<Transaction> transactions) {
+    return transactions.stream().map(Transaction::getPayloadHash).toList();
   }
 
   private static Bytes32 computeSenderRecoveryHash(

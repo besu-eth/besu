@@ -252,19 +252,22 @@ class FrameTransactionCodecTest {
   }
 
   /**
-   * The EIP's vectors: the signing preimage, the 40-byte signature hash, its 32-byte prefix and,
-   * where given, the resolved claim of the single proof frame.
+   * The EIP's vectors: the signing preimage, the 40-byte signature hash, its 32-byte prefix, the
+   * transaction hash, the payload hash and, where given, the resolved claim of the single proof
+   * frame.
    */
   @ParameterizedTest(name = "{0}")
   @CsvFileSource(
       resources = "/org/hyperledger/besu/ethereum/core/encoding/eip8141-signature-hashes.csv",
       numLinesToSkip = 1)
-  void matchesTheEipSignatureHashVectors(
+  void matchesTheEipTransactionHashVectors(
       final String name,
       final String rawTransaction,
       final String signingPreimage,
       final String sigHash,
       final String wideSigHash,
+      final String txHash,
+      final String payloadHash,
       final String resolvedClaim) {
     final Transaction transaction =
         TransactionDecoder.decodeOpaqueBytes(
@@ -274,6 +277,8 @@ class FrameTransactionCodecTest {
     assertThat(transaction.getFrameWideSignatureHash()).isEqualTo(Bytes.fromHexString(wideSigHash));
     assertThat(transaction.getFrameSignatureHash().getBytes())
         .isEqualTo(Bytes.fromHexString(sigHash));
+    assertThat(transaction.getHash().getBytes()).isEqualTo(Bytes.fromHexString(txHash));
+    assertThat(transaction.getPayloadHash().getBytes()).isEqualTo(Bytes.fromHexString(payloadHash));
     if (resolvedClaim != null) {
       assertThat(
               ProofClaim.resolve(
@@ -283,56 +288,29 @@ class FrameTransactionCodecTest {
     }
   }
 
-  /** {@code keccak(0x06 || rlp([sig_hash, witness_hash]))}, written out from the proofs. */
-  private static Bytes expectedTransactionHash(
-      final Transaction transaction, final Bytes... proofs) {
-    final List<Bytes> digests = new ArrayList<>();
-    for (final Bytes proof : proofs) {
-      digests.add(Hash.keccak256(proof));
-    }
-    final BytesValueRLPOutput out = new BytesValueRLPOutput();
-    out.startList();
-    out.writeBytes(transaction.getFrameSignatureHash().getBytes());
-    out.writeBytes(Hash.keccak256(Bytes.concatenate(digests)));
-    out.endList();
-    return Hash.keccak256(Bytes.concatenate(Bytes.of(0x06), out.encoded()));
-  }
-
   @Test
-  void transactionHashBindsTheSignatureHashAndEachProofDigest() {
+  void transactionHashIsTheSignatureHashAndPayloadHashCoversTheProofs() {
     final Transaction transaction = sampleTransaction();
-    final List<Frame> frames = transaction.getFrames().orElseThrow();
     final Bytes encoded =
         TransactionEncoder.encodeOpaqueBytes(transaction, EncodingContext.BLOCK_BODY);
+    final Transaction decoded =
+        TransactionDecoder.decodeOpaqueBytes(encoded, EncodingContext.BLOCK_BODY);
 
-    assertThat(transaction.getHash().getBytes())
-        .isEqualTo(
-            expectedTransactionHash(transaction, frames.get(0).proof(), frames.get(1).proof()))
-        .isNotEqualTo(Hash.keccak256(encoded));
-    assertThat(
-            TransactionDecoder.decodeOpaqueBytes(encoded, EncodingContext.BLOCK_BODY)
-                .getHash()
-                .getBytes())
-        .isEqualTo(transaction.getHash().getBytes());
+    assertThat(transaction.getHash()).isEqualTo(transaction.getFrameSignatureHash());
+    assertThat(transaction.getPayloadHash().getBytes()).isEqualTo(Hash.keccak256(encoded));
+    assertThat(decoded.getHash()).isEqualTo(transaction.getHash());
+    assertThat(decoded.getPayloadHash()).isEqualTo(transaction.getPayloadHash());
   }
 
   @Test
-  void withoutProofFramesTheWitnessHashIsTheEmptyKeccak() {
-    final Transaction transaction =
-        frameTransaction(List.of(sampleTransaction().getFrames().orElseThrow().get(3)));
-
-    assertThat(transaction.getHash().getBytes()).isEqualTo(expectedTransactionHash(transaction));
-  }
-
-  @Test
-  void replacingAProofChangesOnlyTheTransactionHash() {
+  void replacingAProofChangesOnlyThePayloadHash() {
     final Transaction transaction = sampleTransaction();
     final Transaction replaced =
         withFrame(
             0, proofFrame(Address.SECP256K1_VERIFIER, 0, Bytes.EMPTY, Bytes.repeat((byte) 1, 65)));
 
-    assertThat(replaced.getFrameSignatureHash()).isEqualTo(transaction.getFrameSignatureHash());
-    assertThat(replaced.getHash()).isNotEqualTo(transaction.getHash());
+    assertThat(replaced.getHash()).isEqualTo(transaction.getHash());
+    assertThat(replaced.getPayloadHash()).isNotEqualTo(transaction.getPayloadHash());
   }
 
   @Test
