@@ -146,6 +146,7 @@ import org.hyperledger.besu.evm.operation.TLoadOperation;
 import org.hyperledger.besu.evm.operation.TStoreOperation;
 import org.hyperledger.besu.evm.operation.TimestampOperation;
 import org.hyperledger.besu.evm.operation.TxParamOperation;
+import org.hyperledger.besu.evm.operation.VouchOperation;
 import org.hyperledger.besu.evm.operation.XorOperation;
 import org.hyperledger.besu.evm.operation.XorOperationOptimized;
 import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
@@ -1291,6 +1292,9 @@ public class MainnetEVMs {
 
     // EIP-4758: SENDALL replaces SELFDESTRUCT
     registry.put(new SendAllOperation(gasCalculator));
+
+    // EIP-8565: VOUCH
+    registry.put(new VouchOperation(gasCalculator));
   }
 
   // Opcodes that halt in the EIP-8141 pure context.

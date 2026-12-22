@@ -58,6 +58,7 @@ import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 import org.hyperledger.besu.ethereum.util.TrustedSetupClassLoaderExtension;
 import org.hyperledger.besu.evm.EvmSpecVersion;
 import org.hyperledger.besu.evm.account.Account;
+import org.hyperledger.besu.evm.frame.ProofClaim;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 
 import java.math.BigInteger;
@@ -1504,12 +1505,15 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
             0L,
             Wei.ONE,
             Bytes.EMPTY);
-    final Frame zeroKeyProof = proofFrame(0, 0L, Bytes.wrap(new byte[129]));
+    final Frame zeroKeyProof =
+        proofFrame(0, 0L, Bytes.concatenate(Bytes.of(32, 32), Bytes.wrap(new byte[129])));
     final List<Frame> tooManyFrames = new ArrayList<>(List.of(zeroKeyProof));
     tooManyFrames.addAll(Collections.nCopies(64, verify));
     final String zeroKey = "proof frame 0 has no claim or a zero key";
     final Bytes claim =
-        Bytes.concatenate(Bytes32.leftPad(Bytes.of(1)), Bytes32.ZERO, Bytes.repeat((byte) 2, 65));
+        Bytes.concatenate(
+            ProofClaim.encode(Bytes32.leftPad(Bytes.of(1)), Bytes32.ZERO),
+            Bytes.repeat((byte) 2, 65));
     return Stream.of(
         Arguments.of(
             "undefined frame mode before the nonce overflow",
@@ -1564,6 +1568,12 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
         Arguments.of(
             "proof frames before the fee budget",
             faultyFrameTransaction(0, List.of(zeroKeyProof, verify), 0),
+            TransactionInvalidReason.INVALID_FRAMES,
+            zeroKey),
+        Arguments.of(
+            "a proof frame without a claim",
+            faultyFrameTransaction(
+                0, List.of(proofFrame(0, 0L, Bytes.wrap(new byte[131])), verify), 0),
             TransactionInvalidReason.INVALID_FRAMES,
             zeroKey),
         Arguments.of(

@@ -22,19 +22,16 @@ import java.util.Optional;
 
 import jakarta.validation.constraints.NotNull;
 import org.apache.tuweni.bytes.Bytes;
-import org.apache.tuweni.bytes.Bytes32;
 
 /**
- * An EIP-8141 protocol verifier: a claim-only address that only a proof frame evaluates, on {@code
- * key (32 bytes) || msg (32 bytes) || proof}. Any other call to it halts.
+ * An EIP-8141 protocol verifier: a claim-only address that only a proof frame evaluates, on the
+ * frame's resolved claim {@code k || m || key || msg} followed by its proof. Any other call to it
+ * halts.
  */
 public abstract class ProtocolVerifier extends AbstractPrecompiledContract {
 
-  /** Size of the key at the start of the input. */
-  protected static final int KEY_SIZE = Bytes32.SIZE;
-
-  /** Size of the message after the key. */
-  protected static final int MSG_SIZE = Bytes32.SIZE;
+  /** Offset of the key, after the two length bytes {@code k || m}. */
+  protected static final int KEY_OFFSET = 2;
 
   private final long gasCost;
 
@@ -75,10 +72,24 @@ public abstract class ProtocolVerifier extends AbstractPrecompiledContract {
   }
 
   /**
-   * Whether the input is a key, a message and a valid proof of the message under the key.
+   * Whether the input is a resolved claim and a valid proof of its message under its key.
    *
-   * @param input the verifier input
+   * @param input the verifier input, {@code k || m || key || msg || proof}
    * @return true when the proof is valid
    */
   public abstract boolean verify(Bytes input);
+
+  /**
+   * Whether the input starts with the two length bytes of a claim of the given key and message
+   * sizes.
+   *
+   * @param input the verifier input
+   * @param keySize the key size the verifier accepts
+   * @param msgSize the message size the verifier accepts
+   * @return true when the length bytes match
+   */
+  protected static boolean hasClaimSizes(final Bytes input, final int keySize, final int msgSize) {
+    return Byte.toUnsignedInt(input.get(0)) == keySize
+        && Byte.toUnsignedInt(input.get(1)) == msgSize;
+  }
 }
