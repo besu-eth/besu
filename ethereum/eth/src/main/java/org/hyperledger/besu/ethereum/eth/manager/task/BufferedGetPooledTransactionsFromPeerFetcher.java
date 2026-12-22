@@ -211,7 +211,8 @@ public class BufferedGetPooledTransactionsFromPeerFetcher {
     final List<Transaction> unseen =
         transactions.stream()
             .filter(
-                transaction -> !transactionTracker.alreadySeenTransaction(transaction.getPayloadHash()))
+                transaction ->
+                    !transactionTracker.alreadySeenTransaction(transaction.getPayloadHash()))
             .toList();
     transactionTracker.markTransactionsAsSeen(peer, toPayloadHashList(transactions));
     return transactionPool.addRemoteTransactions(unseen);

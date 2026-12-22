@@ -180,7 +180,7 @@ public class TransactionsMessageProcessorTest {
     when(transactionPool.addRemoteTransactions(any()))
         .thenReturn(
             Map.of(
-                frameTransaction.getHash(),
+                frameTransaction.getPayloadHash(),
                 ValidationResult.invalid(TransactionInvalidReason.FRAME_VERIFICATION_FAILED)));
 
     messageHandler.processTransactionsMessage(
@@ -198,7 +198,7 @@ public class TransactionsMessageProcessorTest {
     when(transactionTracker.receivedTransactions(eq(peer1), any()))
         .thenAnswer(invocation -> invocation.getArgument(1));
     when(transactionPool.addRemoteTransactions(any()))
-        .thenReturn(Map.of(frameTransaction.getHash(), ValidationResult.valid()));
+        .thenReturn(Map.of(frameTransaction.getPayloadHash(), ValidationResult.valid()));
 
     messageHandler.processTransactionsMessage(
         peer1, TransactionsMessage.create(List.of(frameTransaction)), now(), ofMinutes(1));
@@ -209,7 +209,7 @@ public class TransactionsMessageProcessorTest {
             argThat(
                 transactions ->
                     Transaction.toPayloadHashList(transactions)
-                        .equals(List.of(frameTransaction.getHash()))));
+                        .equals(List.of(frameTransaction.getPayloadHash()))));
     assertThat(budget.reserve(PEER_ID, Hash.ZERO, ProofGasBudget.PEER_GAS)).isTrue();
   }
 
@@ -225,7 +225,7 @@ public class TransactionsMessageProcessorTest {
               decoded.forEach(
                   transaction -> transaction.verifyProofs(ProofFrames.acceptingVerifiers()));
               return Map.of(
-                  frameTransaction.getHash(),
+                  frameTransaction.getPayloadHash(),
                   ValidationResult.invalid(TransactionInvalidReason.NONCE_TOO_LOW));
             });
 

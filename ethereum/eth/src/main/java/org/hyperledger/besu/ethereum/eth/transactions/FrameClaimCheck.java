@@ -93,7 +93,8 @@ public final class FrameClaimCheck {
       final Map<Hash, ValidationResult<TransactionInvalidReason>> results) {
     boolean hasFalseClaim = false;
     for (final Transaction transaction : reserved) {
-      final ValidationResult<TransactionInvalidReason> result = results.get(transaction.getPayloadHash());
+      final ValidationResult<TransactionInvalidReason> result =
+          results.get(transaction.getPayloadHash());
       final boolean added = result != null && result.isValid();
       final boolean proofsHold = !added && transaction.proofsHold();
       // A VERIFY frame can also fail on state, but only once the claims held.

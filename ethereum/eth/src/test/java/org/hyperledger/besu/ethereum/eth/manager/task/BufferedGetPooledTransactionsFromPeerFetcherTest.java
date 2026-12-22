@@ -141,7 +141,8 @@ public class BufferedGetPooledTransactionsFromPeerFetcherTest {
     verifyNoMoreInteractions(peerTaskExecutor);
     verify(transactionPool, times(1)).addRemoteTransactions(taskResult);
 
-    assertThat(transactionTracker.hasPeerSeenAnnouncement(ethPeer, transaction.getHash())).isTrue();
+    assertThat(transactionTracker.hasPeerSeenAnnouncement(ethPeer, transaction.getPayloadHash()))
+        .isTrue();
   }
 
   @Test
@@ -163,7 +164,7 @@ public class BufferedGetPooledTransactionsFromPeerFetcherTest {
     when(transactionPool.addRemoteTransactions(List.of(falseClaim)))
         .thenReturn(
             Map.of(
-                falseClaim.getHash(),
+                falseClaim.getPayloadHash(),
                 ValidationResult.invalid(TransactionInvalidReason.FRAME_VERIFICATION_FAILED)));
 
     announceFrameTransaction(falseClaim);
@@ -187,7 +188,8 @@ public class BufferedGetPooledTransactionsFromPeerFetcherTest {
             any(GetPooledTransactionsFromPeerTask.class), eq(ethPeer)))
         .thenAnswer(
             unused -> {
-              transactionTracker.markTransactionsAsSeen(otherPeer, List.of(transaction.getHash()));
+              transactionTracker.markTransactionsAsSeen(
+                  otherPeer, List.of(transaction.getPayloadHash()));
               return peerTaskResult;
             });
 
@@ -265,11 +267,11 @@ public class BufferedGetPooledTransactionsFromPeerFetcherTest {
         ethPeer,
         List.of(
             TransactionAnnouncements.create(
-                transactions.get(0).getHash(), TransactionType.FRONTIER, halfPlusOne),
+                transactions.get(0).getPayloadHash(), TransactionType.FRONTIER, halfPlusOne),
             TransactionAnnouncements.create(
-                transactions.get(1).getHash(), TransactionType.FRONTIER, halfPlusOne),
+                transactions.get(1).getPayloadHash(), TransactionType.FRONTIER, halfPlusOne),
             TransactionAnnouncements.create(
-                transactions.get(2).getHash(), TransactionType.FRONTIER, 1L)));
+                transactions.get(2).getPayloadHash(), TransactionType.FRONTIER, 1L)));
 
     final var firstBatch = transactions.subList(0, 2);
     final var secondBatch = transactions.subList(2, 3);
@@ -303,7 +305,7 @@ public class BufferedGetPooledTransactionsFromPeerFetcherTest {
         ethPeer,
         List.of(
             TransactionAnnouncements.create(
-                transaction.getHash(), TransactionType.FRONTIER, (long) maxSize + 1)));
+                transaction.getPayloadHash(), TransactionType.FRONTIER, (long) maxSize + 1)));
 
     when(peerTaskExecutor.executeAgainstPeer(
             any(GetPooledTransactionsFromPeerTask.class), eq(ethPeer)))
@@ -335,7 +337,7 @@ public class BufferedGetPooledTransactionsFromPeerFetcherTest {
         ethPeer, TransactionAnnouncements.create(transactions));
 
     transactionTracker.markTransactionsAsSeen(
-        ethPeer, List.of(transactions.get(alreadySeenTxIndex).getHash()));
+        ethPeer, List.of(transactions.get(alreadySeenTxIndex).getPayloadHash()));
 
     final var taskResult = new ArrayList<>(transactions);
     taskResult.remove(alreadySeenTxIndex);
@@ -408,7 +410,7 @@ public class BufferedGetPooledTransactionsFromPeerFetcherTest {
                       .map(
                           hash ->
                               transactions.stream()
-                                  .filter(tx -> tx.getHash().equals(hash))
+                                  .filter(tx -> tx.getPayloadHash().equals(hash))
                                   .findFirst()
                                   .orElseThrow())
                       .toList();
@@ -555,7 +557,7 @@ public class BufferedGetPooledTransactionsFromPeerFetcherTest {
     final Transaction transaction = generator.transaction();
 
     // Firstly mark the transaction as already seen by this peer
-    transactionTracker.markTransactionsAsSeen(ethPeer, List.of(transaction.getHash()));
+    transactionTracker.markTransactionsAsSeen(ethPeer, List.of(transaction.getPayloadHash()));
 
     // Try to add the announcement for the same transaction
     transactionTracker.receivedAnnouncements(
@@ -575,7 +577,7 @@ public class BufferedGetPooledTransactionsFromPeerFetcherTest {
         ethPeer, TransactionAnnouncements.create(List.of(transaction)));
 
     // Only after mark the transaction as already seen by this peer
-    transactionTracker.markTransactionsAsSeen(ethPeer, List.of(transaction.getHash()));
+    transactionTracker.markTransactionsAsSeen(ethPeer, List.of(transaction.getPayloadHash()));
 
     fetcher.requestTransactions();
 
@@ -596,7 +598,7 @@ public class BufferedGetPooledTransactionsFromPeerFetcherTest {
         ethPeer,
         List.of(
             new TransactionAnnouncement(
-                transaction.getHash(),
+                transaction.getPayloadHash(),
                 transaction.getType(),
                 (long) transaction.getSizeForAnnouncement(),
                 CellMask.EMPTY)));
