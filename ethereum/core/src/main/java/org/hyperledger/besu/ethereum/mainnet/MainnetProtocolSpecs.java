@@ -344,6 +344,7 @@ public abstract class MainnetProtocolSpecs {
             metricsSystem)
         .isReplayProtectionSupported(true)
         .gasCalculator(SpuriousDragonGasCalculator::new)
+        .evmBuilder(MainnetEVMs::spuriousDragon)
         .messageCallProcessorBuilder(
             (evm, precompileContractRegistry) ->
                 new MessageCallProcessor(
