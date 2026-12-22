@@ -371,8 +371,9 @@ public class MainnetTransactionProcessor {
           intrinsicExecutionGas);
 
       // EIP-8037: execution gas is capped at TX_MAX_GAS_LIMIT, so anything bought above that cap
-      // can only ever be spent as state gas and starts in the reservoir. Pre-Amsterdam, and in
-      // eth_simulateV1 without validation, the cap is Long.MAX_VALUE, leaving the whole budget as
+      // can only ever be spent as state gas and starts in the reservoir. Pre-Amsterdam the cap is
+      // Long.MAX_VALUE. Calls that set isAllowExceedingExecutionGasLimit (eth_call, the call
+      // tracers, eth_simulateV1 without validation) skip the cap and use the whole budget as
       // execution gas.
       final long executionGasLimit =
           transactionValidationParams.isAllowExceedingExecutionGasLimit()

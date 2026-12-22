@@ -151,7 +151,8 @@ public interface TransactionValidationParams {
 
   /**
    * When true, the whole gas limit is available as execution gas after Amsterdam, instead of
-   * capping execution gas at TX_MAX_GAS_LIMIT (EIP-8037). Used by eth_simulateV1 with validation
+   * capping execution gas at TX_MAX_GAS_LIMIT (EIP-8037) or at a BFT {@code pertxgaslimit}. Used by
+   * eth_call, debug_traceCall, trace_call, trace_callMany, and eth_simulateV1 with validation
    * disabled.
    */
   @Value.Default
