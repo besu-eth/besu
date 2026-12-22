@@ -164,9 +164,8 @@ public final class ProofFrames {
             Bytes.of(0x7f),
             Bytes32.rightPad(claimStart.slice(Bytes32.SIZE)),
             Bytes.fromHexString("0x602052"),
-            // memory[42:82] = the 40-byte signature hash: TXPARAM(0x08) at 42, TXPARAM(0x10) at 50
-            Bytes.fromHexString("0x6008b0602a52" + "6010b0603252"),
-            // HASCLAIM(LEANSPHINCS_VERIFIER, 0, 82)
+            // HASCLAIM(LEANSPHINCS_VERIFIER, 0, 82): memory[42:82] stays zero, which stands for
+            // the 40-byte signature hash
             Bytes.fromHexString("0x60525f73"),
             Address.LEANSPHINCS_VERIFIER.getBytes(),
             Bytes.of(0xb4));

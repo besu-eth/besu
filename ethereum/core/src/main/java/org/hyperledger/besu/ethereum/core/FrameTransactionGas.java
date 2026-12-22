@@ -31,7 +31,10 @@ import org.apache.tuweni.bytes.Bytes;
  */
 public final class FrameTransactionGas {
 
-  /** Base intrinsic cost of a frame transaction. */
+  /**
+   * Base intrinsic cost of a frame transaction. This is the value of the hegota-devnet-1 reference
+   * implementation and tests; EIP-8141 has since lowered it to 9,000.
+   */
   public static final long FRAME_TX_INTRINSIC_COST = 12_000L;
 
   /** Additional intrinsic cost per frame. */
@@ -42,6 +45,12 @@ public final class FrameTransactionGas {
 
   /** EIP-7976 floor cost of a byte: 16 gas per token, 4 tokens per byte. */
   private static final long FLOOR_GAS_PER_BYTE = 64L;
+
+  /**
+   * EIP-8141 floor cost of a proof byte of a proof frame that targets a protocol verifier this EIP
+   * defines.
+   */
+  private static final long PROOF_FLOOR_GAS_PER_BYTE = 48L;
 
   /** EIP-2780 cost of a top-level value transfer to an address other than the sender. */
   private static final long TX_VALUE_COST = 6_000L;
@@ -113,18 +122,42 @@ public final class FrameTransactionGas {
 
   /**
    * The calldata floor of a frame transaction: the base cost plus every byte of every frame, as
-   * encoded in the transaction payload, at the floor price. The per-frame and value transfer costs
-   * are not part of it.
+   * encoded in the transaction payload, at the floor price. The proof of a proof frame whose target
+   * is the secp256k1 or leanSPHINCS protocol verifier is priced at {@code
+   * PROOF_FLOOR_GAS_PER_BYTE}. The per-frame and value transfer costs are not part of it.
    *
    * @param frames the transaction frames
    * @return the calldata floor gas (saturating)
    */
   public static long calldataFloorGas(final List<Frame> frames) {
     long contentBytes = 0L;
+    long proofBytes = 0L;
     for (final Frame frame : frames) {
-      contentBytes = clampedAdd(contentBytes, FrameTransactionEncoder.encodedSize(frame));
+      final long frameProofBytes = proofFloorBytes(frame);
+      contentBytes =
+          clampedAdd(contentBytes, FrameTransactionEncoder.encodedSize(frame) - frameProofBytes);
+      proofBytes = clampedAdd(proofBytes, frameProofBytes);
     }
-    return clampedAdd(FRAME_TX_INTRINSIC_COST, clampedMultiply(FLOOR_GAS_PER_BYTE, contentBytes));
+    return clampedAdd(
+        clampedAdd(FRAME_TX_INTRINSIC_COST, clampedMultiply(FLOOR_GAS_PER_BYTE, contentBytes)),
+        clampedMultiply(PROOF_FLOOR_GAS_PER_BYTE, proofBytes));
+  }
+
+  // EIP-8141 frame_floor_gas: a contract verifier may accept any input, so only the proofs of the
+  // two
+  // protocol verifiers, which accept one fixed length, take PROOF_FLOOR_GAS_PER_BYTE.
+  private static long proofFloorBytes(final Frame frame) {
+    if (frame.isProof()
+        && frame
+            .target()
+            .filter(
+                target ->
+                    target.getBytes().equals(Address.SECP256K1_VERIFIER.getBytes())
+                        || target.getBytes().equals(Address.LEANSPHINCS_VERIFIER.getBytes()))
+            .isPresent()) {
+      return frame.proof().size();
+    }
+    return 0L;
   }
 
   /**
