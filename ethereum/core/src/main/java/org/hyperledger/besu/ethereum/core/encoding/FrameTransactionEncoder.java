@@ -33,9 +33,6 @@ import org.apache.tuweni.bytes.Bytes;
  */
 public class FrameTransactionEncoder {
 
-  /** Marks a proof frame whose proof is elided, in the signing payload only. */
-  private static final int ELIDED_FLAG = 0x40;
-
   private FrameTransactionEncoder() {}
 
   /**
@@ -94,8 +91,9 @@ public class FrameTransactionEncoder {
     out.startList();
     out.writeIntScalar(frame.mode());
     // A proof frame that already carries the flag is already elided, and is hashed unchanged.
-    final boolean elided = forSigning && frame.isProof() && (frame.flags() & ELIDED_FLAG) == 0;
-    out.writeIntScalar(elided ? frame.flags() | ELIDED_FLAG : frame.flags());
+    final boolean elided =
+        forSigning && frame.isProof() && (frame.flags() & Frame.ELIDED_FLAG) == 0;
+    out.writeIntScalar(elided ? frame.flags() | Frame.ELIDED_FLAG : frame.flags());
     out.writeBytes(frame.target().map(Address::getBytes).orElse(Bytes.EMPTY));
     out.startList();
     out.writeLongScalar(frame.executionGasLimit());
