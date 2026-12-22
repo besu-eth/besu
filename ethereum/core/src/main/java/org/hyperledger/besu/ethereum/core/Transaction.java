@@ -920,6 +920,35 @@ public class Transaction
     return getEffectivePriorityFeePerGas(baseFeePerGas).addExact(baseFeePerGas.orElse(Wei.ZERO));
   }
 
+  /**
+   * Calculates the effectiveGasPrice of a transaction given its blob gas and the blob base fee of
+   * its block.
+   *
+   * <p>For an EIP-8141 frame transaction this is the {@code GASPRICE} the EVM reports: the base fee
+   * plus the tip per gas its fee budget can pay on every unit of its gas limit after the required
+   * fee, which includes the blob fee. Other transactions do not depend on the blob fee, so this
+   * equals {@link #getEffectiveGasPrice(Optional)}.
+   *
+   * @param baseFeePerGas optional baseFee from the block header, if we are post-london
+   * @param blobGas the transaction's total blob gas
+   * @param blobGasPrice the block's blob base fee per blob gas
+   * @return the effective gas price.
+   */
+  public final Wei getEffectiveGasPrice(
+      final Optional<Wei> baseFeePerGas, final long blobGas, final Wei blobGasPrice) {
+    if (getType().supportsFrames() && baseFeePerGas.isPresent()) {
+      return FrameTransactionFees.escrow(
+              maxFee.orElseThrow(),
+              maxPriorityFeePerGas.orElseThrow(),
+              gasLimit,
+              baseFeePerGas.get(),
+              blobGas,
+              blobGasPrice)
+          .gasPrice();
+    }
+    return getEffectiveGasPrice(baseFeePerGas);
+  }
+
   public Optional<Bytes> getRawRlp() {
     return rawRlp;
   }
