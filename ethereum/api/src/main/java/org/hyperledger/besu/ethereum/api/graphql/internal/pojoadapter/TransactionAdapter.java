@@ -371,7 +371,13 @@ public class TransactionAdapter extends AdapterBase {
    */
   public Optional<Wei> getEffectiveGasPrice(final DataFetchingEnvironment environment) {
     return getReceipt(environment)
-        .map(rwm -> rwm.getTransaction().getEffectiveGasPrice(rwm.getBaseFee()));
+        .map(
+            rwm ->
+                rwm.getTransaction()
+                    .getEffectiveGasPrice(
+                        rwm.getBaseFee(),
+                        rwm.getBlobGasUsed().orElse(0L),
+                        rwm.getBlobGasPrice().orElse(Wei.ZERO)));
   }
 
   /**
