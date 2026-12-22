@@ -235,9 +235,7 @@ class DelegationLimits {
         for (final Address authority : authoritiesWithPendingTxs) {
           final Account account = worldState.get(authority);
           // whether the tuple of the authority was applied or not, an authority that is delegated
-          // after the block is limited like any other delegated account. Under EIP-7851, an
-          // ECDSA-disabled delegation (0xef0101) cannot authorize any ECDSA transaction, so all
-          // parked non-frame transactions are evicted while EIP-8141 frame transactions remain.
+          // after the block is limited like any other delegated account
           if (account != null && isDelegated(account)) {
             final boolean ecdsaDisabled = isEcdsaDisabledDelegation(account);
             final var pendingTxs =
