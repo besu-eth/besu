@@ -35,7 +35,14 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.concurrent.CopyOnWriteArrayList;
 
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.Logger;
+import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.apache.logging.log4j.core.config.Property;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -123,6 +130,56 @@ public class BesuControllerTest {
         .isInstanceOf(IbftLegacyBesuControllerBuilder.class);
     assertThat(besuControllerBuilderSchedule.get(qbftStartBlock))
         .isInstanceOf(QbftBesuControllerBuilder.class);
+  }
+
+  @Test
+  public void ibft2OnlyGenesisLogsDeprecationWarning() {
+    when(genesisConfigOptions.isIbft2()).thenReturn(true);
+
+    final List<String> warnings =
+        captureWarnings(
+            () -> {
+              final BesuControllerBuilder besuControllerBuilder =
+                  new BesuController.Builder().fromGenesisFile(genesisConfig, SyncMode.FULL);
+              assertThat(besuControllerBuilder).isInstanceOf(IbftBesuControllerBuilder.class);
+            });
+
+    assertThat(warnings).containsExactly(BesuController.Builder.IBFT2_DEPRECATION_WARNING);
+  }
+
+  @Test
+  public void ibft2ToQbftMigrationGenesisDoesNotLogDeprecationWarning() {
+    mockGenesisConfigForMigration("ibft2", OptionalLong.of(10L));
+
+    final List<String> warnings =
+        captureWarnings(
+            () -> new BesuController.Builder().fromGenesisFile(genesisConfig, SyncMode.FULL));
+
+    assertThat(warnings).doesNotContain(BesuController.Builder.IBFT2_DEPRECATION_WARNING);
+  }
+
+  @SuppressWarnings("BannedMethod")
+  private static List<String> captureWarnings(final Runnable action) {
+    final Logger logger = (Logger) LogManager.getLogger(BesuController.class);
+    final List<String> warnings = new CopyOnWriteArrayList<>();
+    final AbstractAppender appender =
+        new AbstractAppender("test-capture", null, null, false, Property.EMPTY_ARRAY) {
+          @Override
+          public void append(final LogEvent event) {
+            if (event.getLevel().equals(Level.WARN)) {
+              warnings.add(event.getMessage().getFormattedMessage());
+            }
+          }
+        };
+    appender.start();
+    logger.addAppender(appender);
+    try {
+      action.run();
+    } finally {
+      logger.removeAppender(appender);
+      appender.stop();
+    }
+    return warnings;
   }
 
   private void mockGenesisConfigForMigration(
