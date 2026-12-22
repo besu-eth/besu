@@ -30,6 +30,7 @@ import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.trienode.Arch
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.code.BonsaiCodeCache;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.provider.BonsaiWorldStateProvider;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiWorldStateKeyValueStorage;
+import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.StorageSubscriber;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.trienode.BonsaiTrieNodeStrategy;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.BonsaiWorldState;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.WorldStateConfig;
@@ -76,6 +77,7 @@ public class BonsaiArchiveWorldStateProvider extends BonsaiWorldStateProvider {
   private final ArchiveHistoryTag historyTags;
   private final ArchiveFlatHistoryWriter historyWriter;
   private final long historySubscription;
+  private final long storageSubscription;
 
   private final ArchiveNodeHistoryStore archiveHistoryStore;
   private final ArchiveHistoryReader archiveHistoryReader;
@@ -131,6 +133,15 @@ public class BonsaiArchiveWorldStateProvider extends BonsaiWorldStateProvider {
         new ArchiveFlatHistoryWriter(
             worldStateKeyValueStorage, historyTags, blockchain, trieLogManager, flatHistoryWriters);
     this.historySubscription = trieLogManager.subscribe(historyWriter);
+    // not on a trie log clear, as an offline prune does that and keeps the state
+    this.storageSubscription =
+        worldStateKeyValueStorage.subscribe(
+            new StorageSubscriber() {
+              @Override
+              public void onClearStorage() {
+                historyWriter.coverage().dropSeen();
+              }
+            });
     this.archiveHistoryStore = new ArchiveNodeHistoryStore(liveStorage);
     this.archiveHistoryReader = new ArchiveHistoryReader(archiveHistoryStore);
     final ExtraStorageConfiguration.Unstable unstable =
@@ -212,6 +223,7 @@ public class BonsaiArchiveWorldStateProvider extends BonsaiWorldStateProvider {
     // drains queued history writes before the storage they write to closes
     trieLogManager.unsubscribe(historySubscription);
     historyWriter.close();
+    worldStateKeyValueStorage.unSubscribe(storageSubscription);
     archiveTrieNodeStrategy.ifPresent(ArchiveTrieNodeStrategy::close);
     super.close();
   }

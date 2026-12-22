@@ -170,9 +170,25 @@ class ArchiveHistoryCoverageTest {
   }
 
   @Test
+  void droppedBlocksAreNotCoveredWhenTheyAreWrittenAgain() {
+    write(5);
+    fail(6);
+
+    assertThat(warnings(coverage::dropSeen))
+        .containsExactly("Values is dropped, past reads below block 6 fail");
+    // a resync runs block 6 again, but not block 5
+    write(6);
+    write(7);
+
+    assertEarliestState(coverage, 6);
+    assertEarliestState(reopen(7), 6);
+  }
+
+  @Test
   void startingWithoutEarlierHistoryIsNotAWarning() {
     assertThat(warnings(() -> open(7))).isEmpty();
     // a first snap sync
+    assertThat(warnings(coverage::dropSeen)).isEmpty();
     assertThat(warnings(() -> write(10))).isEmpty();
   }
 

@@ -271,6 +271,22 @@ public class ArchiveHistoryCoverage implements AutoCloseable {
   }
 
   /**
+   * Gives up every block seen so far, as when the world state is cleared. A resync can then follow
+   * another branch below the last block seen, which leaves no gap to notice.
+   */
+  public synchronized void dropSeen() {
+    final byte[] state;
+    synchronized (lock) {
+      if (floor <= lastSeen) {
+        LOG.warn("{} is dropped, past reads below block {} fail", name, lastSeen);
+      }
+      raiseFloor(lastSeen + 1);
+      state = encode();
+    }
+    store(state);
+  }
+
+  /**
    * Stops new writes and waits, for a bounded time, for those committing. Stores nothing, as a
    * commit that finds the disk full would hang the shutdown hook.
    */

@@ -206,6 +206,19 @@ class ArchiveValueHistoryReadTest {
         .isNotInstanceOf(ArchiveHistoricalStorage.class);
   }
 
+  @Test
+  void clearingTheWorldStateDropsItsHistoryButClearingTrieLogsDoesNot() {
+    chainOf(8, 0);
+    final BlockHeader past = headers.get(canonical.get(2L));
+    final BonsaiWorldStateKeyValueStorage storage = provider.getWorldStateKeyValueStorage();
+
+    storage.clearTrieLog();
+    assertThat(provider.isWorldStateAvailable(past.getStateRoot(), past.getHash())).isTrue();
+
+    storage.clear();
+    assertThat(provider.isWorldStateAvailable(past.getStateRoot(), past.getHash())).isFalse();
+  }
+
   private Optional<MutableWorldState> pastState(final long number) {
     return provider.getWorldState(
         WorldStateQueryParams.withBlockHeaderAndNoUpdateNodeHead(
