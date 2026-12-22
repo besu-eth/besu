@@ -14,8 +14,6 @@
  */
 package org.hyperledger.besu.cli.options;
 
-import static org.hyperledger.besu.ethereum.eth.sync.snapsync.SnapSyncConfiguration.DEFAULT_SNAP_SYNC_SAVE_PRE_MERGE_HEADERS_ONLY_ENABLED;
-
 import org.hyperledger.besu.ethereum.eth.sync.SynchronizerConfiguration;
 import org.hyperledger.besu.ethereum.eth.sync.snapsync.ImmutableSnapSyncConfiguration;
 import org.hyperledger.besu.ethereum.eth.sync.snapsync.SnapSyncConfiguration;
@@ -454,21 +452,6 @@ public class SynchronizerOptions implements CLIOptions<SynchronizerConfiguration
           "Write the state downloaded by the SNAP2 sync as sorted files that the storage keeps as they are, instead of through its regular write path. Bonsai only. (default: ${DEFAULT-VALUE})")
   private Boolean snap2SortedIngestEnabled =
       SnapSyncConfiguration.DEFAULT_SNAP2_SORTED_INGEST_ENABLED;
-
-  /**
-   * @deprecated No longer used. Accepted for backwards compatibility. The flag will be removed in a
-   *     future release.
-   */
-  @Deprecated(forRemoval = true)
-  @SuppressWarnings("unused")
-  @CommandLine.Option(
-      names = {SNAP_SYNC_SAVE_PRE_CHECKPOINT_HEADERS_ONLY_FLAG},
-      hidden = true,
-      paramLabel = "<Boolean>",
-      arity = "0..1",
-      description = "Deprecated, no-op.")
-  private Boolean snapSyncSavePreCheckpointHeadersOnlyEnabled =
-      DEFAULT_SNAP_SYNC_SAVE_PRE_MERGE_HEADERS_ONLY_ENABLED;
 
   @CommandLine.Option(
       names = {SNAP_SYNC_SKIP_PRE_CHECKPOINT_HEADERS_FLAG},
