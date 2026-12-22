@@ -93,7 +93,8 @@ public class FrameTransactionEncoder {
       final Frame frame, final RLPOutput out, final boolean forSigning) {
     out.startList();
     out.writeIntScalar(frame.mode());
-    final boolean elided = forSigning && frame.isProof();
+    // A proof frame that already carries the flag is already elided, and is hashed unchanged.
+    final boolean elided = forSigning && frame.isProof() && (frame.flags() & ELIDED_FLAG) == 0;
     out.writeIntScalar(elided ? frame.flags() | ELIDED_FLAG : frame.flags());
     out.writeBytes(frame.target().map(Address::getBytes).orElse(Bytes.EMPTY));
     out.startList();

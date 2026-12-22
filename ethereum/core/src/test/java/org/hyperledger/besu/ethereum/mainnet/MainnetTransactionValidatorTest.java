@@ -1582,6 +1582,11 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
             TransactionInvalidReason.INVALID_FRAMES,
             "frame flags 16 not valid in mode 3"),
         Arguments.of(
+            "the elided flag, which occurs only in hash preimages",
+            faultyFrameTransaction(0, List.of(proofFrame(0x40, 0L, claim)), 0),
+            TransactionInvalidReason.INVALID_FRAMES,
+            "frame flags 64 not valid in mode 3"),
+        Arguments.of(
             "nonce overflow before the blobs",
             faultyFrameTransaction(Account.MAX_NONCE, List.of(verify), 7),
             TransactionInvalidReason.NONCE_OVERFLOW,

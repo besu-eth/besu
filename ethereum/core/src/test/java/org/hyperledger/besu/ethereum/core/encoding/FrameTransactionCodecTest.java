@@ -273,12 +273,20 @@ class FrameTransactionCodecTest {
         TransactionDecoder.decodeOpaqueBytes(
             Bytes.fromHexString(rawTransaction), EncodingContext.BLOCK_BODY);
 
-    assertThat(transaction.encodedPreimage()).isEqualTo(Bytes.fromHexString(signingPreimage));
-    assertThat(transaction.getFrameWideSignatureHash()).isEqualTo(Bytes.fromHexString(wideSigHash));
-    assertThat(transaction.getFrameSignatureHash().getBytes())
-        .isEqualTo(Bytes.fromHexString(sigHash));
-    assertThat(transaction.getHash().getBytes()).isEqualTo(Bytes.fromHexString(txHash));
-    assertThat(transaction.getPayloadHash().getBytes()).isEqualTo(Bytes.fromHexString(payloadHash));
+    // The two entries that are not valid transactions give only some of the values: mixed-stripped
+    // no payload hash, elided-flag-set nothing but its payload hash.
+    if (signingPreimage != null) {
+      assertThat(transaction.encodedPreimage()).isEqualTo(Bytes.fromHexString(signingPreimage));
+      assertThat(transaction.getFrameWideSignatureHash())
+          .isEqualTo(Bytes.fromHexString(wideSigHash));
+      assertThat(transaction.getFrameSignatureHash().getBytes())
+          .isEqualTo(Bytes.fromHexString(sigHash));
+      assertThat(transaction.getHash().getBytes()).isEqualTo(Bytes.fromHexString(txHash));
+    }
+    if (payloadHash != null) {
+      assertThat(transaction.getPayloadHash().getBytes())
+          .isEqualTo(Bytes.fromHexString(payloadHash));
+    }
     if (resolvedClaim != null) {
       assertThat(
               ProofClaim.resolve(
