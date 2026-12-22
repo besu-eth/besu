@@ -32,18 +32,25 @@ public class PendingTransactionsForSender {
   private OptionalLong nextGap = OptionalLong.empty();
 
   private volatile Optional<Account> maybeSenderAccount;
+  private volatile OptionalLong currentNonce = OptionalLong.empty();
 
   public PendingTransactionsForSender(final Optional<Account> maybeSenderAccount) {
     this.pendingTransactions = new TreeMap<>();
-    this.maybeSenderAccount = maybeSenderAccount;
+    updateSenderAccount(maybeSenderAccount);
   }
 
   public void trackPendingTransaction(final PendingTransaction pendingTransaction) {
     final long nonce = pendingTransaction.getNonce();
     synchronized (pendingTransactions) {
       if (!pendingTransactions.isEmpty()) {
+        final long first = pendingTransactions.firstKey();
         final long expectedNext = pendingTransactions.lastKey() + 1;
-        if (Long.compareUnsigned(nonce, expectedNext) > 0 && nextGap.isEmpty()) {
+        if (Long.compareUnsigned(nonce, first) < 0) {
+          // new head: if not adjacent, the first gap is right after it
+          if (nonce + 1 != first) {
+            nextGap = OptionalLong.of(nonce + 1);
+          }
+        } else if (Long.compareUnsigned(nonce, expectedNext) > 0 && nextGap.isEmpty()) {
           nextGap = OptionalLong.of(expectedNext);
         }
       }
@@ -55,11 +62,17 @@ public class PendingTransactionsForSender {
   }
 
   public void removeTrackedPendingTransaction(final PendingTransaction pendingTransaction) {
-    // check the value when removing, because it could have been replaced
-    if (pendingTransactions.remove(pendingTransaction.getNonce(), pendingTransaction)) {
-      synchronized (pendingTransactions) {
-        if (!pendingTransactions.isEmpty()
-            && pendingTransaction.getNonce() != pendingTransactions.firstKey()) {
+    final long nonce = pendingTransaction.getNonce();
+    synchronized (pendingTransactions) {
+      // checked before the removal, to avoid a rescan per confirmed tx
+      final boolean wasFirst =
+          !pendingTransactions.isEmpty() && pendingTransactions.firstKey() == nonce;
+      // check the value when removing, because it could have been replaced
+      if (pendingTransactions.remove(nonce, pendingTransaction)) {
+        if (pendingTransactions.isEmpty()) {
+          nextGap = OptionalLong.empty();
+        } else if (!wasFirst
+            || (nextGap.isPresent() && nextGap.getAsLong() <= pendingTransactions.firstKey())) {
           findGap();
         }
       }
@@ -68,13 +81,38 @@ public class PendingTransactionsForSender {
 
   public void updateSenderAccount(final Optional<Account> maybeSenderAccount) {
     this.maybeSenderAccount = maybeSenderAccount;
+    this.currentNonce =
+        maybeSenderAccount
+            .map(account -> OptionalLong.of(account.getNonce()))
+            .orElse(OptionalLong.empty());
+  }
+
+  void updateCurrentNonce(final long nonce) {
+    this.currentNonce = OptionalLong.of(nonce);
+  }
+
+  void advanceNoncePast(final long confirmedNonce) {
+    if (confirmedNonce < Long.MAX_VALUE) {
+      final long nextNonce = confirmedNonce + 1;
+      final OptionalLong current = this.currentNonce;
+      if (current.isEmpty() || nextNonce > current.getAsLong()) {
+        this.currentNonce = OptionalLong.of(nextNonce);
+      }
+    }
+  }
+
+  void rewindNonceTo(final long reorgedNonce) {
+    final OptionalLong current = this.currentNonce;
+    if (current.isEmpty() || reorgedNonce < current.getAsLong()) {
+      this.currentNonce = OptionalLong.of(reorgedNonce);
+    }
   }
 
   PendingTransactions.Status getStatus() {
     synchronized (pendingTransactions) {
       if (nextGap.isPresent()) {
         final long gap = nextGap.getAsLong();
-        final long accountNonce = maybeSenderAccount.map(Account::getNonce).orElse(0L);
+        final long accountNonce = currentNonce.orElse(0L);
         final long nonGapped = Math.max(0, gap - accountNonce);
         return new PendingTransactions.Status(nonGapped, transactionCount() - nonGapped);
       }
@@ -114,9 +152,7 @@ public class PendingTransactionsForSender {
   }
 
   public OptionalLong maybeCurrentNonce() {
-    return maybeSenderAccount
-        .map(account -> OptionalLong.of(account.getNonce()))
-        .orElse(OptionalLong.empty());
+    return currentNonce;
   }
 
   public int transactionCount() {
@@ -133,6 +169,31 @@ public class PendingTransactionsForSender {
 
   public Stream<PendingTransaction> streamPendingTransactions() {
     return pendingTransactions.values().stream();
+  }
+
+  /**
+   * Stream the pending txs before the first nonce gap, the ones after it cannot be included.
+   *
+   * @return the pending txs before the first nonce gap, ordered by nonce
+   */
+  public Stream<PendingTransaction> streamPendingTransactionsBeforeGap() {
+    synchronized (pendingTransactions) {
+      if (nextGap.isEmpty()
+          || pendingTransactions.isEmpty()
+          || nextGap.getAsLong() <= pendingTransactions.firstKey()) {
+        return List.copyOf(pendingTransactions.values()).stream();
+      }
+      long gap = nextGap.getAsLong();
+      final long accountNonce = currentNonce.orElse(0L);
+      if (accountNonce > gap) {
+        // the gap is among stale txs, so cut at the first gap from the account nonce
+        gap = accountNonce;
+        while (pendingTransactions.containsKey(gap)) {
+          gap++;
+        }
+      }
+      return List.copyOf(pendingTransactions.headMap(gap, false).values()).stream();
+    }
   }
 
   public PendingTransaction getPendingTransactionForNonce(final long nonce) {

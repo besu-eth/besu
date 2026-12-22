@@ -138,7 +138,7 @@ class Eip8151TracingTest {
     assertThat(result.getOutput()).isEqualTo(expectedOutput);
 
     final CallTracerResult ecRecoverCall = ecRecoverCall(chain, tx);
-    assertThat(Long.decode(ecRecoverCall.getGasUsed())).isEqualTo(3_000L + codeCheck);
+    assertThat(Long.decode(ecRecoverCall.getGasUsed())).isEqualTo(2_800L + codeCheck);
     assertThat(outputOf(ecRecoverCall)).isEqualTo(expectedOutput);
 
     final Map<String, PrestateTracerResult.Account> prestate = prestate(chain, tx);
@@ -166,7 +166,7 @@ class Eip8151TracingTest {
     assertThat(result.getOutput()).isEqualTo(Bytes.EMPTY);
 
     final CallTracerResult ecRecoverCall = ecRecoverCall(chain, tx);
-    assertThat(Long.decode(ecRecoverCall.getGasUsed())).isEqualTo(3_000L);
+    assertThat(Long.decode(ecRecoverCall.getGasUsed())).isEqualTo(2_800L);
     assertThat(outputOf(ecRecoverCall)).isEqualTo(Bytes.EMPTY);
 
     final Map<String, PrestateTracerResult.Account> prestate = prestate(chain, tx);

@@ -1521,6 +1521,17 @@ public class MessageFrame {
   }
 
   /**
+   * Removes and returns the delegate that an EIP-7851 SETSELFDELEGATE recorded for this frame's
+   * recipient. A creation frame takes the delegation of the account it creates when its initcode
+   * completes, so that the top-level write never sets that account's code.
+   *
+   * @return the pending delegate, or empty if none was pending
+   */
+  public Optional<Address> takePendingDelegation() {
+    return txContext.takePendingDelegation(recipient);
+  }
+
+  /**
    * Writes the EIP-7851 delegations pending in this transaction and clears them. Called when a
    * top-level frame ends successfully.
    *
@@ -2486,7 +2497,13 @@ public class MessageFrame {
               newTxContext,
               eip7928AccessList);
       newTxContext.messageFrameStack().addFirst(messageFrame);
-      messageFrame.warmUpAddress(sender);
+      // EIP-2929 warms the transaction sender. A child frame's sender is the caller (or, for
+      // DELEGATECALL, the caller's sender) and is never warmed by the call itself: in an ordinary
+      // transaction it is already warm, and in an EIP-8141 frame it may be ENTRY_POINT or a proof
+      // frame's verifier, which must stay cold.
+      if (parentMessageFrame == null) {
+        messageFrame.warmUpAddress(sender);
+      }
       for (Address a : eip2930AccessListWarmAddresses) {
         messageFrame.warmUpAddress(a);
       }

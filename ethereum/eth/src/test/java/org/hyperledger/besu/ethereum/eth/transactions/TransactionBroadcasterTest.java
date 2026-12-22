@@ -247,6 +247,162 @@ public class TransactionBroadcasterTest {
     assertThat(fullTransactionPeers).hasSameElementsAs(List.of(ethPeer2, ethPeer3));
   }
 
+  @Test
+  public void onTransactionsAddedWithFullBroadcastMaxPeersSendsFullTransactionsToAllPeers() {
+    final TransactionBroadcaster broadcaster =
+        new TransactionBroadcaster(
+            ethContext,
+            transactionTracker,
+            transactionsMessageSender,
+            newPooledTransactionHashesMessageSender,
+            FIXED_RANDOM_SEED,
+            3,
+            false);
+
+    when(ethPeers.peerCount()).thenReturn(3);
+    when(ethPeers.streamAvailablePeers())
+        .thenReturn(Stream.of(ethPeer, ethPeer2, ethPeer3).map(EthPeerImmutableAttributes::from));
+
+    final List<Transaction> txs = toTransactionList(setupTransactionPool(1, 1));
+    broadcaster.onTransactionsAdded(txs);
+
+    verifyTransactionAddedToPeerSendingQueue(ethPeer, txs);
+    verifyTransactionAddedToPeerSendingQueue(ethPeer2, txs);
+    verifyTransactionAddedToPeerSendingQueue(ethPeer3, txs);
+
+    sendTaskCapture.getAllValues().forEach(Runnable::run);
+
+    verify(transactionsMessageSender, times(3)).sendTransactionsToPeer(any(EthPeer.class));
+    verifyNoInteractions(newPooledTransactionHashesMessageSender);
+  }
+
+  @Test
+  public void onTransactionsAddedAboveFullBroadcastMaxPeersUsesSqrt() {
+    final TransactionBroadcaster broadcaster =
+        new TransactionBroadcaster(
+            ethContext,
+            transactionTracker,
+            transactionsMessageSender,
+            newPooledTransactionHashesMessageSender,
+            FIXED_RANDOM_SEED,
+            2,
+            false);
+
+    when(ethPeers.peerCount()).thenReturn(3);
+    when(ethPeers.streamAvailablePeers())
+        .thenReturn(Stream.of(ethPeer, ethPeer2, ethPeer3).map(EthPeerImmutableAttributes::from));
+
+    final List<Transaction> txs = toTransactionList(setupTransactionPool(1, 1));
+    broadcaster.onTransactionsAdded(txs);
+
+    sendTaskCapture.getAllValues().forEach(Runnable::run);
+
+    verify(transactionsMessageSender, times(2)).sendTransactionsToPeer(any(EthPeer.class));
+    verify(newPooledTransactionHashesMessageSender)
+        .sendTransactionAnnouncementsToPeer(any(EthPeer.class));
+  }
+
+  @Test
+  public void onRemoteTransactionsAddedWithRelayAsHashesAnnouncesHashesToAllPeers() {
+    final TransactionBroadcaster broadcaster =
+        new TransactionBroadcaster(
+            ethContext,
+            transactionTracker,
+            transactionsMessageSender,
+            newPooledTransactionHashesMessageSender,
+            FIXED_RANDOM_SEED,
+            3,
+            true);
+
+    when(ethPeers.peerCount()).thenReturn(3);
+    when(ethPeers.streamAvailablePeers())
+        .thenReturn(Stream.of(ethPeer, ethPeer2, ethPeer3).map(EthPeerImmutableAttributes::from));
+
+    final List<Transaction> txs = toTransactionList(setupTransactionPool(0, 2));
+    broadcaster.onRemoteTransactionsAdded(txs);
+
+    verifyTransactionAddedToPeerHashSendingQueue(ethPeer, txs);
+    verifyTransactionAddedToPeerHashSendingQueue(ethPeer2, txs);
+    verifyTransactionAddedToPeerHashSendingQueue(ethPeer3, txs);
+
+    sendTaskCapture.getAllValues().forEach(Runnable::run);
+
+    verify(newPooledTransactionHashesMessageSender, times(3))
+        .sendTransactionAnnouncementsToPeer(any(EthPeer.class));
+    verifyNoInteractions(transactionsMessageSender);
+  }
+
+  @Test
+  public void onRemoteTransactionsAddedWithRelayAsHashesAboveFullBroadcastMaxPeersRelaysNormally() {
+    final TransactionBroadcaster broadcaster =
+        new TransactionBroadcaster(
+            ethContext,
+            transactionTracker,
+            transactionsMessageSender,
+            newPooledTransactionHashesMessageSender,
+            FIXED_RANDOM_SEED,
+            2,
+            true);
+
+    when(ethPeers.peerCount()).thenReturn(3);
+    when(ethPeers.streamAvailablePeers())
+        .thenReturn(Stream.of(ethPeer, ethPeer2, ethPeer3).map(EthPeerImmutableAttributes::from));
+
+    final List<Transaction> txs = toTransactionList(setupTransactionPool(1, 1));
+    broadcaster.onRemoteTransactionsAdded(txs);
+
+    sendTaskCapture.getAllValues().forEach(Runnable::run);
+
+    // sqrt(3) peers get full txs, the other one the hashes
+    verify(transactionsMessageSender, times(2)).sendTransactionsToPeer(any(EthPeer.class));
+    verify(newPooledTransactionHashesMessageSender)
+        .sendTransactionAnnouncementsToPeer(any(EthPeer.class));
+  }
+
+  @Test
+  public void onRemoteTransactionsAddedWithRelayAsHashesAndNoPeersDoesNothing() {
+    final TransactionBroadcaster broadcaster =
+        new TransactionBroadcaster(
+            ethContext,
+            transactionTracker,
+            transactionsMessageSender,
+            newPooledTransactionHashesMessageSender,
+            FIXED_RANDOM_SEED,
+            8,
+            true);
+
+    when(ethPeers.peerCount()).thenReturn(0);
+
+    broadcaster.onRemoteTransactionsAdded(toTransactionList(setupTransactionPool(0, 2)));
+
+    verifyNothingSent();
+  }
+
+  @Test
+  public void onRemoteTransactionsAddedWithoutRelayAsHashesDelegatesToFullBroadcast() {
+    final TransactionBroadcaster broadcaster =
+        new TransactionBroadcaster(
+            ethContext,
+            transactionTracker,
+            transactionsMessageSender,
+            newPooledTransactionHashesMessageSender,
+            FIXED_RANDOM_SEED,
+            3,
+            false);
+
+    when(ethPeers.peerCount()).thenReturn(3);
+    when(ethPeers.streamAvailablePeers())
+        .thenReturn(Stream.of(ethPeer, ethPeer2, ethPeer3).map(EthPeerImmutableAttributes::from));
+
+    final List<Transaction> txs = toTransactionList(setupTransactionPool(0, 2));
+    broadcaster.onRemoteTransactionsAdded(txs);
+
+    sendTaskCapture.getAllValues().forEach(Runnable::run);
+
+    verify(transactionsMessageSender, times(3)).sendTransactionsToPeer(any(EthPeer.class));
+    verifyNoInteractions(newPooledTransactionHashesMessageSender);
+  }
+
   /**
    * One transaction sent in full and one announced by hash only. EIP-8141 propagates a frame
    * transaction with blobs like a blob transaction, and one without blobs like any other.

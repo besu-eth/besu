@@ -14,7 +14,6 @@
  */
 package org.hyperledger.besu.ethereum.core;
 
-import org.hyperledger.besu.crypto.Hash;
 import org.hyperledger.besu.crypto.KeyPair;
 import org.hyperledger.besu.crypto.LeanSphincsVerifier;
 import org.hyperledger.besu.crypto.SECPSignature;
@@ -23,6 +22,7 @@ import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.evm.gascalculator.BogotaGasCalculator;
+import org.hyperledger.besu.evm.frame.ProofClaim;
 import org.hyperledger.besu.evm.precompile.LeanSphincsProtocolVerifier;
 import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
 import org.hyperledger.besu.evm.precompile.ProtocolVerifier;
@@ -74,8 +74,7 @@ public final class ProofFrames {
         0L,
         Wei.ZERO,
         Bytes.concatenate(
-            Bytes32.leftPad(account.getBytes()),
-            Bytes32.ZERO,
+            ProofClaim.encode(Bytes32.leftPad(account.getBytes()), Bytes32.ZERO),
             Bytes.wrap(new byte[SECP256K1_PROOF_SIZE])));
   }
 
@@ -111,9 +110,9 @@ public final class ProofFrames {
   }
 
   /**
-   * A proof frame for a leanSPHINCS signature by a key over the canonical signature hash, claiming
-   * the hash of the public key, with the public key and a zero signature in the proof until {@link
-   * #signLeanSphincs} fills it.
+   * A proof frame for a leanSPHINCS signature by a key over the 40-byte signature hash, claiming
+   * the public key and a 40-byte zero message, with a zero signature until {@link #signLeanSphincs}
+   * fills it.
    *
    * @param publicKey the leanSPHINCS public key
    * @return the proof frame
@@ -127,15 +126,13 @@ public final class ProofFrames {
         0L,
         Wei.ZERO,
         Bytes.concatenate(
-            Hash.keccak256(publicKey),
-            Bytes32.ZERO,
-            publicKey,
+            ProofClaim.encode(publicKey, Bytes.wrap(new byte[LeanSphincsVerifier.MESSAGE_SIZE])),
             Bytes.wrap(new byte[LeanSphincsVerifier.SIGNATURE_SIZE])));
   }
 
   /**
-   * Signs the canonical signature hash, followed by four zero bytes, with a leanSPHINCS key and
-   * puts the public key and the signature in a proof frame.
+   * Signs the 40-byte signature hash with a leanSPHINCS key and puts the signature in a proof
+   * frame.
    *
    * @param transaction the frame transaction
    * @param proofIndex the index of the proof frame to fill
@@ -144,35 +141,41 @@ public final class ProofFrames {
    */
   public static Transaction signLeanSphincs(
       final Transaction transaction, final int proofIndex, final SphincsSecretKey key) {
-    final Bytes message =
-        Bytes.concatenate(
-            transaction.getFrameSignatureHash().getBytes(),
-            Bytes.wrap(new byte[LeanSphincsVerifier.MESSAGE_SIZE - Bytes32.SIZE]));
-    return withProof(
-        transaction,
-        proofIndex,
-        Bytes.concatenate(
-            Bytes.wrap(key.publicKey()), Bytes.wrap(key.sign(message.toArrayUnsafe()))));
+    final Bytes message = transaction.getFrameWideSignatureHash();
+    return withProof(transaction, proofIndex, Bytes.wrap(key.sign(message.toArrayUnsafe())));
   }
 
   /**
    * Code of a leanSPHINCS account: approves the sender and the payment when the transaction proves
-   * {@code HASCLAIM(LEANSPHINCS_VERIFIER, keccak256(publicKey), TXPARAM(0x08))}; reverts otherwise.
+   * the claim {@code 0x2828 || publicKey || the 40-byte signature hash} under {@code
+   * LEANSPHINCS_VERIFIER}; reverts otherwise.
    *
    * @param publicKey the account's leanSPHINCS public key
    * @return the account code
    */
   public static Bytes leanSphincsAccountCode(final Bytes publicKey) {
-    return Bytes.concatenate(
-        // msg: TXPARAM(0x08), the canonical signature hash; key: PUSH32 keccak256(publicKey)
-        Bytes.fromHexString("0x6008b07f"),
-        Hash.keccak256(publicKey),
-        // verifier: PUSH20 LEANSPHINCS_VERIFIER; HASCLAIM
-        Bytes.of(0x73),
-        Address.LEANSPHINCS_VERIFIER.getBytes(),
-        Bytes.of(0xb4),
-        // JUMPI to 0x40; REVERT(0, 0); 0x40: JUMPDEST APPROVE(0, 0, sender and payment)
-        Bytes.fromHexString("0x604057" + "5f5ffd" + "5b60035f5faa"));
+    final Bytes claimStart =
+        Bytes.concatenate(
+            Bytes.of(LeanSphincsVerifier.PUBLIC_KEY_SIZE, LeanSphincsVerifier.MESSAGE_SIZE),
+            publicKey);
+    final Bytes check =
+        Bytes.concatenate(
+            // memory[0:42] = k || m || publicKey: MSTORE(0, word 0) and MSTORE(32, word 1)
+            Bytes.of(0x7f),
+            claimStart.slice(0, Bytes32.SIZE),
+            Bytes.fromHexString("0x5f52"),
+            Bytes.of(0x7f),
+            Bytes32.rightPad(claimStart.slice(Bytes32.SIZE)),
+            Bytes.fromHexString("0x602052"),
+            // HASCLAIM(LEANSPHINCS_VERIFIER, 0, 82): memory[42:82] stays zero, which stands for
+            // the 40-byte signature hash
+            Bytes.fromHexString("0x60525f73"),
+            Address.LEANSPHINCS_VERIFIER.getBytes(),
+            Bytes.of(0xb4));
+    // JUMPI to the approval; REVERT(0, 0)
+    final Bytes branch = Bytes.of(0x60, check.size() + 6, 0x57, 0x5f, 0x5f, 0xfd);
+    // JUMPDEST APPROVE(0, 0, sender and payment)
+    return Bytes.concatenate(check, branch, Bytes.fromHexString("0x5b60035f5faa"));
   }
 
   /**

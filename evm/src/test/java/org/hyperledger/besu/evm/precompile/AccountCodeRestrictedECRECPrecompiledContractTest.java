@@ -81,6 +81,12 @@ class AccountCodeRestrictedECRECPrecompiledContractTest {
     AbstractPrecompiledContract.setPrecompileCaching(false);
   }
 
+  @Test
+  void chargesTheLoweredBaseCostWhereEcrecoverChargesTheFullOne() {
+    assertThat(contract.gasRequirement(INPUT)).isEqualTo(2_800L);
+    assertThat(new ECRECPrecompiledContract(gasCalculator).gasRequirement(INPUT)).isEqualTo(3_000L);
+  }
+
   static Stream<Arguments> signerCode() {
     return Stream.of(
         Arguments.of("no account", null, true),

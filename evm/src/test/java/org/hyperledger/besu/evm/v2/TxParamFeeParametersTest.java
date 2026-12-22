@@ -74,7 +74,7 @@ class TxParamFeeParametersTest {
                 Wei.ZERO,
                 Bytes.EMPTY)),
         ProgramRun.SENDER,
-        Bytes32.ZERO,
+        Bytes.wrap(new byte[40]),
         0L,
         MAX_PRIORITY_FEE_PER_GAS,
         MAX_FEE,
