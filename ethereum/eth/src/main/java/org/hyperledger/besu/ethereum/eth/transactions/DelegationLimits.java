@@ -17,7 +17,9 @@ package org.hyperledger.besu.ethereum.eth.transactions;
 import static org.hyperledger.besu.ethereum.eth.transactions.TransactionAddedResult.DELEGATION_AUTHORITY_HAS_PENDING_TRANSACTIONS;
 import static org.hyperledger.besu.ethereum.eth.transactions.TransactionAddedResult.NONCE_ALREADY_CONSUMED_FOR_SENDER;
 import static org.hyperledger.besu.ethereum.eth.transactions.TransactionAddedResult.NONCE_TOO_FAR_IN_FUTURE_FOR_SENDER;
+import static org.hyperledger.besu.ethereum.eth.transactions.TransactionAddedResult.SENDER_NOT_AUTHORIZED;
 import static org.hyperledger.besu.evm.worldstate.CodeDelegationHelper.hasCodeDelegation;
+import static org.hyperledger.besu.evm.worldstate.CodeDelegationHelper.hasEcdsaEnabledCodeDelegation;
 
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
@@ -148,12 +150,20 @@ class DelegationLimits {
    * that are already confirmed or consumed by the delegation are not there anymore.
    *
    * @param blockHeader the header of the block that has been added
-   * @param confirmedTransactions the transactions of the block
+   * @param confirmedTransactions the transactions of the block, or of all the added blocks of a
+   *     reorg
+   * @param commonAncestorHash the parent of the first added block: the block's parent, or for a
+   *     reorg the last block both branches share
    */
   synchronized void blockAdded(
-      final BlockHeader blockHeader, final List<Transaction> confirmedTransactions) {
+      final BlockHeader blockHeader,
+      final List<Transaction> confirmedTransactions,
+      final Hash commonAncestorHash) {
     purgeAndForgetDropped(
-        blockHeader, () -> authoritiesWithPendingTransactions(confirmedTransactions));
+        blockHeader,
+        () ->
+            authoritiesWithPendingTransactions(
+                blockHeader, confirmedTransactions, commonAncestorHash));
   }
 
   /**
@@ -185,21 +195,58 @@ class DelegationLimits {
     forgetDroppedDelegations();
   }
 
-  // only the authorities that have pending transactions need to be looked up in the state
+  // Only the accounts that the added blocks could have delegated, and that have pending
+  // transactions, need a world-state lookup. SETSELFDELEGATE acts on the executing account at any
+  // call depth, and a frame can target any account, so the exact set is the accounts whose code
+  // the blocks' access lists change. The senders, the direct call targets and the EIP-7702
+  // authorities are checked too, for a block without an access list.
   private Set<Address> authoritiesWithPendingTransactions(
-      final List<Transaction> confirmedTransactions) {
-    final Set<Address> authoritiesWithPendingTxs = new HashSet<>();
-    confirmedTransactions.stream()
-        .filter(tx -> tx.getType().supportsDelegateCode())
-        .flatMap(tx -> PendingDelegations.authoritiesOf(tx).keySet().stream())
-        .filter(
-            authority ->
-                !pendingTransactions
-                    .getPendingTransactionsFor(authority)
-                    .pendingTransactions()
-                    .isEmpty())
-        .forEach(authoritiesWithPendingTxs::add);
-    return authoritiesWithPendingTxs;
+      final BlockHeader blockHeader,
+      final List<Transaction> confirmedTransactions,
+      final Hash commonAncestorHash) {
+    final Set<Address> candidates = new HashSet<>();
+    addAccountsWithCodeChanges(candidates, blockHeader, commonAncestorHash);
+    for (final Transaction tx : confirmedTransactions) {
+      addIfHasPendingTransactions(candidates, tx.getSender());
+      tx.getTo().ifPresent(to -> addIfHasPendingTransactions(candidates, to));
+      if (tx.getType().supportsDelegateCode()) {
+        for (final Address authority : PendingDelegations.authoritiesOf(tx).keySet()) {
+          addIfHasPendingTransactions(candidates, authority);
+        }
+      }
+    }
+    return candidates;
+  }
+
+  // the added blocks are walked from the new head back to the common ancestor, which is the parent
+  // of the head when it advances, and a reorg that is not deep is short
+  private void addAccountsWithCodeChanges(
+      final Set<Address> candidates, final BlockHeader blockHeader, final Hash commonAncestorHash) {
+    // bounded by number, so an ancestor that can not be read stops at the head
+    final long ancestorNumber =
+        blockchain()
+            .getBlockHeader(commonAncestorHash)
+            .map(BlockHeader::getNumber)
+            .orElse(blockHeader.getNumber() - 1);
+    Optional<BlockHeader> added = Optional.of(blockHeader);
+    while (added.isPresent() && added.get().getNumber() > ancestorNumber) {
+      final BlockHeader header = added.get();
+      blockchain()
+          .getBlockAccessList(header.getHash())
+          .ifPresent(
+              blockAccessList ->
+                  blockAccessList.accountChanges().stream()
+                      .filter(changes -> !changes.codeChanges().isEmpty())
+                      .forEach(
+                          changes -> addIfHasPendingTransactions(candidates, changes.address())));
+      added = blockchain().getBlockHeader(header.getParentHash());
+    }
+  }
+
+  private void addIfHasPendingTransactions(final Set<Address> candidates, final Address address) {
+    if (!pendingTransactions.getPendingTransactionsFor(address).pendingTransactions().isEmpty()) {
+      candidates.add(address);
+    }
   }
 
   private void purgeDelegatedAuthorities(
@@ -229,14 +276,26 @@ class DelegationLimits {
           // whether the tuple of the authority was applied or not, an authority that is delegated
           // after the block is limited like any other delegated account
           if (account != null && isDelegated(account)) {
+            final boolean ecdsaDisabled = isEcdsaDisabledDelegation(account);
             final var pendingTxs =
                 pendingTransactions.getPendingTransactionsFor(authority).pendingTransactions();
             // from the highest nonce, so no gaps are created
             for (int i = pendingTxs.size() - 1; i >= 0; --i) {
-              if (pendingTxs.get(i).getNonce() <= account.getNonce()) {
-                break;
+              final PendingTransaction pendingTx = pendingTxs.get(i);
+              if (ecdsaDisabled) {
+                // Keep at most a frame transaction at the account's current nonce: evict all
+                // higher-nonce transactions (preventing nonce gaps and matching checkLimits
+                // admission) as well as any non-frame transaction at the current nonce.
+                if (pendingTx.getNonce() > account.getNonce()
+                    || !pendingTx.getTransaction().getType().supportsFrames()) {
+                  toPurge.add(pendingTx);
+                }
+              } else {
+                if (pendingTx.getNonce() <= account.getNonce()) {
+                  break;
+                }
+                toPurge.add(pendingTx);
               }
-              toPurge.add(pendingTxs.get(i));
             }
           }
         }
@@ -327,6 +386,18 @@ class DelegationLimits {
     final long incomingNonce = incomingTx.getNonce();
     final long senderNonceAtChainHead =
         senderAccountAtChainHead.map(AccountState::getNonce).orElse(0L);
+
+    // case 0: an EIP-7851 ECDSA-disabled sender can only send frame transactions. The validation
+    // rejects the others, but it can have read the sender before the block that disabled ECDSA
+    // was imported, and the purge of that block may have already run
+    if (senderAccountAtChainHead.map(DelegationLimits::isEcdsaDisabledDelegation).orElse(false)
+        && !incomingTx.getTransaction().getType().supportsFrames()) {
+      LOG.atTrace()
+          .setMessage("Drop transaction {} since the ECDSA key of the sender is disabled")
+          .addArgument(incomingTx::toTraceLog)
+          .log();
+      return SENDER_NOT_AUTHORIZED;
+    }
 
     // case 1: the sender is already delegated, it can only have one transaction in the pool
     final boolean senderIsDelegated =
@@ -464,5 +535,10 @@ class DelegationLimits {
   private static boolean isDelegated(final Account account) {
     final var code = account.getCode();
     return code != null && hasCodeDelegation(code);
+  }
+
+  private static boolean isEcdsaDisabledDelegation(final Account account) {
+    final var code = account.getCode();
+    return code != null && hasCodeDelegation(code) && !hasEcdsaEnabledCodeDelegation(code);
   }
 }

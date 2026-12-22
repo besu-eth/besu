@@ -18,6 +18,7 @@ import static java.util.Collections.emptyList;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 import static org.hyperledger.besu.ethereum.core.TransactionTestFixture.createSignedCodeDelegation;
+import static org.hyperledger.besu.evm.worldstate.CodeDelegationHelper.ECDSA_DISABLED_CODE_DELEGATION_PREFIX;
 
 import org.hyperledger.besu.crypto.KeyPair;
 import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
@@ -43,6 +44,7 @@ import org.hyperledger.besu.ethereum.eth.transactions.layered.LayeredPendingTran
 import org.hyperledger.besu.ethereum.eth.transactions.layered.ReadyTransactions;
 import org.hyperledger.besu.ethereum.eth.transactions.layered.SparseTransactions;
 import org.hyperledger.besu.ethereum.eth.transactions.layered.TransactionsLayer;
+import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
 import org.hyperledger.besu.ethereum.mainnet.feemarket.FeeMarket;
 import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 import org.hyperledger.besu.evm.account.Account;
@@ -901,6 +903,104 @@ public class DelegatedSenderTransactionPoolTest extends AbstractTransactionPoolT
     assertThat(pendingNoncesOf(authority)).hasSize(ATTACK_TXS_PER_ACCOUNT);
   }
 
+  @Test
+  public void non7702BlockTransitionToEcdsaDisabledEvictsAllParkedEcdsaTransactions() {
+    givenAllTransactionsAreValid();
+    final KeyPair sender = generateKeyPairs(1).get(0);
+    final KeyPair caller = generateKeyPairs(1).get(0);
+
+    for (int nonce = 0; nonce < 3; nonce++) {
+      transactionPool.addRemoteTransactions(List.of(attackTransaction(nonce, sender)));
+    }
+    assertThat(pendingNoncesOf(sender)).containsExactly(0L, 1L, 2L);
+
+    // A plain non-7702 transaction from sender triggers SETSELFDELEGATE (0xA7), leaving sender
+    // with an EIP-7851 ECDSA-disabled delegation (0xef0101 || delegate) at nonce 1.
+    final Transaction triggerTx = attackTransaction(0, sender);
+    appendBlockWithState(
+        List.of(triggerTx),
+        List.of(new AccountSeed(caller, 0, false), AccountSeed.ecdsaDisabled(sender, 1)));
+
+    await().untilAsserted(() -> assertThat(pendingNoncesOf(sender)).isEmpty());
+  }
+
+  @Test
+  public void eip7702BlockTransitionToEcdsaDisabledEvictsCurrentNonceEcdsaTransactionToo() {
+    givenAllTransactionsAreValid();
+    final KeyPair sponsor = generateKeyPairs(1).get(0);
+    final KeyPair authority = generateKeyPairs(1).get(0);
+
+    for (int nonce = 0; nonce < 3; nonce++) {
+      transactionPool.addRemoteTransactions(List.of(attackTransaction(nonce, authority)));
+    }
+    assertThat(pendingNoncesOf(authority)).containsExactly(0L, 1L, 2L);
+
+    // Type-4 bootstrap plus SETSELFDELEGATE advances authority nonce to 1 and sets 0xef0101.
+    // Unlike 0xef0100 (which preserves nonce 1), 0xef0101 must evict nonce 1 as well.
+    final Transaction delegationTx =
+        delegationTransaction(0, sponsor, signedDelegation(authority, 0L));
+    appendBlockWithState(
+        List.of(delegationTx),
+        List.of(new AccountSeed(sponsor, 1, false), AccountSeed.ecdsaDisabled(authority, 1)));
+
+    await().untilAsserted(() -> assertThat(pendingNoncesOf(authority)).isEmpty());
+  }
+
+  @Test
+  public void nestedTransitionToEcdsaDisabledFoundInTheBlockAccessListEvictsParkedTransactions() {
+    givenAllTransactionsAreValid();
+    final KeyPair caller = generateKeyPairs(1).get(0);
+    final KeyPair wallet = generateKeyPairs(1).get(0);
+
+    transactionPool.addRemoteTransactions(List.of(attackTransaction(0, wallet)));
+    assertThat(pendingNoncesOf(wallet)).containsExactly(0L);
+
+    // The wallet is neither the sender nor the target of the block's transaction: a contract that
+    // the transaction calls runs SETSELFDELEGATE in it, so only the block access list shows it.
+    final Bytes ecdsaDisabled =
+        Bytes.concatenate(ECDSA_DISABLED_CODE_DELEGATION_PREFIX, DELEGATION_TARGET.getBytes());
+    final BlockAccessList blockAccessList =
+        new BlockAccessList(
+            List.of(
+                new BlockAccessList.AccountChanges(
+                    addressOf(wallet),
+                    emptyList(),
+                    emptyList(),
+                    emptyList(),
+                    emptyList(),
+                    List.of(new BlockAccessList.CodeChange(0, ecdsaDisabled)))));
+    appendBlockWithState(
+        List.of(attackTransaction(0, caller)),
+        List.of(new AccountSeed(caller, 1, false), AccountSeed.ecdsaDisabled(wallet, 0)),
+        Optional.of(blockAccessList));
+
+    await().untilAsserted(() -> assertThat(pendingNoncesOf(wallet)).isEmpty());
+  }
+
+  @Test
+  public void ecdsaTransactionValidatedBeforeABlockDisabledEcdsaForTheSenderIsRejected() {
+    givenAllTransactionsAreValid();
+    final KeyPair sender = generateKeyPairs(1).get(0);
+    final Hash headWhenValidated = blockchain.getChainHeadHash();
+    final Optional<Account> senderWhenValidated =
+        Optional.of(new SimpleAccount(addressOf(sender), 0L, Wei.fromEth(100)));
+
+    // a block imported after the validation disables the ECDSA key of the sender, at its nonce
+    appendBlockWithState(emptyList(), List.of(AccountSeed.ecdsaDisabled(sender, 0)));
+    assertThat(blockchain.getChainHeadHash()).isNotEqualTo(headWhenValidated);
+
+    final DelegationLimits limits = new DelegationLimits(pendingTransactions, protocolContext);
+    final Transaction currentNonceTx = attackTransaction(0, sender);
+    final var result =
+        limits.addTransaction(
+            PendingTransaction.newPendingTransaction(currentNonceTx, false, false, Byte.MAX_VALUE),
+            senderWhenValidated,
+            headWhenValidated);
+
+    assertThat(result).isEqualTo(TransactionAddedResult.SENDER_NOT_AUTHORIZED);
+    assertTransactionNotPending(currentNonceTx);
+  }
+
   private List<Long> pendingNoncesOf(final KeyPair keyPair) {
     final Address address = addressOf(keyPair);
     return transactionPool.getPendingTransactions().stream()
@@ -951,7 +1051,26 @@ public class DelegatedSenderTransactionPoolTest extends AbstractTransactionPoolT
     return Util.publicKeyToAddress(keyPair.getPublicKey());
   }
 
-  private record AccountSeed(KeyPair keyPair, long nonce, boolean delegated) {}
+  private record AccountSeed(KeyPair keyPair, long nonce, Optional<Bytes> code) {
+    AccountSeed(final KeyPair keyPair, final long nonce, final boolean delegated) {
+      this(
+          keyPair,
+          nonce,
+          delegated
+              ? Optional.of(
+                  Bytes.concatenate(DELEGATION_INDICATOR_PREFIX, DELEGATION_TARGET.getBytes()))
+              : Optional.empty());
+    }
+
+    static AccountSeed ecdsaDisabled(final KeyPair keyPair, final long nonce) {
+      return new AccountSeed(
+          keyPair,
+          nonce,
+          Optional.of(
+              Bytes.concatenate(
+                  ECDSA_DISABLED_CODE_DELEGATION_PREFIX, DELEGATION_TARGET.getBytes())));
+    }
+  }
 
   /**
    * Appends a new block to the chain, where the state contains the passed accounts, already
@@ -968,8 +1087,19 @@ public class DelegatedSenderTransactionPoolTest extends AbstractTransactionPoolT
    */
   private void appendBlockWithState(
       final List<Transaction> blockTransactions, final List<AccountSeed> accounts) {
+    appendBlockWithState(blockTransactions, accounts, Optional.empty());
+  }
+
+  private void appendBlockWithState(
+      final List<Transaction> blockTransactions,
+      final List<AccountSeed> accounts,
+      final Optional<BlockAccessList> blockAccessList) {
     appendBlockWithState(
-        blockchain.getChainHeadHeader(), Difficulty.ONE, blockTransactions, accounts);
+        blockchain.getChainHeadHeader(),
+        Difficulty.ONE,
+        blockTransactions,
+        accounts,
+        blockAccessList);
   }
 
   private Block appendBlockWithState(
@@ -977,15 +1107,21 @@ public class DelegatedSenderTransactionPoolTest extends AbstractTransactionPoolT
       final Difficulty difficulty,
       final List<Transaction> blockTransactions,
       final List<AccountSeed> accounts) {
+    return appendBlockWithState(parent, difficulty, blockTransactions, accounts, Optional.empty());
+  }
+
+  private Block appendBlockWithState(
+      final BlockHeader parent,
+      final Difficulty difficulty,
+      final List<Transaction> blockTransactions,
+      final List<AccountSeed> accounts,
+      final Optional<BlockAccessList> blockAccessList) {
     final MutableWorldState worldState = getExecutionContext().getStateArchive().getWorldState();
     final WorldUpdater updater = worldState.updater();
     for (final AccountSeed seed : accounts) {
       final MutableAccount account =
           updater.createAccount(addressOf(seed.keyPair()), seed.nonce(), Wei.fromEth(100));
-      if (seed.delegated()) {
-        account.setCode(
-            Bytes.concatenate(DELEGATION_INDICATOR_PREFIX, DELEGATION_TARGET.getBytes()));
-      }
+      seed.code().ifPresent(account::setCode);
     }
     updater.commit();
     worldState.persist(null);
@@ -1005,7 +1141,8 @@ public class DelegatedSenderTransactionPoolTest extends AbstractTransactionPoolT
         block,
         blockTransactions.stream()
             .map(tx -> new TransactionReceipt(1, 1, emptyList(), Optional.empty()))
-            .toList());
+            .toList(),
+        blockAccessList);
     return block;
   }
 }
