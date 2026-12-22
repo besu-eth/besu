@@ -109,15 +109,16 @@ class FrameTransactionGasTest {
    * fork. Intrinsic: 12,000 + 4 x 475 = 13,900; the proof frame's claim is 44 zero and 22 non-zero
    * bytes, 132 tokens, and its 65-byte proof is priced by length, 260 tokens; the expiry data
    * 0x000000006ad1479e is 20 tokens and the VERIFY data 0x00 one: 13,900 + 413 x 4 = 15,552. Floor:
-   * the frames encode to 164, 39, 11 and 31 bytes, so 12,000 + 64 x 245 = 27,680. max_gas adds the
-   * 43,100 frame execution gas to the intrinsic gas.
+   * the frames encode to 164, 39, 11 and 31 bytes, of which the secp256k1 proof's 65 are priced at
+   * PROOF_FLOOR_GAS_PER_BYTE, so 12,000 + 64 x 180 + 48 x 65 = 26,640. max_gas adds the 43,100
+   * frame execution gas to the intrinsic gas.
    */
   @Test
   void expiryTransferTransactionGas() {
     final Transaction transaction = expiryTransferTransaction();
 
     assertThat(FrameTransactionGas.intrinsicGas(transaction)).isEqualTo(15_552L);
-    assertThat(FrameTransactionGas.calldataFloorGas(transaction)).isEqualTo(27_680L);
+    assertThat(FrameTransactionGas.calldataFloorGas(transaction)).isEqualTo(26_640L);
     assertThat(transaction.getGasLimit()).isEqualTo(58_652L);
   }
 
@@ -165,7 +166,10 @@ class FrameTransactionGasTest {
         .isEqualTo(FrameTransactionGas.calldataFloorGas(List.of(noValue)));
   }
 
-  /** A proof costs 16 gas per byte, zero or not, and the floor 64 gas per encoded byte. */
+  /**
+   * A proof costs 16 gas per byte, zero or not. The floor prices a protocol verifier's proof at
+   * PROOF_FLOOR_GAS_PER_BYTE, 48 gas per byte.
+   */
   @ParameterizedTest(name = "{0}")
   @CsvSource({"zero_bytes, 0x00", "nonzero_bytes, 0xab"})
   void proofBytesArePricedByLength(final String name, final String fill) {
@@ -182,7 +186,51 @@ class FrameTransactionGasTest {
     assertThat(
             FrameTransactionGas.calldataFloorGas(withProof)
                 - FrameTransactionGas.calldataFloorGas(claimOnly))
-        .isEqualTo(2_048L);
+        .isEqualTo(1_536L);
+  }
+
+  /**
+   * Only the proof of a protocol verifier takes PROOF_FLOOR_GAS_PER_BYTE: a contract verifier's
+   * proof, and the claim of every proof frame, stay at 64 gas per byte.
+   */
+  @ParameterizedTest(name = "{0}")
+  @CsvSource({
+    "secp256k1_verifier, 0x00000000000000000000000000000000000081a1, 48",
+    "leansphincs_verifier, 0x00000000000000000000000000000000000081a3, 48",
+    "contract_verifier, 0x2222222222222222222222222222222222222222, 64"
+  })
+  void onlyProtocolVerifierProofsTakeTheProofFloor(
+      final String name, final String verifier, final long proofGasPerByte) {
+    final Address sender = Address.fromHexString("0x1111111111111111111111111111111111111111");
+    final Frame template = ProofFrames.secp256k1(sender);
+    final Frame claimOnly =
+        new Frame(
+            template.mode(),
+            template.flags(),
+            Optional.of(Address.fromHexString(verifier)),
+            template.executionGasLimit(),
+            template.stateGasLimit(),
+            template.value(),
+            template.claim());
+    final Frame withProof =
+        withData(claimOnly, Bytes.concatenate(template.claim(), Bytes.repeat((byte) 0xab, 32)));
+    final Frame withLongerClaim =
+        withData(
+            claimOnly,
+            Bytes.concatenate(
+                Bytes.of(0x21, 0x20),
+                template.claim().slice(2, 32),
+                Bytes.of(0),
+                template.claim().slice(34)));
+
+    assertThat(
+            FrameTransactionGas.calldataFloorGas(List.of(withProof))
+                - FrameTransactionGas.calldataFloorGas(List.of(claimOnly)))
+        .isEqualTo(32L * proofGasPerByte);
+    assertThat(
+            FrameTransactionGas.calldataFloorGas(List.of(withLongerClaim))
+                - FrameTransactionGas.calldataFloorGas(List.of(claimOnly)))
+        .isEqualTo(64L);
   }
 
   /** Outside a proof frame, frame data is priced by value: a zero byte costs 4 gas. */

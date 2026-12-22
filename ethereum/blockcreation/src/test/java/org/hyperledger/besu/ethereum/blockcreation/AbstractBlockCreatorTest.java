@@ -491,8 +491,8 @@ class AbstractBlockCreatorTest extends TrustedSetupClassLoaderExtension {
         miningOn.blockCreator.createBlock(
             Optional.of(List.of()), Optional.empty(), 1L, miningOn.parentHeader);
 
-    // source_address ++ validator_pubkey ++ pq_data, and source_address ++ builder_pubkey ++
-    // pq_data, as queued in the genesis storage
+    // source_address ++ validator_pubkey ++ pq_data ++ sweep_threshold (150 bytes), and
+    // source_address ++ builder_pubkey ++ pq_data (108 bytes), as queued in the genesis storage
     assertThat(blockCreationResult.getRequests())
         .contains(
             List.of(
@@ -504,7 +504,8 @@ class AbstractBlockCreatorTest extends TrustedSetupClassLoaderExtension {
                             + "2122232425262728292a2b2c2d2e2f30"
                             + "3132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f50"
                             + "5152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f70"
-                            + "7172737475767778")),
+                            + "7172737475767778797a7b7c7d7e7f80"
+                            + "1027")),
                 new Request(
                     RequestType.PQ_BUILDER_REGISTRATION,
                     Bytes.fromHexString(
@@ -512,7 +513,7 @@ class AbstractBlockCreatorTest extends TrustedSetupClassLoaderExtension {
                             + "8182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0"
                             + "a1a2a3a4a5a6a7a8a9aaabacadaeafb0"
                             + "b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0"
-                            + "d1d2d3d4"))));
+                            + "d1d2d3d4d5d6d7d8"))));
   }
 
   private static final Address LEANSPHINCS_ACCOUNT =

@@ -71,6 +71,10 @@ public class TxContext {
   private Optional<FrameTransactionContext> frameTransactionContext = Optional.empty();
   // EIP-7851: the delegate each account set through SETSELFDELEGATE, not yet written.
   private final UndoMap<Address, Address> pendingDelegations = new UndoMap<>(new HashMap<>());
+  // EIP-8565: the vouch storage. Unlike transient storage, it lasts across the frames of an
+  // EIP-8141 frame transaction.
+  private final UndoMap<AddressStorageSlotKey, Bytes32> vouchStorage =
+      new UndoMap<>(new HashMap<>());
 
   TxContext(
       final BlockHashLookup blockHashLookup,
@@ -181,6 +185,7 @@ public class TxContext {
     stateGasUsed.undo(mark);
     stateGasReservoir.undo(mark);
     pendingDelegations.undo(mark);
+    vouchStorage.undo(mark);
     frameTransactionContext.ifPresent(context -> context.undoChanges(mark));
   }
 
@@ -204,6 +209,17 @@ public class TxContext {
    */
   public Optional<Address> getPendingDelegation(final Address authority) {
     return Optional.ofNullable(pendingDelegations.get(authority));
+  }
+
+  /**
+   * Removes and returns the delegate that an EIP-7851 SETSELFDELEGATE recorded for the account. The
+   * removal is rolled back with the frame.
+   *
+   * @param authority the account
+   * @return the pending delegate, or empty if none was pending
+   */
+  public Optional<Address> takePendingDelegation(final Address authority) {
+    return Optional.ofNullable(pendingDelegations.remove(authority));
   }
 
   /**
@@ -354,6 +370,16 @@ public class TxContext {
    */
   public Optional<List<VersionedHash>> versionedHashes() {
     return versionedHashes;
+  }
+
+  /**
+   * Returns the EIP-8565 vouch storage, which only VOUCH writes and only the EIP-8151 ECRECOVER
+   * reads. It is empty when the transaction begins and is discarded with it.
+   *
+   * @return the vouch storage
+   */
+  public UndoMap<AddressStorageSlotKey, Bytes32> vouchStorage() {
+    return vouchStorage;
   }
 
   /**

@@ -23,6 +23,7 @@ import org.hyperledger.besu.datatypes.Wei;
 
 import java.util.HashSet;
 import java.util.List;
+import java.util.OptionalInt;
 import java.util.Set;
 
 import com.google.common.collect.TreeBasedTable;
@@ -209,12 +210,19 @@ public class FrameTransactionContext {
   /**
    * Whether a proof frame proves the claim.
    *
+   * <p>As in a proof frame, a message of exactly 32 or 40 zero bytes stands for the signature hash
+   * of that length.
+   *
    * @param verifier the verifier address, left-padded to 32 bytes
-   * @param resolvedClaim the resolved claim {@code k || m || key || msg}, byte for byte
-   * @return true if some proof frame's resolved claim is this one under this verifier
+   * @param claim the claim {@code k || m || key || msg}, with nothing after it
+   * @return true if the claim is well formed and some proof frame's resolved claim equals its
+   *     resolved form under this verifier
    */
-  public boolean hasClaim(final Bytes32 verifier, final Bytes resolvedClaim) {
-    return claims.contains(new Claim(verifier, resolvedClaim));
+  public boolean hasClaim(final Bytes32 verifier, final Bytes claim) {
+    final OptionalInt length = ProofClaim.length(claim);
+    return length.isPresent()
+        && length.getAsInt() == claim.size()
+        && claims.contains(new Claim(verifier, ProofClaim.resolve(claim, signatureHash)));
   }
 
   /**
@@ -234,33 +242,6 @@ public class FrameTransactionContext {
    */
   public Address sender() {
     return sender;
-  }
-
-  /**
-   * The canonical 32-byte signature hash, the first 32 bytes of {@link #wideSignatureHash}.
-   *
-   * @return the signature hash
-   */
-  public Bytes32 signatureHash() {
-    return Bytes32.wrap(signatureHash.slice(0, Bytes32.SIZE));
-  }
-
-  /**
-   * The 40-byte signature hash, EIP-8141 {@code compute_sig_hash_40}.
-   *
-   * @return the 40-byte signature hash
-   */
-  public Bytes wideSignatureHash() {
-    return signatureHash;
-  }
-
-  /**
-   * The last 32 bytes of the 40-byte signature hash, which {@code TXPARAM(0x10)} returns.
-   *
-   * @return bytes 8 to 40 of {@link #wideSignatureHash}
-   */
-  public Bytes32 wideSignatureHashLast32() {
-    return Bytes32.wrap(signatureHash.slice(signatureHash.size() - Bytes32.SIZE));
   }
 
   /**

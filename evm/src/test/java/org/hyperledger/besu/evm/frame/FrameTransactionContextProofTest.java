@@ -79,10 +79,37 @@ class FrameTransactionContextProofTest {
     assertThat(context.hasClaim(VERIFIER_WORD, ProofClaim.encode(KEY, SIGNATURE_HASH.slice(0, 32))))
         .isTrue();
     assertThat(context.hasClaim(VERIFIER_WORD, ProofClaim.encode(KEY, SIGNATURE_HASH))).isTrue();
-    assertThat(context.hasClaim(VERIFIER_WORD, ProofClaim.encode(KEY, zeros(32)))).isFalse();
-    assertThat(context.hasClaim(VERIFIER_WORD, ProofClaim.encode(KEY, zeros(40)))).isFalse();
+    // So does a zero msg of 32 or 40 bytes in the claim tested.
+    assertThat(context.hasClaim(VERIFIER_WORD, ProofClaim.encode(KEY, zeros(32)))).isTrue();
+    assertThat(context.hasClaim(VERIFIER_WORD, ProofClaim.encode(KEY, zeros(40)))).isTrue();
     // A zero msg of any other length is literal.
     assertThat(context.hasClaim(VERIFIER_WORD, ProofClaim.encode(KEY, zeros(33)))).isTrue();
+    assertThat(context.hasClaim(VERIFIER_WORD, ProofClaim.encode(KEY, zeros(34)))).isFalse();
+  }
+
+  @Test
+  void aZeroMessageOfOneLengthDoesNotStandForTheOther() {
+    final FrameTransactionContext wideOnly =
+        new FrameTransactionContext(
+            List.of(proof(KEY, zeros(40))),
+            ADDRESS,
+            SIGNATURE_HASH,
+            0L,
+            Wei.ZERO,
+            Wei.ZERO,
+            Wei.ZERO);
+
+    assertThat(wideOnly.hasClaim(VERIFIER_WORD, ProofClaim.encode(KEY, zeros(40)))).isTrue();
+    assertThat(wideOnly.hasClaim(VERIFIER_WORD, ProofClaim.encode(KEY, zeros(32)))).isFalse();
+  }
+
+  @Test
+  void hasClaimRejectsAMalformedClaim() {
+    // A zero key, and lengths outside 32 to 64.
+    assertThat(context.hasClaim(VERIFIER_WORD, Bytes.concatenate(Bytes.of(32, 32), zeros(64))))
+        .isFalse();
+    assertThat(context.hasClaim(VERIFIER_WORD, Bytes.concatenate(Bytes.of(31, 32), KEY, zeros(32))))
+        .isFalse();
   }
 
   @Test
@@ -97,13 +124,6 @@ class FrameTransactionContextProofTest {
     assertThat(context.hasClaim(Bytes32.leftPad(ADDRESS.getBytes()), claim)).isFalse();
     assertThat(context.hasClaim(VERIFIER_WORD, otherSplit)).isFalse();
     assertThat(context.hasClaim(VERIFIER_WORD, Bytes.concatenate(claim, Bytes.of(1)))).isFalse();
-  }
-
-  @Test
-  void signatureHashesAreViewsOfTheWideHash() {
-    assertThat(context.wideSignatureHash()).isEqualTo(SIGNATURE_HASH);
-    assertThat(context.signatureHash()).isEqualTo(SIGNATURE_HASH.slice(0, 32));
-    assertThat(context.wideSignatureHashLast32()).isEqualTo(SIGNATURE_HASH.slice(8));
   }
 
   @Test

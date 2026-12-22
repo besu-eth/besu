@@ -56,7 +56,9 @@ public class SetSelfDelegateOperationV2 extends AbstractOperationV2 {
           frame, 1, new OperationResult(accessCost, ExceptionalHaltReason.INSUFFICIENT_GAS));
     }
     final Account authority = getAccount(frame.getRecipientAddress(), frame);
-    if (!SetSelfDelegateOperation.holdsDelegation(authority)) {
+    final boolean holdsDelegation = SetSelfDelegateOperation.holdsDelegation(authority);
+    final boolean beingCreated = !holdsDelegation && SetSelfDelegateOperation.isBeingCreated(frame);
+    if (!holdsDelegation && !beingCreated) {
       return haltPopping(
           frame,
           1,
@@ -68,7 +70,10 @@ public class SetSelfDelegateOperationV2 extends AbstractOperationV2 {
           1,
           new OperationResult(accessCost, ExceptionalHaltReason.SELF_DELEGATE_TO_ZERO_ADDRESS));
     }
-    final long cost = SetSelfDelegateOperation.cost(gasCalculator(), frame, authority, delegate);
+    final long cost =
+        beingCreated
+            ? accessCost
+            : SetSelfDelegateOperation.cost(gasCalculator(), frame, authority, delegate);
     if (frame.getRemainingGas() < cost) {
       return haltPopping(
           frame, 1, new OperationResult(cost, ExceptionalHaltReason.INSUFFICIENT_GAS));

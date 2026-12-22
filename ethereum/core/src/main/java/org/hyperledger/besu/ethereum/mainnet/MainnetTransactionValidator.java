@@ -241,6 +241,7 @@ public class MainnetTransactionValidator implements TransactionValidator {
     }
 
     long totalFrameGas = 0L;
+    boolean frameGasOutOfRange = false;
     int expiryFrames = 0;
     for (int i = 0; i < frames.size(); i++) {
       final var frame = frames.get(i);
@@ -248,18 +249,20 @@ public class MainnetTransactionValidator implements TransactionValidator {
       // the execution path subtracts and compares it as one -- MessageFrame.initialGas, the state
       // gas reservoir, and the used-gas arithmetic in FrameTransactionProcessor all assume a
       // non-negative value. A limit at or above 2^63 is therefore rejected as unexecutable rather
-      // than accepted and mishandled.
+      // than accepted and mishandled. It is far above the transaction's gas limit cap, so it is
+      // reported as that once the frames are otherwise valid.
       if (frame.executionGasLimit() < 0 || frame.stateGasLimit() < 0) {
-        return frameInvalid("frame gas limits exceed 2^63-1");
+        frameGasOutOfRange = true;
       }
       // The running total is only bounded by the EIP's 2^64, which is above what a signed long can
-      // express, so it is accumulated and compared as unsigned. Each addend is at most 2^63-1 by
-      // the check above, so a single frame's pair cannot wrap; only the running total can, which
-      // shows up as a sum that is unsigned-smaller than what was just added to it.
+      // express, so it is accumulated and compared as unsigned. Unless the check above already
+      // failed, each addend is at most 2^63-1, so a single frame's pair cannot wrap; only the
+      // running total can, which shows up as a sum that is unsigned-smaller than what was just
+      // added to it.
       final long frameGas = frame.executionGasLimit() + frame.stateGasLimit();
       totalFrameGas += frameGas;
       if (Long.compareUnsigned(totalFrameGas, frameGas) < 0) {
-        return frameInvalid("total frame gas exceeds 2^64-1");
+        frameGasOutOfRange = true;
       }
       if (frame.mode() != org.hyperledger.besu.ethereum.core.Frame.MODE_SENDER
           && !frame.value().isZero()) {
@@ -308,6 +311,11 @@ public class MainnetTransactionValidator implements TransactionValidator {
           return frameInvalid("malformed expiry verifier frame " + i);
         }
       }
+    }
+    if (frameGasOutOfRange) {
+      return ValidationResult.invalid(
+          TransactionInvalidReason.EXCEEDS_TRANSACTION_GAS_LIMIT,
+          "Transaction gas limit must be at most " + gasLimitCalculator.transactionGasLimitCap());
     }
     return ValidationResult.valid();
   }
