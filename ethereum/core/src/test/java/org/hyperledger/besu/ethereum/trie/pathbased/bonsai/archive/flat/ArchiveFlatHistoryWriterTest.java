@@ -166,7 +166,7 @@ class ArchiveFlatHistoryWriterTest {
     when(trieLogs.getTrieLogLayer(any())).thenThrow(new IllegalStateException("lookup failed"));
     assertThatCode(() -> open(5)).doesNotThrowAnyException();
     assertThat(coverage.pendingBlocks()).hasSize(1);
-    assertThat(coverage.hasStateAt(4)).isFalse();
+    assertThat(coverage.hasStateAt(4, 5)).isFalse();
 
     doReturn(Optional.empty()).when(trieLogs).getTrieLogLayer(any());
     open(5);
@@ -323,8 +323,8 @@ class ArchiveFlatHistoryWriterTest {
 
   // the state at this block can be rebuilt from history, and at the block before it can't
   private void assertEarliestState(final long block) {
-    assertThat(coverage.hasStateAt(block)).isTrue();
-    assertThat(coverage.hasStateAt(block - 1)).isFalse();
+    assertThat(coverage.hasStateAt(block, block)).isTrue();
+    assertThat(coverage.hasStateAt(block - 1, block)).isFalse();
   }
 
   private void assertWritten(final BlockHeader... blocks) {

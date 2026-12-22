@@ -100,6 +100,7 @@ class ArchiveHistoryCoverageTest {
     assertThat(coverage.startWrite(3, fork)).isTrue();
     coverage.finishWrite(fork, false);
     coverage.markUnrecoverable(fork);
+    assertEarliestState(coverage, 6);
 
     assertEarliestState(reopen(7), 6);
   }
@@ -242,7 +243,7 @@ class ArchiveHistoryCoverageTest {
       assertTimeoutPreemptively(
           TIMEOUT,
           () -> {
-            assertThat(history.hasStateAt(4)).isTrue();
+            assertThat(history.hasStateAt(4, 5)).isTrue();
             assertThat(history.awaitWritesAfter(4, 5, SHORT)).isFalse();
             history.close();
           });
@@ -323,9 +324,11 @@ class ArchiveHistoryCoverageTest {
   @Test
   void aReadIsRefusedWhenHistoryNeverSawTheHead() {
     // the head moved to block 5 without its history being written
+    assertThat(coverage.hasStateAt(4, 5)).isFalse();
     assertThat(coverage.awaitWritesAfter(4, 5, SHORT)).isFalse();
 
     write(5);
+    assertThat(coverage.hasStateAt(4, 5)).isTrue();
     assertThat(coverage.awaitWritesAfter(4, 5, SHORT)).isTrue();
   }
 
@@ -345,7 +348,10 @@ class ArchiveHistoryCoverageTest {
         () -> coverage.finishWrite(hash(5), true),
         CompletableFuture.delayedExecutor(50, TimeUnit.MILLISECONDS));
 
-    assertThat(coverage.awaitWritesAfter(4, 5, TIMEOUT)).isTrue();
+    // woken by the write, not by its own longer timeout
+    final Duration longer = TIMEOUT.multipliedBy(3);
+    assertThat(assertTimeoutPreemptively(TIMEOUT, () -> coverage.awaitWritesAfter(4, 5, longer)))
+        .isTrue();
   }
 
   @Test
@@ -421,8 +427,8 @@ class ArchiveHistoryCoverageTest {
 
   // the state at this block can be rebuilt from history, and at the block before it can't
   private void assertEarliestState(final ArchiveHistoryCoverage history, final long block) {
-    assertThat(history.hasStateAt(block)).isTrue();
-    assertThat(history.hasStateAt(block - 1)).isFalse();
+    assertThat(history.hasStateAt(block, block)).isTrue();
+    assertThat(history.hasStateAt(block - 1, block)).isFalse();
   }
 
   private void write(final long block) {

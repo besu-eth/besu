@@ -112,15 +112,17 @@ public class ArchiveHistoryCoverage implements AutoCloseable {
   }
 
   /**
-   * Whether every block after {@code block} has its rows written, counting writes in progress as
-   * written; {@link #awaitWritesAfter} waits for them.
+   * Whether every block after {@code block} up to {@code head} has its rows written, counting
+   * writes in progress as written; {@link #awaitWritesAfter} waits for them.
    *
    * @param block the block number
-   * @return true if the state at {@code block} can be rebuilt once writes in progress finish
+   * @param head the number of the head block
+   * @return true if the state at {@code block} can be rebuilt once writes in progress finish; false
+   *     if history never saw the head
    */
-  public boolean hasStateAt(final long block) {
+  public boolean hasStateAt(final long block, final long head) {
     synchronized (lock) {
-      return coversAfter(block);
+      return lastSeen >= head && coversAfter(block);
     }
   }
 
