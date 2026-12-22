@@ -41,6 +41,7 @@ import org.hyperledger.besu.ethereum.trie.common.PatriciaTrieAccountValue;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.account.BonsaiAccount;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.ArchiveHistoryCoverage;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.ArchiveHistoryTag;
+import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.ArchiveHistoryWriteQueue;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.code.BonsaiCodeCache;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiWorldStateKeyValueStorage;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.trielog.BonsaiTrieLogFactory;
@@ -269,7 +270,7 @@ class ArchiveFlatHistoryWriterTest {
   void writesPastTheQueueLimitRunOnTheImporter() {
     open(0);
     pool.setAutoRun(false);
-    final int limit = ArchiveFlatHistoryWriter.MAX_QUEUED;
+    final int limit = ArchiveHistoryWriteQueue.MAX_QUEUED;
 
     saveBlocks(1, limit + 5);
 

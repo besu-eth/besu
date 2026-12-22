@@ -23,6 +23,7 @@ import org.hyperledger.besu.ethereum.chain.Blockchain;
 import org.hyperledger.besu.ethereum.rlp.RLP;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.ArchiveHistoryCoverage;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.ArchiveHistoryTag;
+import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.ArchiveHistoryWriteQueue;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiWorldStateKeyValueStorage;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.trielog.TrieLogLayer;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.trielog.TrieLogManager;
@@ -35,8 +36,6 @@ import org.hyperledger.besu.util.log.LogUtil;
 
 import java.util.Optional;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.LongAdder;
 
@@ -51,9 +50,9 @@ import org.slf4j.LoggerFactory;
  * non-canonical blocks. A head roll saves a trie log only for a block that has none, such as
  * genesis or a snap pivot, and that block's rows then hold the rolled changes.
  *
- * <p>Writes run on the caller's pool; once {@link #MAX_QUEUED} wait, the importer writes the next
- * one itself, so history keeps up. A block whose write didn't finish, such as one a crash cut off,
- * is written from its saved trie log on the next start.
+ * <p>Writes run on the caller's pool through an {@link ArchiveHistoryWriteQueue}. A block whose
+ * write didn't finish, such as one a crash cut off, is written from its saved trie log on the next
+ * start.
  */
 public class ArchiveFlatHistoryWriter implements TrieLogObserver, AutoCloseable {
   private static final Logger LOG = LoggerFactory.getLogger(ArchiveFlatHistoryWriter.class);
@@ -62,17 +61,12 @@ public class ArchiveFlatHistoryWriter implements TrieLogObserver, AutoCloseable 
 
   private static final int LOG_INTERVAL_SECONDS = 60;
 
-  /** The most blocks queued on or running in the pool at once. */
-  static final int MAX_QUEUED = 16;
-
   private final SegmentedKeyValueStorage db;
   private final TrieLogManager trieLogs;
   private final ArchiveFlatHistoryKeys keys = new ArchiveFlatHistoryKeys();
   private final ArchiveHistoryTag tags;
   private final ArchiveHistoryCoverage history;
-  private final ExecutorService writers;
-  // counted here, as a pool that drops a full queue's task would lose a write
-  private final Semaphore queued = new Semaphore(MAX_QUEUED);
+  private final ArchiveHistoryWriteQueue queue;
   private final LongAdder blocksWritten = new LongAdder();
   private final AtomicBoolean shouldLogProgress = new AtomicBoolean(true);
 
@@ -85,7 +79,7 @@ public class ArchiveFlatHistoryWriter implements TrieLogObserver, AutoCloseable 
    * @param blockchain the chain, with the world state at its head
    * @param trieLogs the saved trie logs, to write a pending block's history
    * @param writers the pool that writes history, shut down on close. It must hold {@link
-   *     #MAX_QUEUED} tasks without dropping any.
+   *     ArchiveHistoryWriteQueue#MAX_QUEUED} tasks without dropping any.
    */
   public ArchiveFlatHistoryWriter(
       final BonsaiWorldStateKeyValueStorage worldStateStorage,
@@ -95,7 +89,7 @@ public class ArchiveFlatHistoryWriter implements TrieLogObserver, AutoCloseable 
       final ExecutorService writers) {
     this.db = worldStateStorage.getComposedWorldStateStorage();
     this.trieLogs = trieLogs;
-    this.writers = writers;
+    this.queue = new ArchiveHistoryWriteQueue(writers);
     this.tags = tags;
     this.history =
         new ArchiveHistoryCoverage(
@@ -135,13 +129,12 @@ public class ArchiveFlatHistoryWriter implements TrieLogObserver, AutoCloseable 
   @Override
   public void close() {
     history.close();
-    writers.shutdown();
+    queue.shutdown();
   }
 
   /** Waits until no write is queued on or running in the pool. */
   void drain() {
-    queued.acquireUninterruptibly(MAX_QUEUED);
-    queued.release(MAX_QUEUED);
+    queue.drain();
   }
 
   // Writes a block from its saved trie log. Without one, a canonical block is unrecoverable, and
@@ -176,23 +169,7 @@ public class ArchiveFlatHistoryWriter implements TrieLogObserver, AutoCloseable 
   }
 
   private void startHistoryWrite(final Hash blockHash, final long number, final TrieLog trieLog) {
-    if (!queued.tryAcquire()) {
-      writeBlock(blockHash, number, trieLog);
-      return;
-    }
-    try {
-      writers.execute(
-          () -> {
-            try {
-              writeBlock(blockHash, number, trieLog);
-            } finally {
-              queued.release();
-            }
-          });
-    } catch (final RejectedExecutionException e) {
-      queued.release();
-      writeBlock(blockHash, number, trieLog);
-    }
+    queue.execute(() -> writeBlock(blockHash, number, trieLog));
   }
 
   // finished unwritten, also on an Error, the block stays pending
