@@ -143,16 +143,35 @@ public class SenderBalanceCheckerTest extends BaseTransactionPoolTest {
   }
 
   @Test
-  public void zeroCostTransactionIsAcceptedAfterRejectedTransactionZeroesCachedBalance() {
+  public void rejectedTransactionLeavesTheCachedBalanceUnchanged() {
     final var tooExpensiveTx =
         createTransaction(TransactionType.FRONTIER, 0, Wei.of(10), 0, null, KEYS1);
-    final var zeroCostTx = createZeroCostTransaction(1);
-    // not enough balance for the paying transaction: the rejection sets the cached balance to zero
-    setSenderBalance(Wei.ONE);
+    final var affordableTx =
+        createTransaction(TransactionType.FRONTIER, 1, Wei.of(1), 0, null, KEYS1);
+    // enough for the cheaper transaction, but not for the expensive one
+    setSenderBalance(affordableTx.getUpfrontCost(0L));
 
     assertThat(balanceChecker.hasEnoughBalanceFor(createRemotePendingTransaction(tooExpensiveTx)))
         .isFalse();
-    assertThat(balanceChecker.hasEnoughBalanceFor(createRemotePendingTransaction(zeroCostTx)))
+    assertThat(balanceChecker.hasEnoughBalanceFor(createRemotePendingTransaction(affordableTx)))
         .isTrue();
+  }
+
+  @Test
+  public void replenishGivesBackOnlyAChargedTransaction() {
+    final var payingTx = createTransaction(TransactionType.FRONTIER, 0, Wei.of(10), 0, null, KEYS1);
+    final var nextTx = createTransaction(TransactionType.FRONTIER, 1, Wei.of(10), 0, null, KEYS1);
+    setSenderBalance(payingTx.getUpfrontCost(0L));
+
+    final var charged = createRemotePendingTransaction(payingTx);
+    assertThat(balanceChecker.hasEnoughBalanceFor(charged)).isTrue();
+    assertThat(balanceChecker.hasEnoughBalanceFor(createRemotePendingTransaction(nextTx)))
+        .isFalse();
+
+    balanceChecker.replenish(charged);
+    balanceChecker.replenish(charged);
+    assertThat(balanceChecker.hasEnoughBalanceFor(charged)).isTrue();
+    assertThat(balanceChecker.hasEnoughBalanceFor(createRemotePendingTransaction(nextTx)))
+        .isFalse();
   }
 }

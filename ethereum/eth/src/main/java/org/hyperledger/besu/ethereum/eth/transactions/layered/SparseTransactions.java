@@ -175,15 +175,16 @@ public class SparseTransactions extends AbstractTransactionsLayer {
 
       for (final var candidateTx : senderSeqTxs.values()) {
         final var txType = candidateTx.getTransaction().getType();
+        // Check room before the filter. A passing prioritized filter charges the sender, and that
+        // charge must not happen for a candidate that then does not fit.
+        if (promotedTxs.size() >= freeSlots
+            || accumulatedSpace + candidateTx.memorySize() > freeSpace) {
+          break search;
+        }
         if (promotionFilter.test(candidateTx)) {
           accumulatedSpace += candidateTx.memorySize();
-          if (promotedTxs.size() < freeSlots && accumulatedSpace <= freeSpace) {
-            promotedTxs.add(candidateTx);
-            --remainingPromotionsPerType[txType.ordinal()];
-          } else {
-            // no room for more txs the search is over exit the loops
-            break search;
-          }
+          promotedTxs.add(candidateTx);
+          --remainingPromotionsPerType[txType.ordinal()];
         } else {
           // skip remaining txs for this sender
           break;
