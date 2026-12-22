@@ -110,9 +110,6 @@ public class SynchronizerOptions implements CLIOptions<SynchronizerConfiguration
 
   private static final String CHECKPOINT_POST_MERGE_FLAG = "--Xcheckpoint-post-merge-enabled";
 
-  private static final String SNAP_SYNC_SAVE_PRE_CHECKPOINT_HEADERS_ONLY_FLAG =
-      "--snapsync-synchronizer-pre-checkpoint-headers-only-enabled";
-
   private static final String SNAP_SYNC_SKIP_PRE_CHECKPOINT_HEADERS_FLAG =
       "--snapsync-synchronizer-skip-pre-checkpoint-headers-enabled";
 
