@@ -22,7 +22,10 @@ import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.evm.frame.ProofClaim;
+import org.hyperledger.besu.evm.gascalculator.BogotaGasCalculator;
 import org.hyperledger.besu.evm.precompile.LeanSphincsProtocolVerifier;
+import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
+import org.hyperledger.besu.evm.precompile.ProtocolVerifier;
 import org.hyperledger.besu.evm.precompile.Secp256k1ProtocolVerifier;
 
 import java.util.ArrayList;
@@ -173,6 +176,25 @@ public final class ProofFrames {
     final Bytes branch = Bytes.of(0x60, check.size() + 6, 0x57, 0x5f, 0x5f, 0xfd);
     // JUMPDEST APPROVE(0, 0, sender and payment)
     return Bytes.concatenate(check, branch, Bytes.fromHexString("0x5b60035f5faa"));
+  }
+
+  /**
+   * Precompiles whose secp256k1 and leanSPHINCS verifiers find every claim to hold.
+   *
+   * @return the precompiles
+   */
+  public static PrecompileContractRegistry acceptingVerifiers() {
+    final ProtocolVerifier accepting =
+        new ProtocolVerifier("ACCEPTING_VERIFIER", new BogotaGasCalculator(), 0L) {
+          @Override
+          public boolean verify(final Bytes input) {
+            return true;
+          }
+        };
+    final PrecompileContractRegistry precompiles = new PrecompileContractRegistry();
+    precompiles.put(Address.SECP256K1_VERIFIER, accepting);
+    precompiles.put(Address.LEANSPHINCS_VERIFIER, accepting);
+    return precompiles;
   }
 
   /**

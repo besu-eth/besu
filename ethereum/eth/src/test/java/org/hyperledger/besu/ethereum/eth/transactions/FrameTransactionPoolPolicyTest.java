@@ -44,6 +44,7 @@ import org.hyperledger.besu.evm.fluent.SimpleAccount;
 import org.hyperledger.besu.evm.frame.ProofClaim;
 import org.hyperledger.besu.evm.gascalculator.AmsterdamGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
+import org.hyperledger.besu.evm.precompile.LeanSphincsProtocolVerifier;
 import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
 import org.hyperledger.besu.evm.precompile.Secp256k1ProtocolVerifier;
 import org.hyperledger.besu.evm.worldstate.CodeDelegationHelper;
@@ -339,6 +340,19 @@ class FrameTransactionPoolPolicyTest {
     assertViolation(checkStatic(frameTx(frames)));
   }
 
+  @Test
+  void proofGasSumsTheGasOfTheVerifiersTheProofFramesName() {
+    final Transaction transaction =
+        frameTx(
+            List.of(
+                SENDER_PROOF,
+                proof(Address.LEANSPHINCS_VERIFIER, OTHER, 21_300L, 5_682),
+                SELF_VERIFY));
+
+    assertThat(FrameTransactionPoolPolicy.proofGas(transaction))
+        .isEqualTo(Secp256k1ProtocolVerifier.GAS_COST + LeanSphincsProtocolVerifier.GAS_COST);
+  }
+
   /** The default code approves only with the sender's secp256k1 proof over the signature hash. */
   static Stream<Arguments> rejectedProofs() {
     return Stream.of(
@@ -429,6 +443,28 @@ class FrameTransactionPoolPolicyTest {
     assertThat(result.getInvalidReason())
         .isEqualTo(TransactionInvalidReason.FRAME_VERIFICATION_FAILED);
     assertThat(result.getErrorMessage()).isEqualTo("the claim of proof frame 0 does not hold");
+  }
+
+  @Test
+  void claimsCheckReportsAVerifierTheChainHeadLacksAsAPolicyViolation() {
+    final Address signer = Address.extract(KEYS.getPublicKey());
+    final Transaction unsigned =
+        Transaction.builder()
+            .copiedFrom(signedTransaction())
+            .frames(
+                List.of(
+                    ProofFrames.secp256k1(signer),
+                    proof(Address.LEANSPHINCS_VERIFIER, OTHER, 21_300L, 5_682),
+                    SELF_VERIFY))
+            .build();
+
+    final ValidationResult<TransactionInvalidReason> result =
+        checkClaims(ProofFrames.sign(unsigned, 0, KEYS));
+
+    assertThat(result.getInvalidReason())
+        .isEqualTo(TransactionInvalidReason.FRAME_MEMPOOL_POLICY_VIOLATION);
+    assertThat(result.getErrorMessage())
+        .isEqualTo("the chain head has no protocol verifier for proof frame 1");
   }
 
   @Test

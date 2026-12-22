@@ -1054,6 +1054,15 @@ public class Transaction
   }
 
   /**
+   * Whether {@link #verifyProofs} found every proof frame's claim to hold, under any precompiles.
+   *
+   * @return true if every claim was verified to hold
+   */
+  public boolean proofsHold() {
+    return proofsVerifiedUnder != null;
+  }
+
+  /**
    * Return the list of transaction hashes extracted from the collection of Transaction passed as
    * argument
    *

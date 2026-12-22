@@ -27,11 +27,15 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
+import org.hyperledger.besu.crypto.SignatureAlgorithm;
+import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.ethereum.core.BlockDataGenerator;
 import org.hyperledger.besu.ethereum.core.Transaction;
+import org.hyperledger.besu.ethereum.core.TransactionTestFixture;
 import org.hyperledger.besu.ethereum.core.encoding.CodeDelegationListLimit;
+import org.hyperledger.besu.ethereum.core.kzg.CellMask;
 import org.hyperledger.besu.ethereum.eth.EthProtocolConfiguration;
 import org.hyperledger.besu.ethereum.eth.core.transactions.TransactionAnnouncements;
 import org.hyperledger.besu.ethereum.eth.manager.EthContext;
@@ -43,17 +47,27 @@ import org.hyperledger.besu.ethereum.eth.manager.peertask.PeerTaskExecutorRespon
 import org.hyperledger.besu.ethereum.eth.manager.peertask.PeerTaskExecutorResult;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.task.GetPooledTransactionsFromPeerTask;
 import org.hyperledger.besu.ethereum.eth.messages.GetPooledTransactionsMessage;
+import org.hyperledger.besu.ethereum.eth.transactions.FrameClaimCheck;
 import org.hyperledger.besu.ethereum.eth.transactions.PeerTransactionTracker;
+import org.hyperledger.besu.ethereum.eth.transactions.ProofGasBudget;
+import org.hyperledger.besu.ethereum.eth.transactions.TransactionAnnouncement;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPool;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPoolConfiguration;
+import org.hyperledger.besu.ethereum.mainnet.ValidationResult;
+import org.hyperledger.besu.ethereum.p2p.rlpx.wire.messages.DisconnectMessage.DisconnectReason;
+import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 import org.hyperledger.besu.testutil.DeterministicEthScheduler;
 
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.IntStream;
 
+import org.apache.tuweni.bytes.Bytes;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -68,6 +82,7 @@ import org.mockito.quality.Strictness;
 public class BufferedGetPooledTransactionsFromPeerFetcherTest {
 
   private @Mock EthPeer ethPeer;
+  private @Mock EthPeer otherPeer;
   private @Mock TransactionPool transactionPool;
   private @Mock EthContext ethContext;
   private @Mock EthPeers ethPeers;
@@ -88,6 +103,7 @@ public class BufferedGetPooledTransactionsFromPeerFetcherTest {
     when(ethContext.getScheduler()).thenReturn(ethScheduler);
     when(ethPeers.getMaxPeers()).thenReturn(25);
     when(ethPeer.isDisconnected()).thenReturn(false);
+    when(ethPeer.getId()).thenReturn(Bytes.of(1));
     transactionTracker =
         new PeerTransactionTracker(TransactionPoolConfiguration.DEFAULT, ethPeers, ethScheduler);
     transactionTracker.onPeerConnected(ethPeer);
@@ -98,6 +114,7 @@ public class BufferedGetPooledTransactionsFromPeerFetcherTest {
             ethPeer,
             transactionPool,
             transactionTracker,
+            new FrameClaimCheck(transactionTracker, new ProofGasBudget(25, Set::of)),
             EthProtocolConfiguration.DEFAULT_MAX_TRANSACTIONS_MESSAGE_SIZE);
   }
 
@@ -125,6 +142,84 @@ public class BufferedGetPooledTransactionsFromPeerFetcherTest {
     verify(transactionPool, times(1)).addRemoteTransactions(taskResult);
 
     assertThat(transactionTracker.hasPeerSeenAnnouncement(ethPeer, transaction.getHash())).isTrue();
+  }
+
+  @Test
+  public void requestTransactionShouldDisconnectPeerThatReturnsAFalseClaimAndAskItNoMore() {
+    final Transaction falseClaim = frameTransaction(0);
+    final Transaction notReturned = frameTransaction(1);
+    when(peerTaskExecutor.executeAgainstPeer(
+            any(GetPooledTransactionsFromPeerTask.class), eq(ethPeer)))
+        .thenReturn(
+            new PeerTaskExecutorResult<>(
+                Optional.of(List.of(falseClaim)),
+                PeerTaskExecutorResponseCode.SUCCESS,
+                List.of(ethPeer)))
+        .thenReturn(
+            new PeerTaskExecutorResult<>(
+                Optional.of(List.of(notReturned)),
+                PeerTaskExecutorResponseCode.SUCCESS,
+                List.of(ethPeer)));
+    when(transactionPool.addRemoteTransactions(List.of(falseClaim)))
+        .thenReturn(
+            Map.of(
+                falseClaim.getHash(),
+                ValidationResult.invalid(TransactionInvalidReason.FRAME_VERIFICATION_FAILED)));
+
+    announceFrameTransaction(falseClaim);
+    announceFrameTransaction(notReturned);
+    fetcher.requestTransactions();
+
+    verify(ethPeer).disconnect(DisconnectReason.SUBPROTOCOL_TRIGGERED_INVALID_PROOF);
+    verify(peerTaskExecutor)
+        .executeAgainstPeer(any(GetPooledTransactionsFromPeerTask.class), eq(ethPeer));
+  }
+
+  @Test
+  public void requestTransactionShouldNotVerifyATransactionSeenWhileRequested() {
+    final Transaction transaction = frameTransaction(0);
+    final List<Transaction> taskResult = List.of(transaction);
+    final PeerTaskExecutorResult<List<Transaction>> peerTaskResult =
+        new PeerTaskExecutorResult<>(
+            Optional.of(taskResult), PeerTaskExecutorResponseCode.SUCCESS, List.of(ethPeer));
+    transactionTracker.onPeerConnected(otherPeer);
+    when(peerTaskExecutor.executeAgainstPeer(
+            any(GetPooledTransactionsFromPeerTask.class), eq(ethPeer)))
+        .thenAnswer(
+            unused -> {
+              transactionTracker.markTransactionsAsSeen(otherPeer, List.of(transaction.getHash()));
+              return peerTaskResult;
+            });
+
+    announceFrameTransaction(transaction);
+    fetcher.requestTransactions();
+
+    verify(ethPeer, never()).disconnect(any(DisconnectReason.class));
+    verify(transactionPool).addRemoteTransactions(List.of());
+  }
+
+  @Test
+  public void requestTransactionShouldAddTheTransactionsOfAPeerThatDisconnectedWhileRequested() {
+    final Transaction transaction = generator.transaction();
+    final List<Transaction> taskResult = List.of(transaction);
+    final PeerTaskExecutorResult<List<Transaction>> peerTaskResult =
+        new PeerTaskExecutorResult<>(
+            Optional.of(taskResult), PeerTaskExecutorResponseCode.SUCCESS, List.of(ethPeer));
+    final AtomicBoolean disconnected = new AtomicBoolean(false);
+    when(ethPeer.isDisconnected()).thenAnswer(unused -> disconnected.get());
+    when(peerTaskExecutor.executeAgainstPeer(
+            any(GetPooledTransactionsFromPeerTask.class), eq(ethPeer)))
+        .thenAnswer(
+            unused -> {
+              disconnected.set(true);
+              return peerTaskResult;
+            });
+
+    transactionTracker.receivedAnnouncements(
+        ethPeer, TransactionAnnouncements.create(List.of(transaction)));
+    fetcher.requestTransactions();
+
+    verify(transactionPool).addRemoteTransactions(taskResult);
   }
 
   @Test
@@ -493,5 +588,26 @@ public class BufferedGetPooledTransactionsFromPeerFetcherTest {
     // expected; anything else, such as adding a transaction, still has to be verified.
     verify(transactionPool, atLeast(0)).codeDelegationListLimit();
     verifyNoMoreInteractions(transactionPool);
+  }
+
+  // Without blobs, a frame transaction holds no cells.
+  private void announceFrameTransaction(final Transaction transaction) {
+    transactionTracker.receivedAnnouncements(
+        ethPeer,
+        List.of(
+            new TransactionAnnouncement(
+                transaction.getHash(),
+                transaction.getType(),
+                (long) transaction.getSizeForAnnouncement(),
+                CellMask.EMPTY)));
+  }
+
+  private static Transaction frameTransaction(final long nonce) {
+    final SignatureAlgorithm algorithm = SignatureAlgorithmFactory.getInstance();
+    return new TransactionTestFixture()
+        .type(TransactionType.FRAME)
+        .nonce(nonce)
+        .createTransaction(
+            algorithm.createKeyPair(algorithm.createPrivateKey(BigInteger.valueOf(0x8141))));
   }
 }
