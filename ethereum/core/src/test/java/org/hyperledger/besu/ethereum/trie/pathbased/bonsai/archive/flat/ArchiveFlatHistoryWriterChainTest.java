@@ -83,7 +83,7 @@ class ArchiveFlatHistoryWriterChainTest {
       final long block,
       final Map<Bytes, Bytes> before) {
     final Map<Bytes, Bytes> after = flat(db, flatSegment);
-    final Map<Bytes, Bytes> rows = rowsAt(db, historySegment, block, after);
+    final Map<Bytes, Bytes> rows = rowsAt(db, historySegment, block);
     final Map<Bytes, Bytes> changed = new HashMap<>();
     after.forEach(
         (key, value) -> {
@@ -102,12 +102,11 @@ class ArchiveFlatHistoryWriterChainTest {
     return changed.size();
   }
 
-  // rows at a block, by flat key; rows holding the current value read right, so are skipped
+  // rows at a block, by flat key
   private Map<Bytes, Bytes> rowsAt(
       final SegmentedKeyValueStorage db,
       final KeyValueSegmentIdentifier segment,
-      final long block,
-      final Map<Bytes, Bytes> after) {
+      final long block) {
     final int suffix = Long.BYTES + ArchiveHistoryTag.TAG_BYTES;
     return db.stream(segment)
         .filter(row -> row.getKey().length == 44 || row.getKey().length == 76)
@@ -120,7 +119,6 @@ class ArchiveFlatHistoryWriterChainTest {
                 Map.entry(
                     Bytes.wrap(row.getKey(), 0, row.getKey().length - suffix),
                     value(segment, row.getValue())))
-        .filter(row -> !row.getValue().equals(after.getOrDefault(row.getKey(), Bytes.EMPTY)))
         .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
   }
 

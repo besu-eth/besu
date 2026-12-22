@@ -47,14 +47,18 @@ import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.trielog.BonsaiTrieLog
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.trielog.TrieLogAddedEvent;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.trielog.TrieLogLayer;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.trielog.TrieLogManager;
+import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.accumulator.BonsaiValue;
 import org.hyperledger.besu.plugin.data.BlockHeader;
 import org.hyperledger.besu.plugin.services.exception.StorageException;
 import org.hyperledger.besu.plugin.services.storage.SegmentedKeyValueStorageTransaction;
+import org.hyperledger.besu.plugin.services.trielogs.TrieLog;
 import org.hyperledger.besu.services.kvstore.SegmentedInMemoryKeyValueStorage;
 import org.hyperledger.besu.testutil.MockExecutorService;
 
 import java.time.Duration;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -105,6 +109,8 @@ class ArchiveFlatHistoryWriterTest {
     log.addStorageChange(ADDRESS, slot(2), null, UInt256.valueOf(6));
     log.addStorageChange(ADDRESS, slot(3), UInt256.valueOf(7), null);
     log.addStorageChange(ADDRESS, slot(4), UInt256.valueOf(8), UInt256.valueOf(8));
+    // set and cleared within the block
+    log.addStorageChange(ADDRESS, slot(5), null, UInt256.ZERO);
     final BlockHeader block = header(10, 0);
 
     save(block, log);
@@ -119,6 +125,7 @@ class ArchiveFlatHistoryWriterTest {
     assertThat(slotRow(2, block)).contains(Bytes.EMPTY);
     assertThat(slotRow(3, block)).contains(Bytes.of(7));
     assertThat(slotRow(4, block)).isEmpty();
+    assertThat(slotRow(5, block)).isEmpty();
   }
 
   @Test
@@ -211,6 +218,33 @@ class ArchiveFlatHistoryWriterTest {
             new TrieLogLayer()
                 .setBlockHash(block.getBlockHash())
                 .setBlockNumber(block.getNumber())));
+
+    assertThat(accountRow(ADDRESS, block)).contains(RLP.encode(account(5)::writeTo));
+    assertThat(slotRow(1, block)).contains(Bytes.of(5));
+    assertEarliestState(4);
+  }
+
+  @Test
+  void aQueuedWriteKeepsItsChangesAfterTheImportClearsThem() {
+    open(4);
+    pool.setAutoRun(false);
+    final BlockHeader block = header(5, 0);
+    // a plugin's trie log can share the accumulator's maps, which are cleared as the import ends
+    final Map<Address, TrieLog.LogTuple<AccountValue>> accounts = new HashMap<>();
+    accounts.put(ADDRESS, new BonsaiValue<>(account(5), account(6)));
+    final Map<Address, Map<StorageSlotKey, TrieLog.LogTuple<UInt256>>> storage = new HashMap<>();
+    storage.put(
+        ADDRESS, Map.of(slot(1), new BonsaiValue<>(UInt256.valueOf(5), UInt256.valueOf(6))));
+    final TrieLog log = mock(TrieLog.class);
+    when(log.getBlockHash()).thenReturn(block.getBlockHash());
+    when(log.getBlockNumber()).thenReturn(Optional.of(block.getNumber()));
+    doReturn(accounts).when(log).getAccountChanges();
+    doReturn(storage).when(log).getStorageChanges();
+
+    writer.onTrieLogAdded(new TrieLogAddedEvent(log));
+    accounts.clear();
+    storage.clear();
+    pool.runPendingFutures();
 
     assertThat(accountRow(ADDRESS, block)).contains(RLP.encode(account(5)::writeTo));
     assertThat(slotRow(1, block)).contains(Bytes.of(5));

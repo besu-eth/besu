@@ -18,7 +18,9 @@ import static org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueSegmentIden
 import static org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueSegmentIdentifier.ACCOUNT_STORAGE_ARCHIVE;
 
 import org.hyperledger.besu.datatypes.AccountValue;
+import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
+import org.hyperledger.besu.datatypes.StorageSlotKey;
 import org.hyperledger.besu.ethereum.chain.Blockchain;
 import org.hyperledger.besu.ethereum.rlp.RLP;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.ArchiveHistoryCoverage;
@@ -29,10 +31,13 @@ import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.trielog.TrieLogManage
 import org.hyperledger.besu.plugin.services.storage.SegmentedKeyValueStorage;
 import org.hyperledger.besu.plugin.services.storage.SegmentedKeyValueStorageTransaction;
 import org.hyperledger.besu.plugin.services.trielogs.TrieLog;
+import org.hyperledger.besu.plugin.services.trielogs.TrieLog.LogTuple;
 import org.hyperledger.besu.plugin.services.trielogs.TrieLogEvent;
 import org.hyperledger.besu.plugin.services.trielogs.TrieLogEvent.TrieLogObserver;
 import org.hyperledger.besu.util.log.LogUtil;
 
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
@@ -75,6 +80,22 @@ public class ArchiveFlatHistoryWriter implements TrieLogObserver, AutoCloseable 
   private final Semaphore queued = new Semaphore(MAX_QUEUED);
   private final LongAdder blocksWritten = new LongAdder();
   private final AtomicBoolean shouldLogProgress = new AtomicBoolean(true);
+
+  // copied, as a plugin's trie log can share maps that are cleared when the import ends
+  private record BlockChanges(
+      Hash blockHash,
+      long number,
+      Map<Address, LogTuple<AccountValue>> accounts,
+      Map<Address, Map<StorageSlotKey, LogTuple<UInt256>>> storage) {
+
+    private BlockChanges(final Hash blockHash, final long number, final TrieLog trieLog) {
+      this(
+          blockHash,
+          number,
+          new HashMap<>(trieLog.getAccountChanges()),
+          new HashMap<>(trieLog.getStorageChanges()));
+    }
+  }
 
   /**
    * Creates the writer, opens its coverage and writes the blocks left pending by the last run.
@@ -176,66 +197,67 @@ public class ArchiveFlatHistoryWriter implements TrieLogObserver, AutoCloseable 
   }
 
   private void startHistoryWrite(final Hash blockHash, final long number, final TrieLog trieLog) {
+    final BlockChanges changes = new BlockChanges(blockHash, number, trieLog);
     if (!queued.tryAcquire()) {
-      writeBlock(blockHash, number, trieLog);
+      writeBlock(changes);
       return;
     }
     try {
       writers.execute(
           () -> {
             try {
-              writeBlock(blockHash, number, trieLog);
+              writeBlock(changes);
             } finally {
               queued.release();
             }
           });
     } catch (final RejectedExecutionException e) {
       queued.release();
-      writeBlock(blockHash, number, trieLog);
+      writeBlock(changes);
     }
   }
 
   // finished unwritten, also on an Error, the block stays pending
-  private void writeBlock(final Hash blockHash, final long number, final TrieLog trieLog) {
+  private void writeBlock(final BlockChanges changes) {
     boolean written = false;
     try {
       // the storage may close under a write begun after close
       if (!history.isClosed()) {
-        writeHistory(number, trieLog);
+        writeHistory(changes);
         written = true;
       }
     } catch (final RuntimeException e) {
       LOG.error(
           "Archive flat history write failed for block {}, past reads below it fail until Besu restarts",
-          number,
+          changes.number(),
           e);
     } finally {
-      history.finishWrite(blockHash, written);
+      history.finishWrite(changes.blockHash(), written);
     }
   }
 
-  private void writeHistory(final long number, final TrieLog trieLog) {
+  private void writeHistory(final BlockChanges changes) {
     // a block written again puts the same rows, so no conflict checks
     final SegmentedKeyValueStorageTransaction tx = db.startBatchTransaction();
-    final Bytes tag = tags.of(trieLog.getBlockHash());
-    processAccountChanges(tx, trieLog, number, tag);
-    processStorageChanges(tx, trieLog, number, tag);
+    final Bytes tag = tags.of(changes.blockHash());
+    processAccountChanges(tx, changes, tag);
+    processStorageChanges(tx, changes, tag);
     tx.commit();
     blocksWritten.increment();
     LogUtil.throttledLog(
         () ->
-            LOG.info("Archive flat history block={} blocksWritten={}", number, blocksWritten.sum()),
+            LOG.info(
+                "Archive flat history block={} blocksWritten={}",
+                changes.number(),
+                blocksWritten.sum()),
         shouldLogProgress,
         LOG_INTERVAL_SECONDS);
   }
 
   private void processAccountChanges(
-      final SegmentedKeyValueStorageTransaction tx,
-      final TrieLog trieLog,
-      final long number,
-      final Bytes tag) {
-    trieLog
-        .getAccountChanges()
+      final SegmentedKeyValueStorageTransaction tx, final BlockChanges changes, final Bytes tag) {
+    changes
+        .accounts()
         .forEach(
             (address, value) -> {
               // not isUnchanged, which misses accounts the block only read
@@ -243,30 +265,29 @@ public class ArchiveFlatHistoryWriter implements TrieLogObserver, AutoCloseable 
               if (!prior.equals(encodeAccount(value.getUpdated()))) {
                 tx.put(
                     ACCOUNT_INFO_STATE_ARCHIVE,
-                    keys.accountKey(address.addressHash(), number, tag).toArrayUnsafe(),
+                    keys.accountKey(address.addressHash(), changes.number(), tag).toArrayUnsafe(),
                     prior.toArrayUnsafe());
               }
             });
   }
 
   private void processStorageChanges(
-      final SegmentedKeyValueStorageTransaction tx,
-      final TrieLog trieLog,
-      final long number,
-      final Bytes tag) {
-    trieLog
-        .getStorageChanges()
+      final SegmentedKeyValueStorageTransaction tx, final BlockChanges changes, final Bytes tag) {
+    changes
+        .storage()
         .forEach(
             (address, slots) -> {
               final Hash accountHash = address.addressHash();
               slots.forEach(
                   (slot, value) -> {
-                    if (!value.isUnchanged()) {
+                    // not isUnchanged, which misses a slot set and cleared within the block
+                    final Bytes prior = encodeSlot(value.getPrior());
+                    if (!prior.equals(encodeSlot(value.getUpdated()))) {
                       tx.put(
                           ACCOUNT_STORAGE_ARCHIVE,
-                          keys.storageKey(accountHash, slot.getSlotHash(), number, tag)
+                          keys.storageKey(accountHash, slot.getSlotHash(), changes.number(), tag)
                               .toArrayUnsafe(),
-                          encodeSlot(value.getPrior()).toArrayUnsafe());
+                          prior.toArrayUnsafe());
                     }
                   });
             });
