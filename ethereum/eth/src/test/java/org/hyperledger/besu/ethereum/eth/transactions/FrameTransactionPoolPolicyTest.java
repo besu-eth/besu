@@ -32,6 +32,7 @@ import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.datatypes.VersionedHash;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.core.Frame;
+import org.hyperledger.besu.ethereum.core.FrameTransactionGas;
 import org.hyperledger.besu.ethereum.core.ProofFrames;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPoolConfiguration.Implementation;
@@ -59,6 +60,7 @@ import org.apache.tuweni.bytes.Bytes32;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
 class FrameTransactionPoolPolicyTest {
@@ -263,6 +265,33 @@ class FrameTransactionPoolPolicyTest {
             expiryVerify(expiryExecutionGas, MIN_DEADLINE),
             selfVerify(Optional.empty(), selfVerifyExecutionGas, 0L));
     assertAdmitted(checkStatic(frameTxWithSenderProof(frames)), admitted);
+  }
+
+  /**
+   * Only the prefix's execution limits count against MAX_VERIFY_GAS: 3,100 for the secp256k1 proof
+   * and 23,600 for each leanSPHINCS proof. The data cost of the three leanSPHINCS signatures, the
+   * intrinsic gas and the calldata floor, each far above MAX_VERIFY_GAS, does not (EIP-8141
+   * structural rule 6).
+   */
+  @ParameterizedTest(name = "self_verify {0}: admitted {1}")
+  @CsvSource({"26100, true", "26101, false"})
+  void staticCheckLeavesDataCostOutOfMaxVerifyGas(
+      final long selfVerifyExecutionGas, final boolean admitted) {
+    final Frame leanSphincs = proof(Address.LEANSPHINCS_VERIFIER, OTHER, 23_600L, 6_772);
+    final Transaction tx =
+        frameTx(
+            List.of(
+                SENDER_PROOF,
+                leanSphincs,
+                leanSphincs,
+                leanSphincs,
+                selfVerify(Optional.empty(), selfVerifyExecutionGas, 0L)));
+
+    assertThat(FrameTransactionGas.intrinsicGas(tx))
+        .isGreaterThan(FrameTransactionPoolPolicy.MAX_VERIFY_GAS);
+    assertThat(FrameTransactionGas.calldataFloorGas(tx))
+        .isGreaterThan(FrameTransactionPoolPolicy.MAX_VERIFY_GAS);
+    assertAdmitted(checkStatic(tx), admitted);
   }
 
   /** Every proof frame's verifier is a protocol verifier, whose claim needs no state. */
