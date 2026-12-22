@@ -16,6 +16,7 @@ package org.hyperledger.besu.plugin.services;
 
 import org.hyperledger.besu.plugin.StartService;
 import org.hyperledger.besu.plugin.services.metrics.Counter;
+import org.hyperledger.besu.plugin.services.metrics.ExternalCacheStats;
 import org.hyperledger.besu.plugin.services.metrics.ExternalSummary;
 import org.hyperledger.besu.plugin.services.metrics.Histogram;
 import org.hyperledger.besu.plugin.services.metrics.LabelledMetric;
@@ -269,6 +270,41 @@ public interface MetricsSystem extends StartService {
       final String help,
       final Supplier<ExternalSummary> summarySupplier) {
     createLabelledSuppliedSummary(category, name, help).labels(summarySupplier);
+  }
+
+  /**
+   * Collect metrics from a cache without depending on any particular cache library.
+   *
+   * <p>The cache name is used as a metric name prefix. The supplier is evaluated lazily and can be
+   * called separately for each metric. The hit, miss, request, and eviction counts are counters;
+   * the current cache size is a gauge.
+   *
+   * @param category the metric category for the cache
+   * @param name a unique metric name prefix for the cache within the category
+   * @param statsSupplier the supplier of the cache statistics
+   */
+  default void createCacheCollector(
+      final MetricCategory category,
+      final String name,
+      final Supplier<ExternalCacheStats> statsSupplier) {
+    createCounter(
+        category, name + "_cache_hit", "Cache hits", () -> statsSupplier.get().hitCount());
+    createCounter(
+        category, name + "_cache_miss", "Cache misses", () -> statsSupplier.get().missCount());
+    createCounter(
+        category,
+        name + "_cache_requests",
+        "Cache requests",
+        () -> {
+          final var stats = statsSupplier.get();
+          return (double) stats.hitCount() + stats.missCount();
+        });
+    createCounter(
+        category,
+        name + "_cache_eviction",
+        "Cache evictions",
+        () -> statsSupplier.get().evictionCount());
+    createLongGauge(category, name + "_cache_size", "Cache size", () -> statsSupplier.get().size());
   }
 
   /**
