@@ -410,7 +410,7 @@ public class AmsterdamGasCalculator extends OsakaGasCalculator {
   }
 
   @Override
-  public long calculateGasRefund(
+  public GasRefund calculateGasRefundDetails(
       final Transaction transaction,
       final MessageFrame initialFrame,
       final long codeDelegationRefund) {
@@ -431,7 +431,7 @@ public class AmsterdamGasCalculator extends OsakaGasCalculator {
 
     final long gasUsed = totalConsumed - refundAllowance;
     final long floorCost = transactionFloorCost(transaction);
-    return gasLimit - Math.max(gasUsed, floorCost);
+    return new GasRefund(gasLimit - Math.max(gasUsed, floorCost), refundAllowance);
   }
 
   @Override

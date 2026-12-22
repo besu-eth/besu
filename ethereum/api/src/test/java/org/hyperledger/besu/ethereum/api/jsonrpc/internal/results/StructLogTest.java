@@ -294,6 +294,27 @@ public class StructLogTest {
     assertThat(json).doesNotContain("returnData");
   }
 
+  @Test
+  public void stateGasFieldsShouldBePresentInJsonWhenNotZero() throws Exception {
+    setupMinimalTraceFrameForReturnDataTests();
+    when(traceFrame.getStateGasCost()).thenReturn(-97920L);
+    when(traceFrame.getStateGasReservoir()).thenReturn(39184L);
+
+    final String json = objectMapper.writeValueAsString(new StructLog(traceFrame));
+
+    assertThat(json)
+        .contains("\"gasCost\":0,\"stateGasCost\":-97920,\"stateGasReservoir\":39184,\"depth\":1");
+  }
+
+  @Test
+  public void stateGasFieldsShouldBeAbsentFromJsonWhenZero() throws Exception {
+    setupMinimalTraceFrameForReturnDataTests();
+
+    final String json = objectMapper.writeValueAsString(new StructLog(traceFrame));
+
+    assertThat(json).doesNotContain("stateGasCost").doesNotContain("stateGasReservoir");
+  }
+
   private void setupMinimalTraceFrameForReturnDataTests() {
     when(traceFrame.getDepth()).thenReturn(0);
     when(traceFrame.getGasRemaining()).thenReturn(0L);
