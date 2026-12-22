@@ -46,6 +46,7 @@ import org.hyperledger.besu.evm.gascalculator.StateGasCostCalculator;
 import org.hyperledger.besu.evm.gascalculator.StorageTransition;
 import org.hyperledger.besu.evm.operation.ApproveOperation;
 import org.hyperledger.besu.evm.operation.SStoreOperation;
+import org.hyperledger.besu.evm.operation.VouchOperation;
 import org.hyperledger.besu.evm.precompile.ProtocolVerifier;
 import org.hyperledger.besu.evm.processor.ContractCreationProcessor;
 import org.hyperledger.besu.evm.processor.MessageCallProcessor;
@@ -92,6 +93,9 @@ public class FrameTransactionProcessor {
   /** The selector, a 20-byte verifier and the longest key. */
   private static final int MAX_SET_KEY_DATA_LENGTH =
       DefaultCode.SET_KEY_SELECTOR.size() + Address.SIZE + ProofClaim.MAX_FIELD_SIZE;
+
+  /** EIP-8141 {@code VOUCH_DATA_LENGTH}: the selector followed by the vouch key and value. */
+  private static final int VOUCH_DATA_LENGTH = DefaultCode.VOUCH_SELECTOR.size() + 2 * Bytes32.SIZE;
 
   /** The zero message that stands for the 40-byte signature hash in a claim. */
   private static final Bytes ZERO_SIGNATURE_HASH_40 =
@@ -478,6 +482,8 @@ public class FrameTransactionProcessor {
           defaultSenderOperation && hasSelector(frame.data(), SET_DELEGATE_SELECTOR);
       final boolean nativeSetKey =
           defaultSenderOperation && hasSelector(frame.data(), DefaultCode.SET_KEY_SELECTOR);
+      final boolean nativeVouch =
+          defaultSenderOperation && hasSelector(frame.data(), DefaultCode.VOUCH_SELECTOR);
 
       boolean valueBalanceFailure = false;
       if (prepared && !nativeDefaultVerify && !nativeProof) {
@@ -516,14 +522,16 @@ public class FrameTransactionProcessor {
         execution.status = holds ? FrameReceipt.STATUS_SUCCESS : FrameReceipt.STATUS_FAILURE;
         execution.executionGasUsed = frame.executionGasLimit();
         context.recordFrameCompletion(i, execution.status, execution.executionGasUsed, 0L);
-      } else if (nativeDefaultVerify || nativeSetDelegate || nativeSetKey) {
+      } else if (nativeDefaultVerify || nativeSetDelegate || nativeSetKey || nativeVouch) {
         final DefaultCodeOutcome outcome;
         if (nativeDefaultVerify) {
           outcome = executeDefaultVerifyCode(evmFrame, context, frame);
         } else if (nativeSetDelegate) {
           outcome = executeSetDelegate(evmFrame, context, frame);
-        } else {
+        } else if (nativeSetKey) {
           outcome = executeSetKey(evmFrame, context, frame);
+        } else {
+          outcome = executeVouch(evmFrame, context, frame);
         }
         txContext.messageFrameStack().clear();
         if (outcome == DefaultCodeOutcome.SUCCESS) {
@@ -900,6 +908,36 @@ public class FrameTransactionProcessor {
         return DefaultCodeOutcome.HALT;
       }
     }
+    return DefaultCodeOutcome.SUCCESS;
+  }
+
+  /**
+   * The vouch operation of the default code: writes the value in the frame data at the key before
+   * it in the sender's EIP-8565 vouch storage, as the VOUCH instruction does, authorized by a proof
+   * of the sender's key. A zero value clears the vouch.
+   *
+   * @return how the operation ends
+   */
+  private DefaultCodeOutcome executeVouch(
+      final MessageFrame evmFrame, final FrameTransactionContext context, final Frame frame) {
+    final Bytes data = frame.data();
+    final Address sender = context.sender();
+    if (data.size() != VOUCH_DATA_LENGTH) {
+      return DefaultCodeOutcome.REVERT;
+    }
+    final DefaultCodeOutcome proven = provesAccountKey(evmFrame, context, sender);
+    if (proven != DefaultCodeOutcome.SUCCESS) {
+      return proven;
+    }
+    if (evmFrame.getRemainingGas() < VouchOperation.VOUCH_GAS) {
+      return DefaultCodeOutcome.HALT;
+    }
+    evmFrame.decrementRemainingGas(VouchOperation.VOUCH_GAS);
+    final int keyOffset = DefaultCode.VOUCH_SELECTOR.size();
+    evmFrame.setVouchStorageValue(
+        sender,
+        Bytes32.wrap(data.slice(keyOffset, Bytes32.SIZE)),
+        Bytes32.wrap(data.slice(keyOffset + Bytes32.SIZE, Bytes32.SIZE)));
     return DefaultCodeOutcome.SUCCESS;
   }
 
