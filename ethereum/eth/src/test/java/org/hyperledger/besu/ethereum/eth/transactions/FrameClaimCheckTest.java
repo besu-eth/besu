@@ -21,6 +21,7 @@ import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import org.hyperledger.besu.crypto.LeanSphincsVerifier;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.TransactionType;
@@ -274,7 +275,8 @@ class FrameClaimCheckTest {
   private static Transaction leanSphincsTransaction(final long nonce) {
     final List<Frame> proofs = new ArrayList<>();
     for (int key = 1; key <= 4; key++) {
-      proofs.add(ProofFrames.leanSphincs(Bytes.of(key)));
+      proofs.add(
+          ProofFrames.leanSphincs(Bytes.repeat((byte) key, LeanSphincsVerifier.PUBLIC_KEY_SIZE)));
     }
     return frameTransaction(nonce, proofs);
   }
