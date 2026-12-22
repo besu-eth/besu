@@ -1391,7 +1391,9 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
 
   private ValidationResult<TransactionInvalidReason> addRemoteTransaction(
       final Transaction transaction) {
-    return transactionPool.addRemoteTransactions(List.of(transaction)).get(transaction.getHash());
+    return transactionPool
+        .addRemoteTransactions(List.of(transaction))
+        .get(transaction.getPayloadHash());
   }
 
   /** {@code [proof, self_verify, user_op]} from the funded, codeless frame sender. */

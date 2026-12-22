@@ -39,6 +39,8 @@ public interface TransactionsLayer {
 
   Optional<PendingTransaction> getByHash(Hash transactionHash);
 
+  Optional<PendingTransaction> getByPayloadHash(Hash payloadHash);
+
   boolean contains(Transaction transaction);
 
   /**

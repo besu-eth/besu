@@ -65,6 +65,11 @@ public class EndLayer implements TransactionsLayer {
   }
 
   @Override
+  public Optional<PendingTransaction> getByPayloadHash(final Hash payloadHash) {
+    return Optional.empty();
+  }
+
+  @Override
   public boolean contains(final Transaction transaction) {
     return false;
   }

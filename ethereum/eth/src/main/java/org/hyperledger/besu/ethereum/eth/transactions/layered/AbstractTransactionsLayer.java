@@ -80,6 +80,10 @@ public abstract class AbstractTransactionsLayer implements TransactionsLayer {
       transactionReplacementTester;
   protected final TransactionPoolMetrics metrics;
   protected final Map<Hash, PendingTransaction> pendingTransactions = new HashMap<>();
+
+  // Frame transactions only: any other transaction's payload hash is its transaction hash.
+  private final Map<Hash, PendingTransaction> frameTransactionsByPayloadHash = new HashMap<>();
+
   protected final Map<Address, NavigableMap<Long, PendingTransaction>> txsBySender =
       new HashMap<>();
   protected long spaceUsed = 0;
@@ -116,6 +120,7 @@ public abstract class AbstractTransactionsLayer implements TransactionsLayer {
   @Override
   public void reset() {
     pendingTransactions.clear();
+    frameTransactionsByPayloadHash.clear();
     txsBySender.clear();
     spaceUsed = 0;
     Arrays.fill(txCountByType, 0);
@@ -129,6 +134,31 @@ public abstract class AbstractTransactionsLayer implements TransactionsLayer {
       return nextLayer.getByHash(transactionHash);
     }
     return Optional.of(currLayerTx);
+  }
+
+  @Override
+  public Optional<PendingTransaction> getByPayloadHash(final Hash payloadHash) {
+    final PendingTransaction frameTx = frameTransactionsByPayloadHash.get(payloadHash);
+    if (frameTx != null) {
+      return Optional.of(frameTx);
+    }
+    final PendingTransaction currLayerTx = pendingTransactions.get(payloadHash);
+    if (currLayerTx != null && !currLayerTx.getTransaction().getType().supportsFrames()) {
+      return Optional.of(currLayerTx);
+    }
+    return nextLayer.getByPayloadHash(payloadHash);
+  }
+
+  private void indexByPayloadHash(final PendingTransaction addedTx) {
+    if (addedTx.getTransaction().getType().supportsFrames()) {
+      frameTransactionsByPayloadHash.put(addedTx.getTransaction().getPayloadHash(), addedTx);
+    }
+  }
+
+  private void unindexByPayloadHash(final PendingTransaction removedTx) {
+    if (removedTx.getTransaction().getType().supportsFrames()) {
+      frameTransactionsByPayloadHash.remove(removedTx.getTransaction().getPayloadHash());
+    }
   }
 
   @Override
@@ -362,6 +392,7 @@ public abstract class AbstractTransactionsLayer implements TransactionsLayer {
 
   private void processAdded(final PendingTransaction addedTx, final AddReason addReason) {
     pendingTransactions.put(addedTx.getHash(), addedTx);
+    indexByPayloadHash(addedTx);
     final var senderTxs = txsBySender.computeIfAbsent(addedTx.getSender(), s -> new TreeMap<>());
     senderTxs.put(addedTx.getNonce(), addedTx);
     increaseCounters(addedTx);
@@ -416,6 +447,7 @@ public abstract class AbstractTransactionsLayer implements TransactionsLayer {
 
   protected void replaced(final PendingTransaction replacedTx) {
     pendingTransactions.remove(replacedTx.getHash());
+    unindexByPayloadHash(replacedTx);
     decreaseCounters(replacedTx);
     metrics.incrementRemoved(replacedTx, REPLACED.label(), name());
     internalReplaced(replacedTx);
@@ -452,6 +484,7 @@ public abstract class AbstractTransactionsLayer implements TransactionsLayer {
     final PendingTransaction removedTx = pendingTransactions.remove(transaction.getHash());
 
     if (removedTx != null) {
+      unindexByPayloadHash(removedTx);
       decreaseCounters(removedTx);
       metrics.incrementRemoved(removedTx, removalReason.label(), name());
       internalRemove(senderTxs, removedTx, removalReason);
@@ -471,6 +504,7 @@ public abstract class AbstractTransactionsLayer implements TransactionsLayer {
       final LayeredRemovalReason reason) {
     final PendingTransaction removedTx = pendingTransactions.remove(evictedTx.getHash());
     if (removedTx != null) {
+      unindexByPayloadHash(removedTx);
       decreaseCounters(evictedTx);
       metrics.incrementRemoved(evictedTx, reason.label(), name());
       internalEvict(senderTxs, removedTx);

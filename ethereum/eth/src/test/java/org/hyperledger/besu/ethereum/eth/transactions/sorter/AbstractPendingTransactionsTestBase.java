@@ -38,6 +38,7 @@ import org.hyperledger.besu.crypto.SignatureAlgorithm;
 import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
+import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.Transaction;
@@ -175,6 +176,27 @@ public abstract class AbstractPendingTransactionsTestBase {
   public void shouldGetTransactionByHash() {
     transactions.addTransaction(createRemotePendingTransaction(transaction1), Optional.empty());
     assertTransactionPending(transaction1);
+  }
+
+  @Test
+  public void shouldFindTransactionByPayloadHash() {
+    final Transaction frameTransaction =
+        new TransactionTestFixture()
+            .type(TransactionType.FRAME)
+            .sender(SENDER1)
+            .createTransaction(KEYS1);
+    transactions.addTransaction(createRemotePendingTransaction(frameTransaction), Optional.empty());
+    transactions.addTransaction(createRemotePendingTransaction(transaction1), Optional.empty());
+
+    assertThat(transactions.getTransactionByPayloadHash(frameTransaction.getPayloadHash()))
+        .containsSame(frameTransaction);
+    assertThat(transactions.getTransactionByPayloadHash(frameTransaction.getHash())).isEmpty();
+    assertThat(transactions.getTransactionByPayloadHash(transaction1.getHash()))
+        .contains(transaction1);
+
+    transactions.transactionAddedToBlock(frameTransaction);
+    assertThat(transactions.getTransactionByPayloadHash(frameTransaction.getPayloadHash()))
+        .isEmpty();
   }
 
   @Test

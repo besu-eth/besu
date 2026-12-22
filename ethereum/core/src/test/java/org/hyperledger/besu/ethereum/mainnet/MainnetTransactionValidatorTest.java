@@ -1356,6 +1356,38 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
   }
 
   /**
+   * EIP-8141 statically requires both fee fields below 2^128, so neither fee product overflows 256
+   * bits.
+   */
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("frameFeeBounds")
+  void shouldBoundTheFrameTransactionFeesBelow2To128(
+      final String name, final Wei maxFee, final Wei maxPriorityFeePerGas, final boolean valid) {
+    final ValidationResult<TransactionInvalidReason> result =
+        frameValidator()
+            .validate(
+                frameTransaction(maxFee, maxPriorityFeePerGas, 0),
+                Optional.empty(),
+                Optional.empty(),
+                processingBlockParams);
+
+    if (valid) {
+      assertThat(result).isEqualTo(ValidationResult.valid());
+    } else {
+      assertThat(result.getInvalidReason()).isEqualTo(TransactionInvalidReason.INVALID_FRAMES);
+    }
+  }
+
+  private static Stream<Arguments> frameFeeBounds() {
+    final Wei twoPow128 = Wei.of(BigInteger.TWO.pow(128));
+    final Wei belowTwoPow128 = twoPow128.subtract(Wei.ONE);
+    return Stream.of(
+        Arguments.of("max fee 2^128", twoPow128, Wei.ZERO, false),
+        Arguments.of("max priority fee 2^128", Wei.ZERO, twoPow128, false),
+        Arguments.of("both 2^128-1", belowTwoPow128, belowTwoPow128, true));
+  }
+
+  /**
    * EIP-8141 caps max(intrinsic + total execution gas, calldata floor) of a frame transaction at
    * the EIP-7825 limit, whichever of the two binds.
    */
@@ -1448,7 +1480,9 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
    */
   @Test
   void shouldNotApplyPerGasFeeRulesToFrameTransactions() {
-    final Transaction maxTip = frameTransaction(Wei.fromEth(1), Wei.MAX_WEI, 0);
+    // the largest tip the 2^128 bound allows
+    final Transaction maxTip =
+        frameTransaction(Wei.fromEth(1), Wei.of(BigInteger.TWO.pow(128)).subtract(Wei.ONE), 0);
     final Transaction zeroBudget = frameTransaction(Wei.ZERO, Wei.ZERO, 0);
 
     assertThat(
@@ -1547,6 +1581,11 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
             faultyFrameTransaction(0, List.of(proofFrame(0x10, 0L, claim)), 0),
             TransactionInvalidReason.INVALID_FRAMES,
             "frame flags 16 not valid in mode 3"),
+        Arguments.of(
+            "the elided flag, which occurs only in hash preimages",
+            faultyFrameTransaction(0, List.of(proofFrame(Frame.ELIDED_FLAG, 0L, claim)), 0),
+            TransactionInvalidReason.INVALID_FRAMES,
+            "frame flags 64 not valid in mode 3"),
         Arguments.of(
             "nonce overflow before the blobs",
             faultyFrameTransaction(Account.MAX_NONCE, List.of(verify), 7),

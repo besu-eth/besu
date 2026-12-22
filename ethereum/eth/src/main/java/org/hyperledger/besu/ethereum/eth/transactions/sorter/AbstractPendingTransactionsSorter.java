@@ -84,6 +84,10 @@ public abstract class AbstractPendingTransactionsSorter implements PendingTransa
   protected final Object lock = new Object();
   protected final Map<Hash, PendingTransaction> pendingTransactions;
 
+  // Frame transactions only: any other transaction's payload hash is its transaction hash.
+  private final Map<Hash, PendingTransaction> frameTransactionsByPayloadHash =
+      new ConcurrentHashMap<>();
+
   protected final Map<Address, PendingTransactionsForSender> transactionsBySender =
       new ConcurrentHashMap<>();
 
@@ -142,6 +146,7 @@ public abstract class AbstractPendingTransactionsSorter implements PendingTransa
   @Override
   public void reset() {
     pendingTransactions.clear();
+    frameTransactionsByPayloadHash.clear();
     transactionsBySender.clear();
   }
 
@@ -485,6 +490,28 @@ public abstract class AbstractPendingTransactionsSorter implements PendingTransa
   }
 
   @Override
+  public Optional<Transaction> getTransactionByPayloadHash(final Hash payloadHash) {
+    final PendingTransaction frameTx = frameTransactionsByPayloadHash.get(payloadHash);
+    if (frameTx != null) {
+      return Optional.of(frameTx.getTransaction());
+    }
+    return getTransactionByHash(payloadHash)
+        .filter(transaction -> !transaction.getType().supportsFrames());
+  }
+
+  private void indexByPayloadHash(final PendingTransaction addedTx) {
+    if (addedTx.getTransaction().getType().supportsFrames()) {
+      frameTransactionsByPayloadHash.put(addedTx.getTransaction().getPayloadHash(), addedTx);
+    }
+  }
+
+  private void unindexByPayloadHash(final PendingTransaction removedTx) {
+    if (removedTx.getTransaction().getType().supportsFrames()) {
+      frameTransactionsByPayloadHash.remove(removedTx.getTransaction().getPayloadHash());
+    }
+  }
+
+  @Override
   public List<PendingTransaction> getPendingTransactions() {
     return new ArrayList<>(pendingTransactions.values());
   }
@@ -529,6 +556,7 @@ public abstract class AbstractPendingTransactionsSorter implements PendingTransa
     synchronized (lock) {
       final PendingTransaction removedPendingTx = pendingTransactions.remove(transaction.getHash());
       if (removedPendingTx != null) {
+        unindexByPayloadHash(removedPendingTx);
         removePrioritizedTransaction(removedPendingTx);
         removePendingTransactionBySenderAndNonce(removedPendingTx);
         incrementTransactionRemovedCounter(
@@ -583,6 +611,7 @@ public abstract class AbstractPendingTransactionsSorter implements PendingTransa
       }
 
       pendingTransactions.put(pendingTransaction.getHash(), pendingTransaction);
+      indexByPayloadHash(pendingTransaction);
       prioritizeTransaction(pendingTransaction);
       // notify while holding the lock and before evicting, since the eviction could drop the added
       // tx itself, so that the events are notified in the order they happen

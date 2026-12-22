@@ -214,7 +214,7 @@ public class TransactionPool implements BlockAddedObserver {
         sortedBySenderAndNonce(txStream)
             .collect(
                 Collectors.toMap(
-                    Transaction::getHash,
+                    Transaction::getPayloadHash,
                     transaction -> {
                       final boolean hasPriority = isPriorityTransaction(transaction, false);
                       ValidationResult<TransactionInvalidReason> result;
@@ -862,6 +862,10 @@ public class TransactionPool implements BlockAddedObserver {
 
   public Optional<Transaction> getTransactionByHash(final Hash hash) {
     return pendingTransactions.getTransactionByHash(hash);
+  }
+
+  public Optional<Transaction> getTransactionByPayloadHash(final Hash payloadHash) {
+    return pendingTransactions.getTransactionByPayloadHash(payloadHash);
   }
 
   private Optional<BlockHeader> getChainHeadBlockHeader() {

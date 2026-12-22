@@ -91,6 +91,7 @@ class FrameTransactionProofsTest {
     final Transaction transaction = transaction();
 
     assertThat(transaction.proofsHoldUnder(precompiles)).isFalse();
+    assertThat(transaction.proofsHold()).isFalse();
     assertThat(transaction.verifyProofs(precompiles)).isEmpty();
     assertThat(transaction.verifyProofs(precompiles)).isEmpty();
     assertThat(transaction.proofsHoldUnder(precompiles)).isTrue();
@@ -98,6 +99,7 @@ class FrameTransactionProofsTest {
 
     final PrecompileContractRegistry otherPrecompiles = precompiles(verifier);
     assertThat(transaction.proofsHoldUnder(otherPrecompiles)).isFalse();
+    assertThat(transaction.proofsHold()).isTrue();
     assertThat(transaction.verifyProofs(otherPrecompiles)).isEmpty();
     assertThat(verifier.calls).isEqualTo(2);
   }
@@ -111,6 +113,7 @@ class FrameTransactionProofsTest {
     assertThat(transaction.verifyProofs(precompiles)).hasValue(0);
     assertThat(transaction.verifyProofs(precompiles)).hasValue(0);
     assertThat(transaction.proofsHoldUnder(precompiles)).isFalse();
+    assertThat(transaction.proofsHold()).isFalse();
     assertThat(verifier.calls).isEqualTo(2);
   }
 
@@ -119,7 +122,7 @@ class FrameTransactionProofsTest {
     assertThat(transaction().verifyProofs(new PrecompileContractRegistry())).hasValue(0);
   }
 
-  // assets/eip-8141/mixed-signatures.json from ethereum/EIPs#12932 at 4cebdca7: a secp256k1 proof
+  // assets/eip-8141/mixed-signatures.json from ethereum/EIPs at 4f04861db: a secp256k1 proof
   // over the 32-byte signature hash, then a leanSPHINCS proof over the 40-byte one.
   @Test
   void theEipMixedSignatureVectorHoldsEndToEnd() throws IOException {
@@ -131,6 +134,7 @@ class FrameTransactionProofsTest {
     assertThat(transaction.getFrameSignatureHash().getBytes()).isEqualTo(sigHash);
     assertThat(transaction.getFrameWideSignatureHash()).isEqualTo(wideSigHash);
     assertThat(transaction.getHash().getBytes()).isEqualTo(hex(vector, "txHash"));
+    assertThat(transaction.getPayloadHash().getBytes()).isEqualTo(hex(vector, "payloadHash"));
 
     final List<Frame> frames = transaction.getFrames().orElseThrow();
     final Frame secp256k1 = frames.get(0);

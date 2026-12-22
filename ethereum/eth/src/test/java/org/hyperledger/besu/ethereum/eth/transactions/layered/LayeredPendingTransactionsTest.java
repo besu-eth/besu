@@ -45,6 +45,7 @@ import org.hyperledger.besu.ethereum.ProtocolContext;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.Frame;
 import org.hyperledger.besu.ethereum.core.MiningConfiguration;
+import org.hyperledger.besu.ethereum.core.ProofFrames;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.eth.transactions.BlobCache;
 import org.hyperledger.besu.ethereum.eth.transactions.ImmutableTransactionPoolConfiguration;
@@ -265,6 +266,64 @@ public class LayeredPendingTransactionsTest extends BaseTransactionPoolTest {
     pendingTransactions.addTransaction(
         createRemotePendingTransaction(transaction0), Optional.empty());
     assertTransactionPending(pendingTransactions, transaction0);
+  }
+
+  @Test
+  public void frameTransactionVariantIsAlreadyKnownAndNotFoundByItsPayloadHash() {
+    final Transaction pooled = createFrameTransaction(0, Wei.of(5000L), Wei.of(500L), KEYS1);
+    final Transaction variant = ProofFrames.withProof(pooled, 0, Bytes.repeat((byte) 1, 65));
+    assertThat(variant.getHash()).isEqualTo(pooled.getHash());
+
+    pendingTransactions.addTransaction(createRemotePendingTransaction(pooled), Optional.empty());
+    assertThat(
+            pendingTransactions.addTransaction(
+                createRemotePendingTransaction(variant), Optional.empty()))
+        .isEqualTo(ALREADY_KNOWN);
+
+    assertThat(pendingTransactions.getTransactionByPayloadHash(pooled.getPayloadHash()))
+        .hasValueSatisfying(
+            found -> assertThat(found.getPayloadHash()).isEqualTo(pooled.getPayloadHash()));
+    assertThat(pendingTransactions.getTransactionByPayloadHash(variant.getPayloadHash())).isEmpty();
+    assertThat(pendingTransactions.getTransactionByPayloadHash(pooled.getHash())).isEmpty();
+
+    // a block may include either variant
+    pendingTransactions.manageBlockAdded(
+        mockBlockHeader(), List.of(variant), List.of(), FeeMarket.london(0L));
+    assertThat(pendingTransactions.getTransactionByHash(pooled.getHash())).isEmpty();
+    assertThat(pendingTransactions.getTransactionByPayloadHash(pooled.getPayloadHash())).isEmpty();
+  }
+
+  @Test
+  public void replacedFrameTransactionIsNotFoundByItsPayloadHash() {
+    final Transaction replaced = createFrameTransaction(0, Wei.of(5000L), Wei.of(500L), KEYS1);
+    final Transaction replacement =
+        createFrameTransaction(0, Wei.of(10_000L), Wei.of(1000L), KEYS1);
+
+    pendingTransactions.addTransaction(createRemotePendingTransaction(replaced), Optional.empty());
+    assertThat(
+            pendingTransactions
+                .addTransaction(createRemotePendingTransaction(replacement), Optional.empty())
+                .isReplacement())
+        .isTrue();
+
+    assertThat(pendingTransactions.getTransactionByPayloadHash(replaced.getPayloadHash()))
+        .isEmpty();
+    assertThat(pendingTransactions.getTransactionByPayloadHash(replacement.getPayloadHash()))
+        .hasValueSatisfying(
+            found -> assertThat(found.getPayloadHash()).isEqualTo(replacement.getPayloadHash()));
+
+    pendingTransactions.reset();
+    assertThat(pendingTransactions.getTransactionByPayloadHash(replacement.getPayloadHash()))
+        .isEmpty();
+  }
+
+  @Test
+  public void otherTransactionsAreFoundByTheirHashAsPayloadHash() {
+    pendingTransactions.addTransaction(
+        createRemotePendingTransaction(transaction0), Optional.empty());
+
+    assertThat(pendingTransactions.getTransactionByPayloadHash(transaction0.getHash()))
+        .contains(transaction0);
   }
 
   @Test

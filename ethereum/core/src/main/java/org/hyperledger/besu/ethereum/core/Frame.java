@@ -28,7 +28,8 @@ import org.apache.tuweni.bytes.Bytes;
  *
  * @param mode the execution mode ({@link #MODE_DEFAULT}, {@link #MODE_VERIFY}, {@link #MODE_SENDER}
  *     or {@link #MODE_PROOF})
- * @param flags the frame flags (bits 0-1 approval scope, bit 2 atomic batch)
+ * @param flags the frame flags (bits 0-1 approval scope, bit 2 atomic batch, bit 6 elided proof, in
+ *     the signing payload only)
  * @param target the destination address, or empty to target the transaction sender
  * @param executionGasLimit the maximum execution gas for the frame
  * @param stateGasLimit the maximum EIP-8037 state gas for the frame
@@ -67,6 +68,12 @@ public record Frame(
 
   /** Flag bit marking the frame as atomically batched with the following frame. */
   public static final int ATOMIC_BATCH_FLAG = 0x4;
+
+  /**
+   * Flag bit marking a proof frame whose proof is elided. It occurs only in the signing payload: a
+   * transaction that sets it is invalid.
+   */
+  public static final int ELIDED_FLAG = 0x40;
 
   /**
    * The approval scope allowed by this frame's flags.

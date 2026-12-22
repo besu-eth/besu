@@ -34,7 +34,7 @@ import org.apache.tuweni.bytes.Bytes;
  *
  * <p>Exits the current call frame successfully (like RETURN, with the designated memory region as
  * return data) and updates the transaction-scoped approval context. It is the only operation
- * allowed to modify state inside a VERIFY frame, so it deliberately performs no static check.
+ * allowed to modify state inside a VERIFY frame; in a static context of any other frame it halts.
  */
 public class ApproveOperation extends AbstractOperation {
 
@@ -81,6 +81,12 @@ public class ApproveOperation extends AbstractOperation {
       return new OperationResult(cost, ExceptionalHaltReason.INSUFFICIENT_GAS);
     }
 
+    // Only a VERIFY frame lets APPROVE write in a static context.
+    final FrameTransactionContext.FrameInfo currentFrame = context.currentFrame();
+    if (frame.isStatic() && currentFrame.mode() != FrameTransactionContext.MODE_VERIFY) {
+      return new OperationResult(cost, ExceptionalHaltReason.ILLEGAL_STATE_CHANGE);
+    }
+
     // Any scope bits beyond the approval mask revert the requesting call frame.
     if (scopeBytes.size() > 1
         || (scopeBytes.size() == 1
@@ -91,7 +97,6 @@ public class ApproveOperation extends AbstractOperation {
 
     // Only the frame's resolved target itself (including delegated code running under its
     // address) may approve.
-    final FrameTransactionContext.FrameInfo currentFrame = context.currentFrame();
     if (!frame.getRecipientAddress().getBytes().equals(currentFrame.resolvedTarget().getBytes())) {
       return revert(frame, cost);
     }

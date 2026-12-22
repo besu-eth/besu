@@ -14,7 +14,7 @@
  */
 package org.hyperledger.besu.ethereum.eth.manager.task;
 
-import static org.hyperledger.besu.ethereum.core.Transaction.toHashList;
+import static org.hyperledger.besu.ethereum.core.Transaction.toPayloadHashList;
 
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.ethereum.core.Transaction;
@@ -23,13 +23,18 @@ import org.hyperledger.besu.ethereum.eth.manager.EthPeer;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.PeerTaskExecutorResponseCode;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.PeerTaskExecutorResult;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.task.GetPooledTransactionsFromPeerTask;
+import org.hyperledger.besu.ethereum.eth.transactions.FrameClaimCheck;
 import org.hyperledger.besu.ethereum.eth.transactions.PeerTransactionTracker;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionAnnouncement;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPool;
+import org.hyperledger.besu.ethereum.mainnet.ValidationResult;
+import org.hyperledger.besu.ethereum.p2p.rlpx.wire.messages.DisconnectMessage.DisconnectReason;
+import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
@@ -46,6 +51,7 @@ public class BufferedGetPooledTransactionsFromPeerFetcher {
 
   private final TransactionPool transactionPool;
   private final PeerTransactionTracker transactionTracker;
+  private final FrameClaimCheck frameClaimCheck;
   private final EthContext ethContext;
   private final EthPeer peer;
   private final int maxTransactionsMessageSize;
@@ -55,11 +61,13 @@ public class BufferedGetPooledTransactionsFromPeerFetcher {
       final EthPeer peer,
       final TransactionPool transactionPool,
       final PeerTransactionTracker transactionTracker,
+      final FrameClaimCheck frameClaimCheck,
       final int maxTransactionsMessageSize) {
     this.ethContext = ethContext;
     this.peer = peer;
     this.transactionPool = transactionPool;
     this.transactionTracker = transactionTracker;
+    this.frameClaimCheck = frameClaimCheck;
     this.maxTransactionsMessageSize = maxTransactionsMessageSize;
   }
 
@@ -148,9 +156,12 @@ public class BufferedGetPooledTransactionsFromPeerFetcher {
 
       } else {
         final List<Transaction> retrievedTransactions = taskResult.result().get();
-        final List<Hash> retrievedHashes = toHashList(retrievedTransactions);
-        transactionTracker.markTransactionsAsSeen(peer, retrievedHashes);
-        transactionPool.addRemoteTransactions(retrievedTransactions);
+        if (!frameClaimCheck.admit(peer, retrievedTransactions, this::addUnseenTransactions)) {
+          LOG.debug("Proof whose claim does not hold received, disconnecting: {}", peer);
+          peer.disconnect(DisconnectReason.SUBPROTOCOL_TRIGGERED_INVALID_PROOF);
+          break;
+        }
+        final List<Hash> retrievedHashes = toPayloadHashList(retrievedTransactions);
 
         // From the specification:
         // The transactions must be in same order as in the request, but it is OK to
@@ -192,6 +203,19 @@ public class BufferedGetPooledTransactionsFromPeerFetcher {
             .log();
       }
     }
+  }
+
+  // Adds the transactions not seen yet, also once the peer has disconnected.
+  private Map<Hash, ValidationResult<TransactionInvalidReason>> addUnseenTransactions(
+      final List<Transaction> transactions) {
+    final List<Transaction> unseen =
+        transactions.stream()
+            .filter(
+                transaction ->
+                    !transactionTracker.alreadySeenTransaction(transaction.getPayloadHash()))
+            .toList();
+    transactionTracker.markTransactionsAsSeen(peer, toPayloadHashList(transactions));
+    return transactionPool.addRemoteTransactions(unseen);
   }
 
   private static List<Hash> toModifiableHashList(

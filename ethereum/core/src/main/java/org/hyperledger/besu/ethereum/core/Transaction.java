@@ -138,6 +138,9 @@ public class Transaction
 
   // Caches the hash used to uniquely identify the transaction.
   private volatile Hash hash;
+
+  // Only set for frame transactions, see getPayloadHash.
+  private volatile Hash payloadHash;
   // Caches the EIP-8141 40-byte signature hash of a frame transaction.
   private volatile Bytes frameWideSignatureHash;
   // The precompiles under which every EIP-8141 proof frame's claim was verified to hold.
@@ -714,6 +717,26 @@ public class Transaction
   }
 
   /**
+   * Returns the hash of the exact canonical bytes of this transaction, by which peers announce and
+   * request it.
+   *
+   * <p>It differs from {@link #getHash()} only for an EIP-8141 frame transaction, whose transaction
+   * hash is its signature hash and so is shared by variants that differ only in proofs of the same
+   * length.
+   *
+   * @return the EIP-8141 payload hash of a frame transaction, the transaction hash of any other
+   */
+  public Hash getPayloadHash() {
+    if (!transactionType.supportsFrames()) {
+      return getHash();
+    }
+    if (payloadHash == null) {
+      memoizeHashAndSizeForBlockInclusion();
+    }
+    return payloadHash;
+  }
+
+  /**
    * Returns the size in bytes of the encoded transaction.
    *
    * @return the size in bytes of the encoded transaction.
@@ -741,7 +764,7 @@ public class Transaction
 
   private void memoizeHashAndSizeForBlockInclusion() {
     final Bytes bytes = TransactionEncoder.encodeOpaqueBytes(this, EncodingContext.BLOCK_BODY);
-    hash = hashOf(bytes);
+    memoizeHashes(bytes);
     sizeForBlockInclusion = bytes.size();
     if (!transactionType.supportsBlob() || this.getBlobsWithCommitments().isEmpty()) {
       // for transactions not containing blobs the encoding is the same, so we can set this as well:
@@ -787,29 +810,18 @@ public class Transaction
       // well:
       sizeForBlockInclusion = sizeForAnnouncement;
       if (hash == null) {
-        hash = hashOf(pooledBytes);
+        memoizeHashes(pooledBytes);
       }
     }
   }
 
-  private Hash hashOf(final Bytes canonicalBytes) {
-    return transactionType.supportsFrames() ? frameTransactionHash() : Hash.hash(canonicalBytes);
-  }
-
-  private Hash frameTransactionHash() {
-    final Bytes proofDigests =
-        Bytes.concatenate(
-            getFrames().orElseThrow().stream()
-                .filter(Frame::isProof)
-                .map(frame -> Hash.hash(frame.proof()).getBytes())
-                .toArray(Bytes[]::new));
-    final BytesValueRLPOutput out = new BytesValueRLPOutput();
-    out.startList();
-    out.writeBytes(getFrameSignatureHash().getBytes());
-    out.writeBytes(Hash.hash(proofDigests).getBytes());
-    out.endList();
-    return Hash.hash(
-        Bytes.concatenate(Bytes.of(transactionType.getSerializedType()), out.encoded()));
+  private void memoizeHashes(final Bytes canonicalBytes) {
+    if (transactionType.supportsFrames()) {
+      payloadHash = Hash.hash(canonicalBytes);
+      hash = getFrameSignatureHash();
+    } else {
+      hash = Hash.hash(canonicalBytes);
+    }
   }
 
   @Override
@@ -920,6 +932,35 @@ public class Transaction
     return getEffectivePriorityFeePerGas(baseFeePerGas).addExact(baseFeePerGas.orElse(Wei.ZERO));
   }
 
+  /**
+   * Calculates the effectiveGasPrice of a transaction given its blob gas and the blob base fee of
+   * its block.
+   *
+   * <p>For an EIP-8141 frame transaction this is the {@code GASPRICE} the EVM reports: the base fee
+   * plus the tip per gas its fee budget can pay on every unit of its gas limit after the required
+   * fee, which includes the blob fee. Other transactions do not depend on the blob fee, so this
+   * equals {@link #getEffectiveGasPrice(Optional)}.
+   *
+   * @param baseFeePerGas optional baseFee from the block header, if we are post-london
+   * @param blobGas the transaction's total blob gas
+   * @param blobGasPrice the block's blob base fee per blob gas
+   * @return the effective gas price.
+   */
+  public final Wei getEffectiveGasPrice(
+      final Optional<Wei> baseFeePerGas, final long blobGas, final Wei blobGasPrice) {
+    if (getType().supportsFrames() && baseFeePerGas.isPresent()) {
+      return FrameTransactionFees.escrow(
+              maxFee.orElseThrow(),
+              maxPriorityFeePerGas.orElseThrow(),
+              gasLimit,
+              baseFeePerGas.get(),
+              blobGas,
+              blobGasPrice)
+          .gasPrice();
+    }
+    return getEffectiveGasPrice(baseFeePerGas);
+  }
+
   public Optional<Bytes> getRawRlp() {
     return rawRlp;
   }
@@ -1025,14 +1066,23 @@ public class Transaction
   }
 
   /**
-   * Return the list of transaction hashes extracted from the collection of Transaction passed as
-   * argument
+   * Whether {@link #verifyProofs} found every proof frame's claim to hold, under any precompiles.
+   *
+   * @return true if every claim was verified to hold
+   */
+  public boolean proofsHold() {
+    return proofsVerifiedUnder != null;
+  }
+
+  /**
+   * Return the list of payload hashes, by which peers identify transactions, extracted from the
+   * collection of Transaction passed as argument
    *
    * @param transactions a collection of transactions
-   * @return the list of transaction hashes
+   * @return the list of payload hashes
    */
-  public static List<Hash> toHashList(final Collection<Transaction> transactions) {
-    return transactions.stream().map(Transaction::getHash).toList();
+  public static List<Hash> toPayloadHashList(final Collection<Transaction> transactions) {
+    return transactions.stream().map(Transaction::getPayloadHash).toList();
   }
 
   private static Bytes32 computeSenderRecoveryHash(
@@ -1347,6 +1397,13 @@ public class Transaction
     if (!(other instanceof Transaction that)) {
       return false;
     }
+    if (transactionType.supportsFrames() || that.transactionType.supportsFrames()) {
+      // A frame transaction has no signature to tell it apart, and its sender and frames are not
+      // among the fields below, so compare the exact bytes. The transaction hash would not do:
+      // variants that differ only in their proofs share it.
+      return transactionType == that.transactionType
+          && getPayloadHash().equals(that.getPayloadHash());
+    }
     return Objects.equals(this.chainId, that.chainId)
         && this.gasLimit == that.gasLimit
         && Objects.equals(this.gasPrice, that.gasPrice)
@@ -1364,6 +1421,9 @@ public class Transaction
 
   @Override
   public int hashCode() {
+    if (transactionType.supportsFrames()) {
+      return getPayloadHash().hashCode();
+    }
     return Objects.hash(
         nonce,
         gasPrice,
