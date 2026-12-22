@@ -465,7 +465,9 @@ public class TransactionPool implements BlockAddedObserver {
       pendingTransactions.manageBlockAdded(
           e.getHeader(), e.getAddedTransactions(), e.getRemovedTransactions(), feeMarket);
       delegationLimits.ifPresent(
-          limits -> limits.blockAdded(e.getHeader(), e.getAddedTransactions()));
+          limits ->
+              limits.blockAdded(
+                  e.getHeader(), e.getAddedTransactions(), e.getCommonAncestorHash()));
     }
 
     reAddTransactions(e.getRemovedTransactions());
