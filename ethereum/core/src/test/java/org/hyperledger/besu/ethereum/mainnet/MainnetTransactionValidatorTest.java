@@ -1230,8 +1230,9 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
   /**
    * EIP-8141 bounds the running total of frame gas at 2^64, which is more than a signed long can
    * express, so the validator accumulates it as unsigned. A total of 2^63 is valid even though it
-   * overflows a signed long; 2^64 is not. No fixture covers this range -- such a transaction is
-   * always rejected later by the EIP-7825 gas cap -- so the boundary is only checked here.
+   * overflows a signed long; 2^64 is not, and neither is a single limit of 2^63, which Besu cannot
+   * hold. Both are reported as exceeding the transaction gas limit. The validator here has no such
+   * cap, so nothing else rejects the totals within the bound.
    */
   @ParameterizedTest
   @MethodSource("frameGasLimits")
@@ -1259,15 +1260,13 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
 
     final ValidationResult<TransactionInvalidReason> result =
         validator.validate(transaction, Optional.empty(), Optional.empty(), processingBlockParams);
-    // getErrorMessage throws when the result is valid, which is itself a pass for the bound.
-    final String error = result.isValid() ? "" : result.getErrorMessage();
 
     if (withinBound) {
-      // Within the bound the accumulation must not be what rejects it; later rules, the EIP-7825
-      // cap among them, are another test's business.
-      assertThat(error).doesNotContain("total frame gas exceeds");
+      assertThat(result.isValid()).isTrue();
     } else {
-      assertThat(error).contains("total frame gas exceeds 2^64-1");
+      assertThat(result.getInvalidReason())
+          .isEqualTo(TransactionInvalidReason.EXCEEDS_TRANSACTION_GAS_LIMIT);
+      assertThat(result.getErrorMessage()).startsWith("Transaction gas limit must be at most ");
     }
   }
 
@@ -1279,7 +1278,10 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
         // 2^64-2, the largest total a single frame can declare.
         Arguments.of(List.of(frame(Long.MAX_VALUE, Long.MAX_VALUE)), true),
         // 2^64 exactly: one above the bound, and only reachable across frames.
-        Arguments.of(List.of(frame(Long.MAX_VALUE, Long.MAX_VALUE), frame(2L, 0L)), false));
+        Arguments.of(List.of(frame(Long.MAX_VALUE, Long.MAX_VALUE), frame(2L, 0L)), false),
+        // 2^63 as a single limit, in either dimension.
+        Arguments.of(List.of(frame(Long.MIN_VALUE, 0L)), false),
+        Arguments.of(List.of(frame(0L, Long.MIN_VALUE)), false));
   }
 
   private static Frame frame(final long executionGasLimit, final long stateGasLimit) {
@@ -1351,6 +1353,38 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
     } else {
       assertThat(result).isEqualTo(ValidationResult.valid());
     }
+  }
+
+  /**
+   * EIP-8141 statically requires both fee fields below 2^128, so neither fee product overflows 256
+   * bits.
+   */
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("frameFeeBounds")
+  void shouldBoundTheFrameTransactionFeesBelow2To128(
+      final String name, final Wei maxFee, final Wei maxPriorityFeePerGas, final boolean valid) {
+    final ValidationResult<TransactionInvalidReason> result =
+        frameValidator()
+            .validate(
+                frameTransaction(maxFee, maxPriorityFeePerGas, 0),
+                Optional.empty(),
+                Optional.empty(),
+                processingBlockParams);
+
+    if (valid) {
+      assertThat(result).isEqualTo(ValidationResult.valid());
+    } else {
+      assertThat(result.getInvalidReason()).isEqualTo(TransactionInvalidReason.INVALID_FRAMES);
+    }
+  }
+
+  private static Stream<Arguments> frameFeeBounds() {
+    final Wei twoPow128 = Wei.of(BigInteger.TWO.pow(128));
+    final Wei belowTwoPow128 = twoPow128.subtract(Wei.ONE);
+    return Stream.of(
+        Arguments.of("max fee 2^128", twoPow128, Wei.ZERO, false),
+        Arguments.of("max priority fee 2^128", Wei.ZERO, twoPow128, false),
+        Arguments.of("both 2^128-1", belowTwoPow128, belowTwoPow128, true));
   }
 
   /**
@@ -1446,7 +1480,9 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
    */
   @Test
   void shouldNotApplyPerGasFeeRulesToFrameTransactions() {
-    final Transaction maxTip = frameTransaction(Wei.fromEth(1), Wei.MAX_WEI, 0);
+    // the largest tip the 2^128 bound allows
+    final Transaction maxTip =
+        frameTransaction(Wei.fromEth(1), Wei.of(BigInteger.TWO.pow(128)).subtract(Wei.ONE), 0);
     final Transaction zeroBudget = frameTransaction(Wei.ZERO, Wei.ZERO, 0);
 
     assertThat(

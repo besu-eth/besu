@@ -576,6 +576,9 @@ public final class MainnetOperationsV2 {
     // EIP-7851: SETSELFDELEGATE
     registry.put(new SetSelfDelegateOperationV2(gasCalculator));
 
+    // EIP-4758: SENDALL replaces SELFDESTRUCT
+    registry.put(new SendAllOperationV2(gasCalculator));
+
     // EIP-8565: VOUCH
     registry.put(new VouchOperationV2(gasCalculator));
   }
