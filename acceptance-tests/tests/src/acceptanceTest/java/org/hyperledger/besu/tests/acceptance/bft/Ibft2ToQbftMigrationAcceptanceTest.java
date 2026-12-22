@@ -27,6 +27,7 @@ import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.plugin.services.storage.DataStorageFormat;
 import org.hyperledger.besu.tests.acceptance.dsl.AcceptanceTestBase;
 import org.hyperledger.besu.tests.acceptance.dsl.account.Account;
+import org.hyperledger.besu.tests.acceptance.dsl.condition.bft.ExpectValidators;
 import org.hyperledger.besu.tests.acceptance.dsl.node.BesuNode;
 
 import java.math.BigInteger;
@@ -98,6 +99,21 @@ public class Ibft2ToQbftMigrationAcceptanceTest extends AcceptanceTestBase {
     verifyIbft2Block(lateJoiner, QBFT_START_BLOCK - 1, expectedValidators);
     verifyQbftBlock(lateJoiner, QBFT_START_BLOCK, expectedValidators);
     lateJoiner.verify(receiver.balanceEquals(1));
+
+    // The validators started before the migration block, so their RPC methods were created while
+    // IBFT2 was running. A vote proposed after the migration block must still reach QBFT.
+    final Address newValidator =
+        Address.fromHexString("0x00000000000000000000000000000000000a11ce");
+    for (final BesuNode validator : validators) {
+      assertThat(validator.execute(bftTransactions.createAddProposal(newValidator, QBFT))).isTrue();
+    }
+    final Address[] validatorsWithNewOne =
+        Stream.concat(expectedValidators.stream(), Stream.of(newValidator))
+            .sorted()
+            .toArray(Address[]::new);
+    cluster.verify(
+        new ExpectValidators(
+            bftTransactions.createGetValidators(LATEST, QBFT), validatorsWithNewOne));
   }
 
   private void verifyIbft2Block(
