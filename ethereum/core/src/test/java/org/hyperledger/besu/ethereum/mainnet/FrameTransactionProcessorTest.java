@@ -434,6 +434,312 @@ class FrameTransactionProcessorTest {
         .isEqualTo(delegation("0xef0100", secondContractAddress));
   }
 
+  // EIP-4758: SENDALL replaces SELFDESTRUCT in frame transactions, as in any other transaction.
+
+  private static final Address SA_CONTRACT =
+      Address.fromHexString("0xff00000000000000000000000000000000000001");
+  private static final Address SA_BENEFICIARY =
+      Address.fromHexString("0xff00000000000000000000000000000000000002");
+  private static final Address SA_CALLER =
+      Address.fromHexString("0xff00000000000000000000000000000000000004");
+  private static final Address SA_FACTORY =
+      Address.fromHexString("0xff00000000000000000000000000000000000005");
+  private static final Address SA_INITCODE =
+      Address.fromHexString("0xff00000000000000000000000000000000000006");
+  private static final Wei SA_ENDOWMENT = Wei.of(7);
+  // PUSH1 1 PUSH1 2 SSTORE: a store right before SENDALL, which persists.
+  private static final String SA_STORE_BEFORE = "6001600255";
+  // PUSH20 SA_BENEFICIARY SENDALL
+  private static final String SA_SENDALL = "73" + hex(SA_BENEFICIARY) + "ff";
+
+  private static String hex(final Address address) {
+    return address.getBytes().toUnprefixedHexString();
+  }
+
+  /** A frame of the given mode and flags, with room for a create. */
+  private static Frame saFrame(
+      final int mode, final int flags, final Address target, final Bytes data) {
+    return new Frame(mode, flags, Optional.of(target), 1_000_000L, 2_000_000L, Wei.ZERO, data);
+  }
+
+  private void deploy(final Address address, final Bytes code, final Wei balance) {
+    final WorldUpdater setup = worldState.updater();
+    final MutableAccount account = setup.getOrCreate(address);
+    account.setCode(code);
+    account.setBalance(balance);
+    setup.commit();
+  }
+
+  private void assertSlot(final Address address, final long slot, final UInt256 expected) {
+    assertThat(worldState.get(address).getStorageValue(UInt256.valueOf(slot))).isEqualTo(expected);
+  }
+
+  /**
+   * A contract that exists before the transaction runs SENDALL as a frame's target or through a
+   * call from it. The balance moves to the beneficiary with a transfer log, and the contract keeps
+   * its code and storage.
+   */
+  @ParameterizedTest(name = "mode {0}, via {1}")
+  @CsvSource({"0, frame", "0, call", "2, frame", "2, call"})
+  void sendAllSweepsAnExistingAccountInAFrame(final int mode, final String via) {
+    final Bytes code = Bytes.fromHexString(SA_STORE_BEFORE + SA_SENDALL);
+    deploy(SA_CONTRACT, code, SA_ENDOWMENT);
+    final WorldUpdater setup = worldState.updater();
+    setup.getAccount(SA_CONTRACT).setStorageValue(UInt256.ONE, UInt256.ONE);
+    setup.commit();
+    // CALL the contract with all gas, then SSTORE(0, result + return data size + 1)
+    deploy(
+        SA_CALLER,
+        Bytes.fromHexString("5f5f5f5f5f73" + hex(SA_CONTRACT) + "5af1" + "3d016001015f5500"));
+    final boolean viaFrame = via.equals("frame");
+    final Transaction transaction =
+        signedFrameTransaction(
+            0,
+            List.of(
+                selfVerifyFrame(),
+                saFrame(mode, 0, viaFrame ? SA_CONTRACT : SA_CALLER, Bytes.EMPTY)));
+
+    final TransactionProcessingResult result = process(transaction);
+
+    assertThat(result.isSuccessful()).isTrue();
+    assertThat(statuses(result)).containsOnly(FrameReceipt.STATUS_SUCCESS);
+    assertThat(receipt(result, 2).logs()).hasSize(1);
+    assertThat(worldState.get(SA_CONTRACT).getCode()).isEqualTo(code);
+    assertThat(worldState.get(SA_CONTRACT).getBalance()).isEqualTo(Wei.ZERO);
+    assertSlot(SA_CONTRACT, 1, UInt256.ONE);
+    assertSlot(SA_CONTRACT, 2, UInt256.ONE);
+    assertThat(worldState.get(SA_BENEFICIARY).getBalance()).isEqualTo(SA_ENDOWMENT);
+    if (!viaFrame) {
+      // The call returned 1 and no return data.
+      assertSlot(SA_CALLER, 0, UInt256.valueOf(2));
+    }
+  }
+
+  /**
+   * A frame creates a contract and its SENDALL runs, through a call in that frame or as the target
+   * of a later frame. SENDALL never deletes an account, even one the transaction created, so the
+   * contract keeps its code, nonce and storage, and only its balance moves.
+   */
+  @ParameterizedTest(name = "mode {0}, in the creating frame {1}")
+  @CsvSource({"0, true", "0, false", "2, true", "2, false"})
+  void anAccountCreatedAndSweptInTheTransactionSurvives(
+      final int mode, final boolean inCreatingFrame) {
+    // SSTORE(1, 1), then return the code SSTORE(2, 1) PUSH20 SA_BENEFICIARY SENDALL.
+    final String deployCode = SA_STORE_BEFORE + SA_SENDALL;
+    final Bytes initcode = Bytes.fromHexString("6001600155" + "601b80600e5f395ff3" + deployCode);
+    deploy(SA_INITCODE, initcode);
+    // EXTCODECOPY the initcode, CREATE(value 7, offset 0, size 41), SSTORE(1, created); then in
+    // the creating frame CALL the created contract and SSTORE(2, result + return data size + 1).
+    final String create = "60295f5f73" + hex(SA_INITCODE) + "3c" + "60295f6007f0" + "80600155";
+    final String callCreated = inCreatingFrame ? "5f5f5f5f5f855af13d01600101600255" : "";
+    deploy(SA_FACTORY, Bytes.fromHexString(create + callCreated + "00"), SA_ENDOWMENT);
+    final Address created = Address.contractAddress(SA_FACTORY, 0);
+    final List<Frame> frames = new ArrayList<>();
+    frames.add(selfVerifyFrame());
+    frames.add(saFrame(mode, 0, SA_FACTORY, Bytes.EMPTY));
+    if (!inCreatingFrame) {
+      frames.add(saFrame(mode, 0, created, Bytes.EMPTY));
+    }
+
+    final TransactionProcessingResult result = process(signedFrameTransaction(0, frames));
+
+    assertThat(result.isSuccessful()).isTrue();
+    assertThat(statuses(result)).containsOnly(FrameReceipt.STATUS_SUCCESS);
+    assertSlot(SA_FACTORY, 1, UInt256.fromBytes(Bytes32.leftPad(created.getBytes())));
+    if (inCreatingFrame) {
+      assertSlot(SA_FACTORY, 2, UInt256.valueOf(2));
+    }
+    assertThat(worldState.get(SA_FACTORY).getBalance()).isEqualTo(Wei.ZERO);
+    assertThat(worldState.get(created).getCode()).isEqualTo(Bytes.fromHexString(deployCode));
+    assertThat(worldState.get(created).getNonce()).isEqualTo(1L);
+    assertThat(worldState.get(created).getBalance()).isEqualTo(Wei.ZERO);
+    assertSlot(created, 1, UInt256.ONE);
+    assertSlot(created, 2, UInt256.ONE);
+    assertThat(worldState.get(SA_BENEFICIARY).getBalance()).isEqualTo(SA_ENDOWMENT);
+  }
+
+  /**
+   * Initcode that runs SENDALL halts normally with empty output: the create succeeds, the account
+   * exists with no code but keeps its nonce and storage, and the endowment moves on.
+   */
+  @ParameterizedTest(name = "mode {0}")
+  @CsvSource({"0", "2"})
+  void sendAllInInitcodeCreatesAnAccountWithoutCode(final int mode) {
+    // SSTORE(1, 1) PUSH20 SA_BENEFICIARY SENDALL, 27 bytes
+    deploy(SA_INITCODE, Bytes.fromHexString("6001600155" + SA_SENDALL));
+    // EXTCODECOPY the initcode, CREATE(value 7, offset 0, size 27), SSTORE(1, result + 1)
+    deploy(
+        SA_FACTORY,
+        Bytes.fromHexString("601b5f5f73" + hex(SA_INITCODE) + "3c601b5f6007f0600101600155" + "00"),
+        SA_ENDOWMENT);
+    final Address created = Address.contractAddress(SA_FACTORY, 0);
+
+    final TransactionProcessingResult result =
+        process(
+            signedFrameTransaction(
+                0, List.of(selfVerifyFrame(), saFrame(mode, 0, SA_FACTORY, Bytes.EMPTY))));
+
+    assertThat(result.isSuccessful()).isTrue();
+    assertThat(statuses(result)).containsOnly(FrameReceipt.STATUS_SUCCESS);
+    assertSlot(
+        SA_FACTORY, 1, UInt256.fromBytes(Bytes32.leftPad(created.getBytes())).add(UInt256.ONE));
+    assertThat(worldState.get(SA_FACTORY).getBalance()).isEqualTo(Wei.ZERO);
+    assertThat(worldState.get(created).getCode()).isEqualTo(Bytes.EMPTY);
+    assertThat(worldState.get(created).getNonce()).isEqualTo(1L);
+    assertThat(worldState.get(created).getBalance()).isEqualTo(Wei.ZERO);
+    assertSlot(created, 1, UInt256.ONE);
+    assertThat(worldState.get(SA_BENEFICIARY).getBalance()).isEqualTo(SA_ENDOWMENT);
+  }
+
+  /** A VERIFY frame is static, so SENDALL halts it and the transaction is invalid. */
+  @Test
+  void sendAllInAVerifyFrameInvalidatesTheTransaction() {
+    deploy(SA_CONTRACT, Bytes.fromHexString(SA_SENDALL), SA_ENDOWMENT);
+
+    final TransactionProcessingResult result =
+        process(
+            signedFrameTransaction(
+                0,
+                List.of(
+                    selfVerifyFrame(), saFrame(Frame.MODE_VERIFY, 0, SA_CONTRACT, Bytes.EMPTY))));
+
+    assertThat(result.isInvalid()).isTrue();
+    assertThat(worldState.get(SA_CONTRACT).getBalance()).isEqualTo(SA_ENDOWMENT);
+    assertThat(worldState.get(SA_BENEFICIARY)).isNull();
+    assertThat(worldState.get(sender).getNonce()).isZero();
+  }
+
+  /** Unrolling an atomic batch returns a swept balance and drops the transfer log. */
+  @Test
+  void anUnrolledAtomicBatchUndoesTheSweep() {
+    final Bytes code = Bytes.fromHexString(SA_SENDALL);
+    deploy(SA_CONTRACT, code, SA_ENDOWMENT);
+    deploy(SA_CALLER, REVERTING_CODE);
+
+    final TransactionProcessingResult result =
+        process(
+            signedFrameTransaction(
+                0,
+                List.of(
+                    selfVerifyFrame(),
+                    saFrame(Frame.MODE_SENDER, Frame.ATOMIC_BATCH_FLAG, SA_CONTRACT, Bytes.EMPTY),
+                    saFrame(Frame.MODE_SENDER, 0, SA_CALLER, Bytes.EMPTY))));
+
+    assertThat(result.isSuccessful()).isTrue();
+    assertThat(statuses(result))
+        .containsExactly(
+            FrameReceipt.STATUS_SUCCESS,
+            FrameReceipt.STATUS_SUCCESS,
+            FrameReceipt.STATUS_SUCCESS,
+            FrameReceipt.STATUS_FAILURE);
+    assertThat(receipt(result, 2).logs()).isEmpty();
+    assertThat(result.getLogs()).isEmpty();
+    assertThat(worldState.get(SA_CONTRACT).getCode()).isEqualTo(code);
+    assertThat(worldState.get(SA_CONTRACT).getBalance()).isEqualTo(SA_ENDOWMENT);
+    assertThat(worldState.get(SA_BENEFICIARY)).isNull();
+  }
+
+  /**
+   * A sweep to an account that does not exist yet pays its creation from the frame's own state
+   * budget. A budget one short halts the frame and nothing moves.
+   */
+  @ParameterizedTest(name = "state budget delta {0}")
+  @CsvSource({"0", "-1"})
+  void aSweepThatCreatesTheBeneficiaryDrawsTheFrameStateBudget(final long delta) {
+    deploy(SA_CONTRACT, Bytes.fromHexString(SA_SENDALL), SA_ENDOWMENT);
+    final long newAccount = new BogotaGasCalculator().stateGasCostCalculator().newAccountStateGas();
+    final Frame sweep =
+        new Frame(
+            Frame.MODE_SENDER,
+            0,
+            Optional.of(SA_CONTRACT),
+            EXEC_LIMIT,
+            newAccount + delta,
+            Wei.ZERO,
+            Bytes.EMPTY);
+
+    final TransactionProcessingResult result =
+        process(signedFrameTransaction(0, List.of(selfVerifyFrame(), sweep)));
+
+    assertThat(result.isSuccessful()).isTrue();
+    final boolean swept = delta >= 0;
+    assertThat(receipt(result, 2).status())
+        .isEqualTo(swept ? FrameReceipt.STATUS_SUCCESS : FrameReceipt.STATUS_FAILURE);
+    if (swept) {
+      assertThat(receipt(result, 2).stateGasUsed()).isEqualTo(newAccount);
+      assertThat(worldState.get(SA_CONTRACT).getBalance()).isEqualTo(Wei.ZERO);
+      assertThat(worldState.get(SA_BENEFICIARY).getBalance()).isEqualTo(SA_ENDOWMENT);
+    } else {
+      assertThat(receipt(result, 2).stateGasUsed()).isZero();
+      assertThat(worldState.get(SA_CONTRACT).getBalance()).isEqualTo(SA_ENDOWMENT);
+      assertThat(worldState.get(SA_BENEFICIARY)).isNull();
+    }
+  }
+
+  /**
+   * A frame transaction deploys its own sender, which approves and pays for it, and the sender then
+   * runs SENDALL. Under EIP-6780 SELFDESTRUCT would delete the sender, created in the transaction,
+   * returning its nonce to zero so that the same transaction would be valid again (the replay
+   * EIP-8141 once closed by banning SELFDESTRUCT in frames). SENDALL never deletes an account, so
+   * the sender keeps the nonce payment approval raised and the second inclusion's nonce is too low.
+   */
+  @Test
+  void aSenderThatRunsSendAllCannotReplayItsTransaction() {
+    // With call data, ADDRESS SENDALL; without, APPROVE(0, 0, both scopes).
+    final String senderCode = "3660095760035f5faa5b30ff";
+    final Bytes initcode = Bytes.fromHexString("600c8060095f395ff3" + senderCode);
+    deploy(SA_INITCODE, initcode);
+    // EXTCODECOPY the initcode, CREATE2(value 0, offset 0, size 21, salt 0)
+    deploy(SA_FACTORY, Bytes.fromHexString("60155f5f73" + hex(SA_INITCODE) + "3c5f60155f5ff55000"));
+    final Address sweepingSender =
+        Address.extract(
+            Bytes32.wrap(
+                org.hyperledger.besu.crypto.Hash.keccak256(
+                    Bytes.concatenate(
+                        Bytes.of(0xff),
+                        SA_FACTORY.getBytes(),
+                        Bytes32.ZERO,
+                        org.hyperledger.besu.crypto.Hash.keccak256(initcode)))));
+    final WorldUpdater setup = worldState.updater();
+    setup.createAccount(sweepingSender, 0, Wei.fromEth(10));
+    setup.commit();
+    final Transaction transaction =
+        Transaction.builder()
+            .type(TransactionType.FRAME)
+            .chainId(CHAIN_ID)
+            .nonce(0)
+            .sender(sweepingSender)
+            .frames(
+                List.of(
+                    saFrame(Frame.MODE_DEFAULT, 0, SA_FACTORY, Bytes.EMPTY),
+                    new Frame(
+                        Frame.MODE_VERIFY,
+                        Frame.APPROVE_SCOPE_MASK,
+                        Optional.of(sweepingSender),
+                        EXEC_LIMIT,
+                        STATE_LIMIT,
+                        Wei.ZERO,
+                        Bytes.EMPTY),
+                    saFrame(Frame.MODE_SENDER, 0, sweepingSender, Bytes.of(1))))
+            .maxPriorityFeePerGas(PRIORITY_FEE)
+            .maxFee(MAX_FEE)
+            .build();
+
+    final TransactionProcessingResult first = process(transaction);
+
+    assertThat(first.isSuccessful()).isTrue();
+    assertThat(statuses(first)).containsOnly(FrameReceipt.STATUS_SUCCESS);
+    // The deploy sets the nonce to 1 and payment approval to 2.
+    assertThat(worldState.get(sweepingSender).getCode()).isEqualTo(Bytes.fromHexString(senderCode));
+    assertThat(worldState.get(sweepingSender).getNonce()).isEqualTo(2L);
+
+    final TransactionProcessingResult second = process(transaction);
+
+    assertThat(second.isInvalid()).isTrue();
+    assertThat(second.getValidationResult().getInvalidReason())
+        .isEqualTo(TransactionInvalidReason.NONCE_TOO_LOW);
+  }
+
   // EIP-8565: an ecRecover input whose signer, EIP8565_SIGNER, holds code, so the EIP-8151 code
   // check rejects it unless it vouched for the input.
   private static final Bytes EIP8565_INPUT =
