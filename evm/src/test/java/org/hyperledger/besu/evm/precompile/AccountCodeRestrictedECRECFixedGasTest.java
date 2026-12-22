@@ -155,6 +155,7 @@ class AccountCodeRestrictedECRECFixedGasTest {
     world.createAccount(CALLER, 1, Wei.ONE).setCode(callerCode);
     final MessageFrame frame =
         MessageFrame.builder()
+            .enableEvmV2(evmConfiguration.enableEvmV2())
             .type(MessageFrame.Type.MESSAGE_CALL)
             .worldUpdater(world.updater())
             .initialGas(1_000_000L)
