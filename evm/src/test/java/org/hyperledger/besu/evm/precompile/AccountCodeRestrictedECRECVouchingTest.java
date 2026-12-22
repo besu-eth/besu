@@ -26,6 +26,7 @@ import org.hyperledger.besu.evm.fluent.SimpleWorld;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.gascalculator.BogotaGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
+import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.evm.internal.Words;
 import org.hyperledger.besu.evm.processor.MessageCallProcessor;
 import org.hyperledger.besu.evm.testutils.FakeBlockValues;
@@ -33,15 +34,18 @@ import org.hyperledger.besu.evm.testutils.TestEvmConfigurations;
 
 import java.math.BigInteger;
 import java.util.Deque;
+import java.util.stream.Stream;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 /**
- * EIP-8151 vouched signatures, run as bytecode on the Bogota EVM with the Bogota precompiles: an
- * account with contract code writes the vouch slot with TSTORE, and another account calls
- * ECRECOVER.
+ * EIP-8151 vouched signatures with the EIP-8565 VOUCH instruction, run as bytecode on the Bogota
+ * EVM v1 and v2 with the Bogota precompiles: an account with contract code vouches, and another
+ * account calls ECRECOVER.
  */
 class AccountCodeRestrictedECRECVouchingTest {
 
@@ -51,71 +55,114 @@ class AccountCodeRestrictedECRECVouchingTest {
   private static final Address SIGNER =
       Address.fromHexString("0x0c65a9d9ffc02c7c99e36e32ce0f950c7804ceda");
   private static final Address CALLER = Address.fromHexString("0xca11e4");
-  private static final String SLOT =
-      AccountCodeRestrictedECRECPrecompiledContract.vouchSlot(INPUT).toUnprefixedHexString();
+  private static final Address LIBRARY = Address.fromHexString("0x11b4a4");
+  private static final String KEY =
+      AccountCodeRestrictedECRECPrecompiledContract.vouchKey(INPUT).toUnprefixedHexString();
 
-  // PUSH1 1 PUSH32 slot TSTORE
-  private static final String VOUCH = "60017f" + SLOT + "5d";
-  // PUSH0 PUSH32 slot TSTORE
-  private static final String CLEAR = "5f7f" + SLOT + "5d";
+  // PUSH1 1 PUSH32 key VOUCH
+  private static final String VOUCH = "60017f" + KEY + "a5";
+  // PUSH0 PUSH32 key VOUCH
+  private static final String CLEAR = "5f7f" + KEY + "a5";
+  // PUSH1 1 PUSH32 key TSTORE
+  private static final String TSTORE_KEY = "60017f" + KEY + "5d";
   private static final String STOP = "00";
   // PUSH0 PUSH0 REVERT
   private static final String REVERT = "5f5ffd";
   // CALL(GAS, SIGNER, 0, 0, 0, 0, 0) POP
   private static final String CALL_SIGNER =
       "5f5f5f5f5f73" + SIGNER.getBytes().toUnprefixedHexString() + "5af150";
+  // STATICCALL(GAS, SIGNER, 0, 0, 0, 0) POP
+  private static final String STATICCALL_SIGNER =
+      "5f5f5f5f73" + SIGNER.getBytes().toUnprefixedHexString() + "5afa50";
+  // DELEGATECALL(GAS, LIBRARY, 0, 0, 0, 0) POP
+  private static final String DELEGATECALL_LIBRARY =
+      "5f5f5f5f73" + LIBRARY.getBytes().toUnprefixedHexString() + "5af450";
+  // The signer keeps its own record in transient slot 0: it vouches if the record is clear, and
+  // clears the vouch and the record otherwise. PUSH0 TLOAD PUSH1 0x2e JUMPI VOUCH PUSH1 1 PUSH0
+  // TSTORE STOP JUMPDEST CLEAR PUSH0 PUSH0 TSTORE STOP
+  private static final String TOGGLE =
+      "5f5c" + "602e" + "57" + VOUCH + "60015f5d" + STOP + "5b" + CLEAR + "5f5f5d" + STOP;
 
   private static final Bytes RECOVERED =
       Bytes.concatenate(Bytes32.leftPad(SIGNER.getBytes()), Bytes32.leftPad(Bytes.of(32)));
   private static final Bytes NOTHING = Bytes.wrap(new byte[64]);
 
   private final GasCalculator gasCalculator = new BogotaGasCalculator();
-  private final EVM evm =
-      MainnetEVMs.bogota(gasCalculator, BigInteger.ONE, TestEvmConfigurations.EVM_V1);
-  private final MessageCallProcessor processor =
-      new MessageCallProcessor(evm, MainnetPrecompiledContracts.bogota(gasCalculator));
 
-  @Test
-  void ecrecoverRefusesAContractSignerThatHasNotVouched() {
-    assertThat(run(STOP, ecrecover())).isEqualTo(NOTHING);
+  static Stream<Arguments> cases() {
+    final Stream<Arguments> cases =
+        Stream.of(
+            Arguments.of("a signer that has not vouched", STOP, ecrecover(), STOP, NOTHING),
+            Arguments.of(
+                "a signer that vouched", VOUCH + STOP, CALL_SIGNER + ecrecover(), STOP, RECOVERED),
+            Arguments.of(
+                "a vouch lasts for later calls in the transaction",
+                VOUCH + STOP,
+                CALL_SIGNER + ecrecover() + ecrecover(),
+                STOP,
+                RECOVERED),
+            Arguments.of(
+                "a reverted vouch", VOUCH + REVERT, CALL_SIGNER + ecrecover(), STOP, NOTHING),
+            Arguments.of(
+                "a cleared vouch", VOUCH + CLEAR + STOP, CALL_SIGNER + ecrecover(), STOP, NOTHING),
+            Arguments.of(
+                "the caller cannot vouch for the signer", STOP, VOUCH + ecrecover(), STOP, NOTHING),
+            Arguments.of(
+                "transient storage at the vouch key",
+                TSTORE_KEY + STOP,
+                CALL_SIGNER + ecrecover(),
+                STOP,
+                NOTHING),
+            Arguments.of(
+                "VOUCH halts in a static call",
+                VOUCH + STOP,
+                STATICCALL_SIGNER + ecrecover(),
+                STOP,
+                NOTHING),
+            Arguments.of(
+                "a library run through DELEGATECALL vouches for the signer",
+                DELEGATECALL_LIBRARY + STOP,
+                CALL_SIGNER + ecrecover(),
+                VOUCH + STOP,
+                RECOVERED),
+            Arguments.of(
+                "the signer vouches for the call it was meant for",
+                TOGGLE,
+                CALL_SIGNER + ecrecover(),
+                STOP,
+                RECOVERED),
+            Arguments.of(
+                "the signer withdraws its vouch after the call it was meant for",
+                TOGGLE,
+                CALL_SIGNER + ecrecover() + CALL_SIGNER + ecrecover(),
+                STOP,
+                NOTHING));
+    return cases.flatMap(
+        c ->
+            Stream.of(TestEvmConfigurations.EVM_V1, TestEvmConfigurations.EVM_V2)
+                .map(
+                    evm -> {
+                      final Object[] args = c.get();
+                      return Arguments.of(
+                          args[0] + (evm.enableEvmV2() ? " (EVM v2)" : " (EVM v1)"),
+                          evm,
+                          args[1],
+                          args[2],
+                          args[3],
+                          args[4]);
+                    }));
   }
 
-  @Test
-  void ecrecoverReturnsAContractSignerThatVouched() {
-    assertThat(run(VOUCH + STOP, CALL_SIGNER + ecrecover())).isEqualTo(RECOVERED);
-  }
-
-  /** While the vouch is set, every call with the same input recovers the signer. */
-  @Test
-  void aVouchLastsForLaterCallsInTheTransaction() {
-    assertThat(run(VOUCH + STOP, CALL_SIGNER + ecrecover() + ecrecover())).isEqualTo(RECOVERED);
-  }
-
-  @Test
-  void aRevertedVouchVouchesForNothing() {
-    assertThat(run(VOUCH + REVERT, CALL_SIGNER + ecrecover())).isEqualTo(NOTHING);
-  }
-
-  @Test
-  void aClearedVouchVouchesForNothing() {
-    assertThat(run(VOUCH + CLEAR + STOP, CALL_SIGNER + ecrecover())).isEqualTo(NOTHING);
-  }
-
-  /** The caller writes the slot in its own transient storage, which vouches for nobody else. */
-  @Test
-  void theCallerCannotVouchForTheSigner() {
-    assertThat(run(STOP, VOUCH + ecrecover())).isEqualTo(NOTHING);
-  }
-
-  /** The signer's code vouches when the slot is clear and clears it otherwise. */
-  @Test
-  void theSignerCanWithdrawItsVouchAfterTheCallItWasMeantFor() {
-    // PUSH32 slot TLOAD PUSH1 0x4a JUMPI VOUCH STOP JUMPDEST CLEAR STOP
-    final String toggle = "7f" + SLOT + "5c" + "604a" + "57" + VOUCH + STOP + "5b" + CLEAR + STOP;
-
-    assertThat(run(toggle, CALL_SIGNER + ecrecover())).isEqualTo(RECOVERED);
-    assertThat(run(toggle, CALL_SIGNER + ecrecover() + CALL_SIGNER + ecrecover()))
-        .isEqualTo(NOTHING);
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("cases")
+  void ecrecoverReturnsTheSignerOnlyIfItVouched(
+      final String name,
+      final EvmConfiguration evmConfiguration,
+      final String signerCode,
+      final String callerCode,
+      final String libraryCode,
+      final Bytes expected) {
+    assertThat(run(evmConfiguration, signerCode, callerCode, libraryCode)).isEqualTo(expected);
   }
 
   // Writes the input to memory, then STATICCALL(GAS, 0x01, 0, 128, 0x80, 32) POP, leaving the
@@ -132,18 +179,27 @@ class AccountCodeRestrictedECRECVouchingTest {
   }
 
   /**
-   * Runs the caller's code, followed by RETURN(0x80, 0x40), in a world where the signer holds the
-   * given code.
+   * Runs the caller's code, followed by RETURN(0x80, 0x40), in a world where the signer and the
+   * library hold the given code.
    *
    * @return the word the last ECRECOVER returned, then its RETURNDATASIZE
    */
-  private Bytes run(final String signerCode, final String callerCode) {
+  private Bytes run(
+      final EvmConfiguration evmConfiguration,
+      final String signerCode,
+      final String callerCode,
+      final String libraryCode) {
+    final EVM evm = MainnetEVMs.bogota(gasCalculator, BigInteger.ONE, evmConfiguration);
+    final MessageCallProcessor processor =
+        new MessageCallProcessor(evm, MainnetPrecompiledContracts.bogota(gasCalculator));
     final SimpleWorld world = new SimpleWorld();
     world.createAccount(SIGNER, 1, Wei.ONE).setCode(Bytes.fromHexString(signerCode));
+    world.createAccount(LIBRARY, 1, Wei.ONE).setCode(Bytes.fromHexString(libraryCode));
     final Bytes code = Bytes.fromHexString(callerCode + "60406080f3");
     world.createAccount(CALLER, 1, Wei.ONE).setCode(code);
     final MessageFrame frame =
         MessageFrame.builder()
+            .enableEvmV2(evmConfiguration.enableEvmV2())
             .type(MessageFrame.Type.MESSAGE_CALL)
             .worldUpdater(world.updater())
             .initialGas(1_000_000L)

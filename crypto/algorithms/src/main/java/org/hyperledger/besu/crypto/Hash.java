@@ -26,6 +26,7 @@ import java.util.function.Supplier;
 import com.google.common.base.Suppliers;
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
+import org.bouncycastle.crypto.digests.SHAKEDigest;
 
 /** Various utilities for providing hashes (digests) of arbitrary data. */
 public abstract class Hash {
@@ -101,6 +102,26 @@ public abstract class Hash {
       KECCAK256_DIGEST.remove();
       throw t;
     }
+  }
+
+  /**
+   * The first bytes of the SHAKE256 output of the input, the extendable-output function of FIPS
+   * 202.
+   *
+   * <p>SHAKE256 pads differently from Keccak-256, so even its first 32 bytes differ from {@link
+   * #keccak256}.
+   *
+   * @param input The input bytes to produce the digest for.
+   * @param outputSize The number of output bytes.
+   * @return The first {@code outputSize} bytes of the output.
+   */
+  public static Bytes shake256(final Bytes input, final int outputSize) {
+    final SHAKEDigest digest = new SHAKEDigest(256);
+    final byte[] in = input.toArrayUnsafe();
+    digest.update(in, 0, in.length);
+    final byte[] out = new byte[outputSize];
+    digest.doFinal(out, 0, outputSize);
+    return Bytes.wrap(out);
   }
 
   /**

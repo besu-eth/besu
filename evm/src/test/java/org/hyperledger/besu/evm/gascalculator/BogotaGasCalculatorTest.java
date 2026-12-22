@@ -55,6 +55,12 @@ class BogotaGasCalculatorTest {
   }
 
   @Test
+  void bogotaAllowsTheEip8483SystemItemsInTheBlockAccessList() {
+    assertThat(bogota.getBlockAccessListSystemItems()).isEqualTo(12_000L);
+    assertThat(new AmsterdamGasCalculator().getBlockAccessListSystemItems()).isZero();
+  }
+
+  @Test
   void beforeBogotaAVerifierAddressIsAnOrdinaryAccount() {
     final GasCalculator amsterdam = new AmsterdamGasCalculator();
 

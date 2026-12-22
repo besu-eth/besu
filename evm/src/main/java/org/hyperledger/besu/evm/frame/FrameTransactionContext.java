@@ -14,6 +14,8 @@
  */
 package org.hyperledger.besu.evm.frame;
 
+import static com.google.common.base.Preconditions.checkArgument;
+
 import org.hyperledger.besu.collections.undo.UndoScalar;
 import org.hyperledger.besu.collections.undo.UndoTable;
 import org.hyperledger.besu.datatypes.Address;
@@ -21,6 +23,7 @@ import org.hyperledger.besu.datatypes.Wei;
 
 import java.util.HashSet;
 import java.util.List;
+import java.util.OptionalInt;
 import java.util.Set;
 
 import com.google.common.collect.TreeBasedTable;
@@ -105,12 +108,12 @@ public class FrameTransactionContext {
     }
   }
 
-  private record Claim(Bytes32 verifier, Bytes32 key, Bytes32 msg) {}
+  private record Claim(Bytes32 verifier, Bytes resolvedClaim) {}
 
   private final List<FrameInfo> frames;
   private final Set<Claim> claims;
   private final Address sender;
-  private final Bytes32 signatureHash;
+  private final Bytes signatureHash;
   private final long nonce;
   private final Wei maxPriorityFeePerGas;
   private final Wei maxFee;
@@ -138,7 +141,7 @@ public class FrameTransactionContext {
    *
    * @param frames the transaction frames with resolved targets
    * @param sender the transaction sender
-   * @param signatureHash the canonical transaction signature hash
+   * @param signatureHash the 40-byte signature hash, EIP-8141 {@code compute_sig_hash_40}
    * @param nonce the transaction nonce
    * @param maxPriorityFeePerGas the max priority fee per gas
    * @param maxFee the total fee budget, in wei
@@ -147,21 +150,21 @@ public class FrameTransactionContext {
   public FrameTransactionContext(
       final List<FrameInfo> frames,
       final Address sender,
-      final Bytes32 signatureHash,
+      final Bytes signatureHash,
       final long nonce,
       final Wei maxPriorityFeePerGas,
       final Wei maxFee,
       final Wei maxCost) {
+    checkArgument(
+        signatureHash.size() == ProofClaim.SIGNATURE_HASH_SIZE, "signature hash must be 40 bytes");
     this.frames = frames;
     this.claims = new HashSet<>();
     for (final FrameInfo frame : frames) {
-      if (frame.isProof()) {
-        final Bytes32 msg = Bytes32.wrap(frame.data().slice(Bytes32.SIZE, Bytes32.SIZE));
+      if (frame.isProof() && ProofClaim.length(frame.data()).isPresent()) {
         claims.add(
             new Claim(
                 Bytes32.leftPad(frame.resolvedTarget().getBytes()),
-                Bytes32.wrap(frame.data().slice(0, Bytes32.SIZE)),
-                msg.isZero() ? signatureHash : msg));
+                ProofClaim.resolve(frame.data(), signatureHash)));
       }
     }
     this.sender = sender;
@@ -207,13 +210,19 @@ public class FrameTransactionContext {
   /**
    * Whether a proof frame proves the claim.
    *
+   * <p>As in a proof frame, a message of exactly 32 or 40 zero bytes stands for the signature hash
+   * of that length.
+   *
    * @param verifier the verifier address, left-padded to 32 bytes
-   * @param key the key
-   * @param msg the message the verifier checked
-   * @return true if some proof frame proves the claim
+   * @param claim the claim {@code k || m || key || msg}, with nothing after it
+   * @return true if the claim is well formed and some proof frame's resolved claim equals its
+   *     resolved form under this verifier
    */
-  public boolean hasClaim(final Bytes32 verifier, final Bytes32 key, final Bytes32 msg) {
-    return claims.contains(new Claim(verifier, key, msg));
+  public boolean hasClaim(final Bytes32 verifier, final Bytes claim) {
+    final OptionalInt length = ProofClaim.length(claim);
+    return length.isPresent()
+        && length.getAsInt() == claim.size()
+        && claims.contains(new Claim(verifier, ProofClaim.resolve(claim, signatureHash)));
   }
 
   /**
@@ -233,15 +242,6 @@ public class FrameTransactionContext {
    */
   public Address sender() {
     return sender;
-  }
-
-  /**
-   * The canonical signature hash.
-   *
-   * @return the signature hash
-   */
-  public Bytes32 signatureHash() {
-    return signatureHash;
   }
 
   /**
