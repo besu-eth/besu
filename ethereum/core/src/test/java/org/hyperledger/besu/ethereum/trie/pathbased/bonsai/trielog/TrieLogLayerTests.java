@@ -132,4 +132,11 @@ public class TrieLogLayerTests {
     Assertions.assertThat(updatedStorageValue).isPresent();
     Assertions.assertThat(updatedStorageValue.get()).isEqualTo(newValue);
   }
+
+  @Test
+  public void testIsFrozenOnlyAfterFreeze() {
+    Assertions.assertThat(trieLogLayer.isFrozen()).isFalse();
+    trieLogLayer.freeze();
+    Assertions.assertThat(trieLogLayer.isFrozen()).isTrue();
+  }
 }
