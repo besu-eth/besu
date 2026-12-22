@@ -1521,6 +1521,17 @@ public class MessageFrame {
   }
 
   /**
+   * Removes and returns the delegate that an EIP-7851 SETSELFDELEGATE recorded for this frame's
+   * recipient. A creation frame takes the delegation of the account it creates when its initcode
+   * completes, so that the top-level write never sets that account's code.
+   *
+   * @return the pending delegate, or empty if none was pending
+   */
+  public Optional<Address> takePendingDelegation() {
+    return txContext.takePendingDelegation(recipient);
+  }
+
+  /**
    * Writes the EIP-7851 delegations pending in this transaction and clears them. Called when a
    * top-level frame ends successfully.
    *
@@ -1952,6 +1963,31 @@ public class MessageFrame {
   public void setTransientStorageValue(
       final Address accountAddress, final Bytes32 slot, final Bytes32 value) {
     txContext.transientStorage().put(new AddressStorageSlotKey(accountAddress, slot), value);
+  }
+
+  /**
+   * Gets an account's EIP-8565 vouch storage value.
+   *
+   * @param accountAddress the account
+   * @param key the vouch key
+   * @return the value, zero if the account has not vouched for the key
+   */
+  public Bytes32 getVouchStorageValue(final Address accountAddress, final Bytes32 key) {
+    final Bytes32 v = txContext.vouchStorage().get(new AddressStorageSlotKey(accountAddress, key));
+    return v == null ? Bytes32.ZERO : v;
+  }
+
+  /**
+   * Sets an account's EIP-8565 vouch storage value. A revert of this frame or of a frame above it
+   * restores the previous value.
+   *
+   * @param accountAddress the executing account
+   * @param key the vouch key
+   * @param value the value, zero to clear the vouch
+   */
+  public void setVouchStorageValue(
+      final Address accountAddress, final Bytes32 key, final Bytes32 value) {
+    txContext.vouchStorage().put(new AddressStorageSlotKey(accountAddress, key), value);
   }
 
   /** Undo all the changes done by this message frame, such as when a revert is called for. */
@@ -2486,7 +2522,13 @@ public class MessageFrame {
               newTxContext,
               eip7928AccessList);
       newTxContext.messageFrameStack().addFirst(messageFrame);
-      messageFrame.warmUpAddress(sender);
+      // EIP-2929 warms the transaction sender. A child frame's sender is the caller (or, for
+      // DELEGATECALL, the caller's sender) and is never warmed by the call itself: in an ordinary
+      // transaction it is already warm, and in an EIP-8141 frame it may be ENTRY_POINT or a proof
+      // frame's verifier, which must stay cold.
+      if (parentMessageFrame == null) {
+        messageFrame.warmUpAddress(sender);
+      }
       for (Address a : eip2930AccessListWarmAddresses) {
         messageFrame.warmUpAddress(a);
       }

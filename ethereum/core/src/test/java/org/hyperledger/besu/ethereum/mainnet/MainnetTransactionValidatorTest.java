@@ -58,6 +58,7 @@ import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 import org.hyperledger.besu.ethereum.util.TrustedSetupClassLoaderExtension;
 import org.hyperledger.besu.evm.EvmSpecVersion;
 import org.hyperledger.besu.evm.account.Account;
+import org.hyperledger.besu.evm.frame.ProofClaim;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 
 import java.math.BigInteger;
@@ -1229,8 +1230,9 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
   /**
    * EIP-8141 bounds the running total of frame gas at 2^64, which is more than a signed long can
    * express, so the validator accumulates it as unsigned. A total of 2^63 is valid even though it
-   * overflows a signed long; 2^64 is not. No fixture covers this range -- such a transaction is
-   * always rejected later by the EIP-7825 gas cap -- so the boundary is only checked here.
+   * overflows a signed long; 2^64 is not, and neither is a single limit of 2^63, which Besu cannot
+   * hold. Both are reported as exceeding the transaction gas limit. The validator here has no such
+   * cap, so nothing else rejects the totals within the bound.
    */
   @ParameterizedTest
   @MethodSource("frameGasLimits")
@@ -1258,15 +1260,13 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
 
     final ValidationResult<TransactionInvalidReason> result =
         validator.validate(transaction, Optional.empty(), Optional.empty(), processingBlockParams);
-    // getErrorMessage throws when the result is valid, which is itself a pass for the bound.
-    final String error = result.isValid() ? "" : result.getErrorMessage();
 
     if (withinBound) {
-      // Within the bound the accumulation must not be what rejects it; later rules, the EIP-7825
-      // cap among them, are another test's business.
-      assertThat(error).doesNotContain("total frame gas exceeds");
+      assertThat(result.isValid()).isTrue();
     } else {
-      assertThat(error).contains("total frame gas exceeds 2^64-1");
+      assertThat(result.getInvalidReason())
+          .isEqualTo(TransactionInvalidReason.EXCEEDS_TRANSACTION_GAS_LIMIT);
+      assertThat(result.getErrorMessage()).startsWith("Transaction gas limit must be at most ");
     }
   }
 
@@ -1278,7 +1278,10 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
         // 2^64-2, the largest total a single frame can declare.
         Arguments.of(List.of(frame(Long.MAX_VALUE, Long.MAX_VALUE)), true),
         // 2^64 exactly: one above the bound, and only reachable across frames.
-        Arguments.of(List.of(frame(Long.MAX_VALUE, Long.MAX_VALUE), frame(2L, 0L)), false));
+        Arguments.of(List.of(frame(Long.MAX_VALUE, Long.MAX_VALUE), frame(2L, 0L)), false),
+        // 2^63 as a single limit, in either dimension.
+        Arguments.of(List.of(frame(Long.MIN_VALUE, 0L)), false),
+        Arguments.of(List.of(frame(0L, Long.MIN_VALUE)), false));
   }
 
   private static Frame frame(final long executionGasLimit, final long stateGasLimit) {
@@ -1504,12 +1507,15 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
             0L,
             Wei.ONE,
             Bytes.EMPTY);
-    final Frame zeroKeyProof = proofFrame(0, 0L, Bytes.wrap(new byte[129]));
+    final Frame zeroKeyProof =
+        proofFrame(0, 0L, Bytes.concatenate(Bytes.of(32, 32), Bytes.wrap(new byte[129])));
     final List<Frame> tooManyFrames = new ArrayList<>(List.of(zeroKeyProof));
     tooManyFrames.addAll(Collections.nCopies(64, verify));
     final String zeroKey = "proof frame 0 has no claim or a zero key";
     final Bytes claim =
-        Bytes.concatenate(Bytes32.leftPad(Bytes.of(1)), Bytes32.ZERO, Bytes.repeat((byte) 2, 65));
+        Bytes.concatenate(
+            ProofClaim.encode(Bytes32.leftPad(Bytes.of(1)), Bytes32.ZERO),
+            Bytes.repeat((byte) 2, 65));
     return Stream.of(
         Arguments.of(
             "undefined frame mode before the nonce overflow",
@@ -1564,6 +1570,12 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
         Arguments.of(
             "proof frames before the fee budget",
             faultyFrameTransaction(0, List.of(zeroKeyProof, verify), 0),
+            TransactionInvalidReason.INVALID_FRAMES,
+            zeroKey),
+        Arguments.of(
+            "a proof frame without a claim",
+            faultyFrameTransaction(
+                0, List.of(proofFrame(0, 0L, Bytes.wrap(new byte[131])), verify), 0),
             TransactionInvalidReason.INVALID_FRAMES,
             zeroKey),
         Arguments.of(

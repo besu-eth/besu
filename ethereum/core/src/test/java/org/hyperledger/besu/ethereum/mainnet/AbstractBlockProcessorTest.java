@@ -369,7 +369,7 @@ abstract class AbstractBlockProcessorTest {
             3_100L,
             0L,
             Wei.ZERO,
-            Bytes.wrap(new byte[129]));
+            Bytes.concatenate(Bytes.of(32, 32), Bytes.wrap(new byte[129])));
     return Stream.of(
         Arguments.of(
             "block capacity before the fee budget",
