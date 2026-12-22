@@ -27,6 +27,7 @@ import org.hyperledger.besu.ethereum.mainnet.MainnetTransactionValidator;
 import org.hyperledger.besu.ethereum.mainnet.ValidationResult;
 import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 import org.hyperledger.besu.evm.account.Account;
+import org.hyperledger.besu.evm.frame.ProofClaim;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 import org.hyperledger.besu.evm.precompile.LeanSphincsProtocolVerifier;
 import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
@@ -381,24 +382,19 @@ public final class FrameTransactionPoolPolicy {
     return proofCount(frames) + (hasExpiryFrame(frames) ? 1 : 0);
   }
 
-  // HASCLAIM(SECP256K1_VERIFIER, sender, signature hash)
+  // The default code's claim: 0x2020 || leftpad32(sender) || the 32-byte signature hash.
   private static boolean provesSenderSignature(final Transaction transaction) {
     final Address sender = transaction.getSender();
-    final Bytes32 senderKey = Bytes32.leftPad(sender.getBytes());
-    final Bytes32 signatureHash = Bytes32.wrap(transaction.getFrameSignatureHash().getBytes());
+    final Bytes signatureHash = transaction.getFrameWideSignatureHash();
+    final Bytes senderClaim =
+        ProofClaim.encode(Bytes32.leftPad(sender.getBytes()), signatureHash.slice(0, Bytes32.SIZE));
     final List<Frame> frames = transaction.getFrames().orElseThrow();
     return frames.subList(0, proofCount(frames)).stream()
         .anyMatch(
-            proof -> {
-              final Bytes claim = proof.claim();
-              if (!proof.resolvedTarget(sender).equals(Address.SECP256K1_VERIFIER)
-                  || claim.size() != Frame.CLAIM_SIZE
-                  || !claim.slice(0, Bytes32.SIZE).equals(senderKey)) {
-                return false;
-              }
-              final Bytes msg = claim.slice(Bytes32.SIZE);
-              return msg.isZero() || msg.equals(signatureHash);
-            });
+            proof ->
+                proof.resolvedTarget(sender).equals(Address.SECP256K1_VERIFIER)
+                    && proof.claimLength().isPresent()
+                    && ProofClaim.resolve(proof.data(), signatureHash).equals(senderClaim));
   }
 
   private static boolean isExpiryVerifier(final Frame frame) {

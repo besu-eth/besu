@@ -68,6 +68,7 @@ public class TxParamOperationV2 extends AbstractOperationV2 {
       case 0x09 -> setLong(context.frames().size(), stack, slot);
       case 0x0A -> setLong(context.currentFrameIndex(), stack, slot);
       case 0x0B -> setLong(frame.getStateGasReservoir(), stack, slot);
+      case 0x10 -> setBytes32(context.wideSignatureHashLast32(), stack, slot);
       default -> {
         return haltPopping(frame, 1, INVALID);
       }

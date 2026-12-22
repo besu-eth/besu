@@ -38,6 +38,7 @@ import org.hyperledger.besu.ethereum.processing.TransactionProcessingResult;
 import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 import org.hyperledger.besu.evm.account.MutableAccount;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
+import org.hyperledger.besu.evm.frame.ProofClaim;
 import org.hyperledger.besu.evm.gascalculator.BogotaGasCalculator;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
@@ -883,7 +884,7 @@ class FrameTransactionProcessorTest {
         executionGasLimit,
         0L,
         Wei.ZERO,
-        Bytes.concatenate(CLAIM_KEY, Bytes32.ZERO, Bytes.of(0x99)));
+        Bytes.concatenate(ProofClaim.encode(CLAIM_KEY, Bytes32.ZERO), Bytes.of(0x99)));
   }
 
   @Test
@@ -1341,9 +1342,9 @@ class FrameTransactionProcessorTest {
   }
 
   /**
-   * HASCLAIM tests the claim of a proof frame by its verifier, key and msg, the canonical signature
-   * hash for a zero msg, which a zero operand does not stand for. No later frame reads a proof
-   * frame's data.
+   * HASCLAIM compares a claim in memory with the resolved claim of a proof frame by its verifier:
+   * the claim over the canonical signature hash holds, and a zero msg in memory does not stand for
+   * that hash. No later frame reads a proof frame's data.
    */
   @Test
   void laterFramesTestTheClaimsButReadNoProof() {
@@ -1352,12 +1353,14 @@ class FrameTransactionProcessorTest {
     deploy(
         secondContractAddress,
         Bytes.concatenate(
-            // SSTORE(0, HASCLAIM(verifier, CLAIM_KEY, TXPARAM(0x08)))
-            Bytes.fromHexString("0x6008b0600c"),
+            // MSTORE8(0, 0x20); MSTORE8(1, 0x20); MSTORE(2, CLAIM_KEY); MSTORE(34, TXPARAM(0x08))
+            Bytes.fromHexString("0x60205f53" + "6020600153" + "600c600252" + "6008b0602252"),
+            // SSTORE(0, HASCLAIM(verifier, 0, 66))
+            Bytes.fromHexString("0x60425f"),
             pushVerifier,
             Bytes.fromHexString("0xb45f55"),
-            // SSTORE(1, HASCLAIM(verifier, CLAIM_KEY, 0)); STOP
-            Bytes.fromHexString("0x5f600c"),
+            // MSTORE(34, 0); SSTORE(1, HASCLAIM(verifier, 0, 66)); STOP
+            Bytes.fromHexString("0x5f602252" + "60425f"),
             pushVerifier,
             Bytes.fromHexString("0xb4600155" + "00")));
     // PUSH0 PUSH1 1 FRAMEDATALOAD STOP

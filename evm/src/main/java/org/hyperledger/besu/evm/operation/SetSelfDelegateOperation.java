@@ -32,14 +32,16 @@ import org.apache.tuweni.bytes.Bytes;
  * disables its ECDSA key.
  *
  * <p>It halts in a static context, when the raw code of the executing account is not a delegation
- * indicator, or for the zero address. Otherwise it records {@code 0xef0101 || delegate} as the
- * account's pending delegation and ends the frame successfully with empty output, as {@code RETURN}
- * of an empty region does. The pending delegation is written when the top-level frame ends
- * successfully, so until then every observer, including later calls into the account, sees the code
- * it holds now.
+ * indicator and the account is not being created, or for the zero address. Otherwise it records
+ * {@code 0xef0101 || delegate} as the account's pending delegation and ends the frame successfully
+ * with empty output, as {@code RETURN} of an empty region does. The pending delegation is written
+ * when the top-level frame ends successfully, so until then every observer, including later calls
+ * into the account, sees the code it holds now. For an account that is being created, the creation
+ * deposits the pending delegation as its code instead (see {@code ContractCreationProcessor}).
  *
  * <p>Every attempt costs a warm access. Recording an indicator that differs from the pending one,
- * or from the account's code if none is pending, also costs an account write (EIP-8038).
+ * or from the account's code if none is pending, also costs an account write (EIP-8038), except for
+ * an account that is being created, whose deposit is charged as a code deposit.
  */
 public class SetSelfDelegateOperation extends AbstractOperation {
 
@@ -66,14 +68,16 @@ public class SetSelfDelegateOperation extends AbstractOperation {
       return new OperationResult(accessCost, ExceptionalHaltReason.INSUFFICIENT_GAS);
     }
     final Account authority = getAccount(frame.getRecipientAddress(), frame);
-    if (!holdsDelegation(authority)) {
+    final boolean holdsDelegation = holdsDelegation(authority);
+    final boolean beingCreated = !holdsDelegation && isBeingCreated(frame);
+    if (!holdsDelegation && !beingCreated) {
       return new OperationResult(
           accessCost, ExceptionalHaltReason.SELF_DELEGATE_WITHOUT_DELEGATION);
     }
     if (delegate.equals(Address.ZERO)) {
       return new OperationResult(accessCost, ExceptionalHaltReason.SELF_DELEGATE_TO_ZERO_ADDRESS);
     }
-    final long cost = cost(gasCalculator(), frame, authority, delegate);
+    final long cost = beingCreated ? accessCost : cost(gasCalculator(), frame, authority, delegate);
     if (frame.getRemainingGas() < cost) {
       return new OperationResult(cost, ExceptionalHaltReason.INSUFFICIENT_GAS);
     }
@@ -92,6 +96,25 @@ public class SetSelfDelegateOperation extends AbstractOperation {
    */
   public static boolean holdsDelegation(final Account account) {
     return account != null && CodeDelegationHelper.hasCodeDelegation(account.getCode());
+  }
+
+  /**
+   * Returns whether the executing account is being created: a creation frame for it is still on the
+   * frame stack. Its initcode frame and the frames that the initcode reaches through {@code
+   * DELEGATECALL} or {@code CALLCODE} execute with it as their recipient (EIP-7851).
+   *
+   * @param frame the executing frame
+   * @return true if the frame's recipient is being created
+   */
+  public static boolean isBeingCreated(final MessageFrame frame) {
+    final Address authority = frame.getRecipientAddress();
+    for (final MessageFrame ancestor : frame.getMessageFrameStack()) {
+      if (ancestor.getType() == MessageFrame.Type.CONTRACT_CREATION
+          && ancestor.getContractAddress().equals(authority)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**

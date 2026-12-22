@@ -15,6 +15,7 @@
 package org.hyperledger.besu.evm.v2.operation;
 
 import static org.hyperledger.besu.evm.v2.operation.StackUtil.readBytes32At;
+import static org.hyperledger.besu.evm.v2.operation.StackUtil.readClampedLongAt;
 import static org.hyperledger.besu.evm.v2.operation.StackUtil.setLong;
 
 import org.hyperledger.besu.evm.EVM;
@@ -24,13 +25,16 @@ import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 import org.hyperledger.besu.evm.operation.HasClaimOperation;
 
-/** The EIP-8141 HASCLAIM operation (0xb4): tests whether a proof frame proves a claim. */
+/**
+ * The EIP-8141 HASCLAIM operation (0xb4): tests whether a proof frame proves the claim in a memory
+ * slice.
+ */
 public class HasClaimOperationV2 extends AbstractOperationV2 {
 
-  private static final long GAS_COST = 3L;
-  private static final OperationResult SUCCESS = new OperationResult(GAS_COST, null);
+  private static final OperationResult MISS =
+      new OperationResult(HasClaimOperation.MISS_GAS_COST, null);
   private static final OperationResult INVALID =
-      new OperationResult(GAS_COST, ExceptionalHaltReason.INVALID_OPERATION);
+      new OperationResult(HasClaimOperation.MISS_GAS_COST, ExceptionalHaltReason.INVALID_OPERATION);
 
   /**
    * Instantiates the operation.
@@ -51,13 +55,22 @@ public class HasClaimOperationV2 extends AbstractOperationV2 {
     if (!frame.stackHasItemsV2(3)) return haltPoppingAll(frame, UNDERFLOW_RESPONSE);
     final long[] stack = frame.stackDataV2();
     final int top = frame.stackTopV2();
+    final long offset = readClampedLongAt(stack, top, 1);
+    final long length = readClampedLongAt(stack, top, 2);
+    if (!HasClaimOperation.isClaimLength(length)) {
+      setLong(0L, stack, top - 3);
+      frame.setTopV2(top - 2);
+      return MISS;
+    }
+    final long cost = gasCalculator().dataCopyOperationGasCost(frame, offset, length);
+    if (frame.getRemainingGas() < cost) {
+      return haltPopping(
+          frame, 3, new OperationResult(cost, ExceptionalHaltReason.INSUFFICIENT_GAS));
+    }
     final boolean proven =
-        context.hasClaim(
-            readBytes32At(stack, top, 0),
-            readBytes32At(stack, top, 1),
-            readBytes32At(stack, top, 2));
+        context.hasClaim(readBytes32At(stack, top, 0), frame.readMemory(offset, length));
     setLong(proven ? 1L : 0L, stack, top - 3);
     frame.setTopV2(top - 2);
-    return SUCCESS;
+    return new OperationResult(cost, null);
   }
 }
