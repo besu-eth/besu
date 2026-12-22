@@ -42,6 +42,16 @@ class EngineTestExceptionMapperTest {
 
   @ParameterizedTest
   @CsvSource({
+    "TransactionException.GASPRICE_OVERFLOW, max fee must be less than 2^128",
+    "TransactionException.PRIORITY_OVERFLOW, max priority fee per gas must be less than 2^128"
+  })
+  void mapsFrameFeeBounds(final String expected, final String reason) {
+    assertThat(EngineTestExceptionMapper.mismatch(expected, BLOCK_PREFIX + reason + BLOCK_SUFFIX))
+        .isNull();
+  }
+
+  @ParameterizedTest
+  @CsvSource({
     "TransactionException.TYPE_6_INVALID_FRAME_FORMAT, the claim of PROOF frame 1 does not hold",
     "TransactionException.TYPE_6_INVALID_FRAME_EXECUTION, proof frame 3 does not lead the frames",
     "TransactionException.TYPE_6_INVALID_FRAME_EXECUTION, proof frame 1 has a state gas limit",
