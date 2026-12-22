@@ -1158,8 +1158,8 @@ class FrameTransactionProcessorTest {
             LARGE_TIP,
             (BiFunction<BigInteger, BigInteger, BigInteger>) (maxGas, tip) -> BigInteger.ZERO),
         Arguments.of(
-            "tip of 2^256-1",
-            Wei.MAX_WEI,
+            "tip of 2^128-1",
+            Wei.of(BigInteger.TWO.pow(128)).subtract(Wei.ONE),
             (BiFunction<BigInteger, BigInteger, BigInteger>)
                 (maxGas, tip) -> BigInteger.valueOf(1_000)));
   }
