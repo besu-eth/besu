@@ -69,6 +69,18 @@ public class BlobSizeTransactionSelector extends AbstractStatefulTransactionSele
 
       final long requestedBlobGas = context.gasCalculator().blobGasCost(tx.getBlobCount());
 
+      if (requestedBlobGas > context.gasLimitCalculator().blockBuilderTransactionBlobGasLimit()) {
+        LOG.atTrace()
+            .setMessage(
+                "The transaction {} has more blobs than allowed per transaction when building blocks."
+                    + " Allowed blob gas {} / Requested {}")
+            .addArgument(evaluationContext.getPendingTransaction()::toTraceLog)
+            .addArgument(context.gasLimitCalculator()::blockBuilderTransactionBlobGasLimit)
+            .addArgument(requestedBlobGas)
+            .log();
+        return TransactionSelectionResult.TX_TOO_LARGE_FOR_REMAINING_BLOB_GAS;
+      }
+
       if (requestedBlobGas > remainingBlobGas) {
         LOG.atTrace()
             .setMessage(

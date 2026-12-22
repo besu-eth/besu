@@ -23,6 +23,7 @@ import static org.hyperledger.besu.ethereum.blockcreation.AbstractBlockTransacti
 import static org.hyperledger.besu.ethereum.blockcreation.AbstractBlockTransactionSelectorTest.Sender.SENDER3;
 import static org.hyperledger.besu.ethereum.blockcreation.AbstractBlockTransactionSelectorTest.Sender.SENDER5;
 import static org.hyperledger.besu.ethereum.core.MiningConfiguration.DEFAULT_POS_BLOCK_TXS_SELECTION_MAX_TIME;
+import static org.hyperledger.besu.ethereum.eth.transactions.PendingTransaction.MAX_SCORE;
 import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason.EXECUTION_INTERRUPTED;
 import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason.NONCE_TOO_LOW;
 import static org.hyperledger.besu.plugin.data.TransactionSelectionResult.BLOCK_SELECTION_TIMEOUT;
@@ -85,6 +86,8 @@ import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.code.BonsaiCodeCache;
 import org.hyperledger.besu.ethereum.worldstate.WorldStateQueryParams;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
+import org.hyperledger.besu.evm.internal.EvmInterruptedException;
+import org.hyperledger.besu.evm.internal.EvmKillSwitch;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 import org.hyperledger.besu.plugin.data.TransactionSelectionResult;
 import org.hyperledger.besu.plugin.services.MetricsSystem;
@@ -95,6 +98,7 @@ import org.hyperledger.besu.plugin.services.txselection.SelectorsStateManager;
 import org.hyperledger.besu.plugin.services.txselection.TransactionEvaluationContext;
 import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
 import org.hyperledger.besu.services.kvstore.InMemoryKeyValueStorage;
+import org.hyperledger.besu.testutil.DeterministicEthScheduler;
 import org.hyperledger.besu.util.number.PositiveNumber;
 
 import java.math.BigInteger;
@@ -110,12 +114,14 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 import com.google.common.collect.Lists;
+import com.google.common.util.concurrent.Uninterruptibles;
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
 import org.junit.jupiter.api.BeforeEach;
@@ -148,6 +154,9 @@ public abstract class AbstractBlockTransactionSelectorTest {
   protected MiningConfiguration defaultTestMiningConfiguration;
 
   @Mock protected EthScheduler ethScheduler;
+
+  /** Number of selection results that the tx pool has finished processing. */
+  protected final AtomicInteger txPoolProcessedSelectionResults = new AtomicInteger();
 
   @Mock(answer = Answers.RETURNS_DEEP_STUBS)
   protected ProtocolContext protocolContext;
@@ -209,6 +218,24 @@ public abstract class AbstractBlockTransactionSelectorTest {
   protected abstract ProtocolSchedule createProtocolSchedule();
 
   protected abstract TransactionPool createTransactionPool();
+
+  /**
+   * The tx pool processes the selection results asynchronously, using the service executor of its
+   * scheduler, so tests that check the effect of a result on the pool, need to know when it has
+   * been processed.
+   *
+   * @return a scheduler for the tx pool, that counts the selection results processed
+   */
+  protected EthScheduler createTxPoolScheduler() {
+    return new DeterministicEthScheduler() {
+      @Override
+      public void executeServiceTask(final Runnable command) {
+        // the command is run synchronously, so when this returns the result has been processed
+        super.executeServiceTask(command);
+        txPoolProcessedSelectionResults.incrementAndGet();
+      }
+    };
+  }
 
   protected ProcessableBlockHeader createBlock(final long gasLimit) {
     return createBlock(gasLimit, Wei.ONE);
@@ -589,6 +616,149 @@ public abstract class AbstractBlockTransactionSelectorTest {
   }
 
   @Test
+  public void staleNonceTooLowTransactionDoesNotSkipTheFollowingTransactionsOfTheSender() {
+    final ProcessableBlockHeader blockHeader = createBlock(300_000);
+
+    final Address miningBeneficiary = AddressHelpers.ofValue(1);
+    final BlockTransactionSelector selector =
+        createBlockSelectorAndSetupTxPool(
+            defaultTestMiningConfiguration,
+            transactionProcessor,
+            blockHeader,
+            miningBeneficiary,
+            Wei.ZERO,
+            transactionSelectionService,
+            List.of());
+
+    // a stale tx, whose nonce was already used, precedes valid txs of the same sender
+    final Transaction staleTransaction = createTransaction(0, Wei.of(10), 21_000);
+    ensureTransactionIsInvalid(staleTransaction, TransactionInvalidReason.NONCE_TOO_LOW);
+    final Transaction validTransaction1 = createTransaction(1, Wei.of(10), 21_000);
+    ensureTransactionIsValid(validTransaction1, 21_000, 0);
+    final Transaction validTransaction2 = createTransaction(2, Wei.of(10), 21_000);
+    ensureTransactionIsValid(validTransaction2, 21_000, 0);
+
+    transactionPool.addRemoteTransactions(
+        List.of(staleTransaction, validTransaction1, validTransaction2));
+
+    final TransactionSelectionResults results = selector.buildTransactionListForBlock();
+
+    assertThat(transactionPool.getTransactionByHash(staleTransaction.getHash())).isNotPresent();
+    assertThat(results.getSelectedTransactions())
+        .containsExactly(validTransaction1, validTransaction2);
+    assertThat(results.getNotSelectedTransactions())
+        .containsOnly(
+            entry(
+                staleTransaction,
+                TransactionSelectionResult.invalid(TransactionInvalidReason.NONCE_TOO_LOW.name())));
+  }
+
+  @Test
+  public void fastSkipSenderRecordsSubsequentTransactionsWithoutPluginSelector() {
+    final ProcessableBlockHeader blockHeader = createBlock(300_000);
+    final Address miningBeneficiary = AddressHelpers.ofValue(1);
+    final BlockTransactionSelector selector =
+        createBlockSelectorAndSetupTxPool(
+            defaultTestMiningConfiguration,
+            transactionProcessor,
+            blockHeader,
+            miningBeneficiary,
+            Wei.ZERO,
+            transactionSelectionService,
+            List.of());
+
+    final Transaction tx0 = createTransaction(0, Wei.of(10), 21_000);
+    ensureTransactionIsInvalid(tx0, TransactionInvalidReason.UPFRONT_GAS_COST_EXCEEDS_BALANCE);
+    final Transaction tx1 = createTransaction(1, Wei.of(10), 21_000);
+    ensureTransactionIsValid(tx1, 21_000, 0);
+    final Transaction tx2 = createTransaction(2, Wei.of(10), 21_000);
+    ensureTransactionIsValid(tx2, 21_000, 0);
+
+    transactionPool.addRemoteTransactions(List.of(tx0, tx1, tx2));
+
+    final TransactionSelectionResults results = selector.buildTransactionListForBlock();
+
+    assertThat(results.getSelectedTransactions()).isEmpty();
+    assertThat(results.getNotSelectedTransactions())
+        .containsOnly(
+            entry(
+                tx0,
+                TransactionSelectionResult.invalidPenalized(
+                    TransactionInvalidReason.UPFRONT_GAS_COST_EXCEEDS_BALANCE.name())),
+            entry(tx1, TransactionSelectionResult.SENDER_WITH_PREVIOUS_TX_NOT_SELECTED),
+            entry(tx2, TransactionSelectionResult.SENDER_WITH_PREVIOUS_TX_NOT_SELECTED));
+  }
+
+  @Test
+  public void pluginSelectorStillReceivesNotSelectedNotificationsForSkippedSender() {
+    final ProcessableBlockHeader blockHeader = createBlock(300_000);
+    final Address miningBeneficiary = AddressHelpers.ofValue(1);
+
+    final Transaction tx0 = createTransaction(0, Wei.of(10), 21_000);
+    ensureTransactionIsInvalid(tx0, TransactionInvalidReason.UPFRONT_GAS_COST_EXCEEDS_BALANCE);
+    final Transaction tx1 = createTransaction(1, Wei.of(10), 21_000);
+    ensureTransactionIsValid(tx1, 21_000, 0);
+
+    final var pluginNotSelected = new HashMap<Transaction, TransactionSelectionResult>();
+    final PluginTransactionSelector pluginTransactionSelector =
+        new PluginTransactionSelector() {
+          @Override
+          public TransactionSelectionResult evaluateTransactionPreProcessing(
+              final TransactionEvaluationContext evaluationContext) {
+            return TransactionSelectionResult.SELECTED;
+          }
+
+          @Override
+          public TransactionSelectionResult evaluateTransactionPostProcessing(
+              final TransactionEvaluationContext evaluationContext,
+              final org.hyperledger.besu.plugin.data.TransactionProcessingResult processingResult) {
+            return TransactionSelectionResult.SELECTED;
+          }
+
+          @Override
+          public void onTransactionNotSelected(
+              final TransactionEvaluationContext evaluationContext,
+              final TransactionSelectionResult transactionSelectionResult) {
+            pluginNotSelected.put(
+                (Transaction) evaluationContext.getPendingTransaction().getTransaction(),
+                transactionSelectionResult);
+          }
+        };
+
+    transactionSelectionService.registerPluginTransactionSelectorFactory(
+        new PluginTransactionSelectorFactory() {
+          @Override
+          public PluginTransactionSelector create(
+              final org.hyperledger.besu.plugin.data.ProcessableBlockHeader pendingBlockHeader,
+              final SelectorsStateManager selectorsStateManager) {
+            return pluginTransactionSelector;
+          }
+        });
+
+    final BlockTransactionSelector selector =
+        createBlockSelectorAndSetupTxPool(
+            defaultTestMiningConfiguration,
+            transactionProcessor,
+            blockHeader,
+            miningBeneficiary,
+            Wei.ZERO,
+            transactionSelectionService,
+            List.of());
+
+    transactionPool.addRemoteTransactions(List.of(tx0, tx1));
+
+    selector.buildTransactionListForBlock();
+
+    assertThat(pluginNotSelected)
+        .containsOnly(
+            entry(
+                tx0,
+                TransactionSelectionResult.invalidPenalized(
+                    TransactionInvalidReason.UPFRONT_GAS_COST_EXCEEDS_BALANCE.name())),
+            entry(tx1, TransactionSelectionResult.SENDER_WITH_PREVIOUS_TX_NOT_SELECTED));
+  }
+
+  @Test
   public void shouldDiscardTransactionsThatFailValidation() {
     final ProcessableBlockHeader blockHeader = createBlock(300_000);
 
@@ -606,7 +776,8 @@ public abstract class AbstractBlockTransactionSelectorTest {
     final Transaction validTransaction = createTransaction(0, Wei.of(10), 21_000);
 
     ensureTransactionIsValid(validTransaction, 21_000, 0);
-    final Transaction invalidTransaction = createTransaction(3, Wei.of(10), 21_000);
+    // contiguous with the valid tx: the pool does not offer txs after a nonce gap for selection
+    final Transaction invalidTransaction = createTransaction(1, Wei.of(10), 21_000);
     ensureTransactionIsInvalid(invalidTransaction, TransactionInvalidReason.NONCE_TOO_LOW);
 
     transactionPool.addRemoteTransactions(List.of(validTransaction, invalidTransaction));
@@ -1470,6 +1641,186 @@ public abstract class AbstractBlockTransactionSelectorTest {
   }
 
   /**
+   * On shutdown the block creation executor's {@code shutdownNow()} interrupts the thread building
+   * the block while the selection task is executing a transaction. The EVM ignores an interrupt the
+   * kill switch is not armed for, so the interrupt must be turned into a cancellation that arms it,
+   * or the transaction would run on until it exhausted its gas.
+   */
+  @Test
+  public void interruptOfTheBlockBuildingThreadStopsTheExecutingTransaction() throws Exception {
+    final BlockTransactionSelector selector =
+        createBlockSelectorAndSetupTxPool(
+            createMiningParameters(
+                transactionSelectionService, Wei.ZERO, PositiveNumber.fromInt(10_000)),
+            transactionProcessor,
+            createBlock(500_000),
+            AddressHelpers.ofValue(1),
+            Wei.ZERO,
+            transactionSelectionService,
+            List.of());
+
+    final var tx = createTransaction(0, Wei.of(7), 100_000);
+    transactionPool.addRemoteTransactions(List.of(tx));
+
+    final CountDownLatch executing = new CountDownLatch(1);
+    // an EVM loop: only a poll of an armed kill switch stops it before its deadline, and the
+    // transaction processor turns the kill into an EXECUTION_INTERRUPTED result
+    final Answer<TransactionProcessingResult> runsUntilKilled =
+        invocation -> {
+          executing.countDown();
+          final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+          try {
+            while (System.nanoTime() - deadline < 0) {
+              EvmKillSwitch.poll();
+              Thread.onSpinWait();
+            }
+          } catch (final EvmInterruptedException e) {
+            return TransactionProcessingResult.invalid(
+                ValidationResult.invalid(EXECUTION_INTERRUPTED));
+          }
+          return TransactionProcessingResult.invalid(
+              ValidationResult.invalid(TransactionInvalidReason.INTERNAL_ERROR));
+        };
+    when(transactionProcessor.processTransaction(
+            any(), any(), eq(tx), any(), any(), any(), any(), any()))
+        .thenAnswer(runsUntilKilled);
+    when(transactionProcessor.processTransaction(
+            any(), any(), eq(tx), any(), any(), any(), any(), any(), any()))
+        .thenAnswer(runsUntilKilled);
+
+    final CompletableFuture<TransactionSelectionResults> building = new CompletableFuture<>();
+    final Thread blockBuilding =
+        new Thread(
+            () -> {
+              try {
+                building.complete(selector.buildTransactionListForBlock());
+              } catch (final Throwable t) {
+                building.completeExceptionally(t);
+              }
+            });
+    blockBuilding.start();
+    assertThat(executing.await(5, TimeUnit.SECONDS)).isTrue();
+
+    blockBuilding.interrupt();
+
+    // stopped at the next poll, well before the loop's own deadline
+    final TransactionSelectionResults results = building.get(5, TimeUnit.SECONDS);
+    assertThat(results.getSelectedTransactions()).isEmpty();
+    await()
+        .untilAsserted(
+            () ->
+                assertThat(results.getNotSelectedTransactions())
+                    .containsOnly(entry(tx, TransactionSelectionResult.SELECTION_CANCELLED)));
+  }
+
+  /**
+   * A cancelled selection waits for the executing transaction only for the rest of its time budget.
+   * A transaction that keeps executing past that, and completes after the selection has returned,
+   * must not be committed into the block the selection results were handed to.
+   */
+  @Test
+  public void transactionCompletingAfterACancelledSelectionReturnedIsNotCommitted()
+      throws Exception {
+    final AtomicReference<BlockTransactionSelector> selectorRef = new AtomicReference<>();
+    final CountDownLatch selectionReturned = new CountDownLatch(1);
+
+    final BlockTransactionSelector selector =
+        createBlockSelectorAndSetupTxPool(
+            createMiningParameters(
+                transactionSelectionService, Wei.ZERO, PositiveNumber.fromInt(300)),
+            transactionProcessor,
+            createBlock(500_000),
+            AddressHelpers.ofValue(1),
+            Wei.ZERO,
+            transactionSelectionService,
+            List.of());
+    selectorRef.set(selector);
+
+    final var tx = createTransaction(0, Wei.of(7), 100_000);
+    transactionPool.addRemoteTransactions(List.of(tx));
+
+    // cancelled close to the end of the time budget, the execution ignores the interrupt and
+    // completes successfully only once the selection has returned
+    final Answer<TransactionProcessingResult> completesAfterSelectionReturned =
+        invocation -> {
+          Uninterruptibles.sleepUninterruptibly(200, TimeUnit.MILLISECONDS);
+          selectorRef.get().cancel();
+          assertThat(Uninterruptibles.awaitUninterruptibly(selectionReturned, 5, TimeUnit.SECONDS))
+              .isTrue();
+          return TransactionProcessingResult.successful(
+              new ArrayList<>(), 0, 0, Bytes.EMPTY, Optional.empty(), ValidationResult.valid());
+        };
+    when(transactionProcessor.processTransaction(
+            any(), any(), eq(tx), any(), any(), any(), any(), any()))
+        .thenAnswer(completesAfterSelectionReturned);
+    when(transactionProcessor.processTransaction(
+            any(), any(), eq(tx), any(), any(), any(), any(), any(), any()))
+        .thenAnswer(completesAfterSelectionReturned);
+
+    final TransactionSelectionResults results = selector.buildTransactionListForBlock();
+    selectionReturned.countDown();
+    selector.selectionTasksDone().get(5, TimeUnit.SECONDS);
+
+    assertThat(results.getSelectedTransactions()).isEmpty();
+    assertThat(results.getReceipts()).isEmpty();
+  }
+
+  @Test
+  public void transactionInterruptedByCancellationIsNotPenalized() {
+    final AtomicReference<BlockTransactionSelector> selectorRef = new AtomicReference<>();
+
+    final BlockTransactionSelector selector =
+        createBlockSelectorAndSetupTxPool(
+            createMiningParameters(
+                transactionSelectionService, Wei.ZERO, PositiveNumber.fromInt(5_000)),
+            transactionProcessor,
+            createBlock(500_000),
+            AddressHelpers.ofValue(1),
+            Wei.ZERO,
+            transactionSelectionService,
+            List.of());
+    selectorRef.set(selector);
+
+    final var tx = createTransaction(0, Wei.of(7), 100_000);
+    transactionPool.addRemoteTransactions(List.of(tx));
+
+    // the block creation is cancelled while the tx is executing, so its execution is interrupted
+    final Answer<TransactionProcessingResult> interruptedByCancelAnswer =
+        invocation -> {
+          selectorRef.get().cancel();
+          return TransactionProcessingResult.invalid(
+              ValidationResult.invalid(EXECUTION_INTERRUPTED));
+        };
+
+    when(transactionProcessor.processTransaction(
+            any(), any(), eq(tx), any(), any(), any(), any(), any()))
+        .thenAnswer(interruptedByCancelAnswer);
+    when(transactionProcessor.processTransaction(
+            any(), any(), eq(tx), any(), any(), any(), any(), any(), any()))
+        .thenAnswer(interruptedByCancelAnswer);
+
+    final TransactionSelectionResults results = selector.buildTransactionListForBlock();
+
+    assertThat(results.getSelectedTransactions()).isEmpty();
+    await()
+        .untilAsserted(
+            () ->
+                assertThat(results.getNotSelectedTransactions())
+                    .containsOnly(entry(tx, TransactionSelectionResult.SELECTION_CANCELLED)));
+
+    // the interruption is not the fault of the tx, so it stays in the pool without a penalty.
+    // Results are processed asynchronously by the pool, so wait for it before checking the score
+    await().until(() -> txPoolProcessedSelectionResults.get() == 1);
+    assertThat(
+            transactionPool.getPendingTransactions().stream()
+                .filter(pt -> pt.getHash().equals(tx.getHash()))
+                .findFirst()
+                .orElseThrow()
+                .getScore())
+        .isEqualTo(MAX_SCORE);
+  }
+
+  /**
    * When no plugin factory is registered the plugin phase is a no-op, so processTransaction is only
    * called during internal selection. This test verifies that the CountDownLatch added in
    * internalTimeLimitedSelection causes buildTransactionListForBlock() to wait for the selection
@@ -1668,12 +2019,24 @@ public abstract class AbstractBlockTransactionSelectorTest {
     assertThat(results.getNotSelectedTransactions())
         .containsOnly(entry(lateTx, longProcessingTxResult));
     // the evaluation of the late tx was still running when the selection returned, so the txpool
-    // processes its result only when the evaluation completes
-    await()
-        .untilAsserted(
-            () ->
-                assertThat(transactionPool.getTransactionByHash(lateTx.getHash()).isEmpty())
-                    .isEqualTo(isLongProcessingTxDropped));
+    // processes its result only when the evaluation completes, and it is the last one processed
+    await().until(() -> txPoolProcessedSelectionResults.get() == transactionsToInject.size());
+    assertThat(transactionPool.getTransactionByHash(lateTx.getHash()).isEmpty())
+        .isEqualTo(isLongProcessingTxDropped);
+
+    if (!isLongProcessingTxDropped) {
+      // the tx is penalized only if it took too long itself, and not when it was just the one
+      // running when the block ran out of time
+      final byte expectedScore =
+          longProcessingTxResult.penalize() ? (byte) (MAX_SCORE - 1) : MAX_SCORE;
+      assertThat(
+              transactionPool.getPendingTransactions().stream()
+                  .filter(pt -> pt.getHash().equals(lateTx.getHash()))
+                  .findFirst()
+                  .orElseThrow()
+                  .getScore())
+          .isEqualTo(expectedScore);
+    }
   }
 
   @Disabled("flaky #7150")

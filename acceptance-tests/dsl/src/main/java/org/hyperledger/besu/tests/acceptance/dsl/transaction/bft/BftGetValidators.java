@@ -22,19 +22,28 @@ import org.hyperledger.besu.tests.acceptance.dsl.transaction.Transaction;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.Optional;
 
 public class BftGetValidators implements Transaction<List<Address>> {
   private final String blockNumber;
+  private final Optional<ConsensusType> consensusType;
 
   public BftGetValidators(final String blockNumber) {
+    this(blockNumber, Optional.empty());
+  }
+
+  public BftGetValidators(final String blockNumber, final Optional<ConsensusType> consensusType) {
     this.blockNumber = blockNumber;
+    this.consensusType = consensusType;
   }
 
   @Override
   public List<Address> execute(final NodeRequests node) {
     try {
       final BftRequestFactory.SignersBlockResponse result =
-          node.bft().validatorsAtBlock(blockNumber).send();
+          consensusType.isPresent()
+              ? node.bft().validatorsAtBlock(blockNumber, consensusType.get()).send()
+              : node.bft().validatorsAtBlock(blockNumber).send();
       assertThat(result).isNotNull();
       assertThat(result.hasError()).isFalse();
       return result.getResult();

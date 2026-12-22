@@ -23,7 +23,9 @@ import static org.hyperledger.besu.ethereum.eth.transactions.sorter.SequencedRem
 import static org.hyperledger.besu.ethereum.eth.transactions.sorter.SequencedRemovalReason.INVALID;
 import static org.hyperledger.besu.ethereum.eth.transactions.sorter.SequencedRemovalReason.REPLACED;
 import static org.hyperledger.besu.ethereum.eth.transactions.sorter.SequencedRemovalReason.TIMED_EVICTION;
+import static org.hyperledger.besu.plugin.data.TransactionSelectionResult.BLOCK_FULL;
 import static org.hyperledger.besu.plugin.data.TransactionSelectionResult.SELECTED;
+import static org.hyperledger.besu.plugin.data.TransactionSelectionResult.TX_EVALUATION_TOO_LONG;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -48,6 +50,7 @@ import org.hyperledger.besu.ethereum.eth.transactions.PendingTransactionDroppedL
 import org.hyperledger.besu.ethereum.eth.transactions.PendingTransactions;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionEventNotifier;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPoolConfiguration;
+import org.hyperledger.besu.ethereum.mainnet.feemarket.FeeMarket;
 import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.metrics.StubMetricsSystem;
@@ -873,6 +876,15 @@ public abstract class AbstractPendingTransactionsTestBase {
                     entry -> CompletableFuture.completedFuture(entry.getValue())));
   }
 
+  private static byte getScore(
+      final PendingTransactions pendingTransactions, final Transaction transaction) {
+    return pendingTransactions.getPendingTransactions().stream()
+        .filter(pt -> pt.getHash().equals(transaction.getHash()))
+        .findFirst()
+        .orElseThrow()
+        .getScore();
+  }
+
   private PendingTransaction createRemotePendingTransaction(
       final Transaction transaction, final long addedAt) {
     return PendingTransaction.newPendingTransaction(transaction, false, false, MAX_SCORE, addedAt);
@@ -884,6 +896,149 @@ public abstract class AbstractPendingTransactionsTestBase {
 
   private PendingTransaction createLocalPendingTransaction(final Transaction transaction) {
     return PendingTransaction.newPendingTransaction(transaction, true, true, MAX_SCORE);
+  }
+
+  @Test
+  public void shouldNotPenalizeNotSelectedTransactionsThatDoNotRequireIt() {
+    transactionsLarge.addTransaction(
+        createRemotePendingTransaction(zeroGasPriceTX1Sdr2), Optional.empty());
+    transactionsLarge.addTransaction(
+        createRemotePendingTransaction(zeroGasPriceTX1Sdr1), Optional.empty());
+
+    // the first tx is not selected because the block is full, that is not its fault
+    transactionsLarge.selectTransactions(
+        completedResults(
+            pendingTxs -> {
+              assertThat(pendingTxs.stream().map(PendingTransaction::getTransaction))
+                  .containsExactly(zeroGasPriceTX1Sdr2, zeroGasPriceTX1Sdr1);
+              return Map.of(pendingTxs.get(0), BLOCK_FULL);
+            }));
+
+    // so its score and its position in the selection order are unchanged
+    assertThat(transactionsLarge.size()).isEqualTo(2);
+    assertThat(getScore(transactionsLarge, zeroGasPriceTX1Sdr2)).isEqualTo(MAX_SCORE);
+    transactionsLarge.selectTransactions(
+        completedResults(
+            pendingTxs -> {
+              assertThat(pendingTxs.stream().map(PendingTransaction::getTransaction))
+                  .containsExactly(zeroGasPriceTX1Sdr2, zeroGasPriceTX1Sdr1);
+              return Map.of();
+            }));
+  }
+
+  @Test
+  public void shouldPenalizeNotSelectedTransactionsAndSelectThemAfterTheOthers() {
+    // sender 2 nonce 1 is the oldest, so it is selected first, then its nonce 2, then sender 1
+    transactionsLarge.addTransaction(
+        createRemotePendingTransaction(zeroGasPriceTX1Sdr2), Optional.empty());
+    transactionsLarge.addTransaction(
+        createRemotePendingTransaction(zeroGasPriceTX2Sdr2), Optional.empty());
+    transactionsLarge.addTransaction(
+        createRemotePendingTransaction(zeroGasPriceTX1Sdr1), Optional.empty());
+
+    // first selection: sender 2 nonce 1 takes too long and is not included in the block
+    transactionsLarge.selectTransactions(
+        completedResults(
+            pendingTxs -> {
+              assertThat(pendingTxs.stream().map(PendingTransaction::getTransaction))
+                  .containsExactly(zeroGasPriceTX1Sdr2, zeroGasPriceTX2Sdr2, zeroGasPriceTX1Sdr1);
+              return Map.of(pendingTxs.get(0), TX_EVALUATION_TOO_LONG);
+            }));
+
+    // the penalized tx is still in the pool, with a lower score
+    assertThat(transactionsLarge.size()).isEqualTo(3);
+    assertThat(transactionsLarge.getTransactionByHash(zeroGasPriceTX1Sdr2.getHash())).isPresent();
+    assertThat(getScore(transactionsLarge, zeroGasPriceTX1Sdr2)).isEqualTo((byte) (MAX_SCORE - 1));
+
+    // second selection: sender 1 goes first, the penalized tx is moved after it and sender 2
+    // nonce 2 is still deferred behind sender 2 nonce 1
+    transactionsLarge.selectTransactions(
+        completedResults(
+            pendingTxs -> {
+              assertThat(pendingTxs.stream().map(PendingTransaction::getTransaction))
+                  .containsExactly(zeroGasPriceTX1Sdr1, zeroGasPriceTX1Sdr2, zeroGasPriceTX2Sdr2);
+              return Map.of(pendingTxs.get(1), TX_EVALUATION_TOO_LONG);
+            }));
+
+    // penalized again, nothing is removed from the pool
+    assertThat(transactionsLarge.size()).isEqualTo(3);
+    assertThat(getScore(transactionsLarge, zeroGasPriceTX1Sdr2)).isEqualTo((byte) (MAX_SCORE - 2));
+  }
+
+  @Test
+  public void shouldSelectPenalizedPriorityTransactionAfterNonPriorityOnes() {
+    transactionsLarge.addTransaction(
+        createRemotePendingTransaction(zeroGasPriceTX1Sdr1), Optional.empty());
+    transactionsLarge.addTransaction(
+        createLocalPendingTransaction(zeroGasPriceTX1Sdr2), Optional.empty());
+
+    // the priority tx is selected first, even if it is the newest, and it takes too long
+    transactionsLarge.selectTransactions(
+        completedResults(
+            pendingTxs -> {
+              assertThat(pendingTxs.stream().map(PendingTransaction::getTransaction))
+                  .containsExactly(zeroGasPriceTX1Sdr2, zeroGasPriceTX1Sdr1);
+              return Map.of(pendingTxs.get(0), TX_EVALUATION_TOO_LONG);
+            }));
+
+    assertThat(getScore(transactionsLarge, zeroGasPriceTX1Sdr2)).isEqualTo((byte) (MAX_SCORE - 1));
+
+    // once penalized, having priority does not keep it ahead of the not penalized txs
+    transactionsLarge.selectTransactions(
+        completedResults(
+            pendingTxs -> {
+              assertThat(pendingTxs.stream().map(PendingTransaction::getTransaction))
+                  .containsExactly(zeroGasPriceTX1Sdr1, zeroGasPriceTX1Sdr2);
+              return Map.of();
+            }));
+  }
+
+  @Test
+  public void shouldPenalizeTransactionWhenItsLateSelectionResultCompletes() {
+    transactionsLarge.addTransaction(
+        createRemotePendingTransaction(zeroGasPriceTX1Sdr2), Optional.empty());
+    transactionsLarge.addTransaction(
+        createRemotePendingTransaction(zeroGasPriceTX1Sdr1), Optional.empty());
+
+    // the evaluation of the first tx is still running when the selection returns
+    final var lateResult = new CompletableFuture<TransactionSelectionResult>();
+    transactionsLarge.selectTransactions(pendingTxs -> Map.of(pendingTxs.get(0), lateResult));
+
+    assertThat(getScore(transactionsLarge, zeroGasPriceTX1Sdr2)).isEqualTo(MAX_SCORE);
+
+    // the tx is penalized only once its evaluation completes
+    lateResult.complete(TX_EVALUATION_TOO_LONG);
+
+    assertThat(getScore(transactionsLarge, zeroGasPriceTX1Sdr2)).isEqualTo((byte) (MAX_SCORE - 1));
+    transactionsLarge.selectTransactions(
+        completedResults(
+            pendingTxs -> {
+              assertThat(pendingTxs.stream().map(PendingTransaction::getTransaction))
+                  .containsExactly(zeroGasPriceTX1Sdr1, zeroGasPriceTX1Sdr2);
+              return Map.of();
+            }));
+  }
+
+  @Test
+  public void shouldNotPenalizeSelectedTransactions() {
+    transactionsLarge.addTransaction(
+        createRemotePendingTransaction(zeroGasPriceTX1Sdr2), Optional.empty());
+    transactionsLarge.addTransaction(
+        createRemotePendingTransaction(zeroGasPriceTX1Sdr1), Optional.empty());
+
+    transactionsLarge.selectTransactions(
+        completedResults(
+            pendingTxs -> Map.of(pendingTxs.get(0), SELECTED, pendingTxs.get(1), SELECTED)));
+
+    assertThat(transactionsLarge.getPendingTransactions())
+        .allSatisfy(pt -> assertThat(pt.getScore()).isEqualTo(MAX_SCORE));
+    transactionsLarge.selectTransactions(
+        completedResults(
+            pendingTxs -> {
+              assertThat(pendingTxs.stream().map(PendingTransaction::getTransaction))
+                  .containsExactly(zeroGasPriceTX1Sdr2, zeroGasPriceTX1Sdr1);
+              return Collections.emptyMap();
+            }));
   }
 
   @Test
@@ -1139,5 +1294,68 @@ public abstract class AbstractPendingTransactionsTestBase {
         .forEach(this::assertTransactionPending);
     assertThat(droppedTransactions)
         .containsExactly(lowGasPriceTransactions.get(lowGasPriceTransactions.size() - 1));
+  }
+
+  @Test
+  public void selectTransactionsSkipsTransactionsAfterNonceGap() {
+    final Transaction tx0 = transactionWithNonceSenderAndGasPrice(0, KEYS1, 10);
+    final Transaction tx1 = transactionWithNonceSenderAndGasPrice(1, KEYS1, 10);
+    final Transaction tx3 = transactionWithNonceSenderAndGasPrice(3, KEYS1, 20);
+
+    transactions.addTransaction(createRemotePendingTransaction(tx0), Optional.empty());
+    transactions.addTransaction(createRemotePendingTransaction(tx1), Optional.empty());
+    transactions.addTransaction(createRemotePendingTransaction(tx3), Optional.empty());
+
+    transactions.selectTransactions(
+        completedResults(
+            pendingTxs -> {
+              assertThat(pendingTxs)
+                  .map(PendingTransaction::getTransaction)
+                  .containsExactly(tx0, tx1);
+              return Collections.emptyMap();
+            }));
+  }
+
+  @Test
+  public void selectTransactionsOffersValidTxsAfterConfirmedReplacementPassesGap() {
+    final Account accountAtNonce0 = mock(Account.class);
+    when(accountAtNonce0.getNonce()).thenReturn(0L);
+
+    final Transaction tx0 = transactionWithNonceSenderAndGasPrice(0, KEYS1, 10);
+    final Transaction tx2 = transactionWithNonceSenderAndGasPrice(2, KEYS1, 10);
+    final Transaction tx3 = transactionWithNonceSenderAndGasPrice(3, KEYS1, 10);
+    final Transaction tx5 = transactionWithNonceSenderAndGasPrice(5, KEYS1, 10);
+
+    transactions.addTransaction(createRemotePendingTransaction(tx0), Optional.of(accountAtNonce0));
+    transactions.addTransaction(createRemotePendingTransaction(tx2), Optional.of(accountAtNonce0));
+    transactions.addTransaction(createRemotePendingTransaction(tx3), Optional.of(accountAtNonce0));
+    transactions.addTransaction(createRemotePendingTransaction(tx5), Optional.of(accountAtNonce0));
+
+    // A block confirms a different hash at nonce 0 and nonce 1; no new tx arrives from the sender
+    final Transaction tx0Replacement = transactionWithNonceSenderAndGasPrice(0, KEYS1, 20);
+    final Transaction tx1 = transactionWithNonceSenderAndGasPrice(1, KEYS1, 20);
+    transactions.manageBlockAdded(
+        mockBlockHeader(), List.of(tx0Replacement, tx1), List.of(), FeeMarket.legacy());
+
+    // Valid txs 2 and 3 must not be hidden behind the stale tx0/gap-at-1, while tx5 stays skipped
+    transactions.selectTransactions(
+        completedResults(
+            pendingTxs -> {
+              assertThat(pendingTxs)
+                  .map(PendingTransaction::getTransaction)
+                  .containsExactly(tx0, tx2, tx3);
+              return Collections.emptyMap();
+            }));
+
+    // Reorging those confirmed txs out rewinds the tracked nonce back behind the gap at 1
+    transactions.manageBlockAdded(
+        mockBlockHeader(), List.of(), List.of(tx0Replacement, tx1), FeeMarket.legacy());
+
+    transactions.selectTransactions(
+        completedResults(
+            pendingTxs -> {
+              assertThat(pendingTxs).map(PendingTransaction::getTransaction).containsExactly(tx0);
+              return Collections.emptyMap();
+            }));
   }
 }

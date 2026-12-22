@@ -140,7 +140,10 @@ public class EndLayer implements TransactionsLayer {
 
   @Override
   public PendingTransaction promoteFor(
-      final Address sender, final long nonce, final int[] remainingPromotionsPerType) {
+      final Address sender,
+      final long nonce,
+      final int[] remainingPromotionsPerType,
+      final Predicate<PendingTransaction> promotionFilter) {
     return null;
   }
 

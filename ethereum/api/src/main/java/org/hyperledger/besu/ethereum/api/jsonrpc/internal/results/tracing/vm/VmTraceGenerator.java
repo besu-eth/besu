@@ -14,6 +14,8 @@
  */
 package org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.tracing.vm;
 
+import static org.hyperledger.besu.evm.internal.Words.clampedToLong;
+
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.processor.TransactionTrace;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.Quantity;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.tracing.Trace;
@@ -25,6 +27,7 @@ import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.Iterator;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
@@ -63,9 +66,12 @@ public class VmTraceGenerator {
   private Trace generateTrace() {
     parentTraces.add(rootVmTrace);
     if (transactionTrace != null && !transactionTrace.getTraceFrames().isEmpty()) {
+      // The first opcode may be omitted from the operation list, so take the called code from its
+      // frame rather than from the first reported operation.
       transactionTrace
           .getTransaction()
           .getInit()
+          .or(() -> transactionTrace.getTraceFrames().get(0).getMaybeCode().map(Code::getBytes))
           .map(Bytes::toHexString)
           .ifPresent(rootVmTrace::setCode);
       final Iterator<TraceFrame> iter = transactionTrace.getTraceFrames().iterator();
@@ -95,13 +101,22 @@ public class VmTraceGenerator {
       generateTracingPush(report);
       generateTracingStorage(report);
       handleDepthIncreased(op, report, nextTraceFrame);
-      completeStep(frame, op, report);
+      completeStep(frame, nextTraceFrame, op, report);
+    }
+    // Virtual frames do not open a VM subtrace; omitted real opcodes still change depth.
+    if (!frame.isVirtualOperation()) {
       lastDepth = frame.getDepth();
     }
+    // Call resumption lookup indexes raw frames, including omitted operations.
+    currentIndex++;
   }
 
   private boolean mustIgnore(final TraceFrame frame) {
     if ("STOP".equals(frame.getOpcode()) && transactionTrace.getTraceFrames().size() == 1) {
+      return true;
+    } else if (frame.isVirtualOperation()) {
+      // synthetic frame, such as a transaction sent directly to a precompile or a root creation
+      // that failed before its first opcode: no opcode was executed
       return true;
     } else if (frame.getExceptionalHaltReason().isPresent()) {
       final Optional<ExceptionalHaltReason> haltReason = frame.getExceptionalHaltReason();
@@ -109,25 +124,46 @@ public class VmTraceGenerator {
           && haltReason.get() != ExceptionalHaltReason.INSUFFICIENT_GAS
           && haltReason.get() != ExceptionalHaltReason.ILLEGAL_STATE_CHANGE;
     } else {
-      return frame.isVirtualOperation();
+      return false;
     }
   }
 
   private void completeStep(
-      final TraceFrame frame, final VmOperation op, final VmOperationExecutionReport report) {
+      final TraceFrame frame,
+      final Optional<TraceFrame> nextTraceFrame,
+      final VmOperation op,
+      final VmOperationExecutionReport report) {
     // add the operation representation to the list of traces
-    final Optional<ExceptionalHaltReason> exceptionalHaltReason = frame.getExceptionalHaltReason();
-    if (frame.getDepth() > 0
-        && exceptionalHaltReason.isPresent()
-        && exceptionalHaltReason.get() == ExceptionalHaltReason.INSUFFICIENT_GAS) {
+    if (ranOutOfGas(frame, nextTraceFrame)) {
       op.setVmOperationExecutionReport(null);
+      op.setSub(null);
     } else {
       op.setVmOperationExecutionReport(report);
     }
     if (currentTrace != null) {
       currentTrace.add(op);
     }
-    currentIndex++;
+  }
+
+  private static boolean ranOutOfGas(
+      final TraceFrame frame, final Optional<TraceFrame> nextTraceFrame) {
+    return frame.getExceptionalHaltReason().orElse(null) == ExceptionalHaltReason.INSUFFICIENT_GAS
+        && halted(frame, nextTraceFrame);
+  }
+
+  /**
+   * Whether the opcode of this frame halted exceptionally, rather than only carrying a halt reason
+   * the tracer added after it completed. The tracer gives a precompile's halt reason to the CALL
+   * that ran it, the halt reason of a callee that fails before its first opcode to the CALL or
+   * CREATE that started it, and a failed code deposit's to the RETURN of the creation. An opcode
+   * that halts ends its call frame, and a RETURN that halts does so before it sets the frame's
+   * output, while a code deposit fails only for non-empty code.
+   */
+  private static boolean halted(final TraceFrame frame, final Optional<TraceFrame> nextTraceFrame) {
+    return frame.getExceptionalHaltReason().isPresent()
+        && frame.getPrecompiledGasCost().isEmpty()
+        && nextTraceFrame.map(next -> next.getDepth() < frame.getDepth()).orElse(true)
+        && !("RETURN".equals(frame.getOpcode()) && !frame.getOutputData().isEmpty());
   }
 
   private void handleDepthIncreased(
@@ -142,15 +178,11 @@ public class VmTraceGenerator {
       case "CALL":
       case "CREATE":
       case "CREATE2":
-        if (currentOperation.equals("CALL") || currentOperation.equals("DELEGATECALL")) {
-          findReturnInCall(currentTraceFrame, currentIndex)
-              .map(output -> new Mem(output.getOutputData().toHexString(), 0))
-              .ifPresent(report::setMem);
-        }
-
-        findLastFrameInCall(currentTraceFrame, currentIndex)
+        findLastFrameIndexInCall(currentTraceFrame, currentIndex)
             .ifPresent(
-                lastFrameInCall -> {
+                lastFrameIndex -> {
+                  final TraceFrame lastFrameInCall =
+                      transactionTrace.getTraceFrames().get(lastFrameIndex);
                   report.setUsed(lastFrameInCall.getGasRemaining());
                   lastFrameInCall
                       .getStack()
@@ -159,9 +191,7 @@ public class VmTraceGenerator {
                       .map(last -> Quantity.create(UInt256.fromHexString(last.toHexString())))
                       .ifPresent(report::singlePush);
                   if (!currentOperation.startsWith("CREATE")) {
-                    lastFrameInCall
-                        .getMaybeUpdatedMemory()
-                        .map(mem -> new Mem(mem.getValue().toHexString(), mem.getOffset()))
+                    callOutputMemory(transactionTrace.getTraceFrames().get(lastFrameIndex - 1))
                         .ifPresent(report::setMem);
                   }
                 });
@@ -170,6 +200,11 @@ public class VmTraceGenerator {
           if (nextTraceFrame.map(TraceFrame::getDepth).orElse(0) > currentTraceFrame.getDepth()) {
             op.setCost(currentTraceFrame.getGasRemainingPostExecution() + op.getCost());
             final VmTrace newSubTrace = new VmTrace();
+            // The child's first opcode may be omitted from the operation list.
+            nextTraceFrame
+                .flatMap(TraceFrame::getMaybeCode)
+                .map(code -> code.getBytes().toHexString())
+                .ifPresent(newSubTrace::setCode);
             parentTraces.addLast(newSubTrace);
             op.setSub(newSubTrace);
           } else if (currentTraceFrame.getDepth() == 0) {
@@ -229,23 +264,45 @@ public class VmTraceGenerator {
 
   private void generateTracingMemory(final VmOperationExecutionReport report) {
     switch (currentOperation) {
-      case "CALLDATACOPY":
-      case "CODECOPY":
-      case "EXTCODECOPY":
       case "MLOAD":
       case "MSTORE":
       case "MSTORE8":
+        addUpdatedMemory(report);
+        break;
+      case "CALLDATACOPY":
+      case "CODECOPY":
+      case "EXTCODECOPY":
       case "RETURNDATACOPY":
-        currentTraceFrame
-            .getMaybeUpdatedMemory()
-            .map(
-                updatedMemory ->
-                    new Mem(updatedMemory.getValue().toHexString(), updatedMemory.getOffset()))
-            .ifPresent(report::setMem);
+      case "MCOPY":
+        if (copyWroteMemory()) {
+          addUpdatedMemory(report);
+        }
         break;
       default:
         break;
     }
+  }
+
+  private void addUpdatedMemory(final VmOperationExecutionReport report) {
+    currentTraceFrame
+        .getMaybeUpdatedMemory()
+        .map(
+            updatedMemory ->
+                new Mem(updatedMemory.getValue().toHexString(), updatedMemory.getOffset()))
+        .ifPresent(report::setMem);
+  }
+
+  /**
+   * A zero-length copy leaves the preceding CALL's return data in the frame's memory update. Check
+   * the length on the pre-execution stack before attributing that write to the copy.
+   */
+  private boolean copyWroteMemory() {
+    // The stack holds [..., length, src, dst] with an extra address on top for EXTCODECOPY.
+    final int depth = currentOperation.equals("EXTCODECOPY") ? 4 : 3;
+    return currentTraceFrame
+        .getStack()
+        .map(stack -> stack.length >= depth && !stack[stack.length - depth].isZero())
+        .orElse(true);
   }
 
   private void generateTracingPush(final VmOperationExecutionReport report) {
@@ -292,34 +349,55 @@ public class VmTraceGenerator {
   }
 
   /**
-   * Find the last frame in the call.
+   * The memory a CALL-family operation wrote: its output window, filled with as much of the
+   * callee's output as fits. The frame the caller resumes with reports only the last memory write
+   * before it, which is its own if that opcode writes memory.
+   *
+   * @param calleeLastFrame the frame preceding the caller's resumption: the callee's last opcode,
+   *     or the CALL itself when no callee opcode ran
+   * @return the written memory, empty when nothing was copied
+   */
+  private Optional<Mem> callOutputMemory(final TraceFrame calleeLastFrame) {
+    final Bytes output =
+        calleeLastFrame.getDepth() == currentTraceFrame.getDepth() + 1
+            ? calleeLastFrame.getOutputData()
+            : currentTraceFrame.getPrecompileOutputData().orElse(Bytes.EMPTY);
+    // the traced stack is the pre-execution snapshot, bottom to top:
+    // [..., outSize, outOffset, inSize, inOffset, (value,) address, gas]
+    final int outOffsetDepth =
+        currentOperation.equals("CALL") || currentOperation.equals("CALLCODE") ? 6 : 5;
+    return currentTraceFrame
+        .getStack()
+        .filter(stack -> stack.length > outOffsetDepth)
+        .flatMap(
+            stack -> {
+              final long copied =
+                  Math.min(clampedToLong(stack[stack.length - outOffsetDepth - 1]), output.size());
+              return copied == 0
+                  ? Optional.empty()
+                  : Optional.of(
+                      new Mem(
+                          output.slice(0, (int) copied).toHexString(),
+                          clampedToLong(stack[stack.length - outOffsetDepth])));
+            });
+  }
+
+  /**
+   * Find the index of the last frame in the call.
    *
    * @param callFrame the CALL frame
    * @param callIndex the CALL frame index
-   * @return an {@link Optional} of {@link TraceFrame} containing the last frame in the call.
+   * @return the index of the frame the caller resumes with, if any.
    */
-  private Optional<TraceFrame> findLastFrameInCall(
-      final TraceFrame callFrame, final int callIndex) {
+  private OptionalInt findLastFrameIndexInCall(final TraceFrame callFrame, final int callIndex) {
     for (int i = callIndex; i < transactionTrace.getTraceFrames().size(); i++) {
       if (i + 1 < transactionTrace.getTraceFrames().size()) {
         final TraceFrame next = transactionTrace.getTraceFrames().get(i + 1);
         if (next.getPc() == (callFrame.getPc() + 1) && next.getDepth() == callFrame.getDepth()) {
-          return Optional.of(next);
+          return OptionalInt.of(i + 1);
         }
       }
     }
-    return Optional.empty();
-  }
-
-  private Optional<TraceFrame> findReturnInCall(final TraceFrame callFrame, final int callIndex) {
-    for (int i = callIndex; i < transactionTrace.getTraceFrames().size(); i++) {
-      if (i + 1 < transactionTrace.getTraceFrames().size()) {
-        final TraceFrame next = transactionTrace.getTraceFrames().get(i + 1);
-        if (next.getOpcode().equals("RETURN") && next.getDepth() == callFrame.getDepth()) {
-          return Optional.of(next);
-        }
-      }
-    }
-    return Optional.empty();
+    return OptionalInt.empty();
   }
 }

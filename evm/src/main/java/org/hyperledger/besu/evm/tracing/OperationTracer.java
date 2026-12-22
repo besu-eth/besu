@@ -174,15 +174,25 @@ public interface OperationTracer {
   }
 
   /**
-   * Check whether the tracer follows execution operation by operation. EVM v2 calls {@link
-   * #tracePreExecution} and {@link #tracePostExecution}, sets the frame's current operation and
-   * records the memory and storage updates read through {@link MessageFrame#getMaybeUpdatedMemory}
-   * and {@link MessageFrame#getMaybeUpdatedStorage} only for tracers that do, so a tracer that only
-   * uses transaction or call hooks can return false to keep that work out of every operation.
+   * Check whether the tracer follows execution operation by operation. This method fully controls
+   * whether {@link #tracePreExecution} and {@link #tracePostExecution} tracer callbacks fire. If
+   * this method returns `true` but {@link #isEnabled()} returns `false`, {@link #tracePreExecution}
+   * and {@link #tracePostExecution} would still fire.
    *
    * @return true if the tracer needs the per-operation calls, by default whether it is enabled
    */
   default boolean tracesOperations() {
     return isEnabled();
+  }
+
+  /**
+   * Check whether EVM v2 may share one journal between the call frames of a transaction this tracer
+   * follows. A tracer that reads or changes the world state through the frames and world views it
+   * is given must not allow it, since the journal keeps the frames apart only for the running one.
+   *
+   * @return true if the call frames may share a journal, by default whether the tracer is disabled
+   */
+  default boolean allowsJournal() {
+    return !isEnabled();
   }
 }

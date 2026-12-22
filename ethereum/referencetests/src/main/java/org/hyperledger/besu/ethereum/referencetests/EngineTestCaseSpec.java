@@ -23,6 +23,7 @@ import org.hyperledger.besu.ethereum.core.Block;
 import org.hyperledger.besu.ethereum.core.BlockBody;
 import org.hyperledger.besu.ethereum.core.Difficulty;
 import org.hyperledger.besu.ethereum.core.InMemoryKeyValueStorageProvider;
+import org.hyperledger.besu.ethereum.core.plugins.PluginProvidedServices;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.code.BonsaiCodeCache;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.provider.BonsaiWorldStateProvider;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiWorldStateKeyValueStorage;
@@ -32,13 +33,10 @@ import org.hyperledger.besu.ethereum.worldstate.ImmutableExtraStorageConfigurati
 import org.hyperledger.besu.ethereum.worldstate.WorldStateArchive;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
-import org.hyperledger.besu.plugin.ServiceManager;
-import org.hyperledger.besu.plugin.services.BesuService;
 import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
 
 import java.util.Iterator;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 
@@ -47,6 +45,7 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Represents an engine test fixture (blockchain_test_engine format) containing engine API payloads
@@ -54,19 +53,6 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
  */
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class EngineTestCaseSpec {
-
-  // Shared no-op ServiceManager — avoids anonymous class allocation per test
-  private static final ServiceManager SHARED_SERVICE_MANAGER =
-      new ServiceManager() {
-        @Override
-        public <T extends BesuService> void addService(
-            final Class<T> serviceType, final T service) {}
-
-        @Override
-        public <T extends BesuService> Optional<T> getService(final Class<T> serviceType) {
-          return Optional.empty();
-        }
-      };
 
   // Shared no-op trie loader — stateless, safe to reuse
   private static final NoOpBonsaiCachedMerkleTrieLoader SHARED_TRIE_LOADER =
@@ -114,9 +100,10 @@ public class EngineTestCaseSpec {
   }
 
   /**
-   * Builds {@link BlobScheduleOptions} from the fixture's {@code config.blobSchedule}. Fork keys
-   * are lower-cased because Besu reads them as {@code cancun}/{@code prague}/{@code bpo1}..{@code
-   * bpo5} whereas fixtures use {@code Cancun}/{@code BPO1} etc.
+   * Builds {@link BlobScheduleOptions} from the fixture's {@code config.blobSchedule}. Fork keys go
+   * through {@link ReferenceTestProtocolSchedules#blobScheduleKey} because Besu reads them as
+   * {@code cancun}/{@code prague}/{@code bpo1}..{@code bpo5} whereas fixtures use {@code
+   * Cancun}/{@code BPO1} etc.
    *
    * @return the blob schedule options, or empty when the fixture carries no blob schedule
    */
@@ -140,7 +127,7 @@ public class EngineTestCaseSpec {
       entry.put("target", asInt(value.get("target")));
       entry.put("max", asInt(value.get("max")));
       entry.put("basefeeupdatefraction", asInt(value.get("baseFeeUpdateFraction")));
-      root.set(fork.getKey().toLowerCase(Locale.ROOT), entry);
+      root.set(ReferenceTestProtocolSchedules.blobScheduleKey(fork.getKey()), entry);
     }
     return Optional.of(new BlobScheduleOptions(root));
   }
@@ -213,7 +200,7 @@ public class EngineTestCaseSpec {
                 .maxLayersToLoad(engineNewPayloads != null ? (long) engineNewPayloads.length : 0L)
                 .build(),
             SHARED_TRIE_LOADER,
-            SHARED_SERVICE_MANAGER,
+            PluginProvidedServices.NONE,
             EvmConfiguration.DEFAULT,
             new BonsaiCodeCache());
 
@@ -283,7 +270,7 @@ public class EngineTestCaseSpec {
     }
 
     /** Returns the versioned hashes from params[1] (V3+), or null. */
-    public List<String> getVersionedHashes() {
+    public @Nullable List<String> getVersionedHashes() {
       if (params != null && params.length > 1 && params[1].isArray()) {
         var result = new java.util.ArrayList<String>();
         params[1].forEach(node -> result.add(node.asText()));
@@ -293,7 +280,7 @@ public class EngineTestCaseSpec {
     }
 
     /** Returns the parent beacon block root from params[2] (V3+), or null. */
-    public String getBeaconRoot() {
+    public @Nullable String getBeaconRoot() {
       if (params != null && params.length > 2 && params[2].isTextual()) {
         return params[2].asText();
       }
@@ -301,7 +288,7 @@ public class EngineTestCaseSpec {
     }
 
     /** Returns the execution requests from params[3] (V4+), or null. */
-    public List<String> getExecutionRequests() {
+    public @Nullable List<String> getExecutionRequests() {
       if (params != null && params.length > 3 && params[3].isArray()) {
         var result = new java.util.ArrayList<String>();
         params[3].forEach(node -> result.add(node.asText()));

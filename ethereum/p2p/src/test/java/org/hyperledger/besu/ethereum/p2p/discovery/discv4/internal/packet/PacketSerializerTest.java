@@ -19,6 +19,7 @@ import org.hyperledger.besu.crypto.SECPSignature;
 import org.hyperledger.besu.ethereum.p2p.discovery.discv4.Endpoint;
 import org.hyperledger.besu.ethereum.p2p.discovery.discv4.internal.DiscoveryPeerV4;
 import org.hyperledger.besu.ethereum.p2p.discovery.discv4.internal.PacketType;
+import org.hyperledger.besu.ethereum.p2p.discovery.discv4.internal.PeerDiscoveryController;
 import org.hyperledger.besu.ethereum.p2p.discovery.discv4.internal.packet.enrrequest.EnrRequestPacketDataFactory;
 import org.hyperledger.besu.ethereum.p2p.discovery.discv4.internal.packet.enrrequest.EnrRequestPacketDataRlpWriter;
 import org.hyperledger.besu.ethereum.p2p.discovery.discv4.internal.packet.enrresponse.EnrResponsePacketDataFactory;
@@ -44,8 +45,10 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.util.List;
 import java.util.Optional;
+import java.util.stream.IntStream;
 
 import org.apache.tuweni.bytes.Bytes;
+import org.apache.tuweni.bytes.Bytes32;
 import org.apache.tuweni.units.bigints.UInt64;
 import org.ethereum.beacon.discovery.schema.EnrField;
 import org.ethereum.beacon.discovery.schema.IdentitySchemaInterpreter;
@@ -187,6 +190,33 @@ public class PacketSerializerTest {
     String expectedResult =
         "0xc6dce7f54086fb7537a9c2793fd7938b057888442109304ea463017c6265e743000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000020004f852f84df84b840a00000182765f80b840989898989898989898989898989898989898989898989898989898989898989898989898989898989898989898989898989898989898989898989898989898988201c8";
     Assertions.assertEquals(expectedResult, result.toHexString());
+  }
+
+  @Test
+  public void neighborsPacketWithMaxIpv6PeersFitsInMaxPacketSize() {
+    final NeighborsPacketDataFactory packetDataFactory =
+        new NeighborsPacketDataFactory(
+            new DiscoveryPeersValidator(), new ExpiryValidator(clock), clock);
+    final List<DiscoveryPeerV4> peers =
+        IntStream.range(0, PeerDiscoveryController.MAX_NEIGHBORS_PER_PACKET)
+            .mapToObj(
+                i ->
+                    DiscoveryPeerV4.fromIdAndEndpoint(
+                        Bytes.repeat((byte) i, 64),
+                        new Endpoint("2001:db8::" + (i + 1), 30303, Optional.of(30303))))
+            .toList();
+    // An expiration in four bytes, as a current UNIX time takes.
+    final PacketData data = packetDataFactory.create(peers, 0xffffffffL);
+    final SECPSignature signature =
+        SECPSignature.create(BigInteger.ONE, BigInteger.TWO, (byte) 0x00, BigInteger.valueOf(4));
+    final Packet packet =
+        new Packet(
+            PacketType.NEIGHBORS, data, Bytes32.ZERO, signature, Mockito.mock(SECPPublicKey.class));
+
+    final Bytes result = packetSerializer.encode(packet);
+
+    Assertions.assertTrue(
+        result.size() <= 1280, "NEIGHBORS packet has " + result.size() + " bytes");
   }
 
   @Test

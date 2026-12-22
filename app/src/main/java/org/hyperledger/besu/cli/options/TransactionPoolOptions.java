@@ -114,7 +114,7 @@ public class TransactionPoolOptions implements CLIOptions<TransactionPoolConfigu
   @CommandLine.Option(
       names = {RPC_TX_FEECAP},
       description =
-          "Maximum transaction fees (in Wei) accepted for transaction submitted through RPC (default: ${DEFAULT-VALUE})")
+          "Maximum transaction fees (in Wei) accepted for transaction submitted through RPC. A value of 0 caps fees to 0, rejecting any transaction with a positive gas price (default: ${DEFAULT-VALUE})")
   private Wei txFeeCap = TransactionPoolConfiguration.DEFAULT_RPC_TX_FEE_CAP;
 
   @CommandLine.Option(
@@ -286,6 +286,10 @@ public class TransactionPoolOptions implements CLIOptions<TransactionPoolConfigu
         "--Xpeer-tracker-forget-evicted-txs";
     private static final String TX_POOL_SAVE_RESTORE_TIMEOUT_FLAG =
         "--Xtx-pool-save-restore-timeout";
+    private static final String TX_POOL_FULL_BROADCAST_MAX_PEERS_FLAG =
+        "--Xtx-pool-full-broadcast-max-peers";
+    private static final String TX_POOL_RELAY_REMOTE_AS_HASHES_FLAG =
+        "--Xtx-pool-relay-remote-as-hashes";
 
     @CommandLine.Option(
         names = {TX_MESSAGE_KEEP_ALIVE_SEC_FLAG},
@@ -343,6 +347,26 @@ public class TransactionPoolOptions implements CLIOptions<TransactionPoolConfigu
             "Timeout in milliseconds for acquiring the disk access lock during txpool save/restore operations (default: ${DEFAULT-VALUE})")
     private Duration saveRestoreTimeout =
         TransactionPoolConfiguration.Unstable.DEFAULT_SAVE_RESTORE_TIMEOUT;
+
+    @CommandLine.Option(
+        names = {TX_POOL_FULL_BROADCAST_MAX_PEERS_FLAG},
+        paramLabel = "<INTEGER>",
+        hidden = true,
+        description =
+            "When the peer count is at most this threshold, send full transactions to every peer instead of sqrt(peers) (default: ${DEFAULT-VALUE})")
+    private int fullBroadcastMaxPeers =
+        TransactionPoolConfiguration.Unstable.DEFAULT_FULL_BROADCAST_MAX_PEERS;
+
+    @CommandLine.Option(
+        names = {TX_POOL_RELAY_REMOTE_AS_HASHES_FLAG},
+        paramLabel = "<BOOLEAN>",
+        hidden = true,
+        description =
+            "Relay transactions received from peers as hash announcements only, when the peer count is at most --Xtx-pool-full-broadcast-max-peers (default: ${DEFAULT-VALUE})",
+        arity = "0..1",
+        fallbackValue = "true")
+    private boolean relayRemoteAsHashes =
+        TransactionPoolConfiguration.Unstable.DEFAULT_RELAY_REMOTE_AS_HASHES;
   }
 
   private TransactionPoolOptions() {}
@@ -413,6 +437,8 @@ public class TransactionPoolOptions implements CLIOptions<TransactionPoolConfigu
     options.unstableOptions.peerTrackerForgetEvictedTxs =
         config.getUnstable().getPeerTrackerForgetEvictedTxs();
     options.unstableOptions.saveRestoreTimeout = config.getUnstable().getSaveRestoreTimeout();
+    options.unstableOptions.fullBroadcastMaxPeers = config.getUnstable().getFullBroadcastMaxPeers();
+    options.unstableOptions.relayRemoteAsHashes = config.getUnstable().getRelayRemoteAsHashes();
     return options;
   }
 
@@ -507,6 +533,8 @@ public class TransactionPoolOptions implements CLIOptions<TransactionPoolConfigu
                     Optional.ofNullable(unstableOptions.peerTrackerForgetEvictedTxs)
                         .orElse(deriveDefaultPeersTrackerForgetEvictedTxs(txPoolImplementation)))
                 .saveRestoreTimeout(unstableOptions.saveRestoreTimeout)
+                .fullBroadcastMaxPeers(unstableOptions.fullBroadcastMaxPeers)
+                .relayRemoteAsHashes(unstableOptions.relayRemoteAsHashes)
                 .build())
         .build();
   }

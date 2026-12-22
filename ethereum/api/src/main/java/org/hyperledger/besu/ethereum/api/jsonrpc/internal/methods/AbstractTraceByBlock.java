@@ -24,6 +24,7 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.TraceTypePa
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.processor.TransactionTrace;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.TraceCallResult;
+import org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.tracing.TracingUtils;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.tracing.diff.StateTraceGenerator;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.tracing.flat.FlatTrace;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.tracing.flat.FlatTraceGenerator;
@@ -90,9 +91,7 @@ public abstract class AbstractTraceByBlock extends AbstractBlockParameterMethod
       final Block block) {
     final TraceCallResult.Builder builder = TraceCallResult.builder();
 
-    transactionTrace
-        .getResult()
-        .getRevertReason()
+    TracingUtils.revertReasonUnlessHalted(transactionTrace.getResult())
         .ifPresentOrElse(
             revertReason -> builder.output(revertReason.toHexString()),
             () -> builder.output(simulatorResult.getOutput().toString()));
@@ -105,7 +104,7 @@ public abstract class AbstractTraceByBlock extends AbstractBlockParameterMethod
 
     if (traceTypes.contains(TraceType.TRACE)) {
       FlatTraceGenerator.generateFromTransactionTrace(
-              protocolSchedule, transactionTrace, block, new AtomicInteger(), false)
+              protocolSchedule, transactionTrace, block, new AtomicInteger())
           .forEachOrdered(trace -> builder.addTrace((FlatTrace) trace));
     }
 

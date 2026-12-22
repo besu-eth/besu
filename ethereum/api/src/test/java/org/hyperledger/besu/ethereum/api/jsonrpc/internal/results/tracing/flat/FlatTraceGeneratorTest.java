@@ -136,6 +136,18 @@ public class FlatTraceGeneratorTest {
         TraceFrame.from(frame(opcode, 0xf1, 0))
             .setIsPrecompile(true)
             .setExceptionalHaltReason(Optional.of(ExceptionalHaltReason.PRECOMPILE_ERROR))
+            // The call's arguments, top last: no value is transferred to precompile 0x04.
+            .setStack(
+                Optional.of(
+                    new Bytes[] {
+                      Bytes.of(0),
+                      Bytes.of(0),
+                      Bytes.of(0),
+                      Bytes.of(0),
+                      Bytes.of(0),
+                      Bytes.of(4),
+                      Bytes.of(0xff)
+                    }))
             .build();
     final TransactionTrace transactionTrace =
         new TransactionTrace(
@@ -185,6 +197,49 @@ public class FlatTraceGeneratorTest {
     Assertions.assertThat(traces.get(0) instanceof FlatTrace).isTrue();
     Assertions.assertThat(((FlatTrace) traces.get(0)).getRevertReason())
         .isEqualTo(revertReason.toHexString());
+  }
+
+  @Test
+  public void truncatedOutOfGasCreateUsesTransactionResultNotOpenContext() {
+    // --rpc-max-trace-steps can end the frame list mid-initcode (e.g. an infinite JUMP loop).
+    // The open create context must not be reported as a successful deploy with gasUsed 0.
+    final Bytes initCode = Bytes.fromHexString("0x5b600056");
+    Mockito.when(transaction.getSender()).thenReturn(Address.ZERO);
+    Mockito.when(transaction.getNonce()).thenReturn(0L);
+    Mockito.when(transaction.getTo()).thenReturn(Optional.empty());
+    Mockito.when(transaction.getInit()).thenReturn(Optional.of(initCode));
+    Mockito.when(transactionProcessingResult.isSuccessful()).thenReturn(false);
+    Mockito.when(transactionProcessingResult.getExceptionalHaltReason())
+        .thenReturn(Optional.of(ExceptionalHaltReason.INSUFFICIENT_GAS));
+    Mockito.when(transactionProcessingResult.getRevertReason()).thenReturn(Optional.empty());
+    Mockito.when(transactionProcessingResult.getGasRemaining()).thenReturn(0L);
+    Mockito.when(transactionProcessingResult.getOutput()).thenReturn(Bytes.EMPTY);
+
+    final TraceFrame firstStep =
+        TraceFrame.builder()
+            .setOpcode("JUMPDEST")
+            .setOpcodeNumber(0x5b)
+            .setDepth(0)
+            .setGasRemaining(4_000_000L)
+            .setGasCost(OptionalLong.of(1L))
+            .setValue(Wei.ZERO)
+            .setInputData(initCode)
+            .setOutputData(Bytes.EMPTY)
+            .build();
+
+    final TransactionTrace transactionTrace =
+        new TransactionTrace(transaction, transactionProcessingResult, List.of(firstStep));
+
+    final FlatTrace trace =
+        (FlatTrace)
+            FlatTraceGenerator.generateFromTransactionTrace(
+                    null, transactionTrace, null, new AtomicInteger())
+                .toList()
+                .getFirst();
+
+    Assertions.assertThat(trace.getType()).isEqualTo("create");
+    Assertions.assertThat(trace.getError()).isEqualTo("Out of gas");
+    Assertions.assertThat(trace.getResult()).isNull();
   }
 
   @Test

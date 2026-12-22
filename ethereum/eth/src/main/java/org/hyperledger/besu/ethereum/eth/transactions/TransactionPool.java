@@ -23,6 +23,7 @@ import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason
 import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason.EXCEEDS_MAX_TX_BYTES;
 import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason.INTERNAL_ERROR;
 import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason.TRANSACTION_ALREADY_KNOWN;
+import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason.TX_POOL_DISABLED;
 import static org.hyperledger.besu.ethereum.worldstate.WorldStateQueryParams.withBlockHeaderAndNoUpdateNodeHead;
 
 import org.hyperledger.besu.datatypes.Address;
@@ -37,6 +38,7 @@ import org.hyperledger.besu.ethereum.chain.BlockAddedObserver;
 import org.hyperledger.besu.ethereum.chain.MutableBlockchain;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.Transaction;
+import org.hyperledger.besu.ethereum.core.encoding.CodeDelegationListLimit;
 import org.hyperledger.besu.ethereum.core.encoding.EncodingContext;
 import org.hyperledger.besu.ethereum.core.kzg.BlobProofBundle;
 import org.hyperledger.besu.ethereum.core.kzg.CKZG4844Helper;
@@ -45,7 +47,9 @@ import org.hyperledger.besu.ethereum.core.kzg.KZGProof;
 import org.hyperledger.besu.ethereum.eth.manager.EthContext;
 import org.hyperledger.besu.ethereum.eth.manager.EthPeer;
 import org.hyperledger.besu.ethereum.eth.manager.EthScheduler;
+import org.hyperledger.besu.ethereum.eth.transactions.TransactionEventNotifier.ListenerSubscription;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
+import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
 import org.hyperledger.besu.ethereum.mainnet.TransactionValidationParams;
 import org.hyperledger.besu.ethereum.mainnet.TransactionValidator;
 import org.hyperledger.besu.ethereum.mainnet.ValidationResult;
@@ -58,6 +62,7 @@ import org.hyperledger.besu.ethereum.trie.MerkleTrieException;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.BonsaiWorldState;
 import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.plugin.data.AddedBlockContext.EventType;
+import org.hyperledger.besu.plugin.services.OrderingGroup;
 
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
@@ -122,6 +127,8 @@ public class TransactionPool implements BlockAddedObserver {
   private final TransactionPoolConfiguration configuration;
   private final AtomicBoolean isPoolEnabled = new AtomicBoolean(false);
   private final Object enableDisableLock = new Object();
+  // run once by startTransactionHandling(); set by the factory, which owns the message handlers
+  private final AtomicReference<Runnable> transactionHandlingStarter = new AtomicReference<>();
   private final TransactionEventNotifier eventNotifier;
   private volatile OptionalLong subscribeConnectId = OptionalLong.empty();
   private final SaveRestoreManager saveRestoreManager = new SaveRestoreManager();
@@ -239,7 +246,7 @@ public class TransactionPool implements BlockAddedObserver {
         .log();
 
     if (!addedTransactions.isEmpty()) {
-      transactionBroadcaster.onTransactionsAdded(addedTransactions);
+      transactionBroadcaster.onRemoteTransactionsAdded(addedTransactions);
     }
     return validationResults;
   }
@@ -267,6 +274,16 @@ public class TransactionPool implements BlockAddedObserver {
       final boolean isLocal,
       final boolean hasPriority,
       final byte score) {
+
+    if (!isEnabled()) {
+      // refuse before validating, so no plugin validator runs while the pool is disabled
+      LOG.atTrace()
+          .setMessage("Discard transaction {}, pool disabled")
+          .addArgument(baseTransaction::toTraceLog)
+          .log();
+      metrics.incrementRejected(isLocal, hasPriority, TX_POOL_DISABLED, "txpool");
+      return new AdditionOutcome(ValidationResult.invalid(TX_POOL_DISABLED), baseTransaction);
+    }
 
     if (pendingTransactions.containsTransaction(baseTransaction)) {
       LOG.atTrace()
@@ -386,13 +403,22 @@ public class TransactionPool implements BlockAddedObserver {
     return eventNotifier.subscribePendingTransactionAdded(listener);
   }
 
-  public long subscribePendingTransactionsAsync(final PendingTransactionAddedListener listener) {
+  public ListenerSubscription subscribePendingTransactionsAsync(
+      final PendingTransactionAddedListener listener) {
     return eventNotifier.subscribePendingTransactionAddedAsync(listener);
   }
 
-  public long subscribePendingTransactionsAsync(
+  public ListenerSubscription subscribePendingTransactionsAsync(
       final PendingTransactionAddedListener listener, final String listenerName) {
     return eventNotifier.subscribePendingTransactionAddedAsync(listener, listenerName);
+  }
+
+  public ListenerSubscription subscribePendingTransactionsAsync(
+      final PendingTransactionAddedListener listener,
+      final String listenerName,
+      final OrderingGroup orderingGroup) {
+    return eventNotifier.subscribePendingTransactionAddedAsync(
+        listener, listenerName, orderingGroup);
   }
 
   public void unsubscribePendingTransactions(final long id) {
@@ -403,13 +429,22 @@ public class TransactionPool implements BlockAddedObserver {
     return eventNotifier.subscribePendingTransactionDropped(listener);
   }
 
-  public long subscribeDroppedTransactionsAsync(final PendingTransactionDroppedListener listener) {
+  public ListenerSubscription subscribeDroppedTransactionsAsync(
+      final PendingTransactionDroppedListener listener) {
     return eventNotifier.subscribePendingTransactionDroppedAsync(listener);
   }
 
-  public long subscribeDroppedTransactionsAsync(
+  public ListenerSubscription subscribeDroppedTransactionsAsync(
       final PendingTransactionDroppedListener listener, final String listenerName) {
     return eventNotifier.subscribePendingTransactionDroppedAsync(listener, listenerName);
+  }
+
+  public ListenerSubscription subscribeDroppedTransactionsAsync(
+      final PendingTransactionDroppedListener listener,
+      final String listenerName,
+      final OrderingGroup orderingGroup) {
+    return eventNotifier.subscribePendingTransactionDroppedAsync(
+        listener, listenerName, orderingGroup);
   }
 
   public void unsubscribeDroppedTransactions(final long id) {
@@ -447,19 +482,77 @@ public class TransactionPool implements BlockAddedObserver {
 
   private void processBlockAddedEvent(final BlockAddedEvent e) {
     final long started = System.currentTimeMillis();
-    pendingTransactions.manageBlockAdded(
-        e.getHeader(),
-        e.getAddedTransactions(),
-        e.getRemovedTransactions(),
-        protocolSchedule.getByBlockHeader(e.getHeader()).getFeeMarket());
-    delegationLimits.ifPresent(
-        limits -> limits.blockAdded(e.getHeader(), e.getAddedTransactions()));
+    final FeeMarket feeMarket = protocolSchedule.getByBlockHeader(e.getHeader()).getFeeMarket();
+    if (e.isDeepChainReorg()) {
+      manageDeepChainReorg(e, feeMarket);
+    } else {
+      pendingTransactions.manageBlockAdded(
+          e.getHeader(), e.getAddedTransactions(), e.getRemovedTransactions(), feeMarket);
+      delegationLimits.ifPresent(
+          limits -> limits.blockAdded(e.getHeader(), e.getAddedTransactions()));
+    }
+
     reAddTransactions(e.getRemovedTransactions());
     LOG.atTrace()
         .setMessage("Block added event {} processed in {}ms")
         .addArgument(e)
         .addArgument(() -> System.currentTimeMillis() - started)
         .log();
+  }
+
+  private void manageDeepChainReorg(final BlockAddedEvent e, final FeeMarket feeMarket) {
+    final Set<Address> senders = pendingTransactions.getSenders();
+    final Optional<Map<Address, Long>> maybeSenderNonces = senderNoncesAt(e.getHeader(), senders);
+    if (maybeSenderNonces.isPresent()) {
+      pendingTransactions.manageDeepChainReorg(e.getHeader(), maybeSenderNonces.get(), feeMarket);
+    } else {
+      pendingTransactions.manageBlockAdded(
+          e.getHeader(), e.getAddedTransactions(), e.getRemovedTransactions(), feeMarket);
+    }
+
+    delegationLimits.ifPresent(limits -> limits.deepChainReorg(e.getHeader(), senders));
+  }
+
+  /**
+   * Reads the nonces at a block of the senders with pending transactions.
+   *
+   * @param blockHeader the block to read the nonces at
+   * @param senders the senders with pending transactions
+   * @return the nonces, or empty if the world state at the block can not be read
+   */
+  private Optional<Map<Address, Long>> senderNoncesAt(
+      final BlockHeader blockHeader, final Set<Address> senders) {
+    try {
+      final var maybeWorldState =
+          protocolContext
+              .getWorldStateArchive()
+              .getWorldState(withBlockHeaderAndNoUpdateNodeHead(blockHeader));
+      if (maybeWorldState.isEmpty()) {
+        LOG.atDebug()
+            .setMessage(
+                "World state at {} unavailable, only the transactions of the new head are confirmed")
+            .addArgument(blockHeader::toLogString)
+            .log();
+        return Optional.empty();
+      }
+
+      try (final var worldState = maybeWorldState.get()) {
+        final Map<Address, Long> senderNonces = HashMap.newHashMap(senders.size());
+        for (final Address sender : senders) {
+          final Account account = worldState.get(sender);
+          if (account != null) {
+            senderNonces.put(sender, account.getNonce());
+          }
+        }
+        return Optional.of(senderNonces);
+      }
+    } catch (final Exception ex) {
+      LOG.error(
+          "Error reading the sender nonces at {}, only the transactions of the new head are confirmed",
+          blockHeader.toLogString(),
+          ex);
+      return Optional.empty();
+    }
   }
 
   private void reAddTransactions(final List<Transaction> reAddTransactions) {
@@ -493,6 +586,34 @@ public class TransactionPool implements BlockAddedObserver {
             () ->
                 reAddedTxs.stream().map(Transaction::toTraceLog).collect(Collectors.joining("; ")))
         .log();
+  }
+
+  /**
+   * The longest EIP-7702 authorization list a transaction received from a peer can carry and still
+   * be valid. Peer messages are decoded against this limit, so a list that can never be valid is
+   * refused, and the peer disconnected, before any of its entries is decoded.
+   *
+   * <p>The limit follows the gas rules of the fork at the chain head, the fork this pool validates
+   * against, so a repricing of authorizations moves it. The next scheduled fork is allowed too, so
+   * that around a fork transition a transaction valid under the new rules is never refused.
+   *
+   * @return the limit for transactions received now
+   */
+  public CodeDelegationListLimit codeDelegationListLimit() {
+    final BlockHeader chainHead = protocolContext.getBlockchain().getChainHeadHeader();
+    final long blockGasLimit = chainHead.getGasLimit();
+    final CodeDelegationListLimit current =
+        codeDelegationListLimit(protocolSchedule.getByBlockHeader(chainHead), blockGasLimit);
+    return protocolSchedule
+        .getNextProtocolSpec(chainHead.getTimestamp())
+        .map(next -> current.or(codeDelegationListLimit(next.spec(), blockGasLimit)))
+        .orElse(current);
+  }
+
+  private static CodeDelegationListLimit codeDelegationListLimit(
+      final ProtocolSpec protocolSpec, final long blockGasLimit) {
+    return CodeDelegationListLimit.forFork(
+        protocolSpec.getGasCalculator(), protocolSpec.getGasLimitCalculator(), blockGasLimit);
   }
 
   private TransactionValidator getTransactionValidator() {
@@ -550,6 +671,14 @@ public class TransactionPool implements BlockAddedObserver {
                 TransactionValidationParams.transactionPool());
     if (!basicValidationResult.isValid()) {
       return new ValidationResultAndAccount(basicValidationResult);
+    }
+
+    final TransactionInvalidReason blobCountInvalidReason =
+        validateBlobCountForBlockBuilding(transaction);
+    if (blobCountInvalidReason != null) {
+      return ValidationResultAndAccount.invalid(
+          blobCountInvalidReason,
+          String.format("Blob transaction has too many blobs: %d", transaction.getBlobCount()));
     }
 
     if (isLocal
@@ -613,6 +742,22 @@ public class TransactionPool implements BlockAddedObserver {
     }
   }
 
+  // --max-blobs-per-transaction limits the pool and block building only, the transaction validator
+  // applies the protocol limit
+  private TransactionInvalidReason validateBlobCountForBlockBuilding(
+      final Transaction transaction) {
+    if (!transaction.getType().supportsBlob()) {
+      return null;
+    }
+    final ProtocolSpec protocolSpec =
+        protocolSchedule.getByBlockHeader(protocolContext.getBlockchain().getChainHeadHeader());
+    final long blobGasCost =
+        protocolSpec.getGasCalculator().blobGasCost(transaction.getBlobCount());
+    return blobGasCost > protocolSpec.getGasLimitCalculator().blockBuilderTransactionBlobGasLimit()
+        ? TransactionInvalidReason.TOTAL_BLOB_GAS_TOO_HIGH
+        : null;
+  }
+
   private TransactionInvalidReason validatePrice(
       final Transaction transaction,
       final boolean isLocal,
@@ -621,8 +766,7 @@ public class TransactionPool implements BlockAddedObserver {
 
     if (isLocal) {
       // Local (RPC) fee cap
-      if (!configuration.getTxFeeCap().isZero()
-          && getMaxGasPrice(transaction).get().greaterThan(configuration.getTxFeeCap())) {
+      if (getMaxGasPrice(transaction).get().greaterThan(configuration.getTxFeeCap())) {
         return TransactionInvalidReason.TX_FEECAP_EXCEEDED;
       }
     } else {
@@ -775,6 +919,24 @@ public class TransactionPool implements BlockAddedObserver {
 
     static ValidationResultAndAccount invalid(final TransactionInvalidReason reason) {
       return new ValidationResultAndAccount(ValidationResult.invalid(reason));
+    }
+  }
+
+  void setTransactionHandlingStarter(final Runnable transactionHandlingStarter) {
+    this.transactionHandlingStarter.set(transactionHandlingStarter);
+  }
+
+  /**
+   * Starts transaction handling: enables the pool and its message handlers when there is no initial
+   * sync to wait for, and from then on lets them follow the sync state. The node calls this once
+   * its plugins have started, so that a saved pool is restored through validators and permissioning
+   * that are in place; until then the pool stays disabled whatever the sync state reports. Only the
+   * first call has an effect.
+   */
+  public void startTransactionHandling() {
+    final Runnable starter = transactionHandlingStarter.getAndSet(null);
+    if (starter != null) {
+      starter.run();
     }
   }
 

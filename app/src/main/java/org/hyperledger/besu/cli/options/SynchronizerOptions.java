@@ -14,11 +14,10 @@
  */
 package org.hyperledger.besu.cli.options;
 
-import static org.hyperledger.besu.ethereum.eth.sync.snapsync.SnapSyncConfiguration.DEFAULT_SNAP_SYNC_SAVE_PRE_MERGE_HEADERS_ONLY_ENABLED;
-
 import org.hyperledger.besu.ethereum.eth.sync.SynchronizerConfiguration;
 import org.hyperledger.besu.ethereum.eth.sync.snapsync.ImmutableSnapSyncConfiguration;
 import org.hyperledger.besu.ethereum.eth.sync.snapsync.SnapSyncConfiguration;
+import org.hyperledger.besu.util.number.PositiveNumber;
 
 import java.net.URI;
 import java.util.Arrays;
@@ -55,6 +54,8 @@ public class SynchronizerOptions implements CLIOptions<SynchronizerConfiguration
       "--Xsynchronizer-header-download-parallelism-factor";
   private static final String TRANSACTIONS_PARALLELISM_FLAG =
       "--Xsynchronizer-transactions-parallelism";
+  private static final String TX_WORKER_QUEUE_CAPACITY_FLAG =
+      "--Xsynchronizer-tx-worker-queue-capacity";
   private static final String COMPUTATION_PARALLELISM_FLAG =
       "--Xsynchronizer-computation-parallelism";
   private static final String PIVOT_DISTANCE_FROM_HEAD_FLAG = "--Xsynchronizer-pivot-distance";
@@ -91,6 +92,7 @@ public class SynchronizerOptions implements CLIOptions<SynchronizerConfiguration
   private static final String SNAP_TRANSACTION_INDEXING_ENABLED_FLAG =
       "--snapsync-synchronizer-transaction-indexing-enabled";
   private static final String SNAP2_BACKFILL_ENABLED_FLAG = "--Xsnap2-backfill-enabled";
+  private static final String SNAP2_SORTED_INGEST_ENABLED_FLAG = "--Xsnap2-sorted-ingest-enabled";
 
   private static final String SNAP_FLAT_ACCOUNT_HEALED_COUNT_PER_REQUEST_FLAG =
       "--Xsnapsync-synchronizer-flat-account-healed-count-per-request";
@@ -104,10 +106,9 @@ public class SynchronizerOptions implements CLIOptions<SynchronizerConfiguration
   private static final String SNAP_SERVER_MAX_CONCURRENT_REQUESTS_FLAG =
       "--Xsnapsync-server-max-concurrent-requests";
 
-  private static final String CHECKPOINT_POST_MERGE_FLAG = "--Xcheckpoint-post-merge-enabled";
+  private static final String SNAP_SERVER_THREADS_FLAG = "--Xsnapsync-server-threads";
 
-  private static final String SNAP_SYNC_SAVE_PRE_CHECKPOINT_HEADERS_ONLY_FLAG =
-      "--snapsync-synchronizer-pre-checkpoint-headers-only-enabled";
+  private static final String CHECKPOINT_POST_MERGE_FLAG = "--Xcheckpoint-post-merge-enabled";
 
   private static final String SNAP_SYNC_SKIP_PRE_CHECKPOINT_HEADERS_FLAG =
       "--snapsync-synchronizer-skip-pre-checkpoint-headers-enabled";
@@ -211,6 +212,14 @@ public class SynchronizerOptions implements CLIOptions<SynchronizerConfiguration
       description =
           "Number of threads to commit to transaction processing (default: ${DEFAULT-VALUE})")
   private int transactionsParallelism = SynchronizerConfiguration.DEFAULT_TRANSACTIONS_PARALLELISM;
+
+  @CommandLine.Option(
+      names = TX_WORKER_QUEUE_CAPACITY_FLAG,
+      hidden = true,
+      paramLabel = "<INTEGER>",
+      description =
+          "Maximum number of queued transaction gossip processing tasks (default: ${DEFAULT-VALUE})")
+  private int txWorkerQueueCapacity = SynchronizerConfiguration.DEFAULT_TX_WORKER_QUEUE_CAPACITY;
 
   @CommandLine.Option(
       names = COMPUTATION_PARALLELISM_FLAG,
@@ -387,6 +396,15 @@ public class SynchronizerOptions implements CLIOptions<SynchronizerConfiguration
   private int snapsyncServerMaxConcurrentRequests =
       SnapSyncConfiguration.DEFAULT_MAX_CONCURRENT_SNAP_REQUESTS_GLOBAL;
 
+  @CommandLine.Option(
+      names = SNAP_SERVER_THREADS_FLAG,
+      hidden = true,
+      paramLabel = "<INTEGER>",
+      description =
+          "Number of threads answering snap sync GET_* requests, apart from the threads of the node (default: ${DEFAULT-VALUE})")
+  private PositiveNumber snapsyncServerThreads =
+      PositiveNumber.fromInt(SnapSyncConfiguration.DEFAULT_SNAP_SERVER_THREADS);
+
   @SuppressWarnings("unused")
   @CommandLine.Option(
       names = {CHECKPOINT_POST_MERGE_FLAG},
@@ -421,20 +439,16 @@ public class SynchronizerOptions implements CLIOptions<SynchronizerConfiguration
           "From the lowest block whose body a SNAP2 sync stored, download in the background the bodies and receipts of the blocks below it, down to the block above the checkpoint, or above genesis without one, and never below the blocks the chain pruner keeps. Turned off, the node only stores those of the blocks the sync downloaded and of the blocks it imports. (default: ${DEFAULT-VALUE})")
   private Boolean snap2BackfillEnabled = SnapSyncConfiguration.DEFAULT_SNAP2_BACKFILL_ENABLED;
 
-  /**
-   * @deprecated No longer used. Accepted for backwards compatibility. The flag will be removed in a
-   *     future release.
-   */
-  @Deprecated(forRemoval = true)
-  @SuppressWarnings("unused")
   @CommandLine.Option(
-      names = {SNAP_SYNC_SAVE_PRE_CHECKPOINT_HEADERS_ONLY_FLAG},
+      names = {SNAP2_SORTED_INGEST_ENABLED_FLAG},
       hidden = true,
       paramLabel = "<Boolean>",
       arity = "0..1",
-      description = "Deprecated, no-op.")
-  private Boolean snapSyncSavePreCheckpointHeadersOnlyEnabled =
-      DEFAULT_SNAP_SYNC_SAVE_PRE_MERGE_HEADERS_ONLY_ENABLED;
+      fallbackValue = "true",
+      description =
+          "Write the state downloaded by the SNAP2 sync as sorted files that the storage keeps as they are, instead of through its regular write path. Bonsai only. (default: ${DEFAULT-VALUE})")
+  private Boolean snap2SortedIngestEnabled =
+      SnapSyncConfiguration.DEFAULT_SNAP2_SORTED_INGEST_ENABLED;
 
   @CommandLine.Option(
       names = {SNAP_SYNC_SKIP_PRE_CHECKPOINT_HEADERS_FLAG},
@@ -523,6 +537,7 @@ public class SynchronizerOptions implements CLIOptions<SynchronizerConfiguration
     options.downloaderParallelism = config.getDownloaderParallelism();
     options.headerDownloadParallelismFactor = config.getHeaderDownloadParallelismFactor();
     options.transactionsParallelism = config.getTransactionsParallelism();
+    options.txWorkerQueueCapacity = config.getTxWorkerQueueCapacity();
     options.computationParallelism = config.getComputationParallelism();
     options.pivotDistance = config.getSyncPivotDistance();
     options.fastSyncFullValidationRate = config.getFastSyncFullValidationRate();
@@ -550,9 +565,13 @@ public class SynchronizerOptions implements CLIOptions<SynchronizerConfiguration
         config.getSnapSyncConfiguration().getMaxConcurrentSnapRequestsPerPeer();
     options.snapsyncServerMaxConcurrentRequests =
         config.getSnapSyncConfiguration().getMaxConcurrentSnapRequestsGlobal();
+    options.snapsyncServerThreads =
+        PositiveNumber.fromInt(config.getSnapSyncConfiguration().getSnapServerThreads());
     options.snapTransactionIndexingEnabled =
         config.getSnapSyncConfiguration().isSnapSyncTransactionIndexingEnabled();
     options.snap2BackfillEnabled = config.getSnapSyncConfiguration().isSnap2BackfillEnabled();
+    options.snap2SortedIngestEnabled =
+        config.getSnapSyncConfiguration().isSnap2SortedIngestEnabled();
     options.era1ImportPrepipelineEnabled = config.era1ImportPrepipelineEnabled();
     options.era1DataUri = config.era1DataUri();
     options.era1ImportPrepipelineConcurrency = config.era1ImportPrepipelineConcurrency();
@@ -577,6 +596,7 @@ public class SynchronizerOptions implements CLIOptions<SynchronizerConfiguration
     builder.downloaderParallelism(downloaderParallelism);
     builder.headerDownloadParallelismFactor(headerDownloadParallelismFactor);
     builder.transactionsParallelism(transactionsParallelism);
+    builder.txWorkerQueueCapacity(txWorkerQueueCapacity);
     builder.computationParallelism(computationParallelism);
     builder.syncPivotDistance(pivotDistance);
     builder.fastSyncFullValidationRate(fastSyncFullValidationRate);
@@ -597,8 +617,10 @@ public class SynchronizerOptions implements CLIOptions<SynchronizerConfiguration
             .isSnapServerEnabled(snapsyncServerEnabled)
             .maxConcurrentSnapRequestsPerPeer(snapsyncServerMaxConcurrentRequestsPerPeer)
             .maxConcurrentSnapRequestsGlobal(snapsyncServerMaxConcurrentRequests)
+            .snapServerThreads(snapsyncServerThreads.getValue())
             .isSnapSyncTransactionIndexingEnabled(snapTransactionIndexingEnabled)
             .isSnap2BackfillEnabled(snap2BackfillEnabled)
+            .isSnap2SortedIngestEnabled(snap2SortedIngestEnabled)
             .build());
     builder.receiptsDownloadStepTimeoutMillis(receiptsDownloadStepTimeoutMillis);
     builder.backwardHeadersDownloadStepTimeoutMillis(backwardHeadersDownloadStepTimeoutMillis);
@@ -634,6 +656,8 @@ public class SynchronizerOptions implements CLIOptions<SynchronizerConfiguration
             OptionParser.format(headerDownloadParallelismFactor),
             TRANSACTIONS_PARALLELISM_FLAG,
             OptionParser.format(transactionsParallelism),
+            TX_WORKER_QUEUE_CAPACITY_FLAG,
+            OptionParser.format(txWorkerQueueCapacity),
             COMPUTATION_PARALLELISM_FLAG,
             OptionParser.format(computationParallelism),
             PIVOT_DISTANCE_FROM_HEAD_FLAG,
@@ -674,10 +698,14 @@ public class SynchronizerOptions implements CLIOptions<SynchronizerConfiguration
             OptionParser.format(snapsyncServerMaxConcurrentRequestsPerPeer),
             SNAP_SERVER_MAX_CONCURRENT_REQUESTS_FLAG,
             OptionParser.format(snapsyncServerMaxConcurrentRequests),
+            SNAP_SERVER_THREADS_FLAG,
+            OptionParser.format(snapsyncServerThreads.getValue()),
             SNAP_TRANSACTION_INDEXING_ENABLED_FLAG,
             OptionParser.format(snapTransactionIndexingEnabled),
             SNAP2_BACKFILL_ENABLED_FLAG,
             OptionParser.format(snap2BackfillEnabled),
+            SNAP2_SORTED_INGEST_ENABLED_FLAG,
+            OptionParser.format(snap2SortedIngestEnabled),
             ERA1_IMPORT_PREPIPELINE_ENABLED_FLAG,
             OptionParser.format(era1ImportPrepipelineEnabled),
             ERA1_DATA_URI_FLAG,

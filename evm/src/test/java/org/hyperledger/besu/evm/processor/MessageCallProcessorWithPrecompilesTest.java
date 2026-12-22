@@ -106,9 +106,10 @@ class MessageCallProcessorWithPrecompilesTest {
             .sender(SENDER)
             .address(RECIPIENT)
             .value(Wei.ONE)
+            .operationTracer(operationTracer)
             .build();
 
-    simulation.start(frame, operationTracer);
+    simulation.start(frame);
 
     verify(transferLogEmitter).emitTransferLog(frame, SENDER, RECIPIENT, Wei.ONE);
   }
@@ -134,9 +135,10 @@ class MessageCallProcessorWithPrecompilesTest {
             .address(RIPEMD160)
             .contract(RIPEMD160)
             .initialGas(10L)
+            .operationTracer(operationTracer)
             .build();
 
-    simulation.process(frame, operationTracer);
+    simulation.process(frame);
 
     assertThat(frame.getState()).isEqualTo(MessageFrame.State.COMPLETED_FAILED);
     assertThat(world.get(RIPEMD160)).isNull();

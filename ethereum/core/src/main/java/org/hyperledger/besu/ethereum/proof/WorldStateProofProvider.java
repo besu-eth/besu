@@ -207,6 +207,13 @@ public class WorldStateProofProvider {
       proofsEntries.put(Bytes32.wrap(Hash.hash(proof).getBytes()), proof);
     }
 
+    // the proof must hold every node on the path of the start key, even when the start key is
+    // absent, so that no key between the start key and the first key can hide in a subtree that
+    // the proof only references by hash
+    if (!hasPathNodes(startKeyHash, rootHash, proofsEntries)) {
+      return false;
+    }
+
     if (keys.isEmpty()) {
       final MerkleTrie<Bytes, Bytes> trie =
           new StoredMerklePatriciaTrie<>(
@@ -230,6 +237,11 @@ public class WorldStateProofProvider {
         return false;
       }
       return true;
+    }
+
+    // the range starts at the requested start key, so no key can precede it
+    if (keys.firstKey().compareTo(startKeyHash) < 0) {
+      return false;
     }
 
     // search inner nodes in the range created by the proofs and remove
@@ -258,5 +270,22 @@ public class WorldStateProofProvider {
 
     // check if the generated root hash is valid
     return rootHash.equals(trie.getRootHash());
+  }
+
+  private static boolean hasPathNodes(
+      final Bytes32 keyHash, final Bytes32 rootHash, final Map<Bytes32, Bytes> proofsEntries) {
+    final MerkleTrie<Bytes, Bytes> trie =
+        new StoredMerklePatriciaTrie<>(
+            (location, hash) -> Optional.ofNullable(proofsEntries.get(hash)),
+            rootHash,
+            Function.identity(),
+            Function.identity());
+    try {
+      // a node missing on the path fails to load
+      trie.get(keyHash);
+      return true;
+    } catch (MerkleTrieException e) {
+      return false;
+    }
   }
 }
