@@ -14,7 +14,6 @@
  */
 package org.hyperledger.besu.evm.v2.operation;
 
-import org.hyperledger.besu.evm.UInt256;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 import org.hyperledger.besu.evm.operation.Operation;
@@ -40,36 +39,79 @@ public class ShlOperationV2 extends AbstractFixedCostOperationV2 {
   }
 
   /**
-   * Performs Shift Left operation.
+   * Performs Shift Left operation in place on the v2 long[] stack.
    *
    * @param frame the frame
    * @return the operation result
    */
   public static OperationResult staticOperation(final MessageFrame frame) {
     if (!frame.stackHasItemsV2(2)) return haltPoppingAll(frame, UNDERFLOW_RESPONSE);
-    long[] stack = frame.stackDataV2();
-    int top = frame.stackTopV2();
-    final int shiftOffset = (--top) << 2;
-    final UInt256 shift =
-        new UInt256(
-            stack[shiftOffset],
-            stack[shiftOffset + 1],
-            stack[shiftOffset + 2],
-            stack[shiftOffset + 3]);
-    final int valueOffset = (--top) << 2;
-    final UInt256 value =
-        new UInt256(
-            stack[valueOffset],
-            stack[valueOffset + 1],
-            stack[valueOffset + 2],
-            stack[valueOffset + 3]);
-    final UInt256 result = value.shl(shift);
-    int resultOffset = top << 2;
-    stack[resultOffset] = result.u3();
-    stack[resultOffset + 1] = result.u2();
-    stack[resultOffset + 2] = result.u1();
-    stack[resultOffset + 3] = result.u0();
-    frame.setTopV2(++top);
+    final long[] stack = frame.stackDataV2();
+    final int top = frame.stackTopV2();
+    final int shiftOffset = (top - 1) << 2;
+    final int valueOffset = (top - 2) << 2;
+
+    final long s0 = stack[shiftOffset + 3];
+    if ((stack[shiftOffset] | stack[shiftOffset + 1] | stack[shiftOffset + 2]) != 0L
+        || Long.compareUnsigned(s0, 256L) >= 0) {
+      stack[valueOffset] = 0L;
+      stack[valueOffset + 1] = 0L;
+      stack[valueOffset + 2] = 0L;
+      stack[valueOffset + 3] = 0L;
+      frame.setTopV2(top - 1);
+      return shlSuccess;
+    }
+
+    final int shift = (int) s0;
+    if (shift != 0) {
+      shiftLeftInPlace(stack, valueOffset, shift);
+    }
+
+    frame.setTopV2(top - 1);
     return shlSuccess;
+  }
+
+  private static void shiftLeftInPlace(final long[] stack, final int valueOffset, final int shift) {
+    long w3 = stack[valueOffset];
+    long w2 = stack[valueOffset + 1];
+    long w1 = stack[valueOffset + 2];
+    long w0 = stack[valueOffset + 3];
+    final int wordShift = shift >>> 6;
+    final int bitShift = shift & 63;
+    switch (wordShift) {
+      case 0 -> {
+        w3 = shiftLeftWord(w3, w2, bitShift);
+        w2 = shiftLeftWord(w2, w1, bitShift);
+        w1 = shiftLeftWord(w1, w0, bitShift);
+        w0 = w0 << bitShift;
+      }
+      case 1 -> {
+        w3 = shiftLeftWord(w2, w1, bitShift);
+        w2 = shiftLeftWord(w1, w0, bitShift);
+        w1 = w0 << bitShift;
+        w0 = 0L;
+      }
+      case 2 -> {
+        w3 = shiftLeftWord(w1, w0, bitShift);
+        w2 = w0 << bitShift;
+        w1 = 0L;
+        w0 = 0L;
+      }
+      default -> {
+        w3 = w0 << bitShift;
+        w2 = 0L;
+        w1 = 0L;
+        w0 = 0L;
+      }
+    }
+    stack[valueOffset] = w3;
+    stack[valueOffset + 1] = w2;
+    stack[valueOffset + 2] = w1;
+    stack[valueOffset + 3] = w0;
+  }
+
+  private static long shiftLeftWord(final long value, final long nextValue, final int bitShift) {
+    if (bitShift == 0) return value;
+    return (value << bitShift) | (nextValue >>> (64 - bitShift));
   }
 }

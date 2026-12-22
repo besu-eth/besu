@@ -177,6 +177,10 @@ public class EVM {
     biasCase(0x1b, 0x1b); // SHL
     biasCase(0x11, 0x11); // GT
     biasCase(0x5f, 0x5f); // PUSH0
+    biasCase(0x02, 0x02); // MUL
+    biasCase(0x7f, 0x7f); // PUSH32
+    biasCase(0x1c, 0x1c); // SHR
+    biasCase(0x1d, 0x1d); // SAR
   }
 
   private static void biasCase(final int firstOpcode, final int lastOpcode) {
@@ -738,27 +742,41 @@ public class EVM {
           sp = frame.stackTopV2();
           pc = frame.getPC();
         }
+        case 0x02 -> { // MUL
+          frame.setTopV2(base ^ 0x02);
+          result = MulOperationV2.staticOperation(frame);
+          sp = frame.stackTopV2();
+        }
+        case 0x7f -> { // PUSH32
+          frame.setTopV2(base ^ 0x7f);
+          frame.setPC(pc);
+          result = PushOperationV2.MultiLimb.staticPush32(frame, code, pc);
+          sp = frame.stackTopV2();
+          pc = frame.getPC();
+        }
+        case 0x1c -> { // SHR
+          frame.setTopV2(base ^ 0x1c);
+          result =
+              enableConstantinople
+                  ? ShrOperationV2.staticOperation(frame)
+                  : InvalidOperationV2.invalidOperationResult(opcode);
+          sp = frame.stackTopV2();
+        }
+        case 0x1d -> { // SAR
+          frame.setTopV2(base ^ 0x1d);
+          result =
+              enableConstantinople
+                  ? SarOperationV2.staticOperation(frame)
+                  : InvalidOperationV2.invalidOperationResult(opcode);
+          sp = frame.stackTopV2();
+        }
         default -> {
           // cancellation poll, covering code without jumps: straight-line runs are bounded by the
           // code size, and calls into further frames all dispatch here
           EvmKillSwitch.poll();
-          // executeOperationV2 is too big to inline, so this is a real call, and no local may be
-          // needed after it. That is why this case completes the operation itself, reads all three
-          // back from the frame, and has its own catch blocks. Its bias is 0, so base is the stack
-          // top.
-          frame.setTopV2(base);
-          frame.setPC(pc);
-          frame.setGasRemaining(gas);
-          OperationResult generalResult;
-          try {
-            generalResult = executeOperationV2(frame, code, pc, opcode);
-          } catch (final OverflowException oe) {
-            generalResult = OVERFLOW_RESPONSE;
-          } catch (final UnderflowException ue) {
-            generalResult = UNDERFLOW_RESPONSE;
-          }
-          completeOperation(frame, generalResult);
-          if (frame.getState() != State.CODE_EXECUTING) {
+          // The default bias is zero, so base is the stack top. Reload all three locals after
+          // the call: executeOperationV2 is too big to inline.
+          if (!executeGeneralOperationV2(frame, code, pc, opcode, base, gas)) {
             return;
           }
           sp = frame.stackTopV2();
@@ -778,6 +796,29 @@ public class EVM {
       gas = gasLeft;
       pc += result.getPcIncrement();
     }
+  }
+
+  // Keep the general path's stack exception handlers and completion out of the hot loop.
+  private boolean executeGeneralOperationV2(
+      final MessageFrame frame,
+      final byte[] code,
+      final int pc,
+      final int opcode,
+      final int sp,
+      final long gas) {
+    frame.setTopV2(sp);
+    frame.setPC(pc);
+    frame.setGasRemaining(gas);
+    OperationResult result;
+    try {
+      result = executeOperationV2(frame, code, pc, opcode);
+    } catch (final OverflowException oe) {
+      result = OVERFLOW_RESPONSE;
+    } catch (final UnderflowException ue) {
+      result = UNDERFLOW_RESPONSE;
+    }
+    completeOperation(frame, result);
+    return frame.getState() == State.CODE_EXECUTING;
   }
 
   /**

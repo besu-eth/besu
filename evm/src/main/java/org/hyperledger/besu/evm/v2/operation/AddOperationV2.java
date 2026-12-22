@@ -14,7 +14,6 @@
  */
 package org.hyperledger.besu.evm.v2.operation;
 
-import org.hyperledger.besu.evm.UInt256;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 import org.hyperledger.besu.evm.operation.Operation;
@@ -55,22 +54,34 @@ public class AddOperationV2 extends AbstractFixedCostOperationV2 {
    */
   public static Operation.OperationResult staticOperation(final MessageFrame frame) {
     if (!frame.stackHasItemsV2(2)) return haltPoppingAll(frame, UNDERFLOW_RESPONSE);
-    long[] stack = frame.stackDataV2();
-    int top = frame.stackTopV2();
+    final long[] stack = frame.stackDataV2();
+    final int top = frame.stackTopV2();
     final int aOffset = (top - 1) << 2;
     final int bOffset = (top - 2) << 2;
 
-    final UInt256 valueA =
-        new UInt256(stack[aOffset], stack[aOffset + 1], stack[aOffset + 2], stack[aOffset + 3]);
-    final UInt256 valueB =
-        new UInt256(stack[bOffset], stack[bOffset + 1], stack[bOffset + 2], stack[bOffset + 3]);
+    final long a0 = stack[aOffset + 3];
+    final long b0 = stack[bOffset + 3];
+    final long z0 = a0 + b0;
+    long carry = Long.compareUnsigned(z0, a0) < 0 ? 1L : 0L;
 
-    final UInt256 r = valueA.add(valueB);
+    final long a1 = stack[aOffset + 2];
+    final long b1 = stack[bOffset + 2];
+    final long s1 = a1 + b1;
+    final long z1 = s1 + carry;
+    carry =
+        (Long.compareUnsigned(s1, a1) < 0 ? 1L : 0L) | (Long.compareUnsigned(z1, s1) < 0 ? 1L : 0L);
 
-    stack[bOffset] = r.u3();
-    stack[bOffset + 1] = r.u2();
-    stack[bOffset + 2] = r.u1();
-    stack[bOffset + 3] = r.u0();
+    final long a2 = stack[aOffset + 1];
+    final long b2 = stack[bOffset + 1];
+    final long s2 = a2 + b2;
+    final long z2 = s2 + carry;
+    carry =
+        (Long.compareUnsigned(s2, a2) < 0 ? 1L : 0L) | (Long.compareUnsigned(z2, s2) < 0 ? 1L : 0L);
+
+    stack[bOffset] = stack[aOffset] + stack[bOffset] + carry;
+    stack[bOffset + 1] = z2;
+    stack[bOffset + 2] = z1;
+    stack[bOffset + 3] = z0;
 
     frame.setTopV2(top - 1);
     return ADD_SUCCESS;
