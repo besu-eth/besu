@@ -16,6 +16,7 @@ package org.hyperledger.besu.chainimport;
 
 import static java.util.concurrent.TimeUnit.SECONDS;
 
+import org.hyperledger.besu.consensus.merge.blockcreation.MergeMiningCoordinator;
 import org.hyperledger.besu.controller.BesuController;
 import org.hyperledger.besu.ethereum.ProtocolContext;
 import org.hyperledger.besu.ethereum.chain.MutableBlockchain;
@@ -25,6 +26,7 @@ import org.hyperledger.besu.ethereum.core.BlockHeaderFunctions;
 import org.hyperledger.besu.ethereum.core.BlockImporter;
 import org.hyperledger.besu.ethereum.core.Difficulty;
 import org.hyperledger.besu.ethereum.core.Transaction;
+import org.hyperledger.besu.ethereum.eth.transactions.TransactionPool;
 import org.hyperledger.besu.ethereum.mainnet.BlockHeaderValidator;
 import org.hyperledger.besu.ethereum.mainnet.BlockImportResult;
 import org.hyperledger.besu.ethereum.mainnet.HeaderValidationMode;
@@ -38,13 +40,17 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.MoreObjects;
 import com.google.common.base.Stopwatch;
 import org.slf4j.Logger;
@@ -64,6 +70,7 @@ public class RlpBlockImporter implements Closeable {
   private final Stopwatch cumulativeTimer = Stopwatch.createUnstarted();
   private final Stopwatch segmentTimer = Stopwatch.createUnstarted();
   private static final long SEGMENT_SIZE = 1000;
+  private static final long TRANSACTION_POOL_WAIT_SECONDS = 60;
 
   /** Default Constructor. */
   public RlpBlockImporter() {}
@@ -105,13 +112,46 @@ public class RlpBlockImporter implements Closeable {
     final ProtocolSchedule protocolSchedule = besuController.getProtocolSchedule();
     final ProtocolContext context = besuController.getProtocolContext();
     final MutableBlockchain blockchain = context.getBlockchain();
-    int count = 0;
+    final Optional<PosHeadUpdater> posHead =
+        besuController.getMiningCoordinator() instanceof MergeMiningCoordinator coordinator
+            ? Optional.of(new PosHeadUpdater(blockchain, coordinator))
+            : Optional.empty();
     final BlockHeaderFunctions blockHeaderFunctions =
         ScheduleBasedBlockHeaderFunctions.create(protocolSchedule);
+    try {
+      return importBlocks(
+          blocks,
+          protocolSchedule,
+          context,
+          blockchain,
+          posHead,
+          blockHeaderFunctions,
+          skipPowValidation,
+          startBlock,
+          endBlock);
+    } finally {
+      awaitTransactionPool(besuController.getTransactionPool());
+    }
+  }
+
+  private RlpBlockImporter.ImportResult importBlocks(
+      final Path blocks,
+      final ProtocolSchedule protocolSchedule,
+      final ProtocolContext context,
+      final MutableBlockchain blockchain,
+      final Optional<PosHeadUpdater> posHead,
+      final BlockHeaderFunctions blockHeaderFunctions,
+      final boolean skipPowValidation,
+      final long startBlock,
+      final long endBlock)
+      throws IOException {
+    int count = 0;
     try (final RawBlockIterator iterator = new RawBlockIterator(blocks, blockHeaderFunctions)) {
       BlockHeader previousHeader = null;
       CompletableFuture<Void> previousBlockFuture = null;
       final AtomicReference<Throwable> threadedException = new AtomicReference<>();
+      // The last block in the import range, when an earlier import already stored it
+      BlockHeader lastStoredHeader = null;
       while (iterator.hasNext()) {
         final Block block = iterator.next();
         final BlockHeader header = block.getHeader();
@@ -122,8 +162,10 @@ public class RlpBlockImporter implements Closeable {
           continue;
         }
         if (blockchain.contains(header.getHash())) {
+          lastStoredHeader = header;
           continue;
         }
+        lastStoredHeader = null;
         if (previousHeader == null) {
           previousHeader = lookupPreviousHeader(blockchain, header);
         }
@@ -165,7 +207,8 @@ public class RlpBlockImporter implements Closeable {
                         block,
                         header,
                         protocolSchedule.getByBlockHeader(header),
-                        skipPowValidation),
+                        skipPowValidation,
+                        posHead),
                 importExecutor);
         previousBlockFuture.exceptionally(
             exception -> {
@@ -178,6 +221,23 @@ public class RlpBlockImporter implements Closeable {
       }
       if (previousBlockFuture != null) {
         previousBlockFuture.join();
+      }
+      // An import whose fork choice update failed has already stored the block, so importing the
+      // same file again skips it. Retry making it the head, rather than reporting success with the
+      // head elsewhere. Also when it is already the head: the update moves the head before the
+      // safe block, so an interrupted update can leave the safe block on the old chain. Not for a
+      // canonical block behind the head, which stays behind it.
+      if (lastStoredHeader != null
+          && posHead.isPresent()
+          && protocolSchedule.getByBlockHeader(lastStoredHeader).isPoS()
+          && (!isCanonical(blockchain, lastStoredHeader)
+              || blockchain.getChainHeadHash().equals(lastStoredHeader.getHash()))
+          && !posHead.get().makeHead(lastStoredHeader)) {
+        throw new IllegalStateException(
+            "Block "
+                + lastStoredHeader.getNumber()
+                + " does not descend from the finalized block, so it cannot be made the chain"
+                + " head");
       }
       logProgress(blockchain.getChainHeadBlockNumber());
       return new RlpBlockImporter.ImportResult(
@@ -221,7 +281,8 @@ public class RlpBlockImporter implements Closeable {
       final Block block,
       final BlockHeader header,
       final ProtocolSpec protocolSpec,
-      final boolean skipPowValidation) {
+      final boolean skipPowValidation,
+      final Optional<PosHeadUpdater> posHead) {
     try {
       cumulativeTimer.start();
       segmentTimer.start();
@@ -238,6 +299,14 @@ public class RlpBlockImporter implements Closeable {
         throw new IllegalStateException(
             "Invalid block at block number " + header.getNumber() + ".");
       }
+      // After the merge only a fork choice update moves the chain head, so a valid block imported
+      // on a side chain would otherwise never become the head. Make it the head, as the consensus
+      // client would, so that importing a side chain ends on its last block.
+      if (protocolSpec.isPoS()
+          && posHead.isPresent()
+          && !context.getBlockchain().getChainHeadHash().equals(header.getHash())) {
+        posHead.get().makeHead(header);
+      }
     } finally {
       blockBacklog.release();
       cumulativeTimer.stop();
@@ -249,6 +318,34 @@ public class RlpBlockImporter implements Closeable {
         logProgress(header.getNumber());
       }
     }
+  }
+
+  /**
+   * Waits until the transaction pool has applied the block added events of this import. They are
+   * applied asynchronously, and a chain reorg makes the pool read the world state, so returning
+   * earlier lets the caller close storage while the pool is still reading it.
+   */
+  @VisibleForTesting
+  static void awaitTransactionPool(final TransactionPool transactionPool) {
+    if (transactionPool == null) {
+      return;
+    }
+    final CompletableFuture<Void> applied = new CompletableFuture<>();
+    transactionPool.runAfterBlockAddedEventsProcessed(() -> applied.complete(null));
+    try {
+      applied.get(TRANSACTION_POOL_WAIT_SECONDS, SECONDS);
+    } catch (final InterruptedException e) {
+      Thread.currentThread().interrupt();
+    } catch (final TimeoutException | ExecutionException e) {
+      LOG.warn("The transaction pool did not apply the imported blocks in time", e);
+    }
+  }
+
+  private static boolean isCanonical(final MutableBlockchain blockchain, final BlockHeader header) {
+    return blockchain
+        .getBlockHashByNumber(header.getNumber())
+        .map(header.getHash()::equals)
+        .orElse(false);
   }
 
   private void logProgress(final long blockNum) {
