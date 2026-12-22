@@ -466,6 +466,11 @@ final class ProgramRun {
         if (!value.isZero()) {
           values.add(address + " " + slot.toShortHexString() + " " + value.toShortHexString());
         }
+        final Bytes32 vouch = frame.getVouchStorageValue(address, slot);
+        if (!vouch.isZero()) {
+          values.add(
+              "vouch " + address + " " + slot.toShortHexString() + " " + vouch.toShortHexString());
+        }
       }
     }
     return values;

@@ -55,7 +55,7 @@ final class FrameValidationTracer implements OperationTracer {
           0xF5, // CREATE2
           0xF6, // SETDELEGATE
           0xFE, // INVALID
-          0xFF); // SELFDESTRUCT
+          0xFF); // SELFDESTRUCT, SENDALL from Bogota (EIP-4758)
 
   private static final int TIMESTAMP = 0x42;
   private static final int SLOAD = 0x54;
