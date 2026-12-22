@@ -26,6 +26,7 @@ import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.evm.Code;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
 import org.hyperledger.besu.evm.internal.AddressStorageSlotKey;
+import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.evm.internal.MemoryEntry;
 import org.hyperledger.besu.evm.internal.OperandStack;
 import org.hyperledger.besu.evm.internal.StorageEntry;
@@ -304,7 +305,6 @@ public class MessageFrame {
       final Consumer<MessageFrame> completer) {
     final MessageFrame child =
         new MessageFrame(
-            true,
             Type.MESSAGE_CALL,
             parent.getWorldUpdater().updater(),
             initialGas,
@@ -335,7 +335,6 @@ public class MessageFrame {
   }
 
   private MessageFrame(
-      final boolean enableEvmV2,
       final Type type,
       final WorldUpdater worldUpdater,
       final long initialGas,
@@ -357,9 +356,9 @@ public class MessageFrame {
     this.type = type;
     this.worldUpdater = worldUpdater;
     this.gasRemaining = initialGas;
+    final boolean enableEvmV2 = txContext.evmConfiguration().enableEvmV2();
     this.stack = enableEvmV2 ? null : new OperandStack(txContext.maxStackSize());
     this.stackDepthV2 = txContext.messageFrameStack().size();
-    // an EVM v2 frame always has the default stack size, as EvmConfiguration rejects any other
     this.stackDataV2 = enableEvmV2 ? StacksV2.take(stackDepthV2) : null;
     this.stackTopV2 = 0;
     this.pc = 0;
@@ -573,16 +572,6 @@ public class MessageFrame {
 
   // region --- EVM v2 long[] stack operations ---
   // ---------------------------------------------------------------------------
-
-  /**
-   * Returns whether EVM v2 runs the frame, and so whether its stack is the v2 stack rather than the
-   * one {@link #getStackItem} and {@link #stackSize} read.
-   *
-   * @return true if EVM v2 runs the frame
-   */
-  public boolean runsOnEvmV2() {
-    return stack == null;
-  }
 
   /**
    * Returns the item at the specified offset in the v2 stack, for tracers. Repeated reads of an
@@ -1745,6 +1734,16 @@ public class MessageFrame {
   }
 
   /**
+   * Returns the configuration of the EVM running the transaction this frame belongs to. Every frame
+   * of a transaction shares it.
+   *
+   * @return the EVM configuration
+   */
+  public EvmConfiguration getEvmConfiguration() {
+    return txContext.evmConfiguration();
+  }
+
+  /**
    * Gets context variable.
    *
    * @param <T> the type parameter
@@ -1898,7 +1897,7 @@ public class MessageFrame {
     private Wei apparentValue;
     private Code code;
     private BlockValues blockValues;
-    private int maxStackSize = DEFAULT_MAX_STACK_SIZE;
+    private EvmConfiguration evmConfiguration = EvmConfiguration.DEFAULT;
     private boolean isStatic = false;
     private Consumer<MessageFrame> completer;
     private Address miningBeneficiary;
@@ -1912,8 +1911,6 @@ public class MessageFrame {
     private Optional<List<VersionedHash>> versionedHashes = Optional.empty();
 
     private long initialStateGasReservoir = 0L;
-
-    private boolean enableEvmV2 = false;
 
     private OperationTracer operationTracer = OperationTracer.NO_TRACING;
 
@@ -2100,14 +2097,18 @@ public class MessageFrame {
     }
 
     /**
-     * Sets Max stack size. A frame on EVM v2 ignores it and always uses {@link
-     * MessageFrame#DEFAULT_MAX_STACK_SIZE}.
+     * Sets the configuration of the EVM that runs the frame. It selects the interpreter the frame
+     * runs on, EVM v1 or the experimental EVM v2 with its long[] stack, and the stack size, which a
+     * frame on EVM v2 ignores as it always uses {@link MessageFrame#DEFAULT_MAX_STACK_SIZE}.
      *
-     * @param maxStackSize the max stack size
+     * <p>Ignored for child frames: they inherit the parent's {@link TxContext}, which holds the
+     * configuration for the whole transaction. Defaults to {@link EvmConfiguration#DEFAULT}.
+     *
+     * @param evmConfiguration the EVM configuration, never null
      * @return the builder
      */
-    public Builder maxStackSize(final int maxStackSize) {
-      this.maxStackSize = maxStackSize;
+    public Builder evmConfiguration(final EvmConfiguration evmConfiguration) {
+      this.evmConfiguration = evmConfiguration;
       return this;
     }
 
@@ -2212,19 +2213,6 @@ public class MessageFrame {
     }
 
     /**
-     * Sets whether the experimental EVM v2 (long[] stack) runs the frame. A frame built for EVM v2
-     * has no v1 stack. A child frame runs on the interpreter of its parent, so it is built for EVM
-     * v2 when its parent runs on it, whatever this is set to.
-     *
-     * @param enableEvmV2 true to enable EVM v2
-     * @return the builder
-     */
-    public Builder enableEvmV2(final boolean enableEvmV2) {
-      this.enableEvmV2 = enableEvmV2;
-      return this;
-    }
-
-    /**
      * EIP-8037: initial state-gas reservoir for the transaction's top-level frame. Ignored for
      * child frames (they inherit the parent's {@link TxContext}). Default 0.
      *
@@ -2259,6 +2247,7 @@ public class MessageFrame {
         checkState(miningBeneficiary != null, "Missing mining beneficiary");
         checkState(blockHashLookup != null, "Missing block hash lookup");
         checkState(operationTracer != null, "Missing operation tracer");
+        checkState(evmConfiguration != null, "Missing EVM configuration");
       }
       checkState(type != null, "Missing message frame type");
       checkState(initialGas != null, "Missing message frame initial getGasRemaining");
@@ -2283,7 +2272,6 @@ public class MessageFrame {
       WorldUpdater updater;
       boolean newStatic;
       TxContext newTxContext;
-      boolean newEnableEvmV2;
 
       if (parentMessageFrame == null) {
         HashSet<Address> warmedUpAddresses = new HashSet<>();
@@ -2291,7 +2279,7 @@ public class MessageFrame {
         newTxContext =
             TxContext.forTransaction(
                 blockHashLookup,
-                maxStackSize,
+                evmConfiguration,
                 UndoSet.of(warmedUpAddresses),
                 originator,
                 gasPrice,
@@ -2303,18 +2291,15 @@ public class MessageFrame {
                 operationTracer);
         updater = worldUpdater;
         newStatic = isStatic;
-        newEnableEvmV2 = enableEvmV2;
       } else {
         newTxContext = parentMessageFrame.txContext;
         updater = parentMessageFrame.getWorldUpdater().updater();
         newStatic = isStatic || parentMessageFrame.isStatic;
-        newEnableEvmV2 = parentMessageFrame.runsOnEvmV2();
         parentMessageFrame.warmUpAddress(contract);
       }
 
       MessageFrame messageFrame =
           new MessageFrame(
-              newEnableEvmV2,
               type,
               updater,
               initialGas,

@@ -35,7 +35,7 @@ public final class TracedStack {
    * @return the stack size
    */
   public static int size(final MessageFrame frame) {
-    return frame.runsOnEvmV2() ? frame.stackTopV2() : frame.stackSize();
+    return frame.getEvmConfiguration().enableEvmV2() ? frame.stackTopV2() : frame.stackSize();
   }
 
   /**
@@ -47,6 +47,8 @@ public final class TracedStack {
    * @throws UnderflowException if the offset is out of range
    */
   public static Bytes item(final MessageFrame frame, final int offset) {
-    return frame.runsOnEvmV2() ? frame.stackItemV2(offset) : frame.getStackItem(offset);
+    return frame.getEvmConfiguration().enableEvmV2()
+        ? frame.stackItemV2(offset)
+        : frame.getStackItem(offset);
   }
 }

@@ -101,6 +101,7 @@ public class MainnetBlockContextProcessorTest {
     mockMessageCallProcessor = mock(MessageCallProcessor.class);
     mockBlockHashLookup = mock(BlockHashLookup.class);
     when(mockTransactionProcessor.getMessageProcessor(any())).thenReturn(mockMessageCallProcessor);
+    when(mockMessageCallProcessor.getEvmConfiguration()).thenReturn(EvmConfiguration.DEFAULT);
     when(mockMessageCallProcessor.getOrCreateCachedJumpDest(any(), any()))
         .thenReturn(Code.EMPTY_CODE);
     mockGasCalculator = mock(GasCalculator.class);

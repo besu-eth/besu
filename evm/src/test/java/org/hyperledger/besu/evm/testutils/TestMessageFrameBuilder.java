@@ -14,8 +14,6 @@
  */
 package org.hyperledger.besu.evm.testutils;
 
-import static org.hyperledger.besu.evm.frame.MessageFrame.DEFAULT_MAX_STACK_SIZE;
-
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.Wei;
@@ -37,7 +35,6 @@ import org.apache.tuweni.bytes.Bytes;
 public class TestMessageFrameBuilder {
 
   public static final Address DEFAULT_ADDRESS = Address.fromHexString("0xe8f1b89");
-  private static final int maxStackSize = DEFAULT_MAX_STACK_SIZE;
 
   private Optional<BlockValues> blockValues = Optional.empty();
   private Optional<WorldUpdater> worldUpdater = Optional.empty();
@@ -151,8 +148,6 @@ public class TestMessageFrameBuilder {
   public MessageFrame build() {
     final MessageFrame frame =
         MessageFrame.builder()
-            // the stack items are pushed onto the EVM v1 stack
-            .enableEvmV2(false)
             .type(MessageFrame.Type.MESSAGE_CALL)
             .worldUpdater(worldUpdater.orElseGet(this::createDefaultWorldUpdater))
             .initialGas(initialGas)
@@ -171,7 +166,6 @@ public class TestMessageFrameBuilder {
             .miningBeneficiary(Address.ZERO)
             .blockHashLookup(
                 blockHashLookup.orElse((__, number) -> Hash.hash(Words.longBytes(number))))
-            .maxStackSize(maxStackSize)
             .isStatic(isStatic)
             .operationTracer(operationTracer)
             .build();

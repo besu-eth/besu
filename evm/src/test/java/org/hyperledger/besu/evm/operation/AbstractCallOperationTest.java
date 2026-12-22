@@ -34,7 +34,6 @@ import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
 import org.hyperledger.besu.evm.precompile.PrecompiledContract;
 import org.hyperledger.besu.evm.processor.MessageCallProcessor;
 import org.hyperledger.besu.evm.testutils.FakeBlockValues;
-import org.hyperledger.besu.evm.testutils.TestEvmConfigurations;
 import org.hyperledger.besu.evm.worldstate.CodeDelegationHelper;
 
 import java.math.BigInteger;
@@ -128,7 +127,7 @@ class AbstractCallOperationTest {
   void callToDelegatedAccountBeforePragueRunsTheDesignatorAsCode() {
     final GasCalculator cancunGasCalculator = new CancunGasCalculator();
     final EVM cancun =
-        MainnetEVMs.cancun(cancunGasCalculator, BigInteger.ONE, TestEvmConfigurations.EVM_V1);
+        MainnetEVMs.cancun(cancunGasCalculator, BigInteger.ONE, EvmConfiguration.DEFAULT);
 
     final MessageFrame childFrame =
         callDelegatedAccount(cancun, new CallOperation(cancunGasCalculator));
@@ -145,7 +144,7 @@ class AbstractCallOperationTest {
   void callToDelegatedAccountFromPragueRunsTheTargetCode() {
     final GasCalculator pragueGasCalculator = new PragueGasCalculator();
     final EVM prague =
-        MainnetEVMs.prague(pragueGasCalculator, BigInteger.ONE, TestEvmConfigurations.EVM_V1);
+        MainnetEVMs.prague(pragueGasCalculator, BigInteger.ONE, EvmConfiguration.DEFAULT);
 
     final MessageFrame childFrame =
         callDelegatedAccount(prague, new CallOperation(pragueGasCalculator));
@@ -185,7 +184,6 @@ class AbstractCallOperationTest {
 
   private MessageFrame createParentFrame(final SimpleWorld world) {
     return MessageFrame.builder()
-        .enableEvmV2(false)
         .type(MessageFrame.Type.MESSAGE_CALL)
         .contract(STATE_CONTEXT)
         .inputData(Bytes.EMPTY)

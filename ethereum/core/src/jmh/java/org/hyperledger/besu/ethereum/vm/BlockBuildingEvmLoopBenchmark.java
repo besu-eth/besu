@@ -14,6 +14,8 @@
  */
 package org.hyperledger.besu.ethereum.vm;
 
+import static org.hyperledger.besu.ethereum.vm.operations.BenchmarkHelper.EVM_V1;
+import static org.hyperledger.besu.ethereum.vm.operations.v2.BenchmarkHelperV2.EVM_V2;
 import static org.mockito.Mockito.mock;
 
 import org.hyperledger.besu.datatypes.Address;
@@ -169,14 +171,8 @@ public class BlockBuildingEvmLoopBenchmark {
 
   @Setup
   public void setUp() {
-    evm =
-        MainnetEVMs.london(
-            BigInteger.ONE,
-            new EvmConfiguration(
-                EvmConfiguration.DEFAULT.jumpDestCacheWeightKB(),
-                EvmConfiguration.DEFAULT.worldUpdaterMode(),
-                EvmConfiguration.DEFAULT.enableOptimizedOpcodes(),
-                evmV2));
+    final EvmConfiguration evmConfiguration = !evmV2 ? EVM_V1 : EVM_V2;
+    evm = MainnetEVMs.london(BigInteger.ONE, evmConfiguration);
     // the no-op delegate of a node with no transaction-selector plugin, the case measured here
     tracer =
         tracerMode == TracerMode.SELECTION_TRACER
@@ -184,7 +180,7 @@ public class BlockBuildingEvmLoopBenchmark {
             : null;
     frame =
         MessageFrame.builder()
-            .enableEvmV2(evmV2)
+            .evmConfiguration(evmConfiguration)
             .worldUpdater(mock(WorldUpdater.class))
             .originator(Address.ZERO)
             .gasPrice(Wei.ONE)

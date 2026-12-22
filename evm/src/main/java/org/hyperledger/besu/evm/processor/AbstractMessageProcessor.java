@@ -23,6 +23,7 @@ import org.hyperledger.besu.evm.EVM;
 import org.hyperledger.besu.evm.ModificationNotAllowedException;
 import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.frame.MessageFrame;
+import org.hyperledger.besu.evm.internal.EvmConfiguration;
 
 import java.util.ArrayList;
 import java.util.Set;
@@ -87,13 +88,13 @@ public abstract class AbstractMessageProcessor {
   }
 
   /**
-   * Returns whether EVM v2 runs the frames of this processor. A frame built for it from the start
-   * does not allocate the EVM v1 stack.
+   * Returns the configuration of the EVM running the frames of this processor. A frame is built
+   * with it, so that it runs on the interpreter and with the stack size the EVM is configured for.
    *
-   * @return true if EVM v2 is enabled
+   * @return the EVM configuration
    */
-  public boolean runsOnEvmV2() {
-    return evm.getEvmConfiguration().enableEvmV2();
+  public EvmConfiguration getEvmConfiguration() {
+    return evm.getEvmConfiguration();
   }
 
   /**

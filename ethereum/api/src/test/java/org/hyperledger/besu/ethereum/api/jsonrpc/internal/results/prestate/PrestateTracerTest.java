@@ -36,12 +36,14 @@ import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.gascalculator.CancunGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
+import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.evm.operation.BalanceOperation;
 import org.hyperledger.besu.evm.operation.CallOperation;
 import org.hyperledger.besu.evm.operation.Create2Operation;
 import org.hyperledger.besu.evm.operation.CreateOperation;
 import org.hyperledger.besu.evm.operation.SLoadOperation;
 import org.hyperledger.besu.evm.operation.SelfDestructOperation;
+import org.hyperledger.besu.evm.testutils.TestEvmConfigurations;
 import org.hyperledger.besu.evm.worldstate.CodeDelegationHelper;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 
@@ -119,6 +121,7 @@ class PrestateTracerTest {
     when(frame.getCurrentOperation()).thenReturn(operation);
     when(frame.getWorldUpdater()).thenReturn(world);
     when(frame.getRecipientAddress()).thenReturn(self);
+    when(frame.getEvmConfiguration()).thenReturn(EvmConfiguration.DEFAULT);
     when(frame.stackSize()).thenReturn(1);
     when(frame.getStackItem(0)).thenReturn(key);
     return frame;
@@ -130,6 +133,7 @@ class PrestateTracerTest {
     when(frame.getCurrentOperation()).thenReturn(operation);
     when(frame.getWorldUpdater()).thenReturn(world);
     when(frame.getRecipientAddress()).thenReturn(self);
+    when(frame.getEvmConfiguration()).thenReturn(EvmConfiguration.DEFAULT);
     when(frame.stackSize()).thenReturn(1);
     doReturn(beneficiary.getBytes()).when(frame).getStackItem(0);
     return frame;
@@ -142,6 +146,7 @@ class PrestateTracerTest {
     when(frame.getCurrentOperation()).thenReturn(operation);
     when(frame.getWorldUpdater()).thenReturn(world);
     when(frame.getRecipientAddress()).thenReturn(self);
+    when(frame.getEvmConfiguration()).thenReturn(EvmConfiguration.DEFAULT);
     when(frame.stackSize()).thenReturn(3);
     when(frame.getStackItem(0)).thenReturn(UInt256.ZERO);
     when(frame.getStackItem(1)).thenReturn(UInt256.ZERO);
@@ -155,6 +160,7 @@ class PrestateTracerTest {
     when(frame.getCurrentOperation()).thenReturn(operation);
     when(frame.getWorldUpdater()).thenReturn(world);
     when(frame.getRecipientAddress()).thenReturn(self);
+    when(frame.getEvmConfiguration()).thenReturn(EvmConfiguration.DEFAULT);
     when(frame.stackSize()).thenReturn(4);
     when(frame.getStackItem(0)).thenReturn(UInt256.ZERO); // value
     when(frame.getStackItem(1)).thenReturn(UInt256.ZERO); // offset
@@ -172,7 +178,7 @@ class PrestateTracerTest {
     when(frame.getCurrentOperation()).thenReturn(operation);
     when(frame.getWorldUpdater()).thenReturn(world);
     when(frame.getRecipientAddress()).thenReturn(self);
-    when(frame.runsOnEvmV2()).thenReturn(true);
+    when(frame.getEvmConfiguration()).thenReturn(TestEvmConfigurations.EVM_V2);
     when(frame.stackTopV2()).thenReturn(4);
     when(frame.stackItemV2(0)).thenReturn(UInt256.ZERO); // value
     when(frame.stackItemV2(1)).thenReturn(UInt256.ZERO); // offset
@@ -348,6 +354,7 @@ class PrestateTracerTest {
     when(frame.getCurrentOperation()).thenReturn(new BalanceOperation(gasCalculator));
     when(frame.getWorldUpdater()).thenReturn(world);
     when(frame.getRecipientAddress()).thenReturn(RECIPIENT);
+    when(frame.getEvmConfiguration()).thenReturn(EvmConfiguration.DEFAULT);
     when(frame.stackSize()).thenReturn(1);
     doReturn(CONTRACT_A.getBytes()).when(frame).getStackItem(0);
     when(frame.getState()).thenReturn(MessageFrame.State.CODE_EXECUTING);
@@ -395,6 +402,7 @@ class PrestateTracerTest {
     when(frame.getCurrentOperation()).thenReturn(new CallOperation(gasCalculator));
     when(frame.getWorldUpdater()).thenReturn(world);
     when(frame.getRecipientAddress()).thenReturn(SENDER);
+    when(frame.getEvmConfiguration()).thenReturn(EvmConfiguration.DEFAULT);
     when(frame.stackSize()).thenReturn(7);
     doReturn(RECIPIENT.getBytes()).when(frame).getStackItem(1);
     when(frame.getState()).thenReturn(MessageFrame.State.CODE_EXECUTING);

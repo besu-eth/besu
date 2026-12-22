@@ -55,8 +55,6 @@ import org.mockito.junit.jupiter.MockitoExtension;
 @ExtendWith(MockitoExtension.class)
 class Eip8037GasLimitTest {
 
-  private static final int MAX_STACK_SIZE = 1024;
-
   private final GasCalculator gasCalculator = new AmsterdamGasCalculator();
 
   @Mock(answer = Answers.RETURNS_DEEP_STUBS)
@@ -80,7 +78,6 @@ class Eip8037GasLimitTest {
         .messageCallProcessor(messageCallProcessor)
         .clearEmptyAccounts(false)
         .warmCoinbase(false)
-        .maxStackSize(MAX_STACK_SIZE)
         .feeMarket(FeeMarket.legacy())
         .coinbaseFeePriceCalculator(CoinbaseFeePriceCalculator.frontier())
         .codeDelegationProcessor(

@@ -14,6 +14,7 @@
  */
 package org.hyperledger.besu.ethereum.vm.operations.v2;
 
+import org.hyperledger.besu.ethereum.vm.operations.BenchmarkHelper;
 import org.hyperledger.besu.ethereum.vm.operations.GasCostBenchmark;
 import org.hyperledger.besu.evm.fluent.SimpleBlockValues;
 import org.hyperledger.besu.evm.frame.MessageFrame;
@@ -54,7 +55,7 @@ public class TimestampOperationBenchmarkV1 implements GasCostBenchmark {
     blockValues = new SimpleBlockValues();
     frame =
         BenchmarkHelperV2.messageCallFrameBuilder()
-            .enableEvmV2(false)
+            .evmConfiguration(BenchmarkHelper.EVM_V1)
             .blockValues(blockValues)
             .build();
     timestampPool = TimestampOperationBenchmarkV2.timestampPool();

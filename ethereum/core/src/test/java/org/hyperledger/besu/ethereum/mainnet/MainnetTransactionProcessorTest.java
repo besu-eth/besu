@@ -71,7 +71,6 @@ import org.mockito.junit.jupiter.MockitoExtension;
 @ExtendWith(MockitoExtension.class)
 class MainnetTransactionProcessorTest {
 
-  private static final int MAX_STACK_SIZE = 1024;
   private static final Address DELEGATION_TARGET =
       Address.fromHexString("0x3333333333333333333333333333333333333333");
   private static final Bytes DELEGATION_CODE =
@@ -101,7 +100,6 @@ class MainnetTransactionProcessorTest {
         .messageCallProcessor(messageCallProcessor)
         .clearEmptyAccounts(false)
         .warmCoinbase(warmCoinbase)
-        .maxStackSize(MAX_STACK_SIZE)
         .feeMarket(FeeMarket.legacy())
         .coinbaseFeePriceCalculator(CoinbaseFeePriceCalculator.frontier())
         .codeDelegationProcessor(
@@ -286,7 +284,6 @@ class MainnetTransactionProcessorTest {
         .messageCallProcessor(messageCallProcessor)
         .clearEmptyAccounts(false)
         .warmCoinbase(false)
-        .maxStackSize(MAX_STACK_SIZE)
         .feeMarket(FeeMarket.legacy())
         .coinbaseFeePriceCalculator(CoinbaseFeePriceCalculator.frontier())
         .codeDelegationProcessor(codeDelegationProcessor)
@@ -447,7 +444,6 @@ class MainnetTransactionProcessorTest {
         .messageCallProcessor(messageCallProcessor)
         .clearEmptyAccounts(false)
         .warmCoinbase(false)
-        .maxStackSize(MAX_STACK_SIZE)
         .feeMarket(FeeMarket.legacy())
         .coinbaseFeePriceCalculator(CoinbaseFeePriceCalculator.frontier())
         .build()
