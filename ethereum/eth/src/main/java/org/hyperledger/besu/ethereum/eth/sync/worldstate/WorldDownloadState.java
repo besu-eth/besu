@@ -114,6 +114,7 @@ public abstract class WorldDownloadState<REQUEST extends TasksPriorityProvider> 
     }
 
     cleanupQueues();
+    onDownloadEnded();
 
     if (error != null) {
       if (worldStateDownloadProcess != null) {
@@ -131,6 +132,12 @@ public abstract class WorldDownloadState<REQUEST extends TasksPriorityProvider> 
     }
     pendingRequests.clear();
   }
+
+  /**
+   * Called once when the download ends, whether it completed, failed or was cancelled. Subclasses
+   * override this to release resources tied to the download, such as blockchain observers.
+   */
+  protected void onDownloadEnded() {}
 
   public boolean downloadWasResumed() {
     return downloadWasResumed;

@@ -111,6 +111,7 @@ public class SnapWorldDownloadState extends WorldDownloadState<SnapDataRequest>
 
   private final AtomicBoolean trieHealStartedBefore = new AtomicBoolean(false);
   private final AtomicBoolean worldStateHealFinishedNotified = new AtomicBoolean(false);
+  private final AtomicBoolean downloadEnded = new AtomicBoolean(false);
 
   public SnapWorldDownloadState(
       final WorldStateStorageCoordinator worldStateStorageCoordinator,
@@ -239,8 +240,6 @@ public class SnapWorldDownloadState extends WorldDownloadState<SnapDataRequest>
 
           worldStateStorageCoordinator.clearCrossBlockCache();
 
-          // Remove the blockchain observer
-          blockchain.removeObserver(blockObserverId);
           // Notify that the snap sync has completed
           metricsManager.notifySnapSyncCompleted();
           // Clear the snap context
@@ -252,6 +251,13 @@ public class SnapWorldDownloadState extends WorldDownloadState<SnapDataRequest>
       }
     }
     return false;
+  }
+
+  @Override
+  protected void onDownloadEnded() {
+    downloadEnded.set(true);
+    // Release the blockchain observer so an abandoned attempt cannot react to new blocks.
+    blockchain.removeObserver(blockObserverId);
   }
 
   @Override
@@ -584,6 +590,10 @@ public class SnapWorldDownloadState extends WorldDownloadState<SnapDataRequest>
             .getScheduler()
             .executeServiceTask(
                 () -> {
+                  if (downloadEnded.get()) {
+                    // The download has ended; an abandoned attempt must not act on new blocks.
+                    return;
+                  }
                   final AtomicBoolean foundNewPivotBlock = new AtomicBoolean(false);
                   pivotBlockSelector.check(
                       (____, isNewPivotBlock) -> {
