@@ -445,6 +445,16 @@ public interface GasCalculator {
   long keccak256OperationGasCost(MessageFrame frame, long offset, long length);
 
   /**
+   * Returns the cost of an EIP-8563 KECCAKF1600 operation: its static cost plus the expansion of
+   * memory to cover the 200-byte state at {@code offset}.
+   *
+   * @param frame The current frame
+   * @param offset The offset in memory of the state
+   * @return the cost of the operation, which saturates at {@link Long#MAX_VALUE}
+   */
+  long keccakF1600OperationGasCost(MessageFrame frame, long offset);
+
+  /**
    * Returns the cost for executing a {@link SLoadOperation}.
    *
    * @return the cost for executing the storage load operation

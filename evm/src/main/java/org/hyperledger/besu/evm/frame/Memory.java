@@ -14,6 +14,7 @@
  */
 package org.hyperledger.besu.evm.frame;
 
+import org.hyperledger.besu.crypto.KeccakF1600;
 import org.hyperledger.besu.evm.internal.Words;
 
 import java.lang.invoke.MethodHandles;
@@ -460,6 +461,18 @@ public class Memory {
     LONG_BE.set(memBytes, start + 8, stack[limbOffset + 1]);
     LONG_BE.set(memBytes, start + 16, stack[limbOffset + 2]);
     LONG_BE.set(memBytes, start + 24, stack[limbOffset + 3]);
+  }
+
+  /**
+   * Applies the Keccak-f[1600] permutation in place to the 200 bytes at {@code location}, expanding
+   * the memory to cover them first.
+   *
+   * @param location memory byte offset of the state
+   */
+  void permuteKeccakF1600(final long location) {
+    final int start = asByteIndex(location);
+    ensureCapacityForBytes(start, KeccakF1600.STATE_SIZE);
+    KeccakF1600.permute(memBytes, start);
   }
 
   /**

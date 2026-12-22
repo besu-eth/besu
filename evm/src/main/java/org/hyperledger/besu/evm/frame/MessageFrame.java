@@ -19,6 +19,7 @@ import static java.util.Collections.emptySet;
 import static org.hyperledger.besu.evm.internal.Words.clampedAdd;
 
 import org.hyperledger.besu.collections.undo.UndoSet;
+import org.hyperledger.besu.crypto.KeccakF1600;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Log;
 import org.hyperledger.besu.datatypes.VersionedHash;
@@ -799,6 +800,30 @@ public class MessageFrame {
   public void writeMemoryV2(
       final long offset, final long sourceOffset, final long length, final Bytes value) {
     writeMemory(offset, sourceOffset, length, value, recordsUpdatesForTracerV2);
+  }
+
+  /**
+   * Applies the EIP-8563 Keccak-f[1600] permutation in place to the 200 bytes of memory at {@code
+   * offset}, expanding the memory to cover them.
+   *
+   * @param offset the offset in memory of the state
+   * @param explicitMemoryUpdate true if triggered by a memory opcode, false otherwise
+   */
+  public void permuteMemoryKeccakF1600(final long offset, final boolean explicitMemoryUpdate) {
+    memory.permuteKeccakF1600(offset);
+    if (explicitMemoryUpdate) {
+      setUpdatedMemory(offset, memory.getBytes(offset, KeccakF1600.STATE_SIZE));
+    }
+  }
+
+  /**
+   * As {@link #permuteMemoryKeccakF1600(long, boolean)} for a memory opcode, recording the update
+   * only for a tracer that traces operations.
+   *
+   * @param offset the offset in memory of the state
+   */
+  public void permuteMemoryKeccakF1600V2(final long offset) {
+    permuteMemoryKeccakF1600(offset, recordsUpdatesForTracerV2);
   }
 
   /**
