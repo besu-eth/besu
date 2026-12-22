@@ -41,15 +41,15 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 @ExtendWith(MockitoExtension.class)
-class TransactionPoolServiceImplTest {
+class TxPoolEventServiceImplTest {
 
   @Mock private TransactionPool transactionPool;
   @Mock private OrderingGroup orderingGroup;
-  private TransactionPoolServiceImpl service;
+  private TxPoolEventServiceImpl service;
 
   @BeforeEach
   void setUp() {
-    service = new TransactionPoolServiceImpl(transactionPool);
+    service = new TxPoolEventServiceImpl(transactionPool);
   }
 
   @Test
@@ -68,7 +68,7 @@ class TransactionPoolServiceImplTest {
         ArgumentCaptor.forClass(PendingTransactionAddedListener.class);
     verify(transactionPool)
         .subscribePendingTransactionsAsync(
-            captor.capture(), eq(TransactionPoolServiceImplTest.class.getName()));
+            captor.capture(), eq(TxPoolEventServiceImplTest.class.getName()));
     final org.hyperledger.besu.ethereum.core.Transaction tx =
         mock(org.hyperledger.besu.ethereum.core.Transaction.class);
     captor.getValue().onTransactionAdded(tx);
@@ -96,7 +96,7 @@ class TransactionPoolServiceImplTest {
         ArgumentCaptor.forClass(PendingTransactionDroppedListener.class);
     verify(transactionPool)
         .subscribeDroppedTransactionsAsync(
-            captor.capture(), eq(TransactionPoolServiceImplTest.class.getName()));
+            captor.capture(), eq(TxPoolEventServiceImplTest.class.getName()));
     final org.hyperledger.besu.ethereum.core.Transaction tx =
         mock(org.hyperledger.besu.ethereum.core.Transaction.class);
     final RemovalReason removalReason = mock(RemovalReason.class);

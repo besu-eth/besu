@@ -15,11 +15,11 @@
 package org.hyperledger.besu.tests.acceptance.plugins;
 
 import org.hyperledger.besu.plugin.BesuPlugin;
-import org.hyperledger.besu.plugin.ServiceManager;
+import org.hyperledger.besu.plugin.RegistrationContext;
+import org.hyperledger.besu.plugin.StartContext;
 import org.hyperledger.besu.plugin.services.PicoCLIOptions;
 
 import java.io.File;
-import java.io.IOException;
 import java.util.concurrent.CompletableFuture;
 
 public abstract class AbstractTestReloadConfigurationPlugin implements BesuPlugin {
@@ -31,19 +31,19 @@ public abstract class AbstractTestReloadConfigurationPlugin implements BesuPlugi
   }
 
   @Override
-  public void register(final ServiceManager serviceManager) {
-    callbackDir = new File(System.getProperty("besu.plugins.dir", "plugins"));
+  public void defineOptions(final PicoCLIOptions options) {
+    options.addPicoCLIOptions("reload-conf" + pluginNum, this);
+  }
 
-    serviceManager
-        .getService(PicoCLIOptions.class)
-        .orElseThrow()
-        .addPicoCLIOptions("reload-conf" + pluginNum, this);
+  @Override
+  public void register(final RegistrationContext context) {
+    callbackDir = PluginCallbackDir.resolve(context);
   }
 
   protected abstract boolean shouldFail();
 
   @Override
-  public void start() {}
+  public void start(final StartContext context) {}
 
   @Override
   public CompletableFuture<Void> reloadConfiguration() {
@@ -60,16 +60,6 @@ public abstract class AbstractTestReloadConfigurationPlugin implements BesuPlugi
   public void stop() {}
 
   private void notifyConfigurationReloaded() {
-    try {
-      final File callbackFile = new File(callbackDir, "reloadConfiguration." + pluginNum);
-      if (!callbackFile.getParentFile().exists()) {
-        callbackFile.getParentFile().mkdirs();
-        callbackFile.getParentFile().deleteOnExit();
-      }
-      callbackFile.createNewFile();
-      callbackFile.deleteOnExit();
-    } catch (final IOException ioe) {
-      throw new RuntimeException(ioe);
-    }
+    PluginCallbackDir.write(callbackDir, "reloadConfiguration." + pluginNum, "");
   }
 }
