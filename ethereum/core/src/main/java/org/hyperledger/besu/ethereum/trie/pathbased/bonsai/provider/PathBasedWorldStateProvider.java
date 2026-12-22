@@ -452,7 +452,7 @@ public abstract class PathBasedWorldStateProvider implements WorldStateArchive {
           }
         }
         pathBasedUpdater.commit();
-        mutableState.persist(batchHeader);
+        mutableState.persistRolled(batchHeader);
       } catch (final MerkleTrieException | MissingCodeException e) {
         // the caller heals and rolls the state again, from a clean updater
         pathBasedUpdater.reset();
