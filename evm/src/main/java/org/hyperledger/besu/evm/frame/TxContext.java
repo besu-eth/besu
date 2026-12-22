@@ -212,6 +212,17 @@ public class TxContext {
   }
 
   /**
+   * Removes and returns the delegate that an EIP-7851 SETSELFDELEGATE recorded for the account. The
+   * removal is rolled back with the frame.
+   *
+   * @param authority the account
+   * @return the pending delegate, or empty if none was pending
+   */
+  public Optional<Address> takePendingDelegation(final Address authority) {
+    return Optional.ofNullable(pendingDelegations.remove(authority));
+  }
+
+  /**
    * Writes every pending EIP-7851 delegation as {@code 0xef0101 || delegate} and clears them, as
    * EIP-7851 does when a top-level frame, or a frame of an EIP-8141 frame transaction, ends without
    * reverting or halting.

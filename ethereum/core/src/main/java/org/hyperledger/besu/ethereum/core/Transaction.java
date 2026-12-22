@@ -49,6 +49,7 @@ import org.hyperledger.besu.ethereum.rlp.BytesValueRLPOutput;
 import org.hyperledger.besu.ethereum.rlp.RLP;
 import org.hyperledger.besu.ethereum.rlp.RLPInput;
 import org.hyperledger.besu.ethereum.rlp.RLPOutput;
+import org.hyperledger.besu.evm.frame.ProofClaim;
 import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
 import org.hyperledger.besu.evm.precompile.ProtocolVerifier;
 
@@ -137,8 +138,8 @@ public class Transaction
 
   // Caches the hash used to uniquely identify the transaction.
   private volatile Hash hash;
-  // Caches the EIP-8141 canonical signature hash of a frame transaction.
-  private volatile Hash frameSignatureHash;
+  // Caches the EIP-8141 40-byte signature hash of a frame transaction.
+  private volatile Bytes frameWideSignatureHash;
   // The precompiles under which every EIP-8141 proof frame's claim was verified to hold.
   private volatile PrecompileContractRegistry proofsVerifiedUnder;
   // Caches the size in bytes of the encoded transaction.
@@ -958,17 +959,30 @@ public class Transaction
   }
 
   /**
-   * Computes the EIP-8141 canonical signature hash, which elides the proofs.
+   * Computes the EIP-8141 canonical 32-byte signature hash, the first 32 bytes of {@link
+   * #getFrameWideSignatureHash}.
    *
    * @return the canonical frame transaction signature hash
    */
   public Hash getFrameSignatureHash() {
+    return Hash.wrap(Bytes32.wrap(getFrameWideSignatureHash().slice(0, Bytes32.SIZE)));
+  }
+
+  /**
+   * Computes the EIP-8141 40-byte signature hash, {@code shake256(preimage, 40)}, over the signing
+   * preimage, which elides the proofs.
+   *
+   * @return the 40-byte frame transaction signature hash
+   */
+  public Bytes getFrameWideSignatureHash() {
     checkState(
         transactionType.supportsFrames(), "Signature hash only defined for frame transactions");
-    if (frameSignatureHash == null) {
-      frameSignatureHash = Hash.hash(encodedPreimage());
+    if (frameWideSignatureHash == null) {
+      frameWideSignatureHash =
+          org.hyperledger.besu.crypto.Hash.shake256(
+              encodedPreimage(), ProofClaim.SIGNATURE_HASH_SIZE);
     }
-    return frameSignatureHash;
+    return frameWideSignatureHash;
   }
 
   /**
@@ -982,7 +996,7 @@ public class Transaction
     if (proofsVerifiedUnder == precompiles) {
       return OptionalInt.empty();
     }
-    final Bytes32 signatureHash = Bytes32.wrap(getFrameSignatureHash().getBytes());
+    final Bytes signatureHash = getFrameWideSignatureHash();
     final List<Frame> frames = getFrames().orElseThrow();
     for (int i = 0; i < frames.size(); i++) {
       final Frame frame = frames.get(i);
@@ -995,9 +1009,7 @@ public class Transaction
   }
 
   private boolean claimHolds(
-      final Frame proof,
-      final PrecompileContractRegistry precompiles,
-      final Bytes32 signatureHash) {
+      final Frame proof, final PrecompileContractRegistry precompiles, final Bytes signatureHash) {
     return precompiles.get(proof.resolvedTarget(getSender())) instanceof ProtocolVerifier verifier
         && verifier.verify(proof.verifierInput(signatureHash));
   }
