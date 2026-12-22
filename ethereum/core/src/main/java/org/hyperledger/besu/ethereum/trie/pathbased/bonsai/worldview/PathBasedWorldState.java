@@ -25,11 +25,13 @@ import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessListOv
 import org.hyperledger.besu.ethereum.mainnet.staterootcommitter.DefaultStateRootCommitter;
 import org.hyperledger.besu.ethereum.mainnet.staterootcommitter.TrieDisabledStateRootCommitter;
 import org.hyperledger.besu.ethereum.trie.common.StateRootMismatchException;
+import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.trienode.TrieNodeCapture;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiSnapshotWorldStateKeyValueStorage;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiWorldStateKeyValueStorage;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiWorldStateLayerStorage;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.StorageSubscriber;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.TrieBranchSegments;
+import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.trienode.TrieNodeStrategy;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.trielog.TrieLogManager;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.accumulator.PathBasedWorldStateUpdateAccumulator;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.cache.PathBasedWorldStateCacheManager;
@@ -102,6 +104,26 @@ public abstract class PathBasedWorldState
    * - All modifications are temporary and will be lost once the world state is discarded.
    */
   protected boolean isStorageFrozen;
+
+  private volatile TrieNodeCapture nodeCapture;
+
+  /**
+   * The node capture of the state root computation running in a persist, if any.
+   *
+   * @return the capture, or null when none is kept
+   */
+  public TrieNodeCapture getNodeCapture() {
+    return nodeCapture;
+  }
+
+  /**
+   * Records the nodes tries on this state load and write into {@code capture}, or stops with null.
+   *
+   * @param capture the capture, or null
+   */
+  public void setNodeCapture(final TrieNodeCapture capture) {
+    nodeCapture = capture;
+  }
 
   private boolean deferTrieLog;
   private Runnable trieLogWrite = () -> {};
@@ -257,11 +279,27 @@ public abstract class PathBasedWorldState
         .addArgument(() -> Optional.ofNullable(blockHeader))
         .log();
 
+    // node history comes from what this computation loads and writes, frozen or not. Its rows hold
+    // a block's change from its parent, so a roll across several blocks, or back, gives none.
+    final TrieNodeStrategy trieNodeStrategy = worldStateKeyValueStorage.getTrieNodeStrategy();
+    final TrieNodeCapture capture =
+        blockHeader != null
+                && !isTrieDisabled()
+                && trieNodeStrategy.capturesNodes()
+                && blockHeader.getParentHash().equals(worldStateBlockHash)
+            ? new TrieNodeCapture()
+            : null;
+    nodeCapture = capture;
     // no other writer races a persist, so it needs no conflict checks
     final BonsaiWorldStateKeyValueStorage.Updater stateUpdater =
         worldStateKeyValueStorage.batchUpdater();
     try {
-      final StateRootComputation computation = committer.compute(this, blockHeader, accumulator);
+      final StateRootComputation computation;
+      try {
+        computation = committer.compute(this, blockHeader, accumulator);
+      } finally {
+        nodeCapture = null;
+      }
       if (!isStorageFrozen()) {
         // Trie-disabled persists write no trie nodes, so skip the trie-node strategy hook.
         if (blockHeader != null && !isTrieDisabled()) {
@@ -275,6 +313,10 @@ public abstract class PathBasedWorldState
 
       if (blockHeader != null) {
         verifyWorldStateRoot(calculatedRootHash, blockHeader);
+        if (capture != null) {
+          // before the commit, so a read that sees this block's state finds its history queued
+          trieNodeStrategy.onNodesCaptured(blockHeader, capture);
+        }
         if (deferTrieLog) {
           trieLogWrite = trieLogManager.deferTrieLog(accumulator, calculatedRootHash, blockHeader);
         } else if (saveTrieLog) {
