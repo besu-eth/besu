@@ -64,6 +64,7 @@ class NewPooledTransactionHashesMessageProcessorTest {
   private TransactionPoolConfiguration transactionPoolConfiguration;
 
   @Mock private PeerTransactionTracker transactionTracker;
+  @Mock private FrameClaimCheck frameClaimCheck;
   @Mock private EthPeer peer1;
   @Mock private EthContext ethContext;
   @Mock private EthScheduler ethScheduler;
@@ -89,6 +90,7 @@ class NewPooledTransactionHashesMessageProcessorTest {
         new NewPooledTransactionHashesMessageProcessor(
             transactionTracker,
             transactionPool,
+            frameClaimCheck,
             transactionPoolConfiguration,
             ethContext,
             new TransactionPoolMetrics(metricsSystem),
@@ -193,6 +195,7 @@ class NewPooledTransactionHashesMessageProcessorTest {
         new NewPooledTransactionHashesMessageProcessor(
             transactionTracker,
             transactionPool,
+            frameClaimCheck,
             transactionPoolConfiguration,
             ethContext,
             new TransactionPoolMetrics(metricsSystem),
@@ -216,6 +219,7 @@ class NewPooledTransactionHashesMessageProcessorTest {
         new NewPooledTransactionHashesMessageProcessor(
             transactionTracker,
             transactionPool,
+            frameClaimCheck,
             transactionPoolConfiguration,
             ethContext,
             new TransactionPoolMetrics(metricsSystem),
