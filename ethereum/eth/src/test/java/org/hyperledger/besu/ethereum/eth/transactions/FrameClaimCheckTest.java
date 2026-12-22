@@ -101,7 +101,7 @@ class FrameClaimCheckTest {
     final Transaction frameTransaction = secp256k1Transaction(0);
     final EthPeer otherPeer = peerWithId(Bytes.of(2));
     tracker.onPeerConnected(otherPeer);
-    tracker.markTransactionsAsSeen(otherPeer, List.of(frameTransaction.getHash()));
+    tracker.markTransactionsAsSeen(otherPeer, List.of(frameTransaction.getPayloadHash()));
     budget.reserve(PEER_ID, Hash.ZERO, PEER_GAS);
 
     frameClaimCheck.admit(peer, List.of(frameTransaction), pool(Map.of()));
@@ -121,9 +121,9 @@ class FrameClaimCheckTest {
                 List.of(added, falseClaim, unverified),
                 pool(
                     Map.of(
-                        added.getHash(), ValidationResult.valid(),
-                        falseClaim.getHash(), FAILED_VERIFICATION,
-                        unverified.getHash(), REJECTED))))
+                        added.getPayloadHash(), ValidationResult.valid(),
+                        falseClaim.getPayloadHash(), FAILED_VERIFICATION,
+                        unverified.getPayloadHash(), REJECTED))))
         .isFalse();
 
     assertGasLeft(PEER_GAS - SECP256K1_GAS);
@@ -137,7 +137,7 @@ class FrameClaimCheckTest {
             frameClaimCheck.admit(
                 peer,
                 List.of(frameTransaction),
-                pool(Map.of(frameTransaction.getHash(), FAILED_VERIFICATION))))
+                pool(Map.of(frameTransaction.getPayloadHash(), FAILED_VERIFICATION))))
         .isTrue();
 
     assertGasLeft(PEER_GAS - SECP256K1_GAS);
@@ -164,7 +164,7 @@ class FrameClaimCheckTest {
     frameClaimCheck.admit(
         peer,
         List.of(frameTransaction, frameTransaction),
-        pool(Map.of(frameTransaction.getHash(), ValidationResult.valid())));
+        pool(Map.of(frameTransaction.getPayloadHash(), ValidationResult.valid())));
 
     assertThat(handedToPool).containsExactly(List.of(frameTransaction));
   }
@@ -181,9 +181,9 @@ class FrameClaimCheckTest {
         List.of(added, rejectedHeld, rejectedUnverified, withoutResult),
         pool(
             Map.of(
-                added.getHash(), ValidationResult.valid(),
-                rejectedHeld.getHash(), REJECTED,
-                rejectedUnverified.getHash(), REJECTED)));
+                added.getPayloadHash(), ValidationResult.valid(),
+                rejectedHeld.getPayloadHash(), REJECTED,
+                rejectedUnverified.getPayloadHash(), REJECTED)));
 
     assertGasLeft(PEER_GAS - 2 * SECP256K1_GAS);
   }
@@ -204,6 +204,30 @@ class FrameClaimCheckTest {
   }
 
   @Test
+  void verifiesAVariantWhileAnotherWithTheSameTransactionHashIsInFlight() {
+    final Transaction transaction = secp256k1Transaction(0);
+    final Transaction falseVariant =
+        ProofFrames.withProof(transaction, 0, Bytes.repeat((byte) 1, 65));
+    assertThat(falseVariant.getHash()).isEqualTo(transaction.getHash());
+
+    // Reserved by payload hash: by transaction hash the second would be dropped as in flight.
+    assertThat(
+            frameClaimCheck.admit(
+                peer,
+                List.of(falseVariant, transaction),
+                pool(
+                    Map.of(
+                        falseVariant.getPayloadHash(),
+                        FAILED_VERIFICATION,
+                        transaction.getPayloadHash(),
+                        ValidationResult.valid()))))
+        .isFalse();
+
+    assertThat(handedToPool).containsExactly(List.of(falseVariant, transaction));
+    assertGasLeft(PEER_GAS - SECP256K1_GAS);
+  }
+
+  @Test
   void settlesTheReservationsWhenThePoolThrows() {
     final Transaction frameTransaction = verified(secp256k1Transaction(0));
 
@@ -218,7 +242,8 @@ class FrameClaimCheckTest {
         .isInstanceOf(IllegalStateException.class);
 
     assertGasLeft(PEER_GAS - SECP256K1_GAS);
-    assertThat(budget.reserve(Bytes.of(2), frameTransaction.getHash(), SECP256K1_GAS)).isTrue();
+    assertThat(budget.reserve(Bytes.of(2), frameTransaction.getPayloadHash(), SECP256K1_GAS))
+        .isTrue();
   }
 
   @Test
@@ -229,7 +254,7 @@ class FrameClaimCheckTest {
     for (int nonce = 0; nonce < 100; nonce++) {
       final Transaction transaction = verified(leanSphincsTransaction(nonce));
       frameClaimCheck.admit(
-          peer, List.of(transaction), pool(Map.of(transaction.getHash(), REJECTED)));
+          peer, List.of(transaction), pool(Map.of(transaction.getPayloadHash(), REJECTED)));
       verified += handedToPool.getLast().size();
     }
 

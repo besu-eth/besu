@@ -18,12 +18,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.TransactionType;
+import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.chain.BlockAddedEvent;
 import org.hyperledger.besu.ethereum.core.Block;
 import org.hyperledger.besu.ethereum.core.BlockDataGenerator;
 import org.hyperledger.besu.ethereum.core.Difficulty;
+import org.hyperledger.besu.ethereum.core.ProofFrames;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.eth.core.transactions.TransactionAnnouncements;
 import org.hyperledger.besu.ethereum.eth.manager.ChainState;
@@ -34,10 +37,12 @@ import org.hyperledger.besu.ethereum.eth.manager.PeerReputation;
 import org.hyperledger.besu.ethereum.p2p.rlpx.connections.PeerConnection;
 import org.hyperledger.besu.testutil.DeterministicEthScheduler;
 
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Stream;
 
+import org.apache.tuweni.bytes.Bytes;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -122,6 +127,28 @@ public class PeerTransactionTrackerTest {
     tracker.consumedAnnouncements(hashes);
     assertThat(tracker.claimAnnouncementsToRequestFromPeer(ethPeer2, hashes.size(), Long.MAX_VALUE))
         .hasSize(hashes.size() - 1);
+  }
+
+  @Test
+  public void shouldTrackFrameTransactionVariantsByPayloadHash() {
+    final Transaction unsigned =
+        Transaction.builder()
+            .type(TransactionType.FRAME)
+            .chainId(BigInteger.ONE)
+            .nonce(0)
+            .sender(Address.ECREC)
+            .frames(List.of(ProofFrames.secp256k1(Address.ECREC)))
+            .maxPriorityFeePerGas(Wei.ONE)
+            .maxFee(Wei.ONE)
+            .build();
+    final Transaction variant = ProofFrames.withProof(unsigned, 0, Bytes.repeat((byte) 1, 65));
+    assertThat(variant.getHash()).isEqualTo(unsigned.getHash());
+
+    tracker.receivedTransactions(ethPeer1, List.of(unsigned));
+
+    assertThat(tracker.hasPeerSeenTransaction(ethPeer1, unsigned)).isTrue();
+    assertThat(tracker.hasPeerSeenTransaction(ethPeer1, variant)).isFalse();
+    assertThat(tracker.receivedTransactions(ethPeer2, List.of(variant))).hasSize(1);
   }
 
   @Test

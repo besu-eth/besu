@@ -133,7 +133,7 @@ public class TransactionAnnouncementEncoder {
       final Transaction transaction = transactions.get(i);
       types[i] = transaction.getType().getEthSerializedType();
       sizes.add(announcedSize.applyAsInt(transaction));
-      hashes.add(transaction.getHash());
+      hashes.add(transaction.getPayloadHash());
     }
 
     return encode(types, sizes, hashes, cellMask);

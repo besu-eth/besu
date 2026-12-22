@@ -63,7 +63,7 @@ public final class ProofGasBudget implements BlockAddedObserver {
    * Reserves verifier gas for the proofs of a transaction.
    *
    * @param peerId the node id of the peer that sent the transaction
-   * @param transaction the hash of the transaction
+   * @param transaction the payload hash of the transaction
    * @param gas the verifier gas of its proofs
    * @return false, reserving nothing, if the transaction is already in flight, the gas does not fit
    *     the peer's budget, or the peer connected after the head moved and the gas does not fit the
@@ -87,7 +87,7 @@ public final class ProofGasBudget implements BlockAddedObserver {
    * Ends a reservation, charging its gas until the chain head moves or giving it back.
    *
    * @param peerId the node id of the peer the gas was reserved for
-   * @param transaction the hash of the transaction
+   * @param transaction the payload hash of the transaction
    * @param gas the reserved gas
    * @param charge whether the peer is charged for it
    */

@@ -47,7 +47,7 @@ public class FrameTransactionEncoder {
 
   /**
    * Encodes the signing payload of a frame transaction (without the type byte), where each proof
-   * frame's data becomes {@code [claim, len(proof)]}.
+   * frame's data becomes {@code claim || uint32(len(proof))} and its flags gain the elided flag.
    *
    * @param transaction the frame transaction
    * @param out the RLP output
@@ -90,14 +90,17 @@ public class FrameTransactionEncoder {
       final Frame frame, final RLPOutput out, final boolean forSigning) {
     out.startList();
     out.writeIntScalar(frame.mode());
-    out.writeIntScalar(frame.flags());
+    // A proof frame that already carries the flag is already elided, and is hashed unchanged.
+    final boolean elided =
+        forSigning && frame.isProof() && (frame.flags() & Frame.ELIDED_FLAG) == 0;
+    out.writeIntScalar(elided ? frame.flags() | Frame.ELIDED_FLAG : frame.flags());
     out.writeBytes(frame.target().map(Address::getBytes).orElse(Bytes.EMPTY));
     out.startList();
     out.writeLongScalar(frame.executionGasLimit());
     out.writeLongScalar(frame.stateGasLimit());
     out.endList();
     out.writeUInt256Scalar(frame.value());
-    if (forSigning && frame.isProof()) {
+    if (elided) {
       writeElidedProofData(frame, out);
     } else {
       out.writeBytes(frame.data());
@@ -105,11 +108,8 @@ public class FrameTransactionEncoder {
     out.endList();
   }
 
-  /** Writes a proof frame's data as {@code [claim, len(proof)]}. */
+  /** Writes a proof frame's data as {@code claim || uint32(len(proof))}. */
   private static void writeElidedProofData(final Frame frame, final RLPOutput out) {
-    out.startList();
-    out.writeBytes(frame.claim());
-    out.writeLongScalar(frame.proof().size());
-    out.endList();
+    out.writeBytes(Bytes.concatenate(frame.claim(), Bytes.ofUnsignedInt(frame.proof().size())));
   }
 }

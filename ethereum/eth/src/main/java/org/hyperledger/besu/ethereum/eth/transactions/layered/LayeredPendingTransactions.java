@@ -454,6 +454,13 @@ public class LayeredPendingTransactions implements PendingTransactions {
   }
 
   @Override
+  public synchronized Optional<Transaction> getTransactionByPayloadHash(final Hash payloadHash) {
+    return prioritizedTransactions
+        .getByPayloadHash(payloadHash)
+        .map(PendingTransaction::getTransaction);
+  }
+
+  @Override
   public synchronized List<PendingTransaction> getPendingTransactions() {
     return prioritizedTransactions.getAll();
   }

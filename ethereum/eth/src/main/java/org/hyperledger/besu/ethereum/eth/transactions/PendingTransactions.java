@@ -83,6 +83,15 @@ public interface PendingTransactions {
 
   Optional<Transaction> getTransactionByHash(Hash transactionHash);
 
+  /**
+   * Finds a transaction by the hash peers request it by, {@link Transaction#getPayloadHash()}. A
+   * frame transaction is not found by its transaction hash, which its variants share.
+   *
+   * @param payloadHash the payload hash
+   * @return the transaction, or empty if the pool does not hold that exact payload
+   */
+  Optional<Transaction> getTransactionByPayloadHash(Hash payloadHash);
+
   Collection<PendingTransaction> getPendingTransactions();
 
   /**
