@@ -50,6 +50,9 @@ public final class DefaultCode {
   /** EIP-8141 {@code SET_KEY_SELECTOR}, the one-byte selector of the set-key operation. */
   static final Bytes SET_KEY_SELECTOR = Bytes.of(0x01);
 
+  /** EIP-8141 {@code VOUCH_SELECTOR}, the one-byte selector of the vouch operation. */
+  static final Bytes VOUCH_SELECTOR = Bytes.of(0x02);
+
   /** The largest key that two words hold next to the verifier and the length byte. */
   private static final int MAX_TWO_WORD_KEY_SIZE = 2 * Bytes32.SIZE - Address.SIZE - 1;
 
