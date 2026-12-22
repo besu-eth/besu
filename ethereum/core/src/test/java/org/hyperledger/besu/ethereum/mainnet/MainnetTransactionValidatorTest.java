@@ -1372,8 +1372,7 @@ public class MainnetTransactionValidatorTest extends TrustedSetupClassLoaderExte
     if (valid) {
       assertThat(result).isEqualTo(ValidationResult.valid());
     } else {
-      assertThat(result.getInvalidReason())
-          .isEqualTo(TransactionInvalidReason.INVALID_TRANSACTION_FORMAT);
+      assertThat(result.getInvalidReason()).isEqualTo(TransactionInvalidReason.INVALID_FRAMES);
     }
   }
 
