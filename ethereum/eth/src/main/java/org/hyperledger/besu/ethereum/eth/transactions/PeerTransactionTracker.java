@@ -16,7 +16,7 @@ package org.hyperledger.besu.ethereum.eth.transactions;
 
 import static java.util.Collections.emptyList;
 import static java.util.Objects.requireNonNullElse;
-import static org.hyperledger.besu.ethereum.core.Transaction.toHashList;
+import static org.hyperledger.besu.ethereum.core.Transaction.toPayloadHashList;
 
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.ethereum.chain.BlockAddedEvent;
@@ -152,7 +152,7 @@ public class PeerTransactionTracker
     if (!peer.isDisconnected()) {
       final Integer slot = peerToSlotIndexMap.get(peer);
       announcements.stream()
-          .map(Transaction::getHash)
+          .map(Transaction::getPayloadHash)
           .forEach(
               hash ->
                   peersSeenStateByHash.compute(
@@ -301,9 +301,11 @@ public class PeerTransactionTracker
     }
 
     final List<Transaction> freshTransactions =
-        incomingTransactions.stream().filter(tx -> !alreadySeenTransaction(tx.getHash())).toList();
+        incomingTransactions.stream()
+            .filter(tx -> !alreadySeenTransaction(tx.getPayloadHash()))
+            .toList();
 
-    markTransactionsAsSeen(peer, toHashList(incomingTransactions));
+    markTransactionsAsSeen(peer, toPayloadHashList(incomingTransactions));
 
     return freshTransactions;
   }
@@ -315,7 +317,7 @@ public class PeerTransactionTracker
   }
 
   public boolean hasPeerSeenTransaction(final EthPeer peer, final Transaction transaction) {
-    return hasPeerSeenTransaction(peer, transaction.getHash());
+    return hasPeerSeenTransaction(peer, transaction.getPayloadHash());
   }
 
   public synchronized boolean hasPeerSeenTransaction(final EthPeer peer, final Hash txHash) {
@@ -480,12 +482,12 @@ public class PeerTransactionTracker
       final List<Transaction> droppedTxs = List.of(transaction);
       removeFromSendQueues(transactionsToSend, droppedTxs);
       removeFromSendQueues(announcementsToSend, droppedTxs);
-      final List<Hash> droppedHashes = List.of(transaction.getHash());
+      final List<Hash> droppedHashes = List.of(transaction.getPayloadHash());
       removeAnnouncementsToRequest(droppedHashes);
     }
 
     if (reason.stopTracking() && forgetEvictedTxsEnabled) {
-      peersSeenStateByHash.remove(new TransactionHashKey(transaction.getHash()));
+      peersSeenStateByHash.remove(new TransactionHashKey(transaction.getPayloadHash()));
     }
   }
 
@@ -496,7 +498,7 @@ public class PeerTransactionTracker
           if (event.getEventType().equals(AddedBlockContext.EventType.HEAD_ADVANCED)
               || event.getEventType().equals(AddedBlockContext.EventType.CHAIN_REORG)) {
             final List<Transaction> confirmedTxs = event.getBlock().getBody().getTransactions();
-            final List<Hash> confirmedTxHashes = toHashList(confirmedTxs);
+            final List<Hash> confirmedTxHashes = toPayloadHashList(confirmedTxs);
 
             synchronized (this) {
               confirmedTxHashes.forEach(

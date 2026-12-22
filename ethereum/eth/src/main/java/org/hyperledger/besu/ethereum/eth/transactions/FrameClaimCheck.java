@@ -67,10 +67,10 @@ public final class FrameClaimCheck {
     final List<Transaction> reserved = new ArrayList<>();
     for (final Transaction transaction : transactions) {
       if (!transaction.getType().supportsFrames()
-          || transactionTracker.alreadySeenTransaction(transaction.getHash())) {
+          || transactionTracker.alreadySeenTransaction(transaction.getPayloadHash())) {
         admitted.add(transaction);
       } else if (budget.reserve(
-          peerId, transaction.getHash(), FrameTransactionPoolPolicy.proofGas(transaction))) {
+          peerId, transaction.getPayloadHash(), FrameTransactionPoolPolicy.proofGas(transaction))) {
         admitted.add(transaction);
         reserved.add(transaction);
       }
@@ -93,14 +93,15 @@ public final class FrameClaimCheck {
       final Map<Hash, ValidationResult<TransactionInvalidReason>> results) {
     boolean hasFalseClaim = false;
     for (final Transaction transaction : reserved) {
-      final ValidationResult<TransactionInvalidReason> result = results.get(transaction.getHash());
+      final ValidationResult<TransactionInvalidReason> result =
+          results.get(transaction.getPayloadHash());
       final boolean added = result != null && result.isValid();
       final boolean proofsHold = !added && transaction.proofsHold();
       // A VERIFY frame can also fail on state, but only once the claims held.
       final boolean falseClaim = !proofsHold && failedVerification(result);
       budget.settle(
           peerId,
-          transaction.getHash(),
+          transaction.getPayloadHash(),
           FrameTransactionPoolPolicy.proofGas(transaction),
           proofsHold || falseClaim);
       hasFalseClaim |= falseClaim;

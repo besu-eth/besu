@@ -254,7 +254,7 @@ public class NewPooledTransactionHashesMessageSenderTest {
         .singleElement()
         .satisfies(
             announcement -> {
-              assertThat(announcement.hash()).isEqualTo(frameTransaction.getHash());
+              assertThat(announcement.hash()).isEqualTo(frameTransaction.getPayloadHash());
               assertThat(announcement.type()).isEqualTo(TransactionType.FRAME);
               assertThat(announcement.size())
                   .isEqualTo((long) frameTransaction.getSizeForAnnouncement());
@@ -372,7 +372,7 @@ public class NewPooledTransactionHashesMessageSenderTest {
     // Not TransactionAnnouncement(Transaction), which sizes the transaction by the pre eth/72
     // pooled form, the one a cells-only transaction has no encoding for.
     return new TransactionAnnouncement(
-        transaction.getHash(),
+        transaction.getPayloadHash(),
         transaction.getType(),
         (long) transaction.getSizeForEth72Announcement(),
         cellMask);

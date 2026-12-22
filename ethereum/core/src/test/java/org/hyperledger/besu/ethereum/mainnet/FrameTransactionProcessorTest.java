@@ -2518,8 +2518,8 @@ class FrameTransactionProcessorTest {
     }
   }
 
-  // Example 4 of EIP-8141 on assets/eip-8141/mixed-signatures.json from ethereum/EIPs#12932 at
-  // 4cebdca7: the sender approves by HASCLAIM(LEANSPHINCS_VERIFIER, 0, 82) over its stored key and
+  // Example 4 of EIP-8141 on assets/eip-8141/mixed-signatures.json from ethereum/EIPs at
+  // 4f04861db: the sender approves by HASCLAIM(LEANSPHINCS_VERIFIER, 0, 82) over its stored key and
   // 40 zero bytes, which stand for the 40-byte signature hash the leanSPHINCS proof signs.
   @Test
   void theEipMixedSignatureVectorPassesTheLeanSphincsAccountCheck() throws IOException {

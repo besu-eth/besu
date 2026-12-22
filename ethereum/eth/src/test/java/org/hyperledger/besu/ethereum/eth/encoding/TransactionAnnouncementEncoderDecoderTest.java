@@ -392,7 +392,7 @@ public class TransactionAnnouncementEncoderDecoderTest {
     when(transaction.getType()).thenReturn(TransactionType.DELEGATE_CODE);
     when(transaction.getSizeForAnnouncement()).thenReturn(Integer.MAX_VALUE);
     when(transaction.getSizeForEth72Announcement()).thenReturn(Integer.MAX_VALUE);
-    when(transaction.getHash()).thenReturn(Hash.hash(Bytes.of(1)));
+    when(transaction.getPayloadHash()).thenReturn(Hash.hash(Bytes.of(1)));
     return transaction;
   }
 }

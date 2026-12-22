@@ -14,7 +14,7 @@
  */
 package org.hyperledger.besu.ethereum.eth.manager.task;
 
-import static org.hyperledger.besu.ethereum.core.Transaction.toHashList;
+import static org.hyperledger.besu.ethereum.core.Transaction.toPayloadHashList;
 
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.ethereum.core.Transaction;
@@ -161,7 +161,7 @@ public class BufferedGetPooledTransactionsFromPeerFetcher {
           peer.disconnect(DisconnectReason.SUBPROTOCOL_TRIGGERED_INVALID_PROOF);
           break;
         }
-        final List<Hash> retrievedHashes = toHashList(retrievedTransactions);
+        final List<Hash> retrievedHashes = toPayloadHashList(retrievedTransactions);
 
         // From the specification:
         // The transactions must be in same order as in the request, but it is OK to
@@ -211,9 +211,10 @@ public class BufferedGetPooledTransactionsFromPeerFetcher {
     final List<Transaction> unseen =
         transactions.stream()
             .filter(
-                transaction -> !transactionTracker.alreadySeenTransaction(transaction.getHash()))
+                transaction ->
+                    !transactionTracker.alreadySeenTransaction(transaction.getPayloadHash()))
             .toList();
-    transactionTracker.markTransactionsAsSeen(peer, toHashList(transactions));
+    transactionTracker.markTransactionsAsSeen(peer, toPayloadHashList(transactions));
     return transactionPool.addRemoteTransactions(unseen);
   }
 

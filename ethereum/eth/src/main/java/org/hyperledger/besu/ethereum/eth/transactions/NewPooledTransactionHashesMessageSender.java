@@ -14,7 +14,7 @@
  */
 package org.hyperledger.besu.ethereum.eth.transactions;
 
-import static org.hyperledger.besu.ethereum.core.Transaction.toHashList;
+import static org.hyperledger.besu.ethereum.core.Transaction.toPayloadHashList;
 
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.encoding.EncodingContext;
@@ -60,7 +60,7 @@ class NewPooledTransactionHashesMessageSender {
     Transaction announcementToSend;
     while ((announcementToSend = transactionTracker.claimAnnouncementToSendToPeer(peer)) != null) {
       if (transactionTracker.hasPeerSeenTransactionOrAnnouncement(
-          peer, announcementToSend.getHash())) {
+          peer, announcementToSend.getPayloadHash())) {
         continue;
       }
 
@@ -100,7 +100,7 @@ class NewPooledTransactionHashesMessageSender {
       LOG.atTrace()
           .setMessage("Sending transaction hashes to peer={}, hashes={}")
           .addArgument(peer)
-          .addArgument(() -> toHashList(txBatch))
+          .addArgument(() -> toPayloadHashList(txBatch))
           .log();
 
       final var message = NewPooledTransactionHashesMessage.create(txBatch, capability);
@@ -111,7 +111,7 @@ class NewPooledTransactionHashesMessageSender {
           .setMessage(
               "Peer no more connected while sending transaction hashes: peer={}, message hashes={}")
           .addArgument(peer)
-          .addArgument(() -> toHashList(txBatch))
+          .addArgument(() -> toPayloadHashList(txBatch))
           .log();
       return false;
     }

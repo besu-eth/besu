@@ -64,6 +64,10 @@ public class ApproveOperationV2 extends AbstractOperationV2 {
     if (frame.getRemainingGas() < cost) {
       return new OperationResult(cost, ExceptionalHaltReason.INSUFFICIENT_GAS);
     }
+    // Only a VERIFY frame lets APPROVE write in a static context.
+    if (frame.isStatic() && context.currentFrame().mode() != FrameTransactionContext.MODE_VERIFY) {
+      return new OperationResult(cost, ExceptionalHaltReason.ILLEGAL_STATE_CHANGE);
+    }
     if ((scope & ~FrameTransactionContext.APPROVE_SCOPE_MASK) != 0) {
       return revert(frame, cost);
     }

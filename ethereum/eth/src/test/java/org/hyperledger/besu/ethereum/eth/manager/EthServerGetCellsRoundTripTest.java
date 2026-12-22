@@ -57,7 +57,8 @@ class EthServerGetCellsRoundTripTest extends TrustedSetupClassLoaderExtension {
     final Transaction tx = new CellsOnlyBlobTransactionFixture().create(sidecar);
 
     final TransactionPool transactionPool = mock(TransactionPool.class);
-    when(transactionPool.getTransactionByHash(tx.getHash())).thenReturn(Optional.of(tx));
+    when(transactionPool.getTransactionByPayloadHash(tx.getPayloadHash()))
+        .thenReturn(Optional.of(tx));
 
     // A partial, non-contiguous request: a contiguous run could survive ordering mistakes that
     // an interleaved selection cannot, since each served cell must land on its own index.
