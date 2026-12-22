@@ -31,17 +31,21 @@ import org.hyperledger.besu.ethereum.mainnet.block.access.list.AccessLocationTra
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.PartialBlockAccessView;
 import org.hyperledger.besu.ethereum.processing.TransactionProcessingResult;
 import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
+import org.hyperledger.besu.evm.Code;
 import org.hyperledger.besu.evm.MainnetEVMs;
 import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.account.MutableAccount;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
+import org.hyperledger.besu.evm.frame.Eip7928AccessList;
 import org.hyperledger.besu.evm.frame.FrameTransactionContext;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.frame.ProofClaim;
 import org.hyperledger.besu.evm.frame.TxContext;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 import org.hyperledger.besu.evm.gascalculator.StateGasCostCalculator;
+import org.hyperledger.besu.evm.gascalculator.StorageTransition;
 import org.hyperledger.besu.evm.operation.ApproveOperation;
+import org.hyperledger.besu.evm.operation.SStoreOperation;
 import org.hyperledger.besu.evm.precompile.ProtocolVerifier;
 import org.hyperledger.besu.evm.processor.ContractCreationProcessor;
 import org.hyperledger.besu.evm.processor.MessageCallProcessor;
@@ -55,9 +59,12 @@ import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.Supplier;
 
+import com.google.common.base.Suppliers;
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
+import org.apache.tuweni.units.bigints.UInt256;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -70,11 +77,25 @@ public class FrameTransactionProcessor {
 
   private static final Logger LOG = LoggerFactory.getLogger(FrameTransactionProcessor.class);
 
-  /** The first four bytes of keccak256("setDelegate(address)"). */
-  private static final Bytes SET_DELEGATE_SELECTOR = Bytes.fromHexString("0xca5eb5e1");
+  /**
+   * EIP-8141 {@code SET_DELEGATE_SELECTOR}, the one-byte selector of the set-delegate operation.
+   */
+  private static final Bytes SET_DELEGATE_SELECTOR = Bytes.of(0x00);
 
-  /** The selector followed by a 20-byte delegate. */
-  private static final int SET_DELEGATE_DATA_LENGTH = 24;
+  /** EIP-8141 {@code SET_DELEGATE_DATA_LENGTH}: the selector followed by a 20-byte delegate. */
+  private static final int SET_DELEGATE_DATA_LENGTH = 21;
+
+  /** The selector, a 20-byte verifier and the shortest key. */
+  private static final int MIN_SET_KEY_DATA_LENGTH =
+      DefaultCode.SET_KEY_SELECTOR.size() + Address.SIZE + ProofClaim.MIN_FIELD_SIZE;
+
+  /** The selector, a 20-byte verifier and the longest key. */
+  private static final int MAX_SET_KEY_DATA_LENGTH =
+      DefaultCode.SET_KEY_SELECTOR.size() + Address.SIZE + ProofClaim.MAX_FIELD_SIZE;
+
+  /** The zero message that stands for the 40-byte signature hash in a claim. */
+  private static final Bytes ZERO_SIGNATURE_HASH_40 =
+      Bytes.wrap(new byte[ProofClaim.SIGNATURE_HASH_SIZE]);
 
   /** How the protocol-defined default code ends. */
   private enum DefaultCodeOutcome {
@@ -366,6 +387,11 @@ public class FrameTransactionProcessor {
           targetAccount == null
               || targetAccount.getCodeHash() == null
               || targetAccount.getCodeHash().equals(Hash.EMPTY);
+      // EIP-8141: outside a proof frame, a keyed account (0xef0101 || DEFAULT_ACCOUNT) runs the
+      // default code, which does not follow the indicator and loads nothing from DEFAULT_ACCOUNT.
+      // An EIP-7702 0xef0100 || DEFAULT_ACCOUNT is followed as an ordinary delegation.
+      final boolean delegatedToDefaultCode =
+          !isProof && !hasEmptyCode && DefaultCode.isKeyedAccount(targetAccount.getCode());
       final MessageCallProcessor frameCallProcessor =
           isProof ? proofMessageCallProcessor : messageCallProcessor;
 
@@ -382,15 +408,17 @@ public class FrameTransactionProcessor {
               .value(frame.value())
               .apparentValue(frame.value())
               .code(
-                  topLevelSupport.accountCode(
-                      targetAccount,
-                      delegated ->
-                          CodeDelegationHelper.getTarget(
-                                  activeUpdater,
-                                  gasCalculator::isCodelessDelegationTarget,
-                                  delegated,
-                                  Optional.empty())
-                              .code()))
+                  delegatedToDefaultCode
+                      ? Code.EMPTY_CODE
+                      : topLevelSupport.accountCode(
+                          targetAccount,
+                          delegated ->
+                              CodeDelegationHelper.getTarget(
+                                      activeUpdater,
+                                      gasCalculator::isCodelessDelegationTarget,
+                                      delegated,
+                                      Optional.empty())
+                                  .code()))
               // The pure context of a proof frame is static too.
               .isStatic(frame.mode() == Frame.MODE_VERIFY || isProof)
               .maxStackSize(maxStackSize)
@@ -433,16 +461,23 @@ public class FrameTransactionProcessor {
         exceptionalPreparation = true;
       }
 
-      // A target without code runs the protocol-defined default code.
+      // A target without code, or delegated to the default code, runs the protocol-defined default
+      // code.
       final boolean runsDefaultCode =
-          prepared && protocolVerifier == null && !isPrecompile && hasEmptyCode;
+          prepared
+              && protocolVerifier == null
+              && !isPrecompile
+              && (hasEmptyCode || delegatedToDefaultCode);
       // Its approval draws no execution gas of its own.
       final boolean nativeDefaultVerify = runsDefaultCode && frame.mode() == Frame.MODE_VERIFY;
-      final boolean nativeSetDelegate =
+      final boolean defaultSenderOperation =
           runsDefaultCode
               && frame.mode() == Frame.MODE_SENDER
-              && resolvedTarget.getBytes().equals(senderAddress.getBytes())
-              && hasSetDelegateSelector(frame.data());
+              && resolvedTarget.getBytes().equals(senderAddress.getBytes());
+      final boolean nativeSetDelegate =
+          defaultSenderOperation && hasSelector(frame.data(), SET_DELEGATE_SELECTOR);
+      final boolean nativeSetKey =
+          defaultSenderOperation && hasSelector(frame.data(), DefaultCode.SET_KEY_SELECTOR);
 
       boolean valueBalanceFailure = false;
       if (prepared && !nativeDefaultVerify && !nativeProof) {
@@ -451,7 +486,7 @@ public class FrameTransactionProcessor {
           prepared = false;
           valueBalanceFailure = true;
         } else if (!topLevelSupport.chargeTransactionEntry(
-            evmFrame, activeUpdater, resolvedTarget)) {
+            evmFrame, activeUpdater, resolvedTarget, !delegatedToDefaultCode)) {
           // EIP-2780 dispatch entry: NEW_ACCOUNT for value to an empty target, then the access to
           // a delegated target's delegation target, as for a top-level call.
           prepared = false;
@@ -481,11 +516,15 @@ public class FrameTransactionProcessor {
         execution.status = holds ? FrameReceipt.STATUS_SUCCESS : FrameReceipt.STATUS_FAILURE;
         execution.executionGasUsed = frame.executionGasLimit();
         context.recordFrameCompletion(i, execution.status, execution.executionGasUsed, 0L);
-      } else if (nativeDefaultVerify || nativeSetDelegate) {
-        final DefaultCodeOutcome outcome =
-            nativeDefaultVerify
-                ? executeDefaultVerifyCode(evmFrame, context, frame)
-                : executeSetDelegate(evmFrame, context, frame);
+      } else if (nativeDefaultVerify || nativeSetDelegate || nativeSetKey) {
+        final DefaultCodeOutcome outcome;
+        if (nativeDefaultVerify) {
+          outcome = executeDefaultVerifyCode(evmFrame, context, frame);
+        } else if (nativeSetDelegate) {
+          outcome = executeSetDelegate(evmFrame, context, frame);
+        } else {
+          outcome = executeSetKey(evmFrame, context, frame);
+        }
         txContext.messageFrameStack().clear();
         if (outcome == DefaultCodeOutcome.SUCCESS) {
           evmFrame.getWorldUpdater().commit();
@@ -689,17 +728,21 @@ public class FrameTransactionProcessor {
   }
 
   /**
-   * The protocol-defined default code of a VERIFY frame targeting an account without code.
+   * The protocol-defined default code of a VERIFY frame targeting an account without code, or one
+   * delegated to the default code.
    *
    * @return how the approval ends
    */
   private DefaultCodeOutcome executeDefaultVerifyCode(
       final MessageFrame evmFrame, final FrameTransactionContext context, final Frame frame) {
     final int allowedScope = frame.allowedApprovalScope();
-    if (allowedScope == 0
-        || !frame.data().isEmpty()
-        || !provesSecp256k1Claim(context, context.currentFrame().resolvedTarget())) {
+    if (allowedScope == 0 || !frame.data().isEmpty()) {
       return DefaultCodeOutcome.REVERT;
+    }
+    final DefaultCodeOutcome proven =
+        provesAccountKey(evmFrame, context, context.currentFrame().resolvedTarget());
+    if (proven != DefaultCodeOutcome.SUCCESS) {
+      return proven;
     }
     return switch (ApproveOperation.attemptApproval(
         evmFrame, context, allowedScope, gasCalculator.stateGasCostCalculator())) {
@@ -709,23 +752,92 @@ public class FrameTransactionProcessor {
     };
   }
 
-  /** Whether the transaction proves the account's secp256k1 claim over the signature hash. */
-  private static boolean provesSecp256k1Claim(
-      final FrameTransactionContext context, final Address account) {
-    // A zero msg stands for the 32-byte signature hash.
-    return context.hasClaim(
-        Bytes32.leftPad(Address.SECP256K1_VERIFIER.getBytes()),
-        ProofClaim.encode(Bytes32.leftPad(account.getBytes()), Bytes32.ZERO));
+  /**
+   * Whether the transaction proves the key of the account, EIP-8141 {@code proves_key(tx,
+   * *account_key(account))}. A keyed account's key is read from its storage as SLOADs by the
+   * account; any other account's key is its address under the secp256k1 verifier.
+   *
+   * @return success if the key is proven, revert if it is not or the stored key size is not 32 to
+   *     64, halt if a storage read is unaffordable
+   */
+  private DefaultCodeOutcome provesAccountKey(
+      final MessageFrame evmFrame, final FrameTransactionContext context, final Address address) {
+    final Account account = evmFrame.getWorldUpdater().get(address);
+    if (account == null || !DefaultCode.isKeyedAccount(account.getCode())) {
+      return provesKey(context, Address.SECP256K1_VERIFIER, Bytes32.leftPad(address.getBytes()))
+          ? DefaultCodeOutcome.SUCCESS
+          : DefaultCodeOutcome.REVERT;
+    }
+    final List<Bytes32> words = new ArrayList<>(3);
+    for (int i = 0; i < 2; i++) {
+      final Optional<Bytes32> word = sloadKeyWord(evmFrame, account, i);
+      if (word.isEmpty()) {
+        return DefaultCodeOutcome.HALT;
+      }
+      words.add(word.get());
+    }
+    final OptionalInt keySize = DefaultCode.storedKeySize(words.getFirst());
+    if (keySize.isEmpty()) {
+      return DefaultCodeOutcome.REVERT;
+    }
+    if (DefaultCode.keyWords(keySize.getAsInt()) > 2) {
+      final Optional<Bytes32> word = sloadKeyWord(evmFrame, account, 2);
+      if (word.isEmpty()) {
+        return DefaultCodeOutcome.HALT;
+      }
+      words.add(word.get());
+    }
+    final DefaultCode.AccountKey key = DefaultCode.decodeKey(words);
+    return provesKey(context, key.verifier(), key.key())
+        ? DefaultCodeOutcome.SUCCESS
+        : DefaultCodeOutcome.REVERT;
   }
 
-  private static boolean hasSetDelegateSelector(final Bytes data) {
-    return data.size() >= SET_DELEGATE_SELECTOR.size()
-        && data.slice(0, SET_DELEGATE_SELECTOR.size()).equals(SET_DELEGATE_SELECTOR);
+  /**
+   * EIP-8141 {@code proves_key}: whether a proof frame proves, under the verifier, a claim with the
+   * key and the 32- or 40-byte signature hash as its message.
+   */
+  private static boolean provesKey(
+      final FrameTransactionContext context, final Address verifier, final Bytes key) {
+    final Bytes32 verifierWord = Bytes32.leftPad(verifier.getBytes());
+    // A zero msg stands for the signature hash of its length.
+    return context.hasClaim(verifierWord, ProofClaim.encode(key, Bytes32.ZERO))
+        || context.hasClaim(verifierWord, ProofClaim.encode(key, ZERO_SIGNATURE_HASH_40));
+  }
+
+  /**
+   * Reads a word of a keyed account's key as an SLOAD executed by the account: charges the warm or
+   * cold access, warms the slot and records the read in the block access list.
+   *
+   * @return the word, or empty if the access is unaffordable
+   */
+  private Optional<Bytes32> sloadKeyWord(
+      final MessageFrame evmFrame, final Account account, final int index) {
+    final Address address = account.getAddress();
+    final UInt256 slot = DefaultCode.KEY_SLOT.add(index);
+    final Optional<Eip7928AccessList> accessList = evmFrame.getEip7928AccessList();
+    accessList.ifPresent(list -> list.addTouchedAccount(address));
+    final long cost =
+        gasCalculator.getSloadOperationGasCost()
+            + (evmFrame.warmUpStorage(address, slot)
+                ? gasCalculator.getWarmStorageReadCost()
+                : gasCalculator.getColdSloadCost());
+    if (evmFrame.getRemainingGas() < cost) {
+      return Optional.empty();
+    }
+    evmFrame.decrementRemainingGas(cost);
+    final UInt256 value = account.getStorageValue(slot);
+    accessList.ifPresent(list -> list.addSlotAccessForAccount(address, slot));
+    return Optional.of(value);
+  }
+
+  private static boolean hasSelector(final Bytes data, final Bytes selector) {
+    return data.size() >= selector.size() && data.slice(0, selector.size()).equals(selector);
   }
 
   /**
    * The set-delegate operation of the default code: gives the sender an EIP-7851 ECDSA-disabled
-   * delegation to the delegate in the frame data, authorized by the sender's secp256k1 claim.
+   * delegation to the delegate in the frame data, authorized by a proof of the sender's key.
    *
    * @return how the operation ends
    */
@@ -737,29 +849,141 @@ public class FrameTransactionProcessor {
       return DefaultCodeOutcome.REVERT;
     }
     final Bytes delegate = data.slice(SET_DELEGATE_SELECTOR.size());
-    if (delegate.isZero() || !provesSecp256k1Claim(context, sender)) {
+    // DEFAULT_ACCOUNT is written only by the set-key operation, together with a key.
+    if (delegate.isZero() || delegate.equals(DefaultCode.DEFAULT_ACCOUNT.getBytes())) {
       return DefaultCodeOutcome.REVERT;
     }
+    final DefaultCodeOutcome proven = provesAccountKey(evmFrame, context, sender);
+    if (proven != DefaultCodeOutcome.SUCCESS) {
+      return proven;
+    }
+    return writeEcdsaDisabledDelegation(
+            evmFrame,
+            sender,
+            Bytes.concatenate(CodeDelegationHelper.ECDSA_DISABLED_CODE_DELEGATION_PREFIX, delegate))
+        ? DefaultCodeOutcome.SUCCESS
+        : DefaultCodeOutcome.HALT;
+  }
+
+  /**
+   * The set-key operation of the default code: stores the verifier and key in the frame data at
+   * {@link DefaultCode#KEY_SLOT}, and makes the sender a keyed account if it is not one yet. A
+   * proof of the sender's current key and one of the new key authorize it.
+   *
+   * @return how the operation ends
+   */
+  private DefaultCodeOutcome executeSetKey(
+      final MessageFrame evmFrame, final FrameTransactionContext context, final Frame frame) {
+    final Bytes data = frame.data();
+    final Address sender = context.sender();
+    if (data.size() < MIN_SET_KEY_DATA_LENGTH || data.size() > MAX_SET_KEY_DATA_LENGTH) {
+      return DefaultCodeOutcome.REVERT;
+    }
+    final DefaultCodeOutcome proven = provesAccountKey(evmFrame, context, sender);
+    if (proven != DefaultCodeOutcome.SUCCESS) {
+      return proven;
+    }
+    final int verifierOffset = DefaultCode.SET_KEY_SELECTOR.size();
+    final Address verifier = Address.wrap(data.slice(verifierOffset, Address.SIZE));
+    final Bytes key = data.slice(verifierOffset + Address.SIZE);
+    if (!provesKey(context, verifier, key)) {
+      return DefaultCodeOutcome.REVERT;
+    }
+    final Account senderAccount = evmFrame.getWorldUpdater().get(sender);
+    if ((senderAccount == null || !DefaultCode.isKeyedAccount(senderAccount.getCode()))
+        && !writeEcdsaDisabledDelegation(evmFrame, sender, DefaultCode.keyedAccountCode())) {
+      return DefaultCodeOutcome.HALT;
+    }
+    final List<UInt256> words = DefaultCode.encodeKey(verifier, key);
+    for (int i = 0; i < words.size(); i++) {
+      if (!sstoreKeyWord(evmFrame, sender, DefaultCode.KEY_SLOT.add(i), words.get(i))) {
+        return DefaultCodeOutcome.HALT;
+      }
+    }
+    return DefaultCodeOutcome.SUCCESS;
+  }
+
+  /**
+   * Writes an ECDSA-disabled delegation for the sender, with the charges of the set-delegate
+   * operation: the sender's account if it does not exist, the write, and the state of a new
+   * indicator if the sender has no code. A keyed account replaces the indicator it holds, which
+   * creates no state. The set-key operation writes the indicator only for a sender that is not
+   * keyed, whose code is therefore empty, so it always pays for a new indicator.
+   *
+   * @return false if a charge is unaffordable
+   */
+  private boolean writeEcdsaDisabledDelegation(
+      final MessageFrame evmFrame, final Address sender, final Bytes code) {
     final StateGasCostCalculator stateGas = gasCalculator.stateGasCostCalculator();
     final Account senderAccount = evmFrame.getWorldUpdater().get(sender);
     if ((senderAccount == null || senderAccount.isEmpty())
         && !evmFrame.consumeStateGas(stateGas.newAccountStateGas())) {
-      return DefaultCodeOutcome.HALT;
+      return false;
     }
     final long writeGas = gasCalculator.getAccountWriteGasCost();
     if (evmFrame.getRemainingGas() < writeGas) {
-      return DefaultCodeOutcome.HALT;
+      return false;
     }
     evmFrame.decrementRemainingGas(writeGas);
-    if (!evmFrame.consumeStateGas(stateGas.authBaseStateGas())) {
-      return DefaultCodeOutcome.HALT;
+    if ((senderAccount == null || senderAccount.getCode().isEmpty())
+        && !evmFrame.consumeStateGas(stateGas.authBaseStateGas())) {
+      return false;
     }
-    evmFrame
-        .getWorldUpdater()
-        .getOrCreate(sender)
-        .setCode(
-            Bytes.concatenate(
-                CodeDelegationHelper.ECDSA_DISABLED_CODE_DELEGATION_PREFIX, delegate));
-    return DefaultCodeOutcome.SUCCESS;
+    evmFrame.getWorldUpdater().getOrCreate(sender).setCode(code);
+    return true;
+  }
+
+  /**
+   * Writes a word of the sender's key as an SSTORE executed by the sender, with that instruction's
+   * checks, charges, refunds and block access list records.
+   *
+   * @return false if the SSTORE would halt
+   */
+  private boolean sstoreKeyWord(
+      final MessageFrame evmFrame,
+      final Address address,
+      final UInt256 slot,
+      final UInt256 newValue) {
+    final MutableAccount account = evmFrame.getWorldUpdater().getAccount(address);
+    final Optional<Eip7928AccessList> accessList = evmFrame.getEip7928AccessList();
+    accessList.ifPresent(list -> list.addTouchedAccount(address));
+    final long remainingGas = evmFrame.getRemainingGas();
+    if (account == null || remainingGas <= SStoreOperation.EIP_1706_MINIMUM) {
+      return false;
+    }
+    final boolean slotIsWarm = evmFrame.warmUpStorage(address, slot);
+    final long coldCost = slotIsWarm ? 0L : gasCalculator.getSStoreColdAccessGasCost();
+    if (remainingGas < gasCalculator.getWarmStorageReadCost() + coldCost) {
+      return false;
+    }
+    final Supplier<UInt256> currentValue =
+        Suppliers.memoize(
+            () -> {
+              final UInt256 value = account.getStorageValue(slot);
+              accessList.ifPresent(list -> list.addSlotAccessForAccount(address, slot));
+              return value;
+            });
+    final Supplier<UInt256> originalValue =
+        Suppliers.memoize(() -> account.getOriginalStorageValue(slot));
+    final long cost =
+        gasCalculator.slotAccessCost(newValue, currentValue, originalValue) + coldCost;
+    if (remainingGas < cost) {
+      return false;
+    }
+    evmFrame.decrementRemainingGas(cost);
+    evmFrame.incrementGasRefund(
+        gasCalculator.calculateStorageRefundAmount(newValue, currentValue, originalValue));
+    final long storageSetStateGas = gasCalculator.stateGasCostCalculator().storageSetStateGas();
+    final StorageTransition transition =
+        StorageTransition.of(newValue, currentValue, originalValue);
+    if (transition.isUnwoundSet()) {
+      evmFrame.refillStateGasForStorageClear(address, slot, storageSetStateGas);
+    } else if (transition.isStorageSet()
+        && !evmFrame.consumeStateGasForStorageSet(address, slot, storageSetStateGas)) {
+      return false;
+    }
+    account.setStorageValue(slot, newValue);
+    accessList.ifPresent(list -> list.addSlotAccessForAccount(address, slot));
+    return true;
   }
 }

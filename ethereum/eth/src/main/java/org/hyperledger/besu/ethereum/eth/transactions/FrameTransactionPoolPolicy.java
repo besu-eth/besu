@@ -50,8 +50,9 @@ import org.jspecify.annotations.Nullable;
  * <p>It admits {@code [proof*, expiry_verify?, self_verify, (SENDER|DEFAULT)*]} with protocol
  * verifiers and no blobs, and rejects every other shape with {@link
  * TransactionInvalidReason#FRAME_MEMPOOL_POLICY_VIOLATION}. The validation prefix of a sender
- * without code is evaluated directly, and that of a sender with code is simulated at the chain
- * head. A pending transaction is not checked again when the state its prefix read changes.
+ * without code is evaluated directly. That of any other sender, a keyed account included, is
+ * simulated at the chain head. A pending transaction is not checked again when the state its prefix
+ * read changes.
  */
 public final class FrameTransactionPoolPolicy {
 
@@ -78,7 +79,7 @@ public final class FrameTransactionPoolPolicy {
   private static final long EXPIRY_VERIFIER_EXECUTION_GAS = 51L;
 
   /** EIP-8141 {@code MAX_VERIFY_STATE_GAS}: state gas the validation prefix may budget. */
-  static final long MAX_VERIFY_STATE_GAS = 500_000L;
+  static final long MAX_VERIFY_STATE_GAS = 600_000L;
 
   // The gas of each protocol verifier.
   private static final Map<Address, Long> VERIFIER_GAS =
@@ -262,8 +263,10 @@ public final class FrameTransactionPoolPolicy {
   }
 
   /**
-   * Checks the validation prefix at the chain head: directly for a sender without code, which runs
-   * the default code, and by simulation for a sender with code or a delegation.
+   * Checks the validation prefix at the chain head: directly for a sender without code, which the
+   * default code authenticates by its ECDSA key, and by simulation for any other sender. A keyed
+   * account runs the default code too, but its key is read from its storage, so the simulation
+   * reads it, as a block does.
    *
    * @param transaction the frame transaction, which passed {@link #checkSender}
    * @param senderAccount the sender's account, or null if it does not exist
