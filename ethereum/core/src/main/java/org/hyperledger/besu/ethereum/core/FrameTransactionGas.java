@@ -31,8 +31,11 @@ import org.apache.tuweni.bytes.Bytes;
  */
 public final class FrameTransactionGas {
 
-  /** Base intrinsic cost of a frame transaction. */
-  public static final long FRAME_TX_INTRINSIC_COST = 9_000L;
+  /**
+   * Base intrinsic cost of a frame transaction. This is the value of the hegota-devnet-1 reference
+   * implementation and tests; EIP-8141 has since lowered it to 9,000.
+   */
+  public static final long FRAME_TX_INTRINSIC_COST = 12_000L;
 
   /** Additional intrinsic cost per frame. */
   public static final long FRAME_TX_PER_FRAME_COST = 475L;
