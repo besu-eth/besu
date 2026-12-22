@@ -314,6 +314,41 @@ class FrameTransactionCodecTest {
   }
 
   @Test
+  void equalityIsByPayloadSoProofVariantsAndOtherSendersDiffer() {
+    final Transaction transaction = sampleTransaction();
+    final List<Frame> frames = transaction.getFrames().orElseThrow();
+
+    // The same bytes: equal, with the same hash code.
+    final Transaction decoded =
+        TransactionDecoder.decodeOpaqueBytes(
+            TransactionEncoder.encodeOpaqueBytes(transaction, EncodingContext.BLOCK_BODY),
+            EncodingContext.BLOCK_BODY);
+    assertThat(decoded).isEqualTo(transaction).hasSameHashCodeAs(transaction);
+
+    // Another proof of the same length: the same transaction hash, but not equal.
+    final Transaction variant =
+        withFrame(
+            0, proofFrame(Address.SECP256K1_VERIFIER, 0, Bytes.EMPTY, Bytes.repeat((byte) 1, 65)));
+    assertThat(variant.getHash()).isEqualTo(transaction.getHash());
+    assertThat(variant).isNotEqualTo(transaction);
+
+    // Another sender with the same frames, nonce, fees and gas limit: not equal.
+    final Transaction otherSender =
+        Transaction.builder()
+            .type(TransactionType.FRAME)
+            .chainId(BigInteger.ONE)
+            .nonce(transaction.getNonce())
+            .sender(TARGET)
+            .frames(frames)
+            .gasLimit(transaction.getGasLimit())
+            .maxPriorityFeePerGas(transaction.getMaxPriorityFeePerGas().orElseThrow())
+            .maxFee(transaction.getMaxFee().orElseThrow())
+            .build();
+    assertThat(otherSender).isNotEqualTo(transaction);
+    assertThat(new java.util.HashSet<>(List.of(transaction, variant, otherSender))).hasSize(3);
+  }
+
+  @Test
   void gasLimitIsDerivedAsMaxGas() {
     final Transaction transaction = sampleTransaction();
     final long expected =

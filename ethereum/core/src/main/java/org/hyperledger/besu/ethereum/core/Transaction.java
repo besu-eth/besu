@@ -1397,6 +1397,13 @@ public class Transaction
     if (!(other instanceof Transaction that)) {
       return false;
     }
+    if (transactionType.supportsFrames() || that.transactionType.supportsFrames()) {
+      // A frame transaction has no signature to tell it apart, and its sender and frames are not
+      // among the fields below, so compare the exact bytes. The transaction hash would not do:
+      // variants that differ only in their proofs share it.
+      return transactionType == that.transactionType
+          && getPayloadHash().equals(that.getPayloadHash());
+    }
     return Objects.equals(this.chainId, that.chainId)
         && this.gasLimit == that.gasLimit
         && Objects.equals(this.gasPrice, that.gasPrice)
@@ -1414,6 +1421,9 @@ public class Transaction
 
   @Override
   public int hashCode() {
+    if (transactionType.supportsFrames()) {
+      return getPayloadHash().hashCode();
+    }
     return Objects.hash(
         nonce,
         gasPrice,
