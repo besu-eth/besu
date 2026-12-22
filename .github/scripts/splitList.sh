@@ -14,9 +14,14 @@
 ## SPDX-License-Identifier: Apache-2.0
 ##
 
-N=$2 # Number of groups
-i=0 # Initialize counter
-cat $1 | while read line; do
-  echo "$line" >> "group_$((i % N + 1)).txt"
-  let i++
-done
+if [[ $# -ne 2 || ! $2 =~ ^[1-9][0-9]*$ ]]; then
+  echo "Usage: $0 <input-file> <positive-group-count>" >&2
+  exit 1
+fi
+
+group_count=$2
+i=0
+while IFS= read -r line || [[ -n $line ]]; do
+  printf '%s\n' "$line" >> "group_$((i % group_count + 1)).txt" || exit 1
+  i=$((i + 1))
+done < "$1"
