@@ -104,6 +104,36 @@ public class MainnetProtocolSpecsTest {
   }
 
   @Test
+  public void contractCodeSizeIsLimitedFromSpuriousDragon() {
+    final ProtocolSpecBuilder tangerineWhistle =
+        MainnetProtocolSpecs.tangerineWhistleDefinition(
+            genesisConfigOptions,
+            evmConfiguration,
+            isParallelTxProcessingEnabled,
+            balConfiguration,
+            metricsSystem);
+    final ProtocolSpecBuilder spuriousDragon =
+        MainnetProtocolSpecs.spuriousDragonDefinition(
+            chainId,
+            genesisConfigOptions,
+            evmConfiguration,
+            isParallelTxProcessingEnabled,
+            balConfiguration,
+            metricsSystem);
+
+    assertThat(maxCodeSize(tangerineWhistle)).isEqualTo(Integer.MAX_VALUE);
+    assertThat(maxCodeSize(spuriousDragon)).isEqualTo(24_576);
+  }
+
+  private int maxCodeSize(final ProtocolSpecBuilder protocolSpecBuilder) {
+    return protocolSpecBuilder
+        .badBlocksManager(badBlockManager)
+        .build(protocolSchedule)
+        .getEvm()
+        .getMaxCodeSize();
+  }
+
+  @Test
   public void cancunShouldRejectTransactionFromDelegatedSender() {
     final ProtocolSpecBuilder protocolSpecBuilder =
         MainnetProtocolSpecs.cancunDefinition(

@@ -367,7 +367,18 @@ public class MainnetEVMs {
    * @return the evm
    */
   public static EVM spuriousDragon(final EvmConfiguration evmConfiguration) {
-    GasCalculator gasCalculator = new SpuriousDragonGasCalculator();
+    return spuriousDragon(new SpuriousDragonGasCalculator(), evmConfiguration);
+  }
+
+  /**
+   * Spurious dragon evm.
+   *
+   * @param gasCalculator the gas calculator
+   * @param evmConfiguration the evm configuration
+   * @return the evm
+   */
+  public static EVM spuriousDragon(
+      final GasCalculator gasCalculator, final EvmConfiguration evmConfiguration) {
     return new EVM(
         evmConfiguration.enableEvmV2()
             ? MainnetOperationsV2.homestead(gasCalculator)
