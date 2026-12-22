@@ -45,6 +45,12 @@ public class AccountCodeRestrictedECRECPrecompiledContract extends ECRECPrecompi
   static final Bytes32 VOUCH_PREFIX =
       Bytes32.fromHexString("0x0a49df071b52ad385cf3b868cfb9a22dcb15cf05316eb181a1c94a3b7ef68e19");
 
+  /**
+   * The base cost, charged before recovery: 3000 minus two warm accesses, so that a call to a warm
+   * signer costs the 3000 gas that ecrecover has always charged.
+   */
+  static final long BASE_GAS_COST = 2_800L;
+
   private static final int INPUT_LENGTH = 128;
 
   /**
@@ -54,6 +60,11 @@ public class AccountCodeRestrictedECRECPrecompiledContract extends ECRECPrecompi
    */
   public AccountCodeRestrictedECRECPrecompiledContract(final GasCalculator gasCalculator) {
     super(gasCalculator);
+  }
+
+  @Override
+  public long gasRequirement(final Bytes input) {
+    return BASE_GAS_COST;
   }
 
   @NotNull
