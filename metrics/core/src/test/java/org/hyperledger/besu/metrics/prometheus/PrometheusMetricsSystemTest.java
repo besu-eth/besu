@@ -34,6 +34,7 @@ import org.hyperledger.besu.metrics.Observation;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 import org.hyperledger.besu.plugin.services.MetricsSystem;
 import org.hyperledger.besu.plugin.services.metrics.Counter;
+import org.hyperledger.besu.plugin.services.metrics.ExternalCacheStats;
 import org.hyperledger.besu.plugin.services.metrics.Histogram;
 import org.hyperledger.besu.plugin.services.metrics.LabelledMetric;
 import org.hyperledger.besu.plugin.services.metrics.LabelledSuppliedMetric;
@@ -41,7 +42,9 @@ import org.hyperledger.besu.plugin.services.metrics.OperationTimer;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
 
 import com.google.common.cache.Cache;
@@ -323,6 +326,42 @@ public class PrometheusMetricsSystemTest {
             new Observation(BLOCKCHAIN, "guava_cache_hit", 1.0, List.of("test")),
             new Observation(BLOCKCHAIN, "guava_cache_miss", 1.0, List.of("test")),
             new Observation(BLOCKCHAIN, "guava_cache_eviction", 1.0, List.of("test")));
+  }
+
+  @Test
+  public void shouldCreateObservationsFromExternalCacheAndReadUpdatedStats() {
+    final var stats = new AtomicReference<>(new ExternalCacheStats(4, 2, 1, 8));
+    metricsSystem.createCacheCollector(BLOCKCHAIN, "example", stats::get);
+
+    assertThat(metricsSystem.streamObservations())
+        .containsExactlyInAnyOrder(
+            new Observation(BLOCKCHAIN, "example_cache_hit", 4.0, emptyList()),
+            new Observation(BLOCKCHAIN, "example_cache_miss", 2.0, emptyList()),
+            new Observation(BLOCKCHAIN, "example_cache_requests", 6.0, emptyList()),
+            new Observation(BLOCKCHAIN, "example_cache_eviction", 1.0, emptyList()),
+            new Observation(BLOCKCHAIN, "example_cache_size", 8.0, emptyList()));
+
+    stats.set(new ExternalCacheStats(7, 3, 2, 6));
+    assertThat(metricsSystem.streamObservations())
+        .containsExactlyInAnyOrder(
+            new Observation(BLOCKCHAIN, "example_cache_hit", 7.0, emptyList()),
+            new Observation(BLOCKCHAIN, "example_cache_miss", 3.0, emptyList()),
+            new Observation(BLOCKCHAIN, "example_cache_requests", 10.0, emptyList()),
+            new Observation(BLOCKCHAIN, "example_cache_eviction", 2.0, emptyList()),
+            new Observation(BLOCKCHAIN, "example_cache_size", 6.0, emptyList()));
+  }
+
+  @Test
+  public void shouldNotReadExternalCacheStatsForDisabledMetrics() {
+    final var disabledMetrics = new PrometheusMetricsSystem(Set.of(), false);
+    disabledMetrics.createCacheCollector(
+        BLOCKCHAIN,
+        "example",
+        () -> {
+          throw new AssertionError("disabled metrics must not read cache stats");
+        });
+
+    assertThat(disabledMetrics.streamObservations()).isEmpty();
   }
 
   private boolean isCreatedSample(final Observation obs) {
