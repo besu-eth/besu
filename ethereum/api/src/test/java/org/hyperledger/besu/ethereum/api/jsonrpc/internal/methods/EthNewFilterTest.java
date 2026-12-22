@@ -20,14 +20,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.refEq;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.LogTopic;
+import org.hyperledger.besu.ethereum.api.jsonrpc.execution.BaseJsonRpcProcessor;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.JsonRpcRequest;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.JsonRpcRequestContext;
+import org.hyperledger.besu.ethereum.api.jsonrpc.internal.JsonRpcRequestId;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.filter.FilterManager;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.BlockParameter;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.FilterParameter;
@@ -37,6 +41,7 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcSucces
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType;
 import org.hyperledger.besu.ethereum.api.query.BlockchainQueries;
 import org.hyperledger.besu.ethereum.api.query.LogsQuery;
+import org.hyperledger.besu.ethereum.core.BlockHeader;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -45,6 +50,7 @@ import java.util.Optional;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
+import io.opentelemetry.api.trace.Span;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -67,6 +73,38 @@ public class EthNewFilterTest {
   @Test
   public void methodReturnsExpectedMethodName() {
     assertThat(method.getName()).isEqualTo(ETH_METHOD);
+  }
+
+  @Test
+  public void newFilterWithKnownBlockHashInstallsHashFilter() {
+    final Hash blockHash = Hash.ZERO;
+    final FilterParameter filter =
+        new FilterParameter(null, null, null, null, null, null, blockHash, null, null);
+    final BlockHeader header = mock(BlockHeader.class);
+    when(header.getBlockHash()).thenReturn(blockHash);
+    when(blockchainQueries.getBlockHeaderByHash(blockHash)).thenReturn(Optional.of(header));
+    when(filterManager.installLogFilter(blockHash, filter.getLogsQuery())).thenReturn("0x1");
+
+    assertThat(method.response(ethNewFilter(filter)))
+        .usingRecursiveComparison()
+        .isEqualTo(new JsonRpcSuccessResponse(null, "0x1"));
+  }
+
+  @Test
+  public void newFilterWithUnknownBlockHashReturnsBlockNotFound() {
+    final FilterParameter filter =
+        new FilterParameter(null, null, null, null, null, null, Hash.ZERO, null, null);
+    when(blockchainQueries.getBlockHeaderByHash(Hash.ZERO)).thenReturn(Optional.empty());
+
+    final JsonRpcRequestId requestId = new JsonRpcRequestId(1);
+    final JsonRpcResponse response =
+        new BaseJsonRpcProcessor()
+            .process(requestId, method, Span.getInvalid(), ethNewFilter(filter));
+
+    assertThat(response)
+        .usingRecursiveComparison()
+        .isEqualTo(new JsonRpcErrorResponse(requestId, RpcErrorType.BLOCK_NOT_FOUND));
+    verifyNoInteractions(filterManager);
   }
 
   @Test

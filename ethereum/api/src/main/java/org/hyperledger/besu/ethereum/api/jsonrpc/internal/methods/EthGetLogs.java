@@ -80,21 +80,11 @@ public class EthGetLogs implements JsonRpcMethod {
     final AtomicReference<Exception> ex = new AtomicReference<>();
     final List<LogWithMetadata> matchingLogs =
         filter
-            .getBlockHash()
+            .resolveBlockHash(blockchain)
             .map(
                 blockHash ->
-                    blockchain
-                        .getBlockHeaderByHash(blockHash)
-                        .map(
-                            blockHeader ->
-                                blockchain.matchingLogs(
-                                    blockHeader.getBlockHash(),
-                                    filter.getLogsQuery(),
-                                    requestContext::isAlive))
-                        .orElseThrow(
-                            () ->
-                                new InvalidJsonRpcParameters(
-                                    "Block not found", RpcErrorType.BLOCK_NOT_FOUND)))
+                    blockchain.matchingLogs(
+                        blockHash, filter.getLogsQuery(), requestContext::isAlive))
             .orElseGet(
                 () -> {
                   final long fromBlockNumber;
