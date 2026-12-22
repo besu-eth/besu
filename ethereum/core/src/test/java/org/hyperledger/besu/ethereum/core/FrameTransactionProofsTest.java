@@ -122,7 +122,7 @@ class FrameTransactionProofsTest {
     assertThat(transaction().verifyProofs(new PrecompileContractRegistry())).hasValue(0);
   }
 
-  // assets/eip-8141/mixed-signatures.json from ethereum/EIPs#12932 at 4cebdca7: a secp256k1 proof
+  // assets/eip-8141/mixed-signatures.json from ethereum/EIPs at 4f04861db: a secp256k1 proof
   // over the 32-byte signature hash, then a leanSPHINCS proof over the 40-byte one.
   @Test
   void theEipMixedSignatureVectorHoldsEndToEnd() throws IOException {
@@ -133,7 +133,6 @@ class FrameTransactionProofsTest {
 
     assertThat(transaction.getFrameSignatureHash().getBytes()).isEqualTo(sigHash);
     assertThat(transaction.getFrameWideSignatureHash()).isEqualTo(wideSigHash);
-    assertThat(transaction.getHash().getBytes()).isEqualTo(hex(vector, "txHash"));
 
     final List<Frame> frames = transaction.getFrames().orElseThrow();
     final Frame secp256k1 = frames.get(0);

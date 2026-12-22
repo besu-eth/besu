@@ -208,8 +208,9 @@ class FrameTransactionCodecTest {
   }
 
   /**
-   * The signing payload carries {@code [claim, len(proof)]} in place of a proof frame's data, the
-   * length as an RLP scalar. The expected preimage is written out here field by field.
+   * The signing payload carries {@code claim || uint32(len(proof))} in place of a proof frame's
+   * data, and sets the elided flag, 0x40, on the frame. The expected preimage is written out here
+   * field by field.
    */
   @ParameterizedTest(name = "{0}")
   @CsvSource({"empty, 0", "one_byte_length, 65", "two_byte_length, 256"})
@@ -226,17 +227,14 @@ class FrameTransactionCodecTest {
     out.startList();
     out.startList();
     out.writeIntScalar(Frame.MODE_PROOF);
-    out.writeIntScalar(0);
+    out.writeIntScalar(0x40);
     out.writeBytes(APP_VERIFIER.getBytes());
     out.startList();
     out.writeLongScalar(20_000L);
     out.writeLongScalar(0L);
     out.endList();
     out.writeUInt256Scalar(Wei.ZERO);
-    out.startList();
-    out.writeBytes(proof.claim());
-    out.writeLongScalar(length);
-    out.endList();
+    out.writeBytes(Bytes.concatenate(proof.claim(), Bytes.ofUnsignedInt(length)));
     out.endList();
     out.endList();
     out.startList();
@@ -254,28 +252,28 @@ class FrameTransactionCodecTest {
   }
 
   /**
-   * The EIP's vectors: the 40-byte signature hash, its 32-byte prefix, the transaction hash and,
+   * The EIP's vectors: the signing preimage, the 40-byte signature hash, its 32-byte prefix and,
    * where given, the resolved claim of the single proof frame.
    */
   @ParameterizedTest(name = "{0}")
   @CsvFileSource(
       resources = "/org/hyperledger/besu/ethereum/core/encoding/eip8141-signature-hashes.csv",
       numLinesToSkip = 1)
-  void matchesTheEipTransactionHashVectors(
+  void matchesTheEipSignatureHashVectors(
       final String name,
       final String rawTransaction,
+      final String signingPreimage,
       final String sigHash,
       final String wideSigHash,
-      final String txHash,
       final String resolvedClaim) {
     final Transaction transaction =
         TransactionDecoder.decodeOpaqueBytes(
             Bytes.fromHexString(rawTransaction), EncodingContext.BLOCK_BODY);
 
+    assertThat(transaction.encodedPreimage()).isEqualTo(Bytes.fromHexString(signingPreimage));
     assertThat(transaction.getFrameWideSignatureHash()).isEqualTo(Bytes.fromHexString(wideSigHash));
     assertThat(transaction.getFrameSignatureHash().getBytes())
         .isEqualTo(Bytes.fromHexString(sigHash));
-    assertThat(transaction.getHash().getBytes()).isEqualTo(Bytes.fromHexString(txHash));
     if (resolvedClaim != null) {
       assertThat(
               ProofClaim.resolve(
