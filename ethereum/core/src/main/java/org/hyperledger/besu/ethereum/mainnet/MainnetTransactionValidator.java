@@ -222,13 +222,10 @@ public class MainnetTransactionValidator implements TransactionValidator {
       final TransactionValidationParams transactionValidationParams) {
     // Both fee fields fit 128 bits, so no fee product overflows 256.
     if (atLeastTwoPow128(transaction.getMaxFee())) {
-      return ValidationResult.invalid(
-          TransactionInvalidReason.INVALID_TRANSACTION_FORMAT, "max fee must be less than 2^128");
+      return frameInvalid("max fee must be less than 2^128");
     }
     if (atLeastTwoPow128(transaction.getMaxPriorityFeePerGas())) {
-      return ValidationResult.invalid(
-          TransactionInvalidReason.INVALID_TRANSACTION_FORMAT,
-          "max priority fee per gas must be less than 2^128");
+      return frameInvalid("max priority fee per gas must be less than 2^128");
     }
     // Frame transactions are not required to carry blobs; blob rules apply only when they do.
     if (transaction.getBlobCount() > 0) {
