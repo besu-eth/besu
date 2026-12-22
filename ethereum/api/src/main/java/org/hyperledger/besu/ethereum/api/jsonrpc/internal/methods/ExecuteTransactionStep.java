@@ -29,6 +29,7 @@ import org.hyperledger.besu.ethereum.processing.TransactionProcessingResult;
 import org.hyperledger.besu.ethereum.vm.DebugOperationTracer;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
 import org.hyperledger.besu.evm.tracing.TraceFrame;
+import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 
 import java.util.List;
 import java.util.Optional;
@@ -82,6 +83,7 @@ public class ExecuteTransactionStep implements Function<TransactionTrace, Transa
     }
     List<TraceFrame> traceFrames = null;
     TransactionProcessingResult result = null;
+    WorldUpdater transactionUpdater = null;
 
     // If it is not a reward Block trace
     if (transactionTrace.getTransaction() != null) {
@@ -98,9 +100,10 @@ public class ExecuteTransactionStep implements Function<TransactionTrace, Transa
       final BlockHashLookup blockHashLookup =
           protocolSpec.getPreExecutionProcessor().createBlockHashLookup(blockchain, header);
 
+      transactionUpdater = chainUpdater.getNextUpdater();
       result =
           transactionProcessor.processTransaction(
-              chainUpdater.getNextUpdater(),
+              transactionUpdater,
               header,
               transactionTrace.getTransaction(),
               header.getCoinbase(),
@@ -118,6 +121,7 @@ public class ExecuteTransactionStep implements Function<TransactionTrace, Transa
         result,
         traceFrames,
         transactionTrace.getBlock(),
-        transactionTrace.getTransactionIndex());
+        transactionTrace.getTransactionIndex(),
+        transactionUpdater);
   }
 }

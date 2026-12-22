@@ -18,6 +18,7 @@ import org.hyperledger.besu.ethereum.core.Block;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.processing.TransactionProcessingResult;
 import org.hyperledger.besu.evm.tracing.TraceFrame;
+import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 
 import java.util.List;
 import java.util.Optional;
@@ -29,6 +30,7 @@ public class TransactionTrace {
   private final List<TraceFrame> traceFrames;
   private final Optional<Block> block;
   private final int transactionIndex;
+  private final WorldUpdater transactionUpdater;
 
   public TransactionTrace(final Optional<Block> block) {
     this.transaction = null;
@@ -36,6 +38,7 @@ public class TransactionTrace {
     this.traceFrames = null;
     this.block = block;
     this.transactionIndex = -1;
+    this.transactionUpdater = null;
   }
 
   public TransactionTrace(
@@ -47,6 +50,7 @@ public class TransactionTrace {
     this.traceFrames = traceFrames;
     this.block = Optional.empty();
     this.transactionIndex = -1;
+    this.transactionUpdater = null;
   }
 
   public TransactionTrace(
@@ -55,11 +59,33 @@ public class TransactionTrace {
       final List<TraceFrame> traceFrames,
       final Optional<Block> block,
       final int transactionIndex) {
+    this(transaction, result, traceFrames, block, transactionIndex, null);
+  }
+
+  /**
+   * A transaction trace that also carries the world updater the transaction was processed on.
+   *
+   * @param transaction the traced transaction
+   * @param result the processing result
+   * @param traceFrames the recorded trace frames
+   * @param block the block the transaction is in
+   * @param transactionIndex the index of the transaction in the block
+   * @param transactionUpdater the updater the transaction was processed on, whose parent holds the
+   *     state before the transaction
+   */
+  public TransactionTrace(
+      final Transaction transaction,
+      final TransactionProcessingResult result,
+      final List<TraceFrame> traceFrames,
+      final Optional<Block> block,
+      final int transactionIndex,
+      final WorldUpdater transactionUpdater) {
     this.transaction = transaction;
     this.result = result;
     this.traceFrames = traceFrames;
     this.block = block;
     this.transactionIndex = transactionIndex;
+    this.transactionUpdater = transactionUpdater;
   }
 
   public TransactionTrace(final Transaction transaction, final Optional<Block> block) {
@@ -68,6 +94,7 @@ public class TransactionTrace {
     this.traceFrames = null;
     this.block = block;
     this.transactionIndex = -1;
+    this.transactionUpdater = null;
   }
 
   public Transaction getTransaction() {
@@ -101,5 +128,16 @@ public class TransactionTrace {
    */
   public int getTransactionIndex() {
     return transactionIndex;
+  }
+
+  /**
+   * The world updater the transaction was processed on, when the trace was built by replaying it.
+   * Its parent holds the state before the transaction, so it gives the state diff even when no
+   * trace frame was recorded.
+   *
+   * @return the transaction-scope world updater, or empty when unknown
+   */
+  public Optional<WorldUpdater> getTransactionUpdater() {
+    return Optional.ofNullable(transactionUpdater);
   }
 }
