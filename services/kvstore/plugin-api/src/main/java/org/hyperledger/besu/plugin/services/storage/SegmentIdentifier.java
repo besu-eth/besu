@@ -84,4 +84,14 @@ public interface SegmentIdentifier {
   default boolean isCacheIndexAndFilterBlocks() {
     return false;
   }
+
+  /**
+   * Whether a bloom filter is kept for this segment's SST files. Segments only read by seeking gain
+   * nothing from one and can turn it off.
+   *
+   * @return true if a bloom filter should be used, the default
+   */
+  default boolean isBloomFilterEnabled() {
+    return true;
+  }
 }

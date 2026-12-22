@@ -23,10 +23,10 @@ import org.hyperledger.besu.ethereum.trie.MerkleTrie;
 import org.hyperledger.besu.ethereum.trie.NoOpMerkleTrie;
 import org.hyperledger.besu.ethereum.trie.NodeLoader;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.account.BonsaiAccount;
+import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.trienode.TrieNodeCapture;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.code.BonsaiCodeCache;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.provider.BonsaiWorldStateProvider;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiWorldStateKeyValueStorage;
-import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiWorldStateLayerStorage;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.trienode.TrieNodeKey;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.trielog.TrieLogManager;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.accumulator.BonsaiWorldStateUpdateAccumulator;
@@ -149,9 +149,12 @@ public class BonsaiWorldState extends PathBasedWorldState {
   }
 
   @Override
-  public void persist(final BlockHeader blockHeader, final StateRootCommitter committer) {
+  protected void persist(
+      final BlockHeader blockHeader,
+      final StateRootCommitter committer,
+      final boolean saveTrieLog) {
     frontierRootHashTracker.reset();
-    super.persist(blockHeader, committer);
+    super.persist(blockHeader, committer, saveTrieLog);
   }
 
   @Override
@@ -239,7 +242,7 @@ public class BonsaiWorldState extends PathBasedWorldState {
   @Override
   public MutableWorldState freezeStorage() {
     this.isStorageFrozen = true;
-    this.worldStateKeyValueStorage = new BonsaiWorldStateLayerStorage(getWorldStateStorage());
+    this.worldStateKeyValueStorage = getWorldStateStorage().newLayer();
     return this;
   }
 
@@ -287,9 +290,21 @@ public class BonsaiWorldState extends PathBasedWorldState {
   }
 
   private NodeLoader wrapNodeLoader(final NodeLoader loader, final Function<Bytes, Bytes> keyOf) {
-    return getWorldStateStorage()
-        .getTrieNodeStrategy()
-        .wrapNodeLoader(worldStateRootHash, loader, keyOf);
+    final NodeLoader wrapped =
+        getWorldStateStorage()
+            .getTrieNodeStrategy()
+            .wrapNodeLoader(worldStateRootHash, loader, keyOf);
+    final TrieNodeCapture capture = getNodeCapture();
+    if (capture == null) {
+      return wrapped;
+    }
+    // the nodes this computation loads are the priors of the nodes it writes
+    return (location, hash) -> {
+      final Optional<Bytes> node = wrapped.getNode(location, hash);
+      node.filter(n -> !n.equals(MerkleTrie.EMPTY_TRIE_NODE))
+          .ifPresent(n -> capture.loaded(keyOf.apply(location), n));
+      return node;
+    };
   }
 
   private MerkleTrie<Bytes, Bytes> createTrie(final NodeLoader nodeLoader, final Bytes32 rootHash) {
