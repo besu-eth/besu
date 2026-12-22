@@ -109,7 +109,7 @@ class TxParamNonceParametersTest {
                 Wei.ZERO,
                 Bytes.EMPTY)),
         SENDER,
-        Bytes32.ZERO,
+        Bytes.wrap(new byte[40]),
         nonce,
         Wei.ONE,
         Wei.of(1_000),

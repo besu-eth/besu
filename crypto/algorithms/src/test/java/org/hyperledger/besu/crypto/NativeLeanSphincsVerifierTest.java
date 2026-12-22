@@ -38,7 +38,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 class NativeLeanSphincsVerifierTest {
 
   private static final Bytes32 SEED = Bytes32.fromHexString("0x" + "07".repeat(32));
-  private static final Bytes MESSAGE = Bytes.fromHexString("0x" + "42".repeat(36));
+  private static final Bytes MESSAGE = Bytes.fromHexString("0x" + "42".repeat(40));
 
   private static Bytes publicKey;
   private static Bytes signature;

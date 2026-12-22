@@ -101,4 +101,39 @@ class MessageFrameTest {
 
     assertThat(child.runsOnEvmV2()).isEqualTo(parentOnEvmV2);
   }
+
+  @Test
+  void topLevelFrameWarmsSenderAndContract() {
+    final Address sender = Address.fromHexString("0x01");
+    final Address contract = Address.fromHexString("0x02");
+
+    final MessageFrame frame = messageFrameBuilder.sender(sender).contract(contract).build();
+
+    assertThat(frame.isAddressWarm(sender)).isTrue();
+    assertThat(frame.isAddressWarm(contract)).isTrue();
+  }
+
+  @Test
+  void childFrameDoesNotWarmItsSender() {
+    // EIP-8141: a DELEGATECALL at depth 0 of a DEFAULT or VERIFY frame passes ENTRY_POINT as the
+    // child's sender, and a contract verifier is the sender of its STATICCALL to a precompile.
+    // Neither may become warm just by being the caller.
+    final Address coldSender = Address.fromHexString("0xaa");
+    final Address childContract = Address.fromHexString("0x03");
+    final MessageFrame parent =
+        messageFrameBuilder
+            .sender(Address.fromHexString("0x01"))
+            .contract(Address.fromHexString("0x02"))
+            .build();
+
+    final MessageFrame child =
+        messageFrameBuilder
+            .parentMessageFrame(parent)
+            .sender(coldSender)
+            .contract(childContract)
+            .build();
+
+    assertThat(child.isAddressWarm(coldSender)).isFalse();
+    assertThat(child.isAddressWarm(childContract)).isTrue();
+  }
 }

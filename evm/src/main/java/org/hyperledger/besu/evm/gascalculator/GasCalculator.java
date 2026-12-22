@@ -704,6 +704,17 @@ public interface GasCalculator {
   }
 
   /**
+   * Returns the fixed number of items that the block access list size constraint (EIP-7928) allows
+   * on top of {@code block_gas_limit / ITEM_COST}, for the items of system calls that consume no
+   * block gas (EIP-8483 {@code BAL_SYSTEM_ITEMS}).
+   *
+   * @return the fixed item allowance; 0 if the fork adds none
+   */
+  default long getBlockAccessListSystemItems() {
+    return 0L;
+  }
+
+  /**
    * Returns the blob gas cost per blob. This is the gas cost for each blob of data that is added to
    * the block.
    *

@@ -16,7 +16,6 @@ package org.hyperledger.besu.evm.v2.operation;
 
 import static org.hyperledger.besu.evm.v2.operation.StackUtil.readClampedIntAt;
 import static org.hyperledger.besu.evm.v2.operation.StackUtil.setAddress;
-import static org.hyperledger.besu.evm.v2.operation.StackUtil.setBytes32;
 import static org.hyperledger.besu.evm.v2.operation.StackUtil.setLong;
 import static org.hyperledger.besu.evm.v2.operation.StackUtil.setWei;
 
@@ -64,7 +63,6 @@ public class TxParamOperationV2 extends AbstractOperationV2 {
       case 0x03 -> setWei(context.maxPriorityFeePerGas(), stack, slot);
       case 0x04 -> setWei(context.maxFee(), stack, slot);
       case 0x07 -> setLong(frame.getVersionedHashes().map(List::size).orElse(0), stack, slot);
-      case 0x08 -> setBytes32(context.signatureHash(), stack, slot);
       case 0x09 -> setLong(context.frames().size(), stack, slot);
       case 0x0A -> setLong(context.currentFrameIndex(), stack, slot);
       case 0x0B -> setLong(frame.getStateGasReservoir(), stack, slot);
