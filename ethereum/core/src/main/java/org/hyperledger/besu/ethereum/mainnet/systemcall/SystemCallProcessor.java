@@ -191,6 +191,8 @@ public class SystemCallProcessor {
 
     if (frame.getState() == MessageFrame.State.COMPLETED_SUCCESS) {
       systemCallUpdater.commit();
+      // EIP-161: empty accounts the call touched, such as precompiles, are not left in the state.
+      blockUpdater.clearAccountsThatAreEmpty();
       blockUpdater.commit();
     }
     return Optional.of(frame);

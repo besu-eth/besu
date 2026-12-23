@@ -267,6 +267,29 @@ public class MainnetBlockContextProcessorTest {
                 new StorageSlotKey(UInt256.ZERO), List.of(new StorageChange(0, UInt256.ONE))));
   }
 
+  /**
+   * EIP-161: an absent account that a system call touches, such as a precompile, is not created. It
+   * would otherwise be in the trie log and change the state root when the log is rolled forward.
+   */
+  @Test
+  void systemCallDoesNotCreateTheEmptyAccountItTouches() {
+    useRealMessageCallProcessor();
+    final Address absent = Address.fromHexString("0x99");
+    // SSTORE(0, CALL(GAS, 0x99, 0, 0, 0, 0, 0)) STOP
+    final MutableWorldState worldState =
+        createWorldState(
+            CALL_ADDRESS, Bytes.fromHexString("0x6000600060006000600060995af160005500"));
+    final BlockAccessListBuilder balBuilder = BlockAccessList.builder();
+
+    processUncheckedSystemCall(worldState, balBuilder);
+
+    assertThat(worldState.get(CALL_ADDRESS).getStorageValue(UInt256.ZERO)).isEqualTo(UInt256.ONE);
+    assertThat(worldState.get(absent)).isNull();
+    assertThat(balBuilder.build().accountChanges())
+        .extracting(AccountChanges::address)
+        .containsExactlyInAnyOrder(CALL_ADDRESS, absent);
+  }
+
   @Test
   void uncheckedSystemCallWithoutCodeStillTouchesAccount() {
     final MutableWorldState worldState = InMemoryKeyValueStorageProvider.createInMemoryWorldState();
