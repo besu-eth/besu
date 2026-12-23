@@ -1236,22 +1236,17 @@ public abstract class MainnetProtocolSpecs {
       final boolean isParallelTxProcessingEnabled,
       final BalConfiguration balConfiguration,
       final MetricsSystem metricsSystem) {
-    ProtocolSpecBuilder builder =
-        amsterdamDefinition(
-            chainId,
-            enableRevertReason,
-            genesisConfigOptions,
-            evmConfiguration,
-            miningConfiguration,
-            isParallelTxProcessingEnabled,
-            balConfiguration,
-            metricsSystem);
-    return applyBlobSchedule(
-        builder,
+    return postAmsterdamBpoDefinition(
+        BPO3,
+        genesisConfigOptions.getBpo3Time(),
+        chainId,
+        enableRevertReason,
         genesisConfigOptions,
-        BlobScheduleOptions::getBpo3,
-        GenesisConfigOptions::getBpo3Time,
-        BPO3);
+        evmConfiguration,
+        miningConfiguration,
+        isParallelTxProcessingEnabled,
+        balConfiguration,
+        metricsSystem);
   }
 
   static ProtocolSpecBuilder bpo4Definition(
@@ -1263,22 +1258,17 @@ public abstract class MainnetProtocolSpecs {
       final boolean isParallelTxProcessingEnabled,
       final BalConfiguration balConfiguration,
       final MetricsSystem metricsSystem) {
-    ProtocolSpecBuilder builder =
-        bpo3Definition(
-            chainId,
-            enableRevertReason,
-            genesisConfigOptions,
-            evmConfiguration,
-            miningConfiguration,
-            isParallelTxProcessingEnabled,
-            balConfiguration,
-            metricsSystem);
-    return applyBlobSchedule(
-        builder,
+    return postAmsterdamBpoDefinition(
+        BPO4,
+        genesisConfigOptions.getBpo4Time(),
+        chainId,
+        enableRevertReason,
         genesisConfigOptions,
-        BlobScheduleOptions::getBpo4,
-        GenesisConfigOptions::getBpo4Time,
-        BPO4);
+        evmConfiguration,
+        miningConfiguration,
+        isParallelTxProcessingEnabled,
+        balConfiguration,
+        metricsSystem);
   }
 
   static ProtocolSpecBuilder bpo5Definition(
@@ -1290,22 +1280,101 @@ public abstract class MainnetProtocolSpecs {
       final boolean isParallelTxProcessingEnabled,
       final BalConfiguration balConfiguration,
       final MetricsSystem metricsSystem) {
-    ProtocolSpecBuilder builder =
-        bpo4Definition(
-            chainId,
-            enableRevertReason,
-            genesisConfigOptions,
-            evmConfiguration,
-            miningConfiguration,
-            isParallelTxProcessingEnabled,
-            balConfiguration,
-            metricsSystem);
-    return applyBlobSchedule(
+    return postAmsterdamBpoDefinition(
+        BPO5,
+        genesisConfigOptions.getBpo5Time(),
+        chainId,
+        enableRevertReason,
+        genesisConfigOptions,
+        evmConfiguration,
+        miningConfiguration,
+        isParallelTxProcessingEnabled,
+        balConfiguration,
+        metricsSystem);
+  }
+
+  /**
+   * A BPO fork only changes the blob schedule, so it keeps the rules of the fork it follows: Bogota
+   * when that activates before it, else Amsterdam.
+   */
+  private static ProtocolSpecBuilder postAmsterdamBpoDefinition(
+      final HardforkId hardforkId,
+      final OptionalLong bpoTime,
+      final ChainId chainId,
+      final boolean enableRevertReason,
+      final GenesisConfigOptions genesisConfigOptions,
+      final EvmConfiguration evmConfiguration,
+      final MiningConfiguration miningConfiguration,
+      final boolean isParallelTxProcessingEnabled,
+      final BalConfiguration balConfiguration,
+      final MetricsSystem metricsSystem) {
+    final OptionalLong bogotaTime = genesisConfigOptions.getBogotaTime();
+    final boolean followsBogota =
+        bogotaTime.isPresent()
+            && bpoTime.isPresent()
+            && bogotaTime.getAsLong() < bpoTime.getAsLong();
+    final ProtocolSpecBuilder builder =
+        followsBogota
+            ? bogotaDefinition(
+                chainId,
+                enableRevertReason,
+                genesisConfigOptions,
+                evmConfiguration,
+                miningConfiguration,
+                isParallelTxProcessingEnabled,
+                balConfiguration,
+                metricsSystem)
+            : amsterdamDefinition(
+                chainId,
+                enableRevertReason,
+                genesisConfigOptions,
+                evmConfiguration,
+                miningConfiguration,
+                isParallelTxProcessingEnabled,
+                balConfiguration,
+                metricsSystem);
+    return applyPostAmsterdamBlobSchedules(builder, genesisConfigOptions, bpoTime)
+        .hardforkId(hardforkId);
+  }
+
+  /** Apply the blob schedules of BPO3 to BPO5 that are active at the given time, in order. */
+  private static ProtocolSpecBuilder applyPostAmsterdamBlobSchedules(
+      final ProtocolSpecBuilder builder,
+      final GenesisConfigOptions genesisConfigOptions,
+      final OptionalLong time) {
+    applyBlobScheduleActiveAt(
         builder,
         genesisConfigOptions,
-        BlobScheduleOptions::getBpo5,
-        GenesisConfigOptions::getBpo5Time,
-        BPO5);
+        time,
+        genesisConfigOptions.getBpo3Time(),
+        BlobScheduleOptions::getBpo3);
+    applyBlobScheduleActiveAt(
+        builder,
+        genesisConfigOptions,
+        time,
+        genesisConfigOptions.getBpo4Time(),
+        BlobScheduleOptions::getBpo4);
+    applyBlobScheduleActiveAt(
+        builder,
+        genesisConfigOptions,
+        time,
+        genesisConfigOptions.getBpo5Time(),
+        BlobScheduleOptions::getBpo5);
+    return builder;
+  }
+
+  private static void applyBlobScheduleActiveAt(
+      final ProtocolSpecBuilder builder,
+      final GenesisConfigOptions genesisConfigOptions,
+      final OptionalLong time,
+      final OptionalLong bpoTime,
+      final Function<BlobScheduleOptions, Optional<BlobSchedule>> blobGetter) {
+    if (bpoTime.isPresent() && (time.isEmpty() || bpoTime.getAsLong() <= time.getAsLong())) {
+      genesisConfigOptions
+          .getBlobScheduleOptions()
+          .flatMap(blobGetter)
+          .ifPresent(builder::blobSchedule);
+    }
   }
 
   static ProtocolSpecBuilder bogotaDefinition(
@@ -1317,15 +1386,18 @@ public abstract class MainnetProtocolSpecs {
       final boolean isParallelTxProcessingEnabled,
       final BalConfiguration balConfiguration,
       final MetricsSystem metricsSystem) {
-    return bpo5Definition(
-            chainId,
-            enableRevertReason,
+    return applyPostAmsterdamBlobSchedules(
+            amsterdamDefinition(
+                chainId,
+                enableRevertReason,
+                genesisConfigOptions,
+                evmConfiguration,
+                miningConfiguration,
+                isParallelTxProcessingEnabled,
+                balConfiguration,
+                metricsSystem),
             genesisConfigOptions,
-            evmConfiguration,
-            miningConfiguration,
-            isParallelTxProcessingEnabled,
-            balConfiguration,
-            metricsSystem)
+            genesisConfigOptions.getBogotaTime())
         .evmBuilder(
             (gasCalculator, __) ->
                 MainnetEVMs.bogota(gasCalculator, evmChainId(chainId), evmConfiguration))
@@ -1359,15 +1431,18 @@ public abstract class MainnetProtocolSpecs {
       final boolean isParallelTxProcessingEnabled,
       final BalConfiguration balConfiguration,
       final MetricsSystem metricsSystem) {
-    return bogotaDefinition(
-            chainId,
-            enableRevertReason,
+    return applyPostAmsterdamBlobSchedules(
+            bogotaDefinition(
+                chainId,
+                enableRevertReason,
+                genesisConfigOptions,
+                evmConfiguration,
+                miningConfiguration,
+                isParallelTxProcessingEnabled,
+                balConfiguration,
+                metricsSystem),
             genesisConfigOptions,
-            evmConfiguration,
-            miningConfiguration,
-            isParallelTxProcessingEnabled,
-            balConfiguration,
-            metricsSystem)
+            genesisConfigOptions.getFutureEipsTime())
         .precompileContractRegistryBuilder(MainnetPrecompiledContractRegistries::futureEips)
         .hardforkId(FUTURE_EIPS);
   }

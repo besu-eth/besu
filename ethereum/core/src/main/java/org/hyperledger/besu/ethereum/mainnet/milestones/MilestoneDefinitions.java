@@ -18,6 +18,7 @@ import static org.hyperledger.besu.ethereum.mainnet.milestones.MilestoneDefiniti
 import static org.hyperledger.besu.ethereum.mainnet.milestones.MilestoneDefinition.createTimestampMilestone;
 
 import org.hyperledger.besu.config.GenesisConfigOptions;
+import org.hyperledger.besu.datatypes.HardforkId;
 import org.hyperledger.besu.datatypes.HardforkId.MainnetHardforkId;
 import org.hyperledger.besu.ethereum.mainnet.MainnetProtocolSpecFactory;
 
@@ -121,38 +122,74 @@ public class MilestoneDefinitions {
    */
   private static List<MilestoneDefinition> createMainnetTimestampMilestones(
       final MainnetProtocolSpecFactory specFactory, final GenesisConfigOptions config) {
-    return List.of(
+    final List<MilestoneDefinition> milestones =
+        new ArrayList<>(
+            List.of(
+                createTimestampMilestone(
+                    MainnetHardforkId.SHANGHAI,
+                    config.getShanghaiTime(),
+                    specFactory::shanghaiDefinition),
+                createTimestampMilestone(
+                    MainnetHardforkId.CANCUN,
+                    config.getCancunTime(),
+                    specFactory::cancunDefinition),
+                createTimestampMilestone(
+                    MainnetHardforkId.PRAGUE,
+                    config.getPragueTime(),
+                    specFactory::pragueDefinition),
+                createTimestampMilestone(
+                    MainnetHardforkId.OSAKA, config.getOsakaTime(), specFactory::osakaDefinition),
+                createTimestampMilestone(
+                    MainnetHardforkId.BPO1, config.getBpo1Time(), specFactory::bpo1Definition),
+                createTimestampMilestone(
+                    MainnetHardforkId.BPO2, config.getBpo2Time(), specFactory::bpo2Definition),
+                createTimestampMilestone(
+                    MainnetHardforkId.AMSTERDAM,
+                    config.getAmsterdamTime(),
+                    specFactory::amsterdamDefinition),
+                createTimestampMilestone(
+                    MainnetHardforkId.BPO3, config.getBpo3Time(), specFactory::bpo3Definition),
+                createTimestampMilestone(
+                    MainnetHardforkId.BPO4, config.getBpo4Time(), specFactory::bpo4Definition),
+                createTimestampMilestone(
+                    MainnetHardforkId.BPO5, config.getBpo5Time(), specFactory::bpo5Definition),
+                createTimestampMilestone(
+                    MainnetHardforkId.FUTURE_EIPS,
+                    config.getFutureEipsTime(),
+                    specFactory::futureEipsDefinition),
+                createTimestampMilestone(
+                    MainnetHardforkId.EXPERIMENTAL_EIPS,
+                    config.getExperimentalEipsTime(),
+                    specFactory::experimentalEipsDefinition)));
+    milestones.add(
+        bogotaPosition(milestones, config.getBogotaTime()),
         createTimestampMilestone(
-            MainnetHardforkId.SHANGHAI, config.getShanghaiTime(), specFactory::shanghaiDefinition),
-        createTimestampMilestone(
-            MainnetHardforkId.CANCUN, config.getCancunTime(), specFactory::cancunDefinition),
-        createTimestampMilestone(
-            MainnetHardforkId.PRAGUE, config.getPragueTime(), specFactory::pragueDefinition),
-        createTimestampMilestone(
-            MainnetHardforkId.OSAKA, config.getOsakaTime(), specFactory::osakaDefinition),
-        createTimestampMilestone(
-            MainnetHardforkId.BPO1, config.getBpo1Time(), specFactory::bpo1Definition),
-        createTimestampMilestone(
-            MainnetHardforkId.BPO2, config.getBpo2Time(), specFactory::bpo2Definition),
-        createTimestampMilestone(
-            MainnetHardforkId.AMSTERDAM,
-            config.getAmsterdamTime(),
-            specFactory::amsterdamDefinition),
-        createTimestampMilestone(
-            MainnetHardforkId.BPO3, config.getBpo3Time(), specFactory::bpo3Definition),
-        createTimestampMilestone(
-            MainnetHardforkId.BPO4, config.getBpo4Time(), specFactory::bpo4Definition),
-        createTimestampMilestone(
-            MainnetHardforkId.BPO5, config.getBpo5Time(), specFactory::bpo5Definition),
-        createTimestampMilestone(
-            MainnetHardforkId.BOGOTA, config.getBogotaTime(), specFactory::bogotaDefinition),
-        createTimestampMilestone(
-            MainnetHardforkId.FUTURE_EIPS,
-            config.getFutureEipsTime(),
-            specFactory::futureEipsDefinition),
-        createTimestampMilestone(
-            MainnetHardforkId.EXPERIMENTAL_EIPS,
-            config.getExperimentalEipsTime(),
-            specFactory::experimentalEipsDefinition));
+            MainnetHardforkId.BOGOTA, config.getBogotaTime(), specFactory::bogotaDefinition));
+    return milestones;
+  }
+
+  /**
+   * The BPO forks after Amsterdam can activate before or after Bogota, so Bogota goes before the
+   * first of them that is scheduled later.
+   */
+  private static int bogotaPosition(
+      final List<MilestoneDefinition> milestones, final OptionalLong bogotaTime) {
+    final List<HardforkId> bpoForks =
+        List.of(MainnetHardforkId.BPO3, MainnetHardforkId.BPO4, MainnetHardforkId.BPO5);
+    int position = 0;
+    for (final MilestoneDefinition milestone : milestones) {
+      if (milestone.hardforkId() == MainnetHardforkId.FUTURE_EIPS) {
+        break;
+      }
+      final OptionalLong time = milestone.blockNumberOrTimestamp();
+      if (bpoForks.contains(milestone.hardforkId())
+          && bogotaTime.isPresent()
+          && time.isPresent()
+          && time.getAsLong() > bogotaTime.getAsLong()) {
+        break;
+      }
+      position++;
+    }
+    return position;
   }
 }
