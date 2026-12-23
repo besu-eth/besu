@@ -19,13 +19,14 @@ import static org.slf4j.LoggerFactory.getLogger;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.ethereum.core.Block;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
+import org.hyperledger.besu.ethereum.core.SyncBlock;
 import org.hyperledger.besu.ethereum.eth.manager.exceptions.MaxRetriesReachedException;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.InvalidPeerTaskResponseException;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.PeerTaskExecutorResponseCode;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.PeerTaskExecutorResult;
-import org.hyperledger.besu.ethereum.eth.manager.peertask.task.GetBodiesFromPeerTask;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.task.GetHeadersFromPeerTask;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.task.GetHeadersFromPeerTask.Direction;
+import org.hyperledger.besu.ethereum.eth.manager.peertask.task.GetSyncBlockBodiesFromPeerTask;
 
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -78,19 +79,18 @@ public class SyncStepStep {
         || headerExecutorResult.responseCode() != PeerTaskExecutorResponseCode.SUCCESS) {
       throw new RuntimeException(new InvalidPeerTaskResponseException());
     } else {
-      GetBodiesFromPeerTask bodiesTask =
-          new GetBodiesFromPeerTask(
-              headerExecutorResult.result().get(),
-              context.getProtocolSchedule(),
-              GetBodiesFromPeerTask.DEFAULT_RETRIES_AGAINST_OTHER_PEERS,
-              context::recordUndecodableBlock);
-      PeerTaskExecutorResult<List<Block>> blockExecutorResult =
+      GetSyncBlockBodiesFromPeerTask bodiesTask =
+          new GetSyncBlockBodiesFromPeerTask(
+              headerExecutorResult.result().get(), context.getProtocolSchedule());
+      PeerTaskExecutorResult<List<SyncBlock>> blockExecutorResult =
           context.getEthContext().getPeerTaskExecutor().execute(bodiesTask);
       if (blockExecutorResult.result().isEmpty()
           || blockExecutorResult.responseCode() != PeerTaskExecutorResponseCode.SUCCESS) {
         throw new RuntimeException(new InvalidPeerTaskResponseException());
       }
-      return blockExecutorResult.result().get().getFirst();
+      return context
+          .decodeOrMarkBad(blockExecutorResult.result().get().getFirst())
+          .orElseThrow(() -> new RuntimeException(new InvalidPeerTaskResponseException()));
     }
   }
 

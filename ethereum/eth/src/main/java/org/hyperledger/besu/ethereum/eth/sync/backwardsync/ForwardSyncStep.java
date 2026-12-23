@@ -18,17 +18,18 @@ import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.ethereum.chain.BadBlockManager;
 import org.hyperledger.besu.ethereum.core.Block;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
+import org.hyperledger.besu.ethereum.core.SyncBlock;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.PeerTaskExecutorResponseCode;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.PeerTaskExecutorResult;
-import org.hyperledger.besu.ethereum.eth.manager.peertask.task.GetBodiesFromPeerTask;
+import org.hyperledger.besu.ethereum.eth.manager.peertask.task.GetSyncBlockBodiesFromPeerTask;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
 
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
-import java.util.function.Function;
 
 import com.google.common.annotations.VisibleForTesting;
 import org.slf4j.Logger;
@@ -63,9 +64,14 @@ public class ForwardSyncStep {
   }
 
   @VisibleForTesting
-  public CompletableFuture<Void> possibleRequestBodies(final List<BlockHeader> blockHeaders) {
-    if (blockHeaders.isEmpty()) {
+  public CompletableFuture<Void> possibleRequestBodies(final List<BlockHeader> ancestorHeaders) {
+    if (ancestorHeaders.isEmpty()) {
       return CompletableFuture.completedFuture(null);
+    }
+    final List<BlockHeader> blockHeaders = headersBeforeFirstBadBlock(ancestorHeaders);
+    if (blockHeaders.isEmpty()) {
+      // no peer can serve a better body for a block that is known as bad
+      return CompletableFuture.runAsync(() -> context.failIfBadBlock(ancestorHeaders.getFirst()));
     } else {
       LOG.atDebug()
           .setMessage("Requesting {} blocks {}->{} ({})")
@@ -81,13 +87,6 @@ public class ForwardSyncStep {
               (blocks, throwable) -> {
                 if (throwable != null) {
                   firstWindowBals.cancel(false);
-                  final Optional<BlockHeader> badBlock = firstBadBlock(blockHeaders);
-                  if (badBlock.isPresent()) {
-                    // the bad block fails the session, once the blocks before it are imported
-                    return possibleRequestBodies(
-                            blockHeaders.subList(0, blockHeaders.indexOf(badBlock.get())))
-                        .thenRun(() -> context.failIfBadBlock(badBlock.get()));
-                  }
                   context.halveBatchSize();
                   LOG.atDebug()
                       .setMessage(
@@ -96,38 +95,60 @@ public class ForwardSyncStep {
                       .addArgument(throwable::getMessage)
                       .addArgument(context::getBatchSize)
                       .log();
-                  return CompletableFuture.<Void>completedFuture(null);
+                  return null;
                 }
                 // a block that cannot be saved is not a failed download, retrying it right away
                 // repeats the failure, so the sync session decides whether and when to retry
-                balImporter.importBlocks(blocks, firstWindowBals);
-                return CompletableFuture.<Void>completedFuture(null);
-              })
-          .thenCompose(Function.identity());
+                decodeAndImportBlocks(blocks, firstWindowBals);
+                return null;
+              });
     }
   }
 
-  private Optional<BlockHeader> firstBadBlock(final List<BlockHeader> blockHeaders) {
+  /**
+   * The bad block itself is left for the next step, which finds it first in line once the blocks
+   * before it are imported, and fails the session on it.
+   */
+  private List<BlockHeader> headersBeforeFirstBadBlock(final List<BlockHeader> blockHeaders) {
     final BadBlockManager badBlockManager = context.getProtocolContext().getBadBlockManager();
     return blockHeaders.stream()
-        .filter(header -> badBlockManager.isBadBlock(header.getHash()))
-        .findFirst();
+        .takeWhile(header -> !badBlockManager.isBadBlock(header.getHash()))
+        .toList();
+  }
+
+  private void decodeAndImportBlocks(
+      final List<SyncBlock> syncBlocks,
+      final CompletableFuture<Map<Hash, BlockAccessList>> firstWindowBals) {
+    final List<Block> blocks = new ArrayList<>(syncBlocks.size());
+    for (final SyncBlock syncBlock : syncBlocks) {
+      final Optional<Block> block = context.decodeOrMarkBad(syncBlock);
+      if (block.isEmpty()) {
+        if (blocks.isEmpty()) {
+          firstWindowBals.cancel(false);
+          context.failIfBadBlock(syncBlock.getHeader());
+          return;
+        }
+        // import what precedes the bad block, the next step fails the session on it
+        break;
+      }
+      blocks.add(block.get());
+    }
+    balImporter.importBlocks(blocks, firstWindowBals);
   }
 
   @VisibleForTesting
-  protected CompletableFuture<List<Block>> requestBodies(final List<BlockHeader> blockHeaders) {
+  protected CompletableFuture<List<SyncBlock>> requestBodies(final List<BlockHeader> blockHeaders) {
     return context
         .getEthContext()
         .getScheduler()
         .scheduleServiceTask(
             () -> {
-              GetBodiesFromPeerTask task =
-                  new GetBodiesFromPeerTask(
+              GetSyncBlockBodiesFromPeerTask task =
+                  new GetSyncBlockBodiesFromPeerTask(
                       blockHeaders,
                       context.getProtocolSchedule(),
-                      context.getEthContext().getEthPeers().peerCount(),
-                      context::recordUndecodableBlock);
-              PeerTaskExecutorResult<List<Block>> taskResult =
+                      context.getEthContext().getEthPeers().peerCount());
+              PeerTaskExecutorResult<List<SyncBlock>> taskResult =
                   context.getEthContext().getPeerTaskExecutor().execute(task);
               if (taskResult.responseCode() == PeerTaskExecutorResponseCode.SUCCESS
                   && taskResult.result().isPresent()) {

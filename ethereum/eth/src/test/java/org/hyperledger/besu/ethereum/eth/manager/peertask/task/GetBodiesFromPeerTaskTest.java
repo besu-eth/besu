@@ -24,7 +24,6 @@ import org.hyperledger.besu.ethereum.core.BlockBody;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.Difficulty;
 import org.hyperledger.besu.ethereum.core.Transaction;
-import org.hyperledger.besu.ethereum.core.Util;
 import org.hyperledger.besu.ethereum.core.encoding.EncodingContext;
 import org.hyperledger.besu.ethereum.core.encoding.TransactionDecoder;
 import org.hyperledger.besu.ethereum.eth.EthProtocol;
@@ -187,48 +186,6 @@ public class GetBodiesFromPeerTaskTest {
     final List<Block> result = task.processResponse(valid, Set.of());
 
     assertThat(result.size()).isEqualTo(2);
-  }
-
-  // a body with one legacy transaction whose signature has v, r and s all 0
-  private static final Bytes UNDECODABLE_TX = Bytes.fromHexString("0xc9808080808080808080");
-  private static final Bytes BODIES_WITH_UNDECODABLE_TX =
-      Bytes.fromHexString("0xcdcccac9808080808080808080c0");
-
-  @Test
-  public void reportsBlockWhoseBodyMatchesItsHeaderButCannotBeDecoded() {
-    final BlockHeader header =
-        getNonEmptyBlockHeaderMock(Util.getRootFromListOfBytes(List.of(UNDECODABLE_TX)).toString());
-    final List<BlockHeader> undecodable = new ArrayList<>();
-    final GetBodiesFromPeerTask task =
-        new GetBodiesFromPeerTask(
-            List.of(header), protocolSchedule, 0, (h, reason) -> undecodable.add(h));
-
-    // not an RLPException, for which the peer would be disconnected
-    Assertions.assertThrows(
-        InvalidPeerTaskResponseException.class,
-        () ->
-            task.processResponse(
-                BlockBodiesMessage.createUnsafe(BODIES_WITH_UNDECODABLE_TX), Set.of()));
-
-    Assertions.assertEquals(List.of(header), undecodable);
-  }
-
-  @Test
-  public void doesNotReportBlockWhenUndecodableBodyDoesNotMatchItsHeader() {
-    final BlockHeader header =
-        getNonEmptyBlockHeaderMock(BodyValidation.transactionsRoot(TRANSACTION_LIST).toString());
-    final List<BlockHeader> undecodable = new ArrayList<>();
-    final GetBodiesFromPeerTask task =
-        new GetBodiesFromPeerTask(
-            List.of(header), protocolSchedule, 0, (h, reason) -> undecodable.add(h));
-
-    Assertions.assertThrows(
-        RLPException.class,
-        () ->
-            task.processResponse(
-                BlockBodiesMessage.createUnsafe(BODIES_WITH_UNDECODABLE_TX), Set.of()));
-
-    Assertions.assertTrue(undecodable.isEmpty());
   }
 
   @Test

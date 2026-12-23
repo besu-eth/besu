@@ -57,11 +57,10 @@ import org.hyperledger.besu.ethereum.eth.manager.RespondingEthPeer;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.PeerTask;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.PeerTaskExecutor;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.PeerTaskRequestSender;
-import org.hyperledger.besu.ethereum.eth.manager.peertask.task.GetBodiesFromPeerTask;
-import org.hyperledger.besu.ethereum.eth.manager.peertask.task.GetBodiesFromPeerTaskExecutorAnswer;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.task.GetHeadersFromPeerTask;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.task.GetHeadersFromPeerTaskExecutorAnswer;
 import org.hyperledger.besu.ethereum.eth.messages.BlockBodiesMessage;
+import org.hyperledger.besu.ethereum.eth.messages.GetBlockBodiesMessage;
 import org.hyperledger.besu.ethereum.eth.sync.SynchronizerConfiguration;
 import org.hyperledger.besu.ethereum.eth.sync.state.SyncState;
 import org.hyperledger.besu.ethereum.mainnet.BalConfiguration;
@@ -75,7 +74,9 @@ import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
 import org.hyperledger.besu.ethereum.p2p.rlpx.connections.PeerConnection.PeerNotConnected;
+import org.hyperledger.besu.ethereum.p2p.rlpx.wire.MessageData;
 import org.hyperledger.besu.ethereum.referencetests.ForestReferenceTestWorldState;
+import org.hyperledger.besu.ethereum.rlp.BytesValueRLPOutput;
 import org.hyperledger.besu.ethereum.trie.MerkleTrieException;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 import org.hyperledger.besu.plugin.services.MetricsSystem;
@@ -125,8 +126,8 @@ public class BackwardSyncContextTest {
 
   // a body with one legacy transaction whose signature has v, r and s all 0
   private static final Bytes UNDECODABLE_TX = Bytes.fromHexString("0xc9808080808080808080");
-  private static final Bytes BODIES_WITH_UNDECODABLE_TX =
-      Bytes.fromHexString("0xcdcccac9808080808080808080c0");
+  private static final Bytes BODY_WITH_UNDECODABLE_TX =
+      Bytes.fromHexString("0xcccac9808080808080808080c0");
 
   private BackwardSyncContext context;
 
@@ -249,9 +250,6 @@ public class BackwardSyncContextTest {
     Mockito.when(peerTaskExecutor.execute(Mockito.any(GetHeadersFromPeerTask.class)))
         .thenAnswer(
             new GetHeadersFromPeerTaskExecutorAnswer(remoteBlockchain, ethContext.getEthPeers()));
-    Mockito.when(peerTaskExecutor.execute(Mockito.any(GetBodiesFromPeerTask.class)))
-        .thenAnswer(
-            new GetBodiesFromPeerTaskExecutorAnswer(remoteBlockchain, ethContext.getEthPeers()));
   }
 
   @Test
@@ -1026,6 +1024,32 @@ public class BackwardSyncContextTest {
     assertThat(bodyRequests).hasValue(0);
   }
 
+  @Test
+  public void shouldImportBlocksBeforeAnUndecodableBlockAndFailTheSession() throws Exception {
+    final Block good = getRemoteBlockByNumber(LOCAL_HEIGHT + 1);
+    final BlockHeader badHeader = undecodableHeaderOnTopOf(good.getHeader());
+    final BlockHeader descendant = headerOnTopOf(badHeader);
+    linkInBackwardChain(badHeader, descendant);
+    backwardChain.prependAncestorsHeader(good.getHeader());
+    final List<RespondingEthPeer> peers = new ArrayList<>();
+    final AtomicInteger bodyRequests = serveUndecodableBodyFrom(peers);
+    doReturn(Mockito.mock(BackwardSyncContext.Status.class)).when(context).getStatus();
+
+    final CompletableFuture<Void> session =
+        new BackwardSyncAlgorithm(
+                context, FinalBlockConfirmation.ancestorConfirmation(localBlockchain))
+            .executeBackwardsSync(null);
+
+    assertThatThrownBy(() -> session.get(60, TimeUnit.SECONDS))
+        .hasCauseInstanceOf(BackwardSyncException.class)
+        .hasMessageContaining("known bad block");
+    assertThat(localBlockchain.getChainHeadHash()).isEqualTo(good.getHash());
+    assertThat(badBlockManager.isBadBlock(badHeader.getHash())).isTrue();
+    assertThat(badBlockManager.isBadBlock(descendant.getHash())).isTrue();
+    assertThat(peers).noneMatch(peer -> peer.getEthPeer().isDisconnected());
+    assertThat(bodyRequests).hasValue(1);
+  }
+
   private void forwardSync(final BlockHeader header) throws Exception {
     new ForwardSyncStep(context, backwardChain)
         .possibleRequestBodies(List.of(header))
@@ -1043,7 +1067,11 @@ public class BackwardSyncContextTest {
 
   /** A header committing to {@link #UNDECODABLE_TX}. */
   private BlockHeader undecodableHeader() {
-    return BlockHeaderBuilder.fromHeader(getRemoteBlockByNumber(LOCAL_HEIGHT + 1).getHeader())
+    return undecodableHeaderOnTopOf(getRemoteBlockByNumber(LOCAL_HEIGHT).getHeader());
+  }
+
+  private static BlockHeader undecodableHeaderOnTopOf(final BlockHeader parent) {
+    return BlockHeaderBuilder.fromHeader(headerOnTopOf(parent))
         .transactionsRoot(Util.getRootFromListOfBytes(List.of(UNDECODABLE_TX)))
         .ommersHash(Hash.EMPTY_LIST_HASH)
         .withdrawalsRoot(null)
@@ -1061,7 +1089,8 @@ public class BackwardSyncContextTest {
 
   /**
    * Connects peers with their real reputation tracking to a real task executor, stubbing only the
-   * wire, so the test sees every penalty the executor hands out.
+   * wire, so the test sees every penalty the executor hands out. The peers answer with the body of
+   * the remote chain, or with the undecodable one for a block that is not on it.
    *
    * @param peers receives the connected peers
    * @return the number of body requests that reached a peer
@@ -1090,7 +1119,19 @@ public class BackwardSyncContextTest {
                 throw new PeerNotConnected("disconnected");
               }
               bodyRequests.incrementAndGet();
-              return BlockBodiesMessage.createUnsafe(BODIES_WITH_UNDECODABLE_TX);
+              final BytesValueRLPOutput bodies = new BytesValueRLPOutput();
+              bodies.startList();
+              GetBlockBodiesMessage.readFrom(invocation.getArgument(1, MessageData.class))
+                  .hashes()
+                  .forEach(
+                      hash ->
+                          remoteBlockchain
+                              .getBlockBody(hash)
+                              .ifPresentOrElse(
+                                  body -> body.writeWrappedBodyTo(bodies),
+                                  () -> bodies.writeRaw(BODY_WITH_UNDECODABLE_TX)));
+              bodies.endList();
+              return BlockBodiesMessage.createUnsafe(bodies.encoded());
             });
     final PeerTaskExecutor realExecutor =
         new PeerTaskExecutor(ethContext.getEthPeers(), requestSender, new NoOpMetricsSystem());
