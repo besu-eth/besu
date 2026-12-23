@@ -131,6 +131,10 @@ public class ArchiveHistoryCoverage implements AutoCloseable {
    * {@code block} can be read. Then take a snapshot and check that its world state block hash is
    * that of this same head, not of the blockchain's current one. The number alone misses a reorg.
    *
+   * <p>The block read at must be on this head's chain, and rows must be matched to that chain's
+   * blocks for the whole read. With the blockchain's current hashes, a reorg during the read skips
+   * rows and returns a wrong value.
+   *
    * @param block the number of the block to read at
    * @param head the number of the head block
    * @param timeout how long to wait
