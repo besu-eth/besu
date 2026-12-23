@@ -170,7 +170,7 @@ public class PendingStateAdapter extends AdapterBase {
 
     return transactionSimulator.process(
         callParameters,
-        TransactionValidationParams.transactionSimulatorAllowExceedingBalanceAndFutureNonce(),
+        TransactionValidationParams.ethCallAllowExceedingBalance(),
         OperationTracer.NO_TRACING,
         (mutableWorldState, transactionSimulatorResult) ->
             transactionSimulatorResult.map(

@@ -77,6 +77,23 @@ public class TransactionValidationParamsTest {
   }
 
   @Test
+  public void ethCall() {
+    final TransactionValidationParams params = TransactionValidationParams.ethCall();
+    assertThat(params.isAllowFutureNonce()).isTrue();
+    assertThat(params.isAllowExceedingBalance()).isFalse();
+    assertThat(params.isAllowExceedingExecutionGasLimit()).isTrue();
+  }
+
+  @Test
+  public void ethCallAllowExceedingBalance() {
+    final TransactionValidationParams params =
+        TransactionValidationParams.ethCallAllowExceedingBalance();
+    assertThat(params.isAllowFutureNonce()).isTrue();
+    assertThat(params.isAllowExceedingBalance()).isTrue();
+    assertThat(params.isAllowExceedingExecutionGasLimit()).isTrue();
+  }
+
+  @Test
   public void processingBlock() {
     final TransactionValidationParams params = TransactionValidationParams.processingBlock();
     assertThat(params.isAllowFutureNonce()).isFalse();
