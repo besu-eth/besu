@@ -16,6 +16,8 @@ package org.hyperledger.besu.ethereum.eth.transactions.layered;
 
 import static org.hyperledger.besu.ethereum.eth.transactions.TransactionPoolStructuredLogUtils.logMinGasPrice;
 import static org.hyperledger.besu.ethereum.eth.transactions.TransactionPoolStructuredLogUtils.logMinPriorityFeePerGas;
+import static org.hyperledger.besu.ethereum.eth.transactions.layered.AddReason.MOVE;
+import static org.hyperledger.besu.ethereum.eth.transactions.layered.LayeredRemovalReason.LayerMoveReason.DEMOTED;
 
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.TransactionType;
@@ -37,15 +39,21 @@ import java.util.NavigableMap;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.function.BiFunction;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Holds the current set of executable pending transactions, that are candidate for inclusion on
  * next block. The pending transactions are kept sorted by paid fee descending.
  */
 public abstract class AbstractPrioritizedTransactions extends AbstractSequentialTransactionsLayer {
+  private static final Logger LOG = LoggerFactory.getLogger(AbstractPrioritizedTransactions.class);
   protected final TreeSet<PendingTransaction> orderByFee;
+  protected final SenderBalanceChecker senderBalanceChecker;
   private final MiningConfiguration miningConfiguration;
 
   public AbstractPrioritizedTransactions(
@@ -56,6 +64,7 @@ public abstract class AbstractPrioritizedTransactions extends AbstractSequential
           transactionReplacementTester,
       final BlobCache blobCache,
       final MiningConfiguration miningConfiguration,
+      final SenderBalanceChecker senderBalanceChecker,
       final TransactionEventNotifier.Emitter eventEmitter) {
     super(
         poolConfig,
@@ -65,6 +74,7 @@ public abstract class AbstractPrioritizedTransactions extends AbstractSequential
         blobCache,
         eventEmitter);
     this.orderByFee = new TreeSet<>(this::compareByFee);
+    this.senderBalanceChecker = senderBalanceChecker;
     this.miningConfiguration = miningConfiguration;
     getAndLogMinPriorityFeePerGas();
     getAndLogMinTransactionGasPrice();
@@ -79,6 +89,109 @@ public abstract class AbstractPrioritizedTransactions extends AbstractSequential
   @Override
   public String name() {
     return "prioritized";
+  }
+
+  /**
+   * Same-nonce replacement is decided before {@link #canAdd} and so before the promotion filter, so
+   * after a replacement in this layer the sender's transactions here are checked again from the
+   * replacement on, in nonce order: the cached sender balance was charged for the replaced
+   * transaction and for its successors, so those charges are given back first, and from the first
+   * transaction that fails the filter, which may be the replacement or one of its successors, the
+   * sender's transactions are demoted to the next layer, so this layer keeps holding only
+   * executable transactions.
+   */
+  @Override
+  public TransactionAddedResult add(
+      final PendingTransaction pendingTransaction, final int gap, final AddReason addReason) {
+    final TransactionAddedResult addStatus = super.add(pendingTransaction, gap, addReason);
+    if (addStatus.isReplacement()) {
+      // absent when the replacement happened in a later layer, or was evicted while making space
+      final PendingTransaction replacementTx =
+          pendingTransactions.get(pendingTransaction.getHash());
+      if (replacementTx != null) {
+        final Address sender = replacementTx.getSender();
+        final var senderTxs = txsBySender.get(sender);
+        final long nonce = replacementTx.getNonce();
+        addStatus.maybeReplacedTransaction().ifPresent(senderBalanceChecker::replenish);
+        senderTxs.tailMap(nonce, false).values().forEach(senderBalanceChecker::replenish);
+        if (demoteFromFirstFiltered(senderTxs, senderTxs.tailMap(nonce, true), kept -> {})) {
+          if (senderTxs.isEmpty()) {
+            txsBySender.remove(sender);
+          }
+          // refill the freed slots now rather than at the next block, so that replacing txs with
+          // ones that get demoted cannot be used to keep this layer below capacity
+          promoteTransactions();
+        }
+      }
+    }
+    return addStatus;
+  }
+
+  /**
+   * Re-evaluate every transaction in this layer against the promotion filter, as the conditions it
+   * checks change with each new block.
+   */
+  protected void reapplyPromotionFilter() {
+    orderByFee.clear();
+    senderBalanceChecker.clear();
+
+    final var itTxsBySender = txsBySender.entrySet().iterator();
+    while (itTxsBySender.hasNext()) {
+      final var senderTxs = itTxsBySender.next().getValue();
+      demoteFromFirstFiltered(senderTxs, senderTxs, orderByFee::add);
+      if (senderTxs.isEmpty()) {
+        itTxsBySender.remove();
+      }
+    }
+  }
+
+  /**
+   * Check the given sender's transactions against the promotion filter in nonce order, so the
+   * cached sender balance is charged for each one that stays, and from the first one that fails
+   * demote the sender's transactions to the next layer, since none of them is executable while that
+   * one is not.
+   *
+   * @param senderTxs the sender's transactions in this layer
+   * @param toCheck the sender's transactions to check, a tail of senderTxs or senderTxs itself
+   * @param onKept called for each transaction that passes the filter
+   * @return true if any transaction has been demoted
+   */
+  private boolean demoteFromFirstFiltered(
+      final NavigableMap<Long, PendingTransaction> senderTxs,
+      final NavigableMap<Long, PendingTransaction> toCheck,
+      final Consumer<PendingTransaction> onKept) {
+    for (final var e : toCheck.entrySet()) {
+      if (promotionFilter(e.getValue())) {
+        onKept.accept(e.getValue());
+      } else {
+        // safe to modify senderTxs since the iteration stops here
+        demoteFrom(senderTxs, e.getKey());
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Demote to the next layer the sender's transactions from the given nonce on, since none of them
+   * is executable while the one with that nonce is not.
+   *
+   * @param senderTxs the sender's transactions in this layer
+   * @param nonce the nonce of the first transaction to demote
+   */
+  private void demoteFrom(
+      final NavigableMap<Long, PendingTransaction> senderTxs, final long nonce) {
+    final var demoteTxs = senderTxs.tailMap(nonce, true);
+    while (!demoteTxs.isEmpty()) {
+      final PendingTransaction demoteTx = demoteTxs.pollLastEntry().getValue();
+      LOG.atTrace()
+          .setMessage(
+              "Demoting tx {} since it does not respect anymore the requisites to stay in this layer")
+          .addArgument(demoteTx::toTraceLog)
+          .log();
+      processEvict(senderTxs, demoteTx, DEMOTED);
+      addToNextLayer(senderTxs, demoteTx, 0, MOVE);
+    }
   }
 
   @Override

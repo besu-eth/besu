@@ -21,6 +21,7 @@ import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.ProtocolContext;
 import org.hyperledger.besu.ethereum.chain.Blockchain;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
+import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.eth.transactions.PendingTransaction;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPoolConfiguration;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
@@ -41,6 +42,14 @@ import org.slf4j.LoggerFactory;
  */
 public interface SenderBalanceChecker {
   boolean hasEnoughBalanceFor(final PendingTransaction pendingTransaction);
+
+  /**
+   * Give back to the sender the upfront cost of a pending transaction that passed the check and is
+   * no longer to be paid for, for example because it has been replaced.
+   *
+   * @param pendingTransaction the pending transaction whose upfront cost is given back
+   */
+  void replenish(final PendingTransaction pendingTransaction);
 
   void clear();
 
@@ -64,11 +73,14 @@ public interface SenderBalanceChecker {
     }
 
     @Override
+    public void replenish(final PendingTransaction pendingTransaction) {}
+
+    @Override
     public void clear() {}
   }
 
   /**
-   * Does the check reading the balance from the chain head world state. It must be reset, calling
+   * Does the check reading the balance from the chain head world state. It must be cleared, calling
    * the clear method, on every new block imported, that because the class keeps a cache of the
    * balances, both for performance reasons, and to be able to check all the pending transactions
    * for a sender.
@@ -81,7 +93,10 @@ public interface SenderBalanceChecker {
    * that: for the first pending transaction of the sender, its account is read from the world
    * state, and put in the cache, the check is done and the upfront cost is subtracted from the
    * cached balance, so following pending transactions will found the updated balance in the cache
-   * and will subtract their upfront cost, and so on.
+   * and will subtract their upfront cost, and so on. A rejected pending transaction is not charged
+   * and leaves the cached balance as it is, so the cached balance stays exact and the upfront cost
+   * of a charged pending transaction that is no longer to be paid for can be given back with {@link
+   * #replenish}.
    */
   class WorldStateChecker implements SenderBalanceChecker {
     private static final Logger LOG = LoggerFactory.getLogger(SenderBalanceChecker.class);
@@ -104,9 +119,7 @@ public interface SenderBalanceChecker {
 
       final var senderBalance = senderBalancesCache.computeIfAbsent(sender, this::getSenderBalance);
 
-      final var gasCalculator =
-          protocolSchedule.getByBlockHeader(blockchain.getChainHeadHeader()).getGasCalculator();
-      final var upfrontCost = tx.getUpfrontCost(gasCalculator.blobGasCost(tx.getBlobCount()));
+      final var upfrontCost = upfrontCost(tx);
 
       if (senderBalance.lessThan(upfrontCost)) {
         LOG.atTrace()
@@ -115,13 +128,28 @@ public interface SenderBalanceChecker {
             .addArgument(upfrontCost::toHumanReadableString)
             .addArgument(pendingTransaction::toTraceLog)
             .log();
-
-        senderBalancesCache.put(sender, Wei.ZERO);
         return false;
       }
 
       senderBalancesCache.put(sender, senderBalance.subtract(upfrontCost));
       return true;
+    }
+
+    /**
+     * Only a sender already in the cache can have been charged; for any other the next check reads
+     * the balance from the world state anyway.
+     */
+    @Override
+    public void replenish(final PendingTransaction pendingTransaction) {
+      final var tx = pendingTransaction.getTransaction();
+      senderBalancesCache.computeIfPresent(
+          tx.getSender(), (sender, senderBalance) -> senderBalance.add(upfrontCost(tx)));
+    }
+
+    private Wei upfrontCost(final Transaction tx) {
+      final var gasCalculator =
+          protocolSchedule.getByBlockHeader(blockchain.getChainHeadHeader()).getGasCalculator();
+      return tx.getUpfrontCost(gasCalculator.blobGasCost(tx.getBlobCount()));
     }
 
     private Wei getSenderBalance(final Address sender) {
