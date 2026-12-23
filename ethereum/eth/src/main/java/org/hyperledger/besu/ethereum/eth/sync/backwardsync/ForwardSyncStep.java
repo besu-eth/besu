@@ -15,6 +15,7 @@
 package org.hyperledger.besu.ethereum.eth.sync.backwardsync;
 
 import org.hyperledger.besu.datatypes.Hash;
+import org.hyperledger.besu.ethereum.chain.BadBlockManager;
 import org.hyperledger.besu.ethereum.core.Block;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.PeerTaskExecutorResponseCode;
@@ -25,7 +26,9 @@ import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Function;
 
 import com.google.common.annotations.VisibleForTesting;
 import org.slf4j.Logger;
@@ -78,6 +81,13 @@ public class ForwardSyncStep {
               (blocks, throwable) -> {
                 if (throwable != null) {
                   firstWindowBals.cancel(false);
+                  final Optional<BlockHeader> badBlock = firstBadBlock(blockHeaders);
+                  if (badBlock.isPresent()) {
+                    // the bad block fails the session, once the blocks before it are imported
+                    return possibleRequestBodies(
+                            blockHeaders.subList(0, blockHeaders.indexOf(badBlock.get())))
+                        .thenRun(() -> context.failIfBadBlock(badBlock.get()));
+                  }
                   context.halveBatchSize();
                   LOG.atDebug()
                       .setMessage(
@@ -86,14 +96,22 @@ public class ForwardSyncStep {
                       .addArgument(throwable::getMessage)
                       .addArgument(context::getBatchSize)
                       .log();
-                  return null;
+                  return CompletableFuture.<Void>completedFuture(null);
                 }
                 // a block that cannot be saved is not a failed download, retrying it right away
                 // repeats the failure, so the sync session decides whether and when to retry
                 balImporter.importBlocks(blocks, firstWindowBals);
-                return null;
-              });
+                return CompletableFuture.<Void>completedFuture(null);
+              })
+          .thenCompose(Function.identity());
     }
+  }
+
+  private Optional<BlockHeader> firstBadBlock(final List<BlockHeader> blockHeaders) {
+    final BadBlockManager badBlockManager = context.getProtocolContext().getBadBlockManager();
+    return blockHeaders.stream()
+        .filter(header -> badBlockManager.isBadBlock(header.getHash()))
+        .findFirst();
   }
 
   @VisibleForTesting
@@ -107,7 +125,8 @@ public class ForwardSyncStep {
                   new GetBodiesFromPeerTask(
                       blockHeaders,
                       context.getProtocolSchedule(),
-                      context.getEthContext().getEthPeers().peerCount());
+                      context.getEthContext().getEthPeers().peerCount(),
+                      context::recordUndecodableBlock);
               PeerTaskExecutorResult<List<Block>> taskResult =
                   context.getEthContext().getPeerTaskExecutor().execute(task);
               if (taskResult.responseCode() == PeerTaskExecutorResponseCode.SUCCESS

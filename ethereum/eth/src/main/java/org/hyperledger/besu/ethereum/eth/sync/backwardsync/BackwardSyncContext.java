@@ -19,6 +19,7 @@ import static org.hyperledger.besu.util.FutureUtils.exceptionallyCompose;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.ethereum.BlockValidator;
 import org.hyperledger.besu.ethereum.ProtocolContext;
+import org.hyperledger.besu.ethereum.chain.BadBlockCause;
 import org.hyperledger.besu.ethereum.chain.BadBlockManager;
 import org.hyperledger.besu.ethereum.chain.MutableBlockchain;
 import org.hyperledger.besu.ethereum.core.Block;
@@ -399,6 +400,13 @@ public class BackwardSyncContext {
     }
 
     return null;
+  }
+
+  /** Record a block whose body is the one its header commits to, but cannot be decoded. */
+  void recordUndecodableBlock(final BlockHeader header, final String reason) {
+    getProtocolContext()
+        .getBadBlockManager()
+        .addBadHeader(header, BadBlockCause.fromValidationFailure(reason));
   }
 
   /**

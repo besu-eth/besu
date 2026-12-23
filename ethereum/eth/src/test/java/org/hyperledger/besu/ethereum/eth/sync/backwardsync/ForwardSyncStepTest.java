@@ -31,6 +31,7 @@ import org.hyperledger.besu.config.StubGenesisConfigOptions;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.ethereum.BlockProcessingOutputs;
 import org.hyperledger.besu.ethereum.BlockProcessingResult;
+import org.hyperledger.besu.ethereum.chain.BadBlockCause;
 import org.hyperledger.besu.ethereum.chain.BadBlockManager;
 import org.hyperledger.besu.ethereum.chain.MutableBlockchain;
 import org.hyperledger.besu.ethereum.core.Block;
@@ -359,6 +360,41 @@ public class ForwardSyncStepTest {
 
     verify(context).halveBatchSize();
     verify(context, never()).saveBlock(any(), any());
+  }
+
+  @Test
+  public void shouldImportBlocksBeforeUndecodableBlockAndThenFail() {
+    final Block good = getBlockByNumber(LOCAL_HEIGHT + 1);
+    final Block bad = getBlockByNumber(LOCAL_HEIGHT + 2);
+    final BadBlockManager badBlockManager = new BadBlockManager();
+    when(context.getProtocolContext().getBadBlockManager()).thenReturn(badBlockManager);
+    doThrow(new BackwardSyncException("known bad block")).when(context).failIfBadBlock(any());
+    when(peerTaskExecutor.execute(any(GetBodiesFromPeerTask.class)))
+        .thenAnswer(
+            invocation -> {
+              badBlockManager.addBadHeader(
+                  bad.getHeader(), BadBlockCause.fromValidationFailure("undecodable"));
+              return new PeerTaskExecutorResult<List<Block>>(
+                  Optional.empty(), PeerTaskExecutorResponseCode.INVALID_RESPONSE, List.of());
+            })
+        .thenReturn(
+            new PeerTaskExecutorResult<>(
+                Optional.of(new ArrayList<>(List.of(good))),
+                PeerTaskExecutorResponseCode.SUCCESS,
+                List.of(peer.getEthPeer())));
+    final ForwardSyncStep step =
+        new ForwardSyncStep(context, createBackwardChain(LOCAL_HEIGHT, LOCAL_HEIGHT + 3));
+
+    final CompletableFuture<Void> future =
+        step.possibleRequestBodies(List.of(good.getHeader(), bad.getHeader()));
+
+    assertThatThrownBy(future::get)
+        .isInstanceOf(ExecutionException.class)
+        .hasRootCauseInstanceOf(BackwardSyncException.class);
+    verify(context).saveBlock(eq(good), any());
+    verify(context, never()).saveBlock(eq(bad), any());
+    verify(context).failIfBadBlock(bad.getHeader());
+    verify(context, never()).halveBatchSize();
   }
 
   private BackwardChain createBackwardChain(final int from, final int until) {

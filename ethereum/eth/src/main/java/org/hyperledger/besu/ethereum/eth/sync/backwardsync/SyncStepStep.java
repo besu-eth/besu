@@ -80,7 +80,10 @@ public class SyncStepStep {
     } else {
       GetBodiesFromPeerTask bodiesTask =
           new GetBodiesFromPeerTask(
-              headerExecutorResult.result().get(), context.getProtocolSchedule());
+              headerExecutorResult.result().get(),
+              context.getProtocolSchedule(),
+              GetBodiesFromPeerTask.DEFAULT_RETRIES_AGAINST_OTHER_PEERS,
+              context::recordUndecodableBlock);
       PeerTaskExecutorResult<List<Block>> blockExecutorResult =
           context.getEthContext().getPeerTaskExecutor().execute(bodiesTask);
       if (blockExecutorResult.result().isEmpty()
