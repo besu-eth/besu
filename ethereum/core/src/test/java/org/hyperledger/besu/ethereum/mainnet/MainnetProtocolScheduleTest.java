@@ -32,12 +32,15 @@ import static org.hyperledger.besu.datatypes.HardforkId.MainnetHardforkId.TANGER
 
 import org.hyperledger.besu.config.GenesisConfig;
 import org.hyperledger.besu.config.GenesisConfigOptions;
+import org.hyperledger.besu.datatypes.HardforkId;
+import org.hyperledger.besu.datatypes.HardforkId.MainnetHardforkId;
 import org.hyperledger.besu.ethereum.chain.BadBlockManager;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.BlockHeaderTestFixture;
 import org.hyperledger.besu.ethereum.core.MiningConfiguration;
 import org.hyperledger.besu.ethereum.core.ProtocolScheduleFixture;
 import org.hyperledger.besu.ethereum.mainnet.requests.RequestContractAddresses;
+import org.hyperledger.besu.evm.EvmSpecVersion;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 
@@ -249,6 +252,97 @@ public class MainnetProtocolScheduleTest {
               RequestContractAddresses.DEFAULT_CONSOLIDATION_REQUEST_CONTRACT_ADDRESS
                   .toHexString());
     }
+  }
+
+  @Test
+  void bpoForkAfterBogotaKeepsTheBogotaRules() {
+    final ProtocolSchedule schedule =
+        postAmsterdamSchedule("\"bogotaTime\": 100, \"bpo3Time\": 200, \"bpo4Time\": 300");
+
+    assertSpec(schedule, 50, MainnetHardforkId.AMSTERDAM, EvmSpecVersion.AMSTERDAM, 21);
+    assertSpec(schedule, 100, MainnetHardforkId.BOGOTA, EvmSpecVersion.BOGOTA, 21);
+    assertSpec(schedule, 200, MainnetHardforkId.BPO3, EvmSpecVersion.BOGOTA, 30);
+    assertSpec(schedule, 300, MainnetHardforkId.BPO4, EvmSpecVersion.BOGOTA, 40);
+  }
+
+  @Test
+  void bpoForkAfterAmsterdamKeepsTheAmsterdamRulesWithoutBogota() {
+    final ProtocolSchedule schedule = postAmsterdamSchedule("\"bpo3Time\": 200");
+
+    assertSpec(schedule, 100, MainnetHardforkId.AMSTERDAM, EvmSpecVersion.AMSTERDAM, 21);
+    assertSpec(schedule, 200, MainnetHardforkId.BPO3, EvmSpecVersion.AMSTERDAM, 30);
+  }
+
+  @Test
+  void bogotaBetweenBpoForksKeepsTheActiveBlobSchedule() {
+    final ProtocolSchedule schedule =
+        postAmsterdamSchedule("\"bpo3Time\": 100, \"bogotaTime\": 200, \"bpo4Time\": 300");
+
+    assertSpec(schedule, 100, MainnetHardforkId.BPO3, EvmSpecVersion.AMSTERDAM, 30);
+    assertSpec(schedule, 200, MainnetHardforkId.BOGOTA, EvmSpecVersion.BOGOTA, 30);
+    assertSpec(schedule, 300, MainnetHardforkId.BPO4, EvmSpecVersion.BOGOTA, 40);
+  }
+
+  @Test
+  void bogotaAtTheTimeOfABpoForkAppliesItsBlobSchedule() {
+    final ProtocolSchedule schedule =
+        postAmsterdamSchedule("\"bpo3Time\": 100, \"bogotaTime\": 100");
+
+    assertSpec(schedule, 100, MainnetHardforkId.BOGOTA, EvmSpecVersion.BOGOTA, 30);
+  }
+
+  private static ProtocolSchedule postAmsterdamSchedule(final String laterForks) {
+    final String json =
+        """
+        {
+          "config": {
+            "chainId": 1,
+            "londonBlock": 0,
+            "terminalTotalDifficulty": 0,
+            "shanghaiTime": 0,
+            "cancunTime": 0,
+            "pragueTime": 0,
+            "osakaTime": 0,
+            "bpo1Time": 0,
+            "bpo2Time": 0,
+            "amsterdamTime": 0,
+            %s,
+            "depositContractAddress": "0x00000000219ab540356cbb839cbe05303d7705fa",
+            "blobSchedule": {
+              "cancun": {"target": 3, "max": 6, "baseFeeUpdateFraction": 3338477},
+              "prague": {"target": 6, "max": 9, "baseFeeUpdateFraction": 5007716},
+              "bpo1": {"target": 10, "max": 15, "baseFeeUpdateFraction": 8346193},
+              "bpo2": {"target": 14, "max": 21, "baseFeeUpdateFraction": 11684671},
+              "bpo3": {"target": 20, "max": 30, "baseFeeUpdateFraction": 16692388},
+              "bpo4": {"target": 27, "max": 40, "baseFeeUpdateFraction": 22256517}
+            }
+          }
+        }
+        """
+            .formatted(laterForks);
+    return MainnetProtocolSchedule.fromConfig(
+        GenesisConfig.fromConfig(json).getConfigOptions(),
+        EvmConfiguration.DEFAULT,
+        MiningConfiguration.MINING_DISABLED,
+        new BadBlockManager(),
+        false,
+        BalConfiguration.DEFAULT,
+        new NoOpMetricsSystem());
+  }
+
+  private static void assertSpec(
+      final ProtocolSchedule schedule,
+      final long timestamp,
+      final HardforkId hardforkId,
+      final EvmSpecVersion evmSpecVersion,
+      final long maxBlobs) {
+    final ProtocolSpec spec =
+        schedule.getByBlockHeader(
+            new BlockHeaderTestFixture().number(1).timestamp(timestamp).buildHeader());
+    Assertions.assertThat(spec.getHardforkId()).isEqualTo(hardforkId);
+    Assertions.assertThat(spec.getEvm().getEvmVersion()).isEqualTo(evmSpecVersion);
+    Assertions.assertThat(spec.getGasLimitCalculator().currentBlobGasLimit())
+        .isEqualTo(maxBlobs * 131072L);
   }
 
   private BlockHeader blockHeader(final long number) {
