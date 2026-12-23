@@ -1377,25 +1377,26 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
       throws IOException {
     // Get the groups of the user by executing 'id -Gn username'
     Process process = Runtime.getRuntime().exec(new String[] {"id", "-Gn", userName});
-    BufferedReader reader =
-        new BufferedReader(new InputStreamReader(process.getInputStream(), UTF_8));
+    try (BufferedReader reader =
+        new BufferedReader(new InputStreamReader(process.getInputStream(), UTF_8))) {
 
-    // Read the output of the command
-    String line = reader.readLine();
-    boolean isMember = false;
-    if (line != null) {
-      // Split the groups
-      Iterable<String> userGroups = Splitter.on(" ").split(line);
-      // Check if any of the user's groups match the file's group
+      // Read the output of the command
+      String line = reader.readLine();
+      boolean isMember = false;
+      if (line != null) {
+        // Split the groups
+        Iterable<String> userGroups = Splitter.on(" ").split(line);
+        // Check if any of the user's groups match the file's group
 
-      for (String grp : userGroups) {
-        if (grp.equals(group.getName())) {
-          isMember = true;
-          break;
+        for (String grp : userGroups) {
+          if (grp.equals(group.getName())) {
+            isMember = true;
+            break;
+          }
         }
       }
+      return isMember;
     }
-    return isMember;
   }
 
   @VisibleForTesting
