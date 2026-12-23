@@ -41,10 +41,10 @@ import org.hyperledger.besu.cryptoservices.pluginadapter.SecurityModuleServiceIm
 import org.hyperledger.besu.ethereum.api.ApiConfiguration;
 import org.hyperledger.besu.ethereum.api.graphql.GraphQLConfiguration;
 import org.hyperledger.besu.ethereum.api.jsonrpc.InProcessRpcConfiguration;
-import org.hyperledger.besu.ethereum.api.pluginadapter.RpcEndpointServiceImpl;
+import org.hyperledger.besu.ethereum.api.pluginadapter.HealthCheckServiceImpl;
+import org.hyperledger.besu.ethereum.api.pluginadapter.RpcEndpointRegistryImpl;
 import org.hyperledger.besu.ethereum.blockcreation.pluginadapter.TransactionSelectionServiceImpl;
 import org.hyperledger.besu.ethereum.chain.Blockchain;
-import org.hyperledger.besu.ethereum.chain.pluginadapter.BlockchainServiceImpl;
 import org.hyperledger.besu.ethereum.core.ImmutableMiningConfiguration;
 import org.hyperledger.besu.ethereum.core.MiningConfiguration;
 import org.hyperledger.besu.ethereum.core.encoding.BlockBodyEncoder;
@@ -66,7 +66,6 @@ import org.hyperledger.besu.ethereum.permissioning.pluginadapter.PermissioningSe
 import org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueStorageProvider;
 import org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueStorageProviderBuilder;
 import org.hyperledger.besu.ethereum.transaction.TransactionSimulator;
-import org.hyperledger.besu.ethereum.transaction.pluginadapter.TransactionSimulationServiceImpl;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.code.BonsaiCodeCacheModule;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.accumulator.preload.BonsaiCachedMerkleTrieLoaderModule;
 import org.hyperledger.besu.ethereum.worldstate.DataStorageConfiguration;
@@ -81,7 +80,8 @@ import org.hyperledger.besu.plugin.CoreConfiguration;
 import org.hyperledger.besu.plugin.rpc.RpcConfiguration;
 import org.hyperledger.besu.plugin.services.BesuConfiguration;
 import org.hyperledger.besu.plugin.services.MetricsSystem;
-import org.hyperledger.besu.plugin.services.PicoCLIOptions;
+import org.hyperledger.besu.plugin.services.health.LivenessCheckPlugin;
+import org.hyperledger.besu.plugin.services.health.ReadinessCheckPlugin;
 import org.hyperledger.besu.plugin.services.storage.KeyValueStorageFactory;
 import org.hyperledger.besu.plugin.services.storage.rocksdb.RocksDBPlugin;
 import org.hyperledger.besu.plugin.storage.StorageConfiguration;
@@ -98,6 +98,7 @@ import java.io.File;
 import java.net.URI;
 import java.nio.file.Path;
 import java.time.Clock;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -225,22 +226,35 @@ public class ThreadBesuNodeRunner implements BesuNodeRunner {
         .besuPluginContext(besuPluginContext)
         .autoLogBloomCaching(false)
         .storageProvider(besuController.getStorageProvider())
-        .rpcEndpointService(component.rpcEndpointService())
+        .rpcEndpointRegistry(component.rpcEndpointRegistry())
+        .healthCheckService(component.healthCheckService())
         .inProcessRpcConfiguration(inProcessRpcConfiguration)
         .transactionValidatorService(component.getTransactionValidatorService());
     node.engineRpcConfiguration().ifPresent(runnerBuilder::engineJsonRpcConfiguration);
-    besuPluginContext.beforeExternalServices();
     final Runner runner = runnerBuilder.build();
 
-    runner.startExternalServices();
+    BesuPluginServiceRegistrar.registerStartServices(
+        besuPluginContext,
+        besuController,
+        runner,
+        metricsSystem,
+        besuController.getMiningParameters(),
+        inProcessRpcConfiguration.isEnabled());
 
-    component.rpcEndpointService().init(runner.getInProcessRpcMethods());
+    try {
+      besuPluginContext.startPlugins();
 
-    loadAdditionalServices(besuController, besuPluginContext, runner, metricsSystem);
+      runner.startExternalServices();
 
-    besuPluginContext.startPlugins();
+      runner.startEthereumMainLoop();
 
-    runner.startEthereumMainLoop();
+      BesuPluginServiceRegistrar.registerRunningServices(besuPluginContext, besuController, runner);
+      besuPluginContext.afterMainLoop();
+    } catch (final Exception | LinkageError e) {
+      // as BesuCommand.initialProcess(): the plugins that started do not outlive a failed start
+      besuPluginContext.stopPluginsForRestart();
+      throw e;
+    }
 
     besuRunners.put(node.getName(), runner);
     MDC.remove("node");
@@ -248,40 +262,37 @@ public class ThreadBesuNodeRunner implements BesuNodeRunner {
 
   @Override
   public void stopNode(final BesuNode node) {
+    // the order of BesuCommand's shutdown hook: plugins, then the runner, then the class loader
     final BesuPluginContextImpl pluginContext = besuPluginContextMap.remove(node);
     if (pluginContext != null) {
       pluginContext.stopPlugins();
     }
-    node.stop();
-    killRunner(node.getName());
+    try {
+      node.stop();
+      killRunner(node.getName());
+    } finally {
+      if (pluginContext != null) {
+        pluginContext.closePluginClassLoader();
+      }
+    }
   }
 
   @Override
   public void shutdown() {
-    // stop all plugins from pluginContext
-    besuPluginContextMap.values().forEach(BesuPluginContextImpl::stopPlugins);
+    final List<BesuPluginContextImpl> pluginContexts =
+        new ArrayList<>(besuPluginContextMap.values());
     besuPluginContextMap.clear();
+    pluginContexts.forEach(BesuPluginContextImpl::stopPlugins);
 
     // iterate over a copy of the set so that besuRunner can be updated when a runner is killed
     new HashSet<>(besuRunners.keySet()).forEach(this::killRunner);
+
+    pluginContexts.forEach(BesuPluginContextImpl::closePluginClassLoader);
   }
 
   @Override
   public boolean isActive(final String nodeName) {
     return besuRunners.containsKey(nodeName);
-  }
-
-  private void loadAdditionalServices(
-      final BesuController besuController,
-      final BesuPluginContextImpl besuPluginContext,
-      final Runner runner,
-      final MetricsSystem metricsSystem) {
-    BesuPluginServiceRegistrar.registerRuntimeServices(
-        besuPluginContext,
-        besuController,
-        runner,
-        metricsSystem,
-        besuController.getMiningParameters());
   }
 
   private void killRunner(final String name) {
@@ -358,14 +369,42 @@ public class ThreadBesuNodeRunner implements BesuNodeRunner {
 
     @Provides
     @Singleton
-    RpcEndpointServiceImpl provideRpcEndpointService() {
-      return new RpcEndpointServiceImpl();
+    RpcEndpointRegistryImpl provideRpcEndpointRegistry(
+        final BesuPluginContextImpl besuPluginContext) {
+      return new RpcEndpointRegistryImpl(
+          besuPluginContext::isRegistering,
+          besuPluginContext::currentRegistrant,
+          besuPluginContext::isRunning);
     }
 
     @Provides
     @Singleton
-    BlockchainServiceImpl provideBlockchainService() {
-      return new BlockchainServiceImpl();
+    HealthCheckServiceImpl provideHealthCheckService(
+        final BesuPluginContextImpl besuPluginContext) {
+      return new HealthCheckServiceImpl(
+          besuPluginContext::isRegistering, besuPluginContext::currentRegistrant);
+    }
+
+    @Provides
+    @Singleton
+    StorageServiceImpl provideStorageService(final BesuPluginContextImpl besuPluginContext) {
+      return new StorageServiceImpl(
+          besuPluginContext::isRegistering, besuPluginContext::currentRegistrant);
+    }
+
+    @Provides
+    @Singleton
+    SecurityModuleServiceImpl provideSecurityModuleService(
+        final BesuPluginContextImpl besuPluginContext) {
+      return new SecurityModuleServiceImpl(
+          besuPluginContext::isRegistering, besuPluginContext::currentRegistrant);
+    }
+
+    @Provides
+    @Singleton
+    PermissioningServiceImpl providePermissioningService(
+        final BesuPluginContextImpl besuPluginContext) {
+      return new PermissioningServiceImpl(besuPluginContext::isRegistering);
     }
 
     @Provides
@@ -392,14 +431,16 @@ public class ThreadBesuNodeRunner implements BesuNodeRunner {
 
     @Provides
     @Singleton
-    TransactionPoolValidatorServiceImpl provideTransactionPoolValidatorService() {
-      return new TransactionPoolValidatorServiceImpl();
+    TransactionPoolValidatorServiceImpl provideTransactionPoolValidatorService(
+        final BesuPluginContextImpl besuPluginContext) {
+      return new TransactionPoolValidatorServiceImpl(besuPluginContext::isRegistering);
     }
 
     @Provides
     @Singleton
-    TransactionValidatorServiceImpl provideTransactionValidatorService() {
-      return new TransactionValidatorServiceImpl();
+    TransactionValidatorServiceImpl provideTransactionValidatorService(
+        final BesuPluginContextImpl besuPluginContext) {
+      return new TransactionValidatorServiceImpl(besuPluginContext::isRegistering);
     }
 
     @Provides
@@ -409,8 +450,9 @@ public class ThreadBesuNodeRunner implements BesuNodeRunner {
 
     @Provides
     @Singleton
-    TransactionSelectionServiceImpl provideTransactionSelectionService() {
-      return new TransactionSelectionServiceImpl();
+    TransactionSelectionServiceImpl provideTransactionSelectionService(
+        final BesuPluginContextImpl besuPluginContext) {
+      return new TransactionSelectionServiceImpl(besuPluginContext::isRegistering);
     }
 
     @Provides
@@ -446,23 +488,19 @@ public class ThreadBesuNodeRunner implements BesuNodeRunner {
 
     @Provides
     @Singleton
-    TransactionSimulationServiceImpl provideTransactionSimulationService() {
-      return new TransactionSimulationServiceImpl();
-    }
-
-    @Provides
-    KeyValueStorageFactory provideKeyValueStorageFactory() {
-      return toProvide
-          .getStorageFactory()
-          .orElse(new InMemoryStoragePlugin.InMemoryKeyValueStorageFactory("memory"));
-    }
-
-    @Provides
-    @Singleton
-    MetricCategoryRegistryImpl provideMetricCategoryRegistry() {
-      return new MetricCategoryRegistryImpl();
+    MetricCategoryRegistryImpl provideMetricCategoryRegistry(
+        final BesuPluginContextImpl besuPluginContext) {
+      return new MetricCategoryRegistryImpl(
+          besuPluginContext::isRegistering, besuPluginContext::currentRegistrant);
     }
   }
+
+  /**
+   * An ordering token: produced once the plugins have defined their options and registered, so a
+   * provider that depends on it runs after the registrations, such as the storage provider that
+   * picks a factory from the storage service carried here.
+   */
+  record PluginsRegistered(StorageServiceImpl storageService) {}
 
   @Module
   public static class ThreadBesuNodeRunnerModule {
@@ -534,21 +572,6 @@ public class ThreadBesuNodeRunner implements BesuNodeRunner {
         final KeyValueStorageProvider storageProvider,
         final MiningConfiguration miningConfiguration,
         final ApiConfiguration apiConfiguration,
-        final StorageServiceImpl storageService,
-        final BlockchainServiceImpl blockchainServiceImpl,
-        final SecurityModuleServiceImpl securityModuleService,
-        final RpcEndpointServiceImpl rpcEndpointServiceImpl,
-        final BesuConfigurationImpl commonPluginConfiguration,
-        final PermissioningServiceImpl permissioningService,
-        final TransactionSelectionServiceImpl transactionSelectionServiceImpl,
-        final TransactionPoolValidatorServiceImpl transactionPoolValidatorServiceImpl,
-        final TransactionValidatorServiceImpl transactionValidatorServiceImpl,
-        final TransactionSimulationServiceImpl transactionSimulationServiceImpl,
-        final MetricsConfiguration metricsConfiguration,
-        final MetricCategoryRegistryImpl metricCategoryRegistry,
-        final @Named("ExtraCLIOptions") List<String> extraCLIOptions,
-        final @Named("RequestedPlugins") List<String> requestedPlugins,
-        final BesuPluginContextImpl besuPluginContext,
         final DataStorageConfiguration dataStorageConfiguration) {
 
       builder
@@ -564,33 +587,7 @@ public class ThreadBesuNodeRunner implements BesuNodeRunner {
           .miningParameters(miningConfiguration)
           .randomPeerPriority(false)
           .apiConfiguration(apiConfiguration);
-      loadPluginContext(
-          storageService,
-          securityModuleService,
-          rpcEndpointServiceImpl,
-          blockchainServiceImpl,
-          commonPluginConfiguration,
-          permissioningService,
-          transactionSelectionServiceImpl,
-          transactionPoolValidatorServiceImpl,
-          transactionValidatorServiceImpl,
-          transactionSimulationServiceImpl,
-          metricsConfiguration,
-          metricCategoryRegistry,
-          extraCLIOptions,
-          requestedPlugins,
-          besuPluginContext);
-      final BesuController besuController = builder.build();
-      blockchainServiceImpl.init(
-          besuController.getProtocolContext().getBlockchain(),
-          besuController.getProtocolSchedule(),
-          besuController.getProtocolManager().getBlockBroadcaster(),
-          besuController.getProtocolContext().getBadBlockManager());
-      transactionSimulationServiceImpl.init(
-          besuController.getProtocolContext().getBlockchain(),
-          besuController.getTransactionSimulator());
-
-      return besuController;
+      return builder.build();
     }
 
     @Provides
@@ -615,41 +612,45 @@ public class ThreadBesuNodeRunner implements BesuNodeRunner {
       return new BesuPluginContextImpl();
     }
 
-    public void loadPluginContext(
+    /**
+     * Runs the define-options and registration phases, the same way and in the same order as {@code
+     * BesuCommand}: the built-in plugins first, then the plugins of the plugins directory.
+     */
+    @Provides
+    @Singleton
+    public PluginsRegistered providePluginsRegistered(
         final StorageServiceImpl storageService,
         final SecurityModuleServiceImpl securityModuleService,
-        final RpcEndpointServiceImpl rpcEndpointServiceImpl,
-        final BlockchainServiceImpl blockchainServiceImpl,
+        final RpcEndpointRegistryImpl rpcEndpointRegistry,
+        final HealthCheckServiceImpl healthCheckService,
         final BesuConfigurationImpl commonPluginConfiguration,
         final PermissioningServiceImpl permissioningService,
         final TransactionSelectionServiceImpl transactionSelectionServiceImpl,
         final TransactionPoolValidatorServiceImpl transactionPoolValidatorServiceImpl,
         final TransactionValidatorServiceImpl transactionValidatorServiceImpl,
-        final TransactionSimulationServiceImpl transactionSimulationServiceImpl,
         final MetricsConfiguration metricsConfiguration,
         final MetricCategoryRegistryImpl metricCategoryRegistry,
         final @Named("ExtraCLIOptions") List<String> extraCLIOptions,
         final @Named("RequestedPlugins") List<String> requestedPlugins,
         final BesuPluginContextImpl besuPluginContext) {
       final CommandLine commandLine = new CommandLine(CommandSpec.create());
-      besuPluginContext.addService(PicoCLIOptions.class, new PicoCLIOptionsImpl(commandLine));
+      final PicoCLIOptionsImpl picoCLIOptions = new PicoCLIOptionsImpl(commandLine);
       besuPluginContext.addService(BesuConfiguration.class, commonPluginConfiguration);
       besuPluginContext.addService(CoreConfiguration.class, commonPluginConfiguration);
       besuPluginContext.addService(StorageConfiguration.class, commonPluginConfiguration);
       besuPluginContext.addService(RpcConfiguration.class, commonPluginConfiguration);
       metricCategoryRegistry.setMetricsConfiguration(metricsConfiguration);
-      BesuPluginServiceRegistrar.registerEarlyServices(
+      BesuPluginServiceRegistrar.registerRegistrationServices(
           besuPluginContext,
           securityModuleService,
           storageService,
           metricCategoryRegistry,
           permissioningService,
-          rpcEndpointServiceImpl,
+          rpcEndpointRegistry,
           transactionSelectionServiceImpl,
           transactionPoolValidatorServiceImpl,
-          transactionSimulationServiceImpl,
-          blockchainServiceImpl,
-          transactionValidatorServiceImpl);
+          transactionValidatorServiceImpl,
+          healthCheckService);
       final Path pluginsPath;
       final String pluginDir = System.getProperty("besu.plugins.dir");
       if (pluginDir == null || pluginDir.isEmpty()) {
@@ -664,35 +665,49 @@ public class ThreadBesuNodeRunner implements BesuNodeRunner {
         pluginsPath = Path.of(pluginDir);
       }
 
+      besuPluginContext.addBuiltInPlugin(new RocksDBPlugin());
+      besuPluginContext.addBuiltInPlugin(new InMemoryStoragePlugin());
+      besuPluginContext.addBuiltInPlugin(new LivenessCheckPlugin());
+      besuPluginContext.addBuiltInPlugin(new ReadinessCheckPlugin());
       besuPluginContext.initialize(
           ImmutablePluginConfiguration.builder()
               .pluginsDir(pluginsPath)
               .requestedPluginsInfo(requestedPlugins.stream().map(PluginInfo::new).toList())
               .build());
-      besuPluginContext.registerPlugins();
+      besuPluginContext.defineOptions(picoCLIOptions);
+      picoCLIOptions.optionsDefinitionCompleted();
       commandLine.parseArgs(extraCLIOptions.toArray(new String[0]));
-
-      // register built-in plugins
-      new RocksDBPlugin().register(besuPluginContext);
+      besuPluginContext.beginRegistration();
+      besuPluginContext.registerPlugins();
+      besuPluginContext.endRegistration();
+      return new PluginsRegistered(storageService);
     }
 
+    /**
+     * The storage provider of the node, built on the factory the built-in storage plugins
+     * registered with the context's storage service: the in-memory one unless the node asks for
+     * another by name.
+     */
     @Provides
     public KeyValueStorageProvider provideKeyValueStorageProvider(
         final BesuConfigurationImpl commonPluginConfiguration,
         final MetricsSystem metricsSystem,
-        final KeyValueStorageFactory keyValueStorageFactory) {
-
-      final StorageServiceImpl storageService = new StorageServiceImpl();
-      final KeyValueStorageFactory storageFactory = keyValueStorageFactory;
-      storageService.registerKeyValueStorage(storageFactory);
-      final KeyValueStorageProvider storageProvider =
-          new KeyValueStorageProviderBuilder()
-              .withStorageFactory(storageFactory)
-              .withCommonConfiguration(commonPluginConfiguration)
-              .withMetricsSystem(metricsSystem)
-              .build();
-
-      return storageProvider;
+        final BesuNode node,
+        final PluginsRegistered pluginsRegistered) {
+      final String storageName = node.getStorageImplementation().orElse("memory");
+      final KeyValueStorageFactory storageFactory =
+          pluginsRegistered
+              .storageService()
+              .getByName(storageName)
+              .orElseThrow(
+                  () ->
+                      new IllegalStateException(
+                          "No KeyValueStorageFactory found for key: " + storageName));
+      return new KeyValueStorageProviderBuilder()
+          .withStorageFactory(storageFactory)
+          .withCommonConfiguration(commonPluginConfiguration)
+          .withMetricsSystem(metricsSystem)
+          .build();
     }
 
     @Provides
@@ -787,9 +802,9 @@ public class ThreadBesuNodeRunner implements BesuNodeRunner {
 
     EthNetworkConfig.Builder ethNetworkConfigBuilder();
 
-    RpcEndpointServiceImpl rpcEndpointService();
+    RpcEndpointRegistryImpl rpcEndpointRegistry();
 
-    BlockchainServiceImpl blockchainService();
+    HealthCheckServiceImpl healthCheckService();
 
     ObservableMetricsSystem getObservableMetricsSystem();
 

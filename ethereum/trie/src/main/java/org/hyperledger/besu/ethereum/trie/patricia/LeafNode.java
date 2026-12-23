@@ -34,6 +34,7 @@ import java.util.function.Function;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
+import org.jspecify.annotations.Nullable;
 
 public class LeafNode<V> implements Node<V> {
   private final Optional<Bytes> location;
@@ -41,12 +42,12 @@ public class LeafNode<V> implements Node<V> {
   protected final V value;
   private final NodeFactory<V> nodeFactory;
   protected final Function<V, Bytes> valueSerializer;
-  protected WeakReference<Bytes> encodedBytes;
-  private SoftReference<Bytes32> hash;
+  protected @Nullable WeakReference<Bytes> encodedBytes;
+  private @Nullable SoftReference<Bytes32> hash;
   private boolean dirty = false;
 
   public LeafNode(
-      final Bytes location,
+      final @Nullable Bytes location,
       final Bytes path,
       final V value,
       final NodeFactory<V> nodeFactory,
