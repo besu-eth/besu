@@ -15,6 +15,7 @@
 package org.hyperledger.besu.ethereum.mainnet.parallelization;
 
 import org.hyperledger.besu.datatypes.Address;
+import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.StorageSlotKey;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.core.Transaction;
@@ -34,6 +35,7 @@ import java.util.Optional;
 import java.util.function.BiPredicate;
 
 import org.apache.tuweni.units.bigints.UInt256;
+import org.jspecify.annotations.Nullable;
 
 public class TransactionCollisionDetector {
 
@@ -98,7 +100,7 @@ public class TransactionCollisionDetector {
       return Optional.of(Map.of());
     }
 
-    return carryOverRunAlone(transaction, transactionAccumulator, blockAccumulator, true);
+    return carryOverRunAlone(transaction, transactionAccumulator, blockAccumulator, true, null);
   }
 
   /**
@@ -128,7 +130,36 @@ public class TransactionCollisionDetector {
       return COLLISION;
     }
 
-    return carryOverRunAlone(transaction, transactionAccumulator, blockAccumulator, false);
+    return carryOverRunAlone(transaction, transactionAccumulator, blockAccumulator, false, null);
+  }
+
+  /**
+   * Like {@link #carryOverIfNoCollision} for a chain member that ran on the parent state although
+   * earlier transactions of its sender come before it in the block. The changes those made to the
+   * sender's account are no collision here; the caller checks them with {@link
+   * #isSenderChangeCarried}.
+   *
+   * @param transaction the transaction that executed speculatively, with a result that is not
+   *     invalid
+   * @param miningBeneficiary the mining beneficiary of the block
+   * @param parallelizedTransactionContext the speculative result with the state it read and wrote
+   * @param blockAccumulator the state changes of the earlier transactions of the block
+   * @return what taking the result sets each carried account other than the sender to, or empty if
+   *     the speculative result must not be used
+   */
+  public Optional<Map<Address, CarriedAccount>> carryOverExceptSenderIfNoCollision(
+      final Transaction transaction,
+      final Address miningBeneficiary,
+      final ParallelizedTransactionContext parallelizedTransactionContext,
+      final PathBasedWorldStateUpdateAccumulator<? extends BonsaiAccount> blockAccumulator) {
+    final PathBasedWorldStateUpdateAccumulator<?> transactionAccumulator =
+        parallelizedTransactionContext.transactionAccumulator();
+    if (wouldDropBeneficiaryDeletion(transactionAccumulator, blockAccumulator, miningBeneficiary)) {
+      return COLLISION;
+    }
+
+    return carryOverRunAlone(
+        transaction, transactionAccumulator, blockAccumulator, true, transaction.getSender());
   }
 
   /**
@@ -181,7 +212,8 @@ public class TransactionCollisionDetector {
       final Transaction transaction,
       final PathBasedWorldStateUpdateAccumulator<?> transactionAccumulator,
       final PathBasedWorldStateUpdateAccumulator<? extends BonsaiAccount> blockAccumulator,
-      final boolean compareSlots) {
+      final boolean compareSlots,
+      final @Nullable Address checkedSender) {
     final Optional<BalanceObservations> observations =
         transactionAccumulator.getBalanceObservations();
     final Map<Address, CarriedAccount> carriedAccounts = new HashMap<>();
@@ -195,7 +227,8 @@ public class TransactionCollisionDetector {
         continue;
       }
 
-      if (!areAccountDetailsEqualExcludingStorage(inBlock.getPrior(), inBlock.getUpdated())) {
+      if (!address.equals(checkedSender)
+          && !areAccountDetailsEqualExcludingStorage(inBlock.getPrior(), inBlock.getUpdated())) {
         final BonsaiValue<? extends BonsaiAccount> inTransaction =
             transactionAccumulator.getAccountsToUpdate().get(address);
         // a run that recorded no balance observations carries nothing over
@@ -246,6 +279,61 @@ public class TransactionCollisionDetector {
       }
     }
     return false;
+  }
+
+  /**
+   * Whether the changes earlier transactions of the block made to the sender's account leave the
+   * result of a transaction that ran on the parent state valid, so that taking it over only has to
+   * carry its nonce and balance change onto the account the block has reached. The transaction must
+   * not have read the sender's balance, and the sender has no code on any side, so that its
+   * execution did not depend on the account. Whether the block's account still passes the checks of
+   * the sender is left to the caller.
+   *
+   * @param transaction the transaction that executed speculatively on the parent state
+   * @param transactionAccumulator the state the transaction read and wrote
+   * @param blockAccumulator the state changes of the earlier transactions of the block
+   * @return true if the sender's account is no reason to execute the transaction again
+   */
+  public static boolean isSenderChangeCarried(
+      final Transaction transaction,
+      final PathBasedWorldStateUpdateAccumulator<?> transactionAccumulator,
+      final PathBasedWorldStateUpdateAccumulator<? extends BonsaiAccount> blockAccumulator) {
+    final Address sender = transaction.getSender();
+    final Optional<BalanceObservations> observations =
+        transactionAccumulator.getBalanceObservations();
+    if (observations.isEmpty()
+        || observations.get().isObserved(sender)
+        || observations.get().margin(sender).isPresent()
+        || transactionAccumulator.getDeletedAccountAddresses().contains(sender)
+        || transactionAccumulator.getStorageToClear().contains(sender)
+        || transactionAccumulator.getCodeToUpdate().containsKey(sender)) {
+      return false;
+    }
+    final BonsaiValue<? extends BonsaiAccount> inTransaction =
+        transactionAccumulator.getAccountsToUpdate().get(sender);
+    final BonsaiValue<? extends BonsaiAccount> inBlock =
+        blockAccumulator.getAccountsToUpdate().get(sender);
+    if (inTransaction == null
+        || inBlock == null
+        || inTransaction.getPrior() == null
+        || inTransaction.getUpdated() == null
+        || inBlock.getPrior() == null
+        || inBlock.getUpdated() == null) {
+      return false;
+    }
+    final BonsaiAccount transactionPrior = inTransaction.getPrior();
+    final BonsaiAccount transactionUpdated = inTransaction.getUpdated();
+    final BonsaiAccount blockPrior = inBlock.getPrior();
+    final BonsaiAccount blockUpdated = inBlock.getUpdated();
+    // both ran from the parent's account, which only the sender's own transactions changed
+    return transactionPrior.getNonce() == blockPrior.getNonce()
+        && transactionPrior.getBalance().equals(blockPrior.getBalance())
+        && transactionUpdated.getNonce() == transactionPrior.getNonce() + 1
+        && blockUpdated.getNonce() == transaction.getNonce()
+        && Hash.EMPTY.equals(transactionPrior.getCodeHash())
+        && Hash.EMPTY.equals(transactionUpdated.getCodeHash())
+        && Hash.EMPTY.equals(blockPrior.getCodeHash())
+        && Hash.EMPTY.equals(blockUpdated.getCodeHash());
   }
 
   /**
@@ -501,5 +589,179 @@ public class TransactionCollisionDetector {
             && prior.getNonce() == next.getNonce()
             && prior.getBalance().equals(next.getBalance())
             && prior.getCodeHash().equals(next.getCodeHash()));
+  }
+
+  /**
+   * Replay benchmarks: why {@link #carryOverIfNoCollision} found a collision, as a kind and the
+   * address it concerns, or null if it found none.
+   */
+  public @Nullable String collisionReason(
+      final Transaction transaction,
+      final Address miningBeneficiary,
+      final ParallelizedTransactionContext parallelizedTransactionContext,
+      final PathBasedWorldStateUpdateAccumulator<? extends BonsaiAccount> blockAccumulator) {
+    return collisionReason(
+        transaction, miningBeneficiary, parallelizedTransactionContext, blockAccumulator, false);
+  }
+
+  /**
+   * Replay benchmarks: like {@link #collisionReason(Transaction, Address,
+   * ParallelizedTransactionContext, PathBasedWorldStateUpdateAccumulator)}, optionally leaving the
+   * sender's account to {@link #isSenderChangeCarried}, as {@link
+   * #carryOverExceptSenderIfNoCollision} does, and naming a colliding slot.
+   */
+  public @Nullable String collisionReason(
+      final Transaction transaction,
+      final Address miningBeneficiary,
+      final ParallelizedTransactionContext parallelizedTransactionContext,
+      final PathBasedWorldStateUpdateAccumulator<? extends BonsaiAccount> blockAccumulator,
+      final boolean exceptSender) {
+    final PathBasedWorldStateUpdateAccumulator<?> transactionAccumulator =
+        parallelizedTransactionContext.transactionAccumulator();
+    final PathBasedWorldStateUpdateAccumulator<?> chainPredecessor =
+        parallelizedTransactionContext.chainPredecessorAccumulator();
+    if (wouldDropBeneficiaryDeletion(transactionAccumulator, blockAccumulator, miningBeneficiary)) {
+      return "coinbase-deleted " + miningBeneficiary;
+    }
+
+    if (chainPredecessor != null) {
+      if (isTouchedBeyondItsFee(transaction, transactionAccumulator, miningBeneficiary)) {
+        return "coinbase " + miningBeneficiary;
+      }
+      return hasCollisionWithChainedState(
+              transactionAccumulator, chainPredecessor, blockAccumulator)
+          ? "chained " + transaction.getSender()
+          : null;
+    }
+
+    final Optional<BalanceObservations> observations =
+        transactionAccumulator.getBalanceObservations();
+    for (final Address address : transactionAccumulator.getAccountsToUpdate().keySet()) {
+      final BonsaiValue<? extends BonsaiAccount> inBlock =
+          blockAccumulator.getAccountsToUpdate().get(address);
+      if (inBlock == null) {
+        continue;
+      }
+
+      if (!(exceptSender && address.equals(transaction.getSender()))
+          && !areAccountDetailsEqualExcludingStorage(inBlock.getPrior(), inBlock.getUpdated())) {
+        final String kind =
+            accountChangeKind(
+                transaction,
+                address,
+                inBlock,
+                transactionAccumulator.getAccountsToUpdate().get(address),
+                observations);
+        if (kind != null) {
+          return kind + " " + address;
+        }
+      }
+
+      if (hasStorageCollision(address, transactionAccumulator, blockAccumulator)) {
+        if (blockAccumulator.getStorageToClear().contains(address)) {
+          return "cleared " + address;
+        }
+        return exceptSender
+            ? "slot "
+                + address
+                + " "
+                + collidingSlot(address, transactionAccumulator, blockAccumulator)
+            : "slot " + address;
+      }
+    }
+
+    return null;
+  }
+
+  // the first slot of the account the run touched and the block changed
+  private static String collidingSlot(
+      final Address address,
+      final PathBasedWorldStateUpdateAccumulator<?> transactionAccumulator,
+      final PathBasedWorldStateUpdateAccumulator<? extends BonsaiAccount> blockAccumulator) {
+    final Map<StorageSlotKey, ? extends BonsaiValue<UInt256>> blockSlots =
+        blockAccumulator.getStorageToUpdate().get(address);
+    for (final StorageSlotKey slot :
+        transactionAccumulator.getStorageToUpdate().get(address).keySet()) {
+      final BonsaiValue<UInt256> inBlockSlot = blockSlots.get(slot);
+      if (inBlockSlot != null && inBlockSlot.isChanged()) {
+        return slot.getSlotKey().map(UInt256::toShortHexString).orElse("?");
+      }
+    }
+    return "?";
+  }
+
+  /**
+   * Replay benchmarks: why {@link #isSenderChangeCarried} refuses the sender's account, or null.
+   */
+  public static @Nullable String senderCarryRefusal(
+      final Transaction transaction,
+      final PathBasedWorldStateUpdateAccumulator<?> transactionAccumulator,
+      final PathBasedWorldStateUpdateAccumulator<? extends BonsaiAccount> blockAccumulator) {
+    final Address sender = transaction.getSender();
+    final Optional<BalanceObservations> observations =
+        transactionAccumulator.getBalanceObservations();
+    if (observations.isEmpty()) {
+      return "unrecorded";
+    }
+    if (observations.get().isObserved(sender)) {
+      return "balance-read";
+    }
+    if (observations.get().margin(sender).isPresent()) {
+      return "margin";
+    }
+    final BonsaiValue<? extends BonsaiAccount> inTransaction =
+        transactionAccumulator.getAccountsToUpdate().get(sender);
+    final BonsaiValue<? extends BonsaiAccount> inBlock =
+        blockAccumulator.getAccountsToUpdate().get(sender);
+    if (inBlock == null || inBlock.getUpdated() == null) {
+      return "untouched-in-block";
+    }
+    if (inTransaction == null
+        || inTransaction.getPrior() == null
+        || inTransaction.getUpdated() == null) {
+      return "missing-in-run";
+    }
+    if (!Hash.EMPTY.equals(inBlock.getUpdated().getCodeHash())
+        || !Hash.EMPTY.equals(inTransaction.getPrior().getCodeHash())) {
+      return "code";
+    }
+    if (inBlock.getUpdated().getNonce() != transaction.getNonce()) {
+      return "nonce " + inBlock.getUpdated().getNonce() + "!=" + transaction.getNonce();
+    }
+    return isSenderChangeCarried(transaction, transactionAccumulator, blockAccumulator)
+        ? null
+        : "other";
+  }
+
+  // the first rule of isAccountChangeCarried the account fails, or null if it is carried
+  private static @Nullable String accountChangeKind(
+      final Transaction transaction,
+      final Address address,
+      final BonsaiValue<? extends BonsaiAccount> inBlock,
+      final BonsaiValue<? extends BonsaiAccount> inTransaction,
+      final Optional<BalanceObservations> observations) {
+    if (observations.isEmpty()) {
+      return "no-observations";
+    }
+
+    if (isAccountChangeCarried(transaction, address, inBlock, inTransaction, observations.get())) {
+      return null;
+    }
+
+    final boolean sender = address.equals(transaction.getSender());
+    if (observations.get().isObserved(address)) {
+      return "balance-read";
+    }
+    if (!staysNonEmpty(inBlock, inTransaction)) {
+      return "empty";
+    }
+    if (codeChanged(inBlock)) {
+      return "code";
+    }
+    if (nonceChanged(inBlock)
+        && !isNonceChangeCarried(transaction, address, inBlock, inTransaction)) {
+      return sender ? "sender-nonce" : "nonce";
+    }
+    return sender ? "sender-balance" : "balance-spent";
   }
 }
