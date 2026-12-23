@@ -43,18 +43,24 @@ import org.hyperledger.besu.ethereum.chain.MutableBlockchain;
 import org.hyperledger.besu.ethereum.core.Block;
 import org.hyperledger.besu.ethereum.core.BlockDataGenerator;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
+import org.hyperledger.besu.ethereum.core.BlockHeaderBuilder;
 import org.hyperledger.besu.ethereum.core.MiningConfiguration;
 import org.hyperledger.besu.ethereum.core.TransactionReceipt;
+import org.hyperledger.besu.ethereum.core.Util;
 import org.hyperledger.besu.ethereum.eth.manager.EthContext;
+import org.hyperledger.besu.ethereum.eth.manager.EthPeer;
 import org.hyperledger.besu.ethereum.eth.manager.EthProtocolManager;
 import org.hyperledger.besu.ethereum.eth.manager.EthProtocolManagerTestBuilder;
 import org.hyperledger.besu.ethereum.eth.manager.EthProtocolManagerTestUtil;
 import org.hyperledger.besu.ethereum.eth.manager.EthScheduler;
+import org.hyperledger.besu.ethereum.eth.manager.RespondingEthPeer;
+import org.hyperledger.besu.ethereum.eth.manager.peertask.PeerTask;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.PeerTaskExecutor;
-import org.hyperledger.besu.ethereum.eth.manager.peertask.task.GetBodiesFromPeerTask;
-import org.hyperledger.besu.ethereum.eth.manager.peertask.task.GetBodiesFromPeerTaskExecutorAnswer;
+import org.hyperledger.besu.ethereum.eth.manager.peertask.PeerTaskRequestSender;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.task.GetHeadersFromPeerTask;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.task.GetHeadersFromPeerTaskExecutorAnswer;
+import org.hyperledger.besu.ethereum.eth.messages.BlockBodiesMessage;
+import org.hyperledger.besu.ethereum.eth.messages.GetBlockBodiesMessage;
 import org.hyperledger.besu.ethereum.eth.sync.SynchronizerConfiguration;
 import org.hyperledger.besu.ethereum.eth.sync.state.SyncState;
 import org.hyperledger.besu.ethereum.mainnet.BalConfiguration;
@@ -67,7 +73,10 @@ import org.hyperledger.besu.ethereum.mainnet.MainnetProtocolSchedule;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
+import org.hyperledger.besu.ethereum.p2p.rlpx.connections.PeerConnection.PeerNotConnected;
+import org.hyperledger.besu.ethereum.p2p.rlpx.wire.MessageData;
 import org.hyperledger.besu.ethereum.referencetests.ForestReferenceTestWorldState;
+import org.hyperledger.besu.ethereum.rlp.BytesValueRLPOutput;
 import org.hyperledger.besu.ethereum.trie.MerkleTrieException;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 import org.hyperledger.besu.plugin.services.MetricsSystem;
@@ -75,12 +84,14 @@ import org.hyperledger.besu.plugin.services.exception.StorageException;
 import org.hyperledger.besu.services.kvstore.InMemoryKeyValueStorage;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import jakarta.validation.constraints.NotNull;
 import org.apache.logging.log4j.Level;
@@ -112,6 +123,11 @@ public class BackwardSyncContextTest {
 
   public static final int NUM_OF_RETRIES = 1;
   public static final int TEST_MAX_BAD_CHAIN_EVENT_ENTRIES = 25;
+
+  // a body with one legacy transaction whose signature has v, r and s all 0
+  private static final Bytes UNDECODABLE_TX = Bytes.fromHexString("0xc9808080808080808080");
+  private static final Bytes BODY_WITH_UNDECODABLE_TX =
+      Bytes.fromHexString("0xcccac9808080808080808080c0");
 
   private BackwardSyncContext context;
 
@@ -234,9 +250,6 @@ public class BackwardSyncContextTest {
     Mockito.when(peerTaskExecutor.execute(Mockito.any(GetHeadersFromPeerTask.class)))
         .thenAnswer(
             new GetHeadersFromPeerTaskExecutorAnswer(remoteBlockchain, ethContext.getEthPeers()));
-    Mockito.when(peerTaskExecutor.execute(Mockito.any(GetBodiesFromPeerTask.class)))
-        .thenAnswer(
-            new GetBodiesFromPeerTaskExecutorAnswer(remoteBlockchain, ethContext.getEthPeers()));
   }
 
   @Test
@@ -977,5 +990,154 @@ public class BackwardSyncContextTest {
     fcuAfterReorg.get();
     assertThat(backwardChain.getHashesToAppend().getLast())
         .isEqualTo(getRemoteBlockByNumber(reorgBlockHeight).getHash());
+  }
+
+  @Test
+  public void shouldNotDisconnectHonestPeersServingAnUndecodableBlock() throws Exception {
+    final BlockHeader badHeader = undecodableHeader();
+    final BlockHeader descendant = headerOnTopOf(badHeader);
+    linkInBackwardChain(badHeader, descendant);
+    final List<RespondingEthPeer> peers = new ArrayList<>();
+    serveUndecodableBodyFrom(peers);
+
+    assertThatThrownBy(() -> forwardSync(badHeader))
+        .hasCauseInstanceOf(BackwardSyncException.class);
+
+    assertThat(badBlockManager.isBadBlock(badHeader.getHash())).isTrue();
+    assertThat(badBlockManager.isBadBlock(descendant.getHash())).isTrue();
+    // every honest peer holds these same bytes, so none of them can be blamed for the block
+    assertThat(peers).noneMatch(peer -> peer.getEthPeer().isDisconnected());
+  }
+
+  @Test
+  public void shouldNotRequestABlockAlreadyKnownAsBad() throws Exception {
+    final BlockHeader badHeader = undecodableHeader();
+    linkInBackwardChain(badHeader, headerOnTopOf(badHeader));
+    // connected peers that would answer, so a request can only be prevented by the bad block check
+    final AtomicInteger bodyRequests = serveUndecodableBodyFrom(new ArrayList<>());
+    badBlockManager.addBadHeader(
+        badHeader, BadBlockCause.fromValidationFailure("undecodable in an earlier session"));
+
+    assertThatThrownBy(() -> forwardSync(badHeader))
+        .hasCauseInstanceOf(BackwardSyncException.class);
+
+    assertThat(bodyRequests).hasValue(0);
+  }
+
+  @Test
+  public void shouldImportBlocksBeforeAnUndecodableBlockAndFailTheSession() throws Exception {
+    final Block good = getRemoteBlockByNumber(LOCAL_HEIGHT + 1);
+    final BlockHeader badHeader = undecodableHeaderOnTopOf(good.getHeader());
+    final BlockHeader descendant = headerOnTopOf(badHeader);
+    linkInBackwardChain(badHeader, descendant);
+    backwardChain.prependAncestorsHeader(good.getHeader());
+    final List<RespondingEthPeer> peers = new ArrayList<>();
+    final AtomicInteger bodyRequests = serveUndecodableBodyFrom(peers);
+    doReturn(Mockito.mock(BackwardSyncContext.Status.class)).when(context).getStatus();
+
+    final CompletableFuture<Void> session =
+        new BackwardSyncAlgorithm(
+                context, FinalBlockConfirmation.ancestorConfirmation(localBlockchain))
+            .executeBackwardsSync(null);
+
+    assertThatThrownBy(() -> session.get(60, TimeUnit.SECONDS))
+        .hasCauseInstanceOf(BackwardSyncException.class)
+        .hasMessageContaining("known bad block");
+    assertThat(localBlockchain.getChainHeadHash()).isEqualTo(good.getHash());
+    assertThat(badBlockManager.isBadBlock(badHeader.getHash())).isTrue();
+    assertThat(badBlockManager.isBadBlock(descendant.getHash())).isTrue();
+    assertThat(peers).noneMatch(peer -> peer.getEthPeer().isDisconnected());
+    assertThat(bodyRequests).hasValue(1);
+  }
+
+  private void forwardSync(final BlockHeader header) throws Exception {
+    new ForwardSyncStep(context, backwardChain)
+        .possibleRequestBodies(List.of(header))
+        .get(60, TimeUnit.SECONDS);
+  }
+
+  private void linkInBackwardChain(final BlockHeader header, final BlockHeader descendant) {
+    backwardChain.clear();
+    backwardChain.prependAncestorsHeader(descendant);
+    backwardChain.prependAncestorsHeader(header);
+    context.subscribeBadChainListener(
+        (bad, blocks, headers) ->
+            badBlockManager.markBadChain(bad, blocks, headers, Optional.empty()));
+  }
+
+  /** A header committing to {@link #UNDECODABLE_TX}. */
+  private BlockHeader undecodableHeader() {
+    return undecodableHeaderOnTopOf(getRemoteBlockByNumber(LOCAL_HEIGHT).getHeader());
+  }
+
+  private static BlockHeader undecodableHeaderOnTopOf(final BlockHeader parent) {
+    return BlockHeaderBuilder.fromHeader(headerOnTopOf(parent))
+        .transactionsRoot(Util.getRootFromListOfBytes(List.of(UNDECODABLE_TX)))
+        .ommersHash(Hash.EMPTY_LIST_HASH)
+        .withdrawalsRoot(null)
+        .blockHeaderFunctions(new MainnetBlockHeaderFunctions())
+        .buildBlockHeader();
+  }
+
+  private static BlockHeader headerOnTopOf(final BlockHeader parent) {
+    return BlockHeaderBuilder.fromHeader(parent)
+        .parentHash(parent.getHash())
+        .number(parent.getNumber() + 1)
+        .blockHeaderFunctions(new MainnetBlockHeaderFunctions())
+        .buildBlockHeader();
+  }
+
+  /**
+   * Connects peers with their real reputation tracking to a real task executor, stubbing only the
+   * wire, so the test sees every penalty the executor hands out. The peers answer with the body of
+   * the remote chain, or with the undecodable one for a block that is not on it.
+   *
+   * @param peers receives the connected peers
+   * @return the number of body requests that reached a peer
+   */
+  private AtomicInteger serveUndecodableBodyFrom(final List<RespondingEthPeer> peers)
+      throws Exception {
+    final EthProtocolManager ethProtocolManager =
+        EthProtocolManagerTestBuilder.builder()
+            .setProtocolSchedule(protocolSchedule)
+            .setBlockchain(localBlockchain)
+            .setPeerTaskExecutor(peerTaskExecutor)
+            .setEthScheduler(new EthScheduler(1, 1, 1, metricsSystem))
+            .build();
+    for (int i = 0; i < 3; i++) {
+      peers.add(EthProtocolManagerTestUtil.createPeer(ethProtocolManager));
+    }
+    final EthContext ethContext = ethProtocolManager.ethContext();
+    doReturn(ethContext).when(context).getEthContext();
+
+    final AtomicInteger bodyRequests = new AtomicInteger();
+    final PeerTaskRequestSender requestSender = Mockito.mock(PeerTaskRequestSender.class);
+    when(requestSender.sendRequest(any(), any(), any()))
+        .thenAnswer(
+            invocation -> {
+              if (invocation.getArgument(2, EthPeer.class).isDisconnected()) {
+                throw new PeerNotConnected("disconnected");
+              }
+              bodyRequests.incrementAndGet();
+              final BytesValueRLPOutput bodies = new BytesValueRLPOutput();
+              bodies.startList();
+              GetBlockBodiesMessage.readFrom(invocation.getArgument(1, MessageData.class))
+                  .hashes()
+                  .forEach(
+                      hash ->
+                          remoteBlockchain
+                              .getBlockBody(hash)
+                              .ifPresentOrElse(
+                                  body -> body.writeWrappedBodyTo(bodies),
+                                  () -> bodies.writeRaw(BODY_WITH_UNDECODABLE_TX)));
+              bodies.endList();
+              return BlockBodiesMessage.createUnsafe(bodies.encoded());
+            });
+    final PeerTaskExecutor realExecutor =
+        new PeerTaskExecutor(ethContext.getEthPeers(), requestSender, new NoOpMetricsSystem());
+    doAnswer(invocation -> realExecutor.execute(invocation.<PeerTask<?>>getArgument(0)))
+        .when(peerTaskExecutor)
+        .execute(any());
+    return bodyRequests;
   }
 }

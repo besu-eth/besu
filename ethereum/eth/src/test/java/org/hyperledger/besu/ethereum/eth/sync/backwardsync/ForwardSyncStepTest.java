@@ -19,8 +19,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.hyperledger.besu.ethereum.core.InMemoryKeyValueStorageProvider.createInMemoryBlockchain;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -31,6 +33,7 @@ import org.hyperledger.besu.config.StubGenesisConfigOptions;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.ethereum.BlockProcessingOutputs;
 import org.hyperledger.besu.ethereum.BlockProcessingResult;
+import org.hyperledger.besu.ethereum.chain.BadBlockCause;
 import org.hyperledger.besu.ethereum.chain.BadBlockManager;
 import org.hyperledger.besu.ethereum.chain.MutableBlockchain;
 import org.hyperledger.besu.ethereum.core.Block;
@@ -38,6 +41,8 @@ import org.hyperledger.besu.ethereum.core.BlockDataGenerator;
 import org.hyperledger.besu.ethereum.core.BlockDataGenerator.BlockWithAccessList;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.MiningConfiguration;
+import org.hyperledger.besu.ethereum.core.SyncBlock;
+import org.hyperledger.besu.ethereum.core.SyncBlockBody;
 import org.hyperledger.besu.ethereum.core.TransactionReceipt;
 import org.hyperledger.besu.ethereum.eth.manager.EthContext;
 import org.hyperledger.besu.ethereum.eth.manager.EthProtocolManager;
@@ -48,7 +53,7 @@ import org.hyperledger.besu.ethereum.eth.manager.peertask.PeerTaskExecutor;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.PeerTaskExecutorResponseCode;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.PeerTaskExecutorResult;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.task.GetBlockAccessListsFromPeerTask;
-import org.hyperledger.besu.ethereum.eth.manager.peertask.task.GetBodiesFromPeerTask;
+import org.hyperledger.besu.ethereum.eth.manager.peertask.task.GetSyncBlockBodiesFromPeerTask;
 import org.hyperledger.besu.ethereum.eth.sync.SyncMode;
 import org.hyperledger.besu.ethereum.eth.sync.SynchronizerConfiguration;
 import org.hyperledger.besu.ethereum.mainnet.BalConfiguration;
@@ -57,6 +62,8 @@ import org.hyperledger.besu.ethereum.mainnet.MainnetProtocolSchedule;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
 import org.hyperledger.besu.ethereum.referencetests.ForestReferenceTestWorldState;
+import org.hyperledger.besu.ethereum.rlp.BytesValueRLPOutput;
+import org.hyperledger.besu.ethereum.rlp.RLP;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 import org.hyperledger.besu.services.kvstore.InMemoryKeyValueStorage;
 
@@ -162,6 +169,7 @@ public class ForwardSyncStepTest {
     when(context.getProtocolContext().getBlockchain()).thenReturn(localBlockchain);
     when(context.getProtocolSchedule()).thenReturn(protocolSchedule);
     when(context.getBatchSize()).thenReturn(2);
+    doCallRealMethod().when(context).decodeOrMarkBad(any());
     when(context.getSynchronizerConfiguration()).thenReturn(syncConfig);
     EthProtocolManager ethProtocolManager =
         EthProtocolManagerTestBuilder.builder()
@@ -187,18 +195,20 @@ public class ForwardSyncStepTest {
                           blockDataGenerator.receipts(block))));
             });
 
-    when(peerTaskExecutor.execute(any(GetBodiesFromPeerTask.class)))
+    when(peerTaskExecutor.execute(any(GetSyncBlockBodiesFromPeerTask.class)))
         .thenAnswer(
             (invocationOnMock) -> {
-              GetBodiesFromPeerTask task =
-                  invocationOnMock.getArgument(0, GetBodiesFromPeerTask.class);
-              List<Block> blocks =
+              GetSyncBlockBodiesFromPeerTask task =
+                  invocationOnMock.getArgument(0, GetSyncBlockBodiesFromPeerTask.class);
+              List<SyncBlock> blocks =
                   task.getBlockHeaders().stream()
                       .map(
                           (bh) ->
-                              new Block(bh, remoteBlockchain.getBlockBody(bh.getBlockHash()).get()))
+                              blockToSyncBlock(
+                                  new Block(
+                                      bh, remoteBlockchain.getBlockBody(bh.getBlockHash()).get())))
                       .collect(Collectors.toList());
-              return new PeerTaskExecutorResult<List<Block>>(
+              return new PeerTaskExecutorResult<List<SyncBlock>>(
                   Optional.of(blocks),
                   PeerTaskExecutorResponseCode.SUCCESS,
                   List.of(peer.getEthPeer()));
@@ -232,10 +242,12 @@ public class ForwardSyncStepTest {
     ForwardSyncStep step =
         new ForwardSyncStep(context, createBackwardChain(LOCAL_HEIGHT + 1, LOCAL_HEIGHT + 3));
 
-    final CompletableFuture<List<Block>> future =
+    final CompletableFuture<List<SyncBlock>> future =
         step.requestBodies(List.of(getBlockByNumber(LOCAL_HEIGHT + 1).getHeader()));
-    final List<Block> blocks = future.get();
-    assertThat(blocks).hasSize(1).containsExactlyInAnyOrder(getBlockByNumber(LOCAL_HEIGHT + 1));
+    final List<SyncBlock> blocks = future.get();
+    assertThat(blocks)
+        .hasSize(1)
+        .containsExactly(blockToSyncBlock(getBlockByNumber(LOCAL_HEIGHT + 1)));
   }
 
   @Test
@@ -259,10 +271,14 @@ public class ForwardSyncStepTest {
             })
         .when(context)
         .saveBlock(any(Block.class), any());
-    when(peerTaskExecutor.execute(any(GetBodiesFromPeerTask.class)))
+    when(peerTaskExecutor.execute(any(GetSyncBlockBodiesFromPeerTask.class)))
         .thenReturn(
             new PeerTaskExecutorResult<>(
-                Optional.of(new ArrayList<>(List.of(first.getBlock(), second.getBlock()))),
+                Optional.of(
+                    new ArrayList<>(
+                        List.of(
+                            blockToSyncBlock(first.getBlock()),
+                            blockToSyncBlock(second.getBlock())))),
                 PeerTaskExecutorResponseCode.SUCCESS,
                 List.of(peer.getEthPeer())));
     when(peerTaskExecutor.execute(any(GetBlockAccessListsFromPeerTask.class)))
@@ -299,10 +315,10 @@ public class ForwardSyncStepTest {
     final BlockWithAccessList withBal = blockWithBal(LOCAL_HEIGHT + 1);
     assertThat(withBal.getBlock().getHeader().getBalHash()).isPresent();
     when(context.getBatchSize()).thenReturn(1);
-    when(peerTaskExecutor.execute(any(GetBodiesFromPeerTask.class)))
+    when(peerTaskExecutor.execute(any(GetSyncBlockBodiesFromPeerTask.class)))
         .thenReturn(
             new PeerTaskExecutorResult<>(
-                Optional.of(new ArrayList<>(List.of(withBal.getBlock()))),
+                Optional.of(new ArrayList<>(List.of(blockToSyncBlock(withBal.getBlock())))),
                 PeerTaskExecutorResponseCode.SUCCESS,
                 List.of(peer.getEthPeer())));
     when(peerTaskExecutor.execute(any(GetBlockAccessListsFromPeerTask.class)))
@@ -348,9 +364,9 @@ public class ForwardSyncStepTest {
 
   @Test
   public void shouldReduceBatchSizeWhenBodiesCannotBeDownloaded() throws Exception {
-    when(peerTaskExecutor.execute(any(GetBodiesFromPeerTask.class)))
+    when(peerTaskExecutor.execute(any(GetSyncBlockBodiesFromPeerTask.class)))
         .thenReturn(
-            new PeerTaskExecutorResult<List<Block>>(
+            new PeerTaskExecutorResult<List<SyncBlock>>(
                 Optional.empty(), PeerTaskExecutorResponseCode.NO_PEER_AVAILABLE, List.of()));
     final ForwardSyncStep step =
         new ForwardSyncStep(context, createBackwardChain(LOCAL_HEIGHT, LOCAL_HEIGHT + 3));
@@ -359,6 +375,67 @@ public class ForwardSyncStepTest {
 
     verify(context).halveBatchSize();
     verify(context, never()).saveBlock(any(), any());
+  }
+
+  @Test
+  public void shouldImportBlocksBeforeUndecodableBlockAndThenFail() throws Exception {
+    final Block good = getBlockByNumber(LOCAL_HEIGHT + 1);
+    final Block bad = getBlockByNumber(LOCAL_HEIGHT + 2);
+    final BadBlockManager badBlockManager = new BadBlockManager();
+    when(context.getProtocolContext().getBadBlockManager()).thenReturn(badBlockManager);
+    doThrow(new BackwardSyncException("known bad block")).when(context).failIfBadBlock(any());
+    doAnswer(
+            invocation -> {
+              badBlockManager.addBadHeader(
+                  bad.getHeader(), BadBlockCause.fromValidationFailure("undecodable"));
+              return Optional.empty();
+            })
+        .when(context)
+        .decodeOrMarkBad(argThat(block -> block != null && block.getHash().equals(bad.getHash())));
+    final ForwardSyncStep step =
+        new ForwardSyncStep(context, createBackwardChain(LOCAL_HEIGHT, LOCAL_HEIGHT + 3));
+
+    // the blocks before the bad one come from the same response, without another request
+    step.possibleRequestBodies(List.of(good.getHeader(), bad.getHeader())).get();
+    verify(context).saveBlock(eq(good), any());
+    verify(peerTaskExecutor, times(1)).execute(any(GetSyncBlockBodiesFromPeerTask.class));
+
+    final CompletableFuture<Void> next = step.possibleRequestBodies(List.of(bad.getHeader()));
+
+    assertThatThrownBy(next::get)
+        .isInstanceOf(ExecutionException.class)
+        .hasRootCauseInstanceOf(BackwardSyncException.class);
+    verify(context, never()).saveBlock(eq(bad), any());
+    verify(context).failIfBadBlock(bad.getHeader());
+    verify(context, never()).halveBatchSize();
+    verify(peerTaskExecutor, times(1)).execute(any(GetSyncBlockBodiesFromPeerTask.class));
+  }
+
+  @Test
+  public void shouldOnlyRequestBlocksBeforeAKnownBadBlock() throws Exception {
+    final Block good = getBlockByNumber(LOCAL_HEIGHT + 1);
+    final Block bad = getBlockByNumber(LOCAL_HEIGHT + 2);
+    final BadBlockManager badBlockManager = new BadBlockManager();
+    badBlockManager.addBadHeader(bad.getHeader(), BadBlockCause.fromValidationFailure("bad"));
+    when(context.getProtocolContext().getBadBlockManager()).thenReturn(badBlockManager);
+    final ForwardSyncStep step =
+        new ForwardSyncStep(context, createBackwardChain(LOCAL_HEIGHT, LOCAL_HEIGHT + 3));
+
+    step.possibleRequestBodies(List.of(good.getHeader(), bad.getHeader())).get();
+
+    final ArgumentCaptor<GetSyncBlockBodiesFromPeerTask> task =
+        ArgumentCaptor.forClass(GetSyncBlockBodiesFromPeerTask.class);
+    verify(peerTaskExecutor).execute(task.capture());
+    assertThat(task.getValue().getBlockHeaders()).containsExactly(good.getHeader());
+    verify(context).saveBlock(eq(good), any());
+  }
+
+  private SyncBlock blockToSyncBlock(final Block block) {
+    final BytesValueRLPOutput out = new BytesValueRLPOutput();
+    block.getBody().writeWrappedBodyTo(out);
+    return new SyncBlock(
+        block.getHeader(),
+        SyncBlockBody.readWrappedBodyFrom(RLP.input(out.encoded()), false, protocolSchedule));
   }
 
   private BackwardChain createBackwardChain(final int from, final int until) {

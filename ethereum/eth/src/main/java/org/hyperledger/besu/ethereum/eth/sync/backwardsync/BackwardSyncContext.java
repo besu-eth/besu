@@ -19,10 +19,12 @@ import static org.hyperledger.besu.util.FutureUtils.exceptionallyCompose;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.ethereum.BlockValidator;
 import org.hyperledger.besu.ethereum.ProtocolContext;
+import org.hyperledger.besu.ethereum.chain.BadBlockCause;
 import org.hyperledger.besu.ethereum.chain.BadBlockManager;
 import org.hyperledger.besu.ethereum.chain.MutableBlockchain;
 import org.hyperledger.besu.ethereum.core.Block;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
+import org.hyperledger.besu.ethereum.core.SyncBlock;
 import org.hyperledger.besu.ethereum.eth.manager.EthContext;
 import org.hyperledger.besu.ethereum.eth.sync.SynchronizerConfiguration;
 import org.hyperledger.besu.ethereum.eth.sync.state.SyncState;
@@ -30,6 +32,7 @@ import org.hyperledger.besu.ethereum.mainnet.HeaderValidationMode;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
 import org.hyperledger.besu.ethereum.mainnet.inclusionlist.InclusionListTransactions;
+import org.hyperledger.besu.ethereum.rlp.RLPException;
 import org.hyperledger.besu.plugin.services.MetricsSystem;
 import org.hyperledger.besu.util.Subscribers;
 
@@ -399,6 +402,32 @@ public class BackwardSyncContext {
     }
 
     return null;
+  }
+
+  /**
+   * Decode a downloaded block. Its raw body was already matched against its header, so a failure
+   * condemns the block and not the peer that served it: the block is recorded as bad.
+   *
+   * @param syncBlock the downloaded block
+   * @return the decoded block, empty if it cannot be decoded
+   */
+  protected Optional<Block> decodeOrMarkBad(final SyncBlock syncBlock) {
+    try {
+      return Optional.of(
+          new Block(syncBlock.getHeader(), syncBlock.getBody().getBodySupplier().get()));
+    } catch (final RLPException e) {
+      LOG.warn(
+          "Block {} is invalid, its body cannot be decoded: {}",
+          syncBlock.toLogString(),
+          e.getMessage());
+      getProtocolContext()
+          .getBadBlockManager()
+          .addBadHeader(
+              syncBlock.getHeader(),
+              BadBlockCause.fromValidationFailure(
+                  "Failed to decode block body: " + e.getMessage()));
+      return Optional.empty();
+    }
   }
 
   /**
