@@ -27,6 +27,7 @@ import org.hyperledger.besu.plugin.services.MetricsSystem;
 import java.net.InetSocketAddress;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -38,6 +39,7 @@ import io.vertx.core.AsyncResult;
 import io.vertx.core.Handler;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
+import io.vertx.core.eventbus.MessageConsumer;
 import io.vertx.core.http.ClientAuth;
 import io.vertx.core.http.HttpConnection;
 import io.vertx.core.http.HttpServer;
@@ -123,8 +125,7 @@ public class WebSocketService {
             .setCompressionSupported(true)
             .addWebSocketSubProtocol("undefined")
             .setMaxWebSocketFrameSize(configuration.getMaxFrameSize())
-            .setMaxWebSocketMessageSize(configuration.getMaxFrameSize() * 4)
-            .setRegisterWebSocketWriteHandlers(true);
+            .setMaxWebSocketMessageSize(configuration.getMaxFrameSize() * 4);
 
     // Check if SSL/TLS is enabled in the configuration
     if (configuration.isSslEnabled()) {
@@ -218,7 +219,13 @@ public class WebSocketService {
           .onSuccess(
               websocket -> {
                 final SocketAddress socketAddress = websocket.remoteAddress();
-                final String connectionId = websocket.textHandlerID();
+                final String connectionId = UUID.randomUUID().toString();
+                final WebSocketConnection connection =
+                    new WebSocketConnection(vertx, websocket, connectionId);
+                // SubscriptionManager sends the notifications to this address. The write handlers
+                // of Vert.x are not used because they write directly to the WebSocket.
+                final MessageConsumer<String> notifications =
+                    vertx.eventBus().localConsumer(connectionId);
 
                 LOG.debug("Websocket Connected ({})", socketAddressAsString(socketAddress));
 
@@ -236,39 +243,58 @@ public class WebSocketService {
                             .get()
                             .authenticate(
                                 token,
-                                user -> websocketMessageHandler.handle(websocket, buffer, user));
+                                user -> websocketMessageHandler.handle(connection, buffer, user));
                       } else {
-                        websocketMessageHandler.handle(websocket, buffer, Optional.empty());
+                        websocketMessageHandler.handle(connection, buffer, Optional.empty());
                       }
                     };
-                websocket.textMessageHandler(text -> socketHandler.handle(Buffer.buffer(text)));
-                websocket.binaryMessageHandler(socketHandler);
+                try {
+                  websocket.textMessageHandler(text -> socketHandler.handle(Buffer.buffer(text)));
+                  websocket.binaryMessageHandler(socketHandler);
 
-                websocket.closeHandler(
-                    v -> {
-                      releaseActiveConnection(socketAddress);
-                      LOG.debug(
-                          "Websocket Disconnected ({})", socketAddressAsString(socketAddress));
-                      vertx
-                          .eventBus()
-                          .publish(
-                              SubscriptionManager.EVENTBUS_REMOVE_SUBSCRIPTIONS_ADDRESS,
-                              connectionId);
-                    });
+                  websocket.closeHandler(
+                      v -> {
+                        notifications.unregister();
+                        releaseActiveConnection(socketAddress);
+                        LOG.debug(
+                            "Websocket Disconnected ({})", socketAddressAsString(socketAddress));
+                        vertx
+                            .eventBus()
+                            .publish(
+                                SubscriptionManager.EVENTBUS_REMOVE_SUBSCRIPTIONS_ADDRESS,
+                                connectionId);
+                      });
 
-                websocket.endHandler(v -> releaseActiveConnection(socketAddress));
+                  websocket.endHandler(v -> releaseActiveConnection(socketAddress));
 
-                websocket.exceptionHandler(
-                    t -> {
-                      LOG.debug(
-                          "Unrecoverable error on Websocket: {} ({})",
-                          t.getMessage(),
-                          socketAddressAsString(socketAddress));
-                      releaseActiveConnection(socketAddress);
-                      if (!websocket.isClosed()) {
-                        websocket.close();
-                      }
-                    });
+                  websocket.exceptionHandler(
+                      t -> {
+                        LOG.debug(
+                            "Unrecoverable error on Websocket: {} ({})",
+                            t.getMessage(),
+                            socketAddressAsString(socketAddress));
+                        releaseActiveConnection(socketAddress);
+                        if (!websocket.isClosed()) {
+                          websocket.close();
+                        }
+                      });
+
+                  notifications.handler(message -> connection.sendText(message.body()));
+                } catch (final RuntimeException e) {
+                  notifications.unregister();
+                  releaseActiveConnection(socketAddress);
+                  if (!websocket.isClosed()) {
+                    websocket.close();
+                  }
+                  LOG.debug(
+                      "Failed to set up Websocket ({})", socketAddressAsString(socketAddress), e);
+                  return;
+                }
+                // the socket may have closed before the close handler was attached
+                if (websocket.isClosed()) {
+                  notifications.unregister();
+                  releaseActiveConnection(socketAddress);
+                }
               })
           .onFailure(t -> LOG.debug("Failed to accept websocket handshake", t));
     };

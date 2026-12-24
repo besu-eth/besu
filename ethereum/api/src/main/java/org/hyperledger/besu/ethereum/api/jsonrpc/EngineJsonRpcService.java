@@ -36,6 +36,7 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods.JsonRpcMethod;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcErrorResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType;
 import org.hyperledger.besu.ethereum.api.jsonrpc.websocket.WebSocketConfiguration;
+import org.hyperledger.besu.ethereum.api.jsonrpc.websocket.WebSocketConnection;
 import org.hyperledger.besu.ethereum.api.jsonrpc.websocket.WebSocketMessageHandler;
 import org.hyperledger.besu.ethereum.api.jsonrpc.websocket.subscription.SubscriptionManager;
 import org.hyperledger.besu.ethereum.api.tls.TlsConfiguration;
@@ -92,7 +93,6 @@ import io.vertx.core.http.HttpServerOptions;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.HttpServerResponse;
 import io.vertx.core.http.HttpVersion;
-import io.vertx.core.http.ServerWebSocket;
 import io.vertx.core.http.ServerWebSocketHandshake;
 import io.vertx.core.json.Json;
 import io.vertx.core.net.HostAndPort;
@@ -451,8 +451,10 @@ public class EngineJsonRpcService {
             websocket -> {
               final SocketAddress socketAddress = websocket.remoteAddress();
               final String connectionId = websocket.textHandlerID();
+              final WebSocketConnection connection =
+                  new WebSocketConnection(vertx, websocket, connectionId);
 
-              final Handler<Buffer> socketHandler = handlerForUser(socketAddress, websocket, user);
+              final Handler<Buffer> socketHandler = handlerForUser(socketAddress, connection, user);
               websocket.textMessageHandler(text -> socketHandler.handle(Buffer.buffer(text)));
               websocket.binaryMessageHandler(socketHandler);
 
@@ -490,7 +492,7 @@ public class EngineJsonRpcService {
   @NotNull
   private Handler<Buffer> handlerForUser(
       final SocketAddress socketAddress,
-      final ServerWebSocket websocket,
+      final WebSocketConnection connection,
       final Optional<User> user) {
     return buffer -> {
       String addr = socketAddressAsString(socketAddress);
@@ -498,7 +500,7 @@ public class EngineJsonRpcService {
 
       if (webSocketMessageHandler.isPresent()) {
         // if auth enabled and user empty will always 401
-        webSocketMessageHandler.get().handle(websocket, buffer, user);
+        webSocketMessageHandler.get().handle(connection, buffer, user);
       } else {
         LOG.error("No socket request handler configured");
       }

@@ -57,7 +57,12 @@ class JsonResponseStreamer extends OutputStream {
     stopOnFailureOrClosed();
 
     if (buffer != EMPTY_BUFFER) {
-      StreamBackpressure.awaitDrain(response, this::stopOnFailureOrClosed);
+      try {
+        StreamBackpressure.awaitDrain(response, this::stopOnFailureOrClosed);
+      } catch (final IOException e) {
+        failure.compareAndSet(null, e);
+        throw e;
+      }
       writeFrame(buffer, false);
     }
     Buffer buf = Buffer.buffer(len);
@@ -82,9 +87,19 @@ class JsonResponseStreamer extends OutputStream {
   public void close() throws IOException {
     // write last buffer only if there were no previous failures and not already closed
     if (!closed && failure.get() == null) {
-      writeFrame(buffer, true);
+      // set first, so that closing again after an exception does not repeat the frame
       closed = true;
+      writeFrame(buffer, true);
     }
+  }
+
+  /**
+   * Tells whether a write failed, which leaves the message without its last frame.
+   *
+   * @return true if the message could not be written completely
+   */
+  boolean hasFailed() {
+    return failure.get() != null;
   }
 
   /**

@@ -41,7 +41,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -73,11 +72,13 @@ import org.mockito.stubbing.Answer;
 public class WebSocketMessageHandlerTest {
 
   private static final int VERTX_AWAIT_TIMEOUT_MILLIS = 10000;
+  private static final String CONNECTION_ID = "test-ws-connection";
   private Vertx vertx;
   private VertxTestContext testContext;
   private WebSocketMessageHandler handler;
   private JsonRpcMethod jsonRpcMethodMock;
   private ServerWebSocket websocketMock;
+  private WebSocketConnection connection;
   private final Map<String, JsonRpcMethod> methods = new HashMap<>();
 
   @BeforeEach
@@ -88,7 +89,7 @@ public class WebSocketMessageHandlerTest {
     jsonRpcMethodMock = mock(JsonRpcMethod.class);
     websocketMock = mock(ServerWebSocket.class);
 
-    when(websocketMock.textHandlerID()).thenReturn(UUID.randomUUID().toString());
+    connection = new WebSocketConnection(vertx, websocketMock, CONNECTION_ID);
 
     methods.put("eth_x", jsonRpcMethodMock);
     handler =
@@ -120,7 +121,7 @@ public class WebSocketMessageHandlerTest {
     when(websocketMock.writeFrame(argThat(this::isFinalFrame)))
         .then(completeOnLastFrame(testContext));
 
-    handler.handle(websocketMock, requestJson.toBuffer(), Optional.empty());
+    handler.handle(connection, requestJson.toBuffer(), Optional.empty());
 
     testContext.awaitCompletion(
         WebSocketMessageHandlerTest.VERTX_AWAIT_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
@@ -149,7 +150,7 @@ public class WebSocketMessageHandlerTest {
     when(websocketMock.writeFrame(argThat(this::isFinalFrame)))
         .then(completeOnLastFrame(testContext));
 
-    handler.handle(websocketMock, arrayJson.toBuffer(), Optional.empty());
+    handler.handle(connection, arrayJson.toBuffer(), Optional.empty());
 
     testContext.awaitCompletion(
         WebSocketMessageHandlerTest.VERTX_AWAIT_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
@@ -164,7 +165,8 @@ public class WebSocketMessageHandlerTest {
       throws InterruptedException {
     ServerWebSocket websocketMock = mock(ServerWebSocket.class);
 
-    when(websocketMock.textHandlerID()).thenReturn(UUID.randomUUID().toString());
+    final WebSocketConnection connection =
+        new WebSocketConnection(vertx, websocketMock, CONNECTION_ID);
 
     WebSocketMessageHandler handleBadCalls =
         new WebSocketMessageHandler(
@@ -186,7 +188,7 @@ public class WebSocketMessageHandlerTest {
     when(websocketMock.writeFrame(argThat(this::isFinalFrame)))
         .then(completeOnLastFrame(testContext));
 
-    handleBadCalls.handle(websocketMock, arrayJson.toBuffer(), Optional.empty());
+    handleBadCalls.handle(connection, arrayJson.toBuffer(), Optional.empty());
 
     testContext.awaitCompletion(
         WebSocketMessageHandlerTest.VERTX_AWAIT_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
@@ -206,7 +208,7 @@ public class WebSocketMessageHandlerTest {
     when(websocketMock.writeFrame(argThat(this::isFinalFrame)))
         .then(completeOnLastFrame(testContext));
 
-    limitedHandler.handle(websocketMock, arrayJson.toBuffer(), Optional.empty());
+    limitedHandler.handle(connection, arrayJson.toBuffer(), Optional.empty());
 
     testContext.awaitCompletion(
         WebSocketMessageHandlerTest.VERTX_AWAIT_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
@@ -242,7 +244,7 @@ public class WebSocketMessageHandlerTest {
     when(websocketMock.writeFrame(argThat(this::isFinalFrame)))
         .then(completeOnLastFrame(testContext));
 
-    limitedHandler.handle(websocketMock, arrayJson.toBuffer(), Optional.empty());
+    limitedHandler.handle(connection, arrayJson.toBuffer(), Optional.empty());
 
     testContext.awaitCompletion(
         WebSocketMessageHandlerTest.VERTX_AWAIT_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
@@ -277,7 +279,7 @@ public class WebSocketMessageHandlerTest {
     when(websocketMock.writeFrame(argThat(this::isFinalFrame)))
         .then(completeOnLastFrame(testContext));
 
-    handler.handle(websocketMock, Buffer.buffer(), Optional.empty());
+    handler.handle(connection, Buffer.buffer(), Optional.empty());
 
     testContext.awaitCompletion(
         WebSocketMessageHandlerTest.VERTX_AWAIT_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
@@ -297,7 +299,7 @@ public class WebSocketMessageHandlerTest {
     when(websocketMock.writeFrame(argThat(this::isFinalFrame)))
         .then(completeOnLastFrame(testContext));
 
-    handler.handle(websocketMock, new JsonObject().toBuffer(), Optional.empty());
+    handler.handle(connection, new JsonObject().toBuffer(), Optional.empty());
 
     testContext.awaitCompletion(
         WebSocketMessageHandlerTest.VERTX_AWAIT_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
@@ -319,7 +321,7 @@ public class WebSocketMessageHandlerTest {
     when(websocketMock.writeFrame(argThat(this::isFinalFrame)))
         .then(completeOnLastFrame(testContext));
 
-    handler.handle(websocketMock, requestJson.toBuffer(), Optional.empty());
+    handler.handle(connection, requestJson.toBuffer(), Optional.empty());
 
     testContext.awaitCompletion(
         WebSocketMessageHandlerTest.VERTX_AWAIT_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
@@ -344,7 +346,7 @@ public class WebSocketMessageHandlerTest {
     when(websocketMock.writeFrame(argThat(this::isFinalFrame)))
         .then(completeOnLastFrame(testContext));
 
-    handler.handle(websocketMock, requestJson.toBuffer(), Optional.empty());
+    handler.handle(connection, requestJson.toBuffer(), Optional.empty());
 
     testContext.awaitCompletion(
         WebSocketMessageHandlerTest.VERTX_AWAIT_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
@@ -367,7 +369,7 @@ public class WebSocketMessageHandlerTest {
     when(websocketMock.writeFrame(argThat(this::isFinalFrame)))
         .then(completeOnLastFrame(testContext));
 
-    handler.handle(websocketMock, requestJson.toBuffer(), Optional.empty());
+    handler.handle(connection, requestJson.toBuffer(), Optional.empty());
 
     testContext.awaitCompletion(
         WebSocketMessageHandlerTest.VERTX_AWAIT_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
@@ -414,7 +416,7 @@ public class WebSocketMessageHandlerTest {
     vertx.runOnContext(
         ignored -> {
           vertx.setTimer(50, timerId -> eventLoopTimerFired.countDown());
-          handler.handle(websocketMock, requestJson.toBuffer(), Optional.empty());
+          handler.handle(connection, requestJson.toBuffer(), Optional.empty());
         });
 
     assertThat(drainHandlerRegistered.await(5, TimeUnit.SECONDS)).isTrue();
@@ -443,9 +445,6 @@ public class WebSocketMessageHandlerTest {
   @Test
   public void republishesSubscriptionRemovalWhenConnectionClosedAfterSingleRequest()
       throws InterruptedException {
-    final String connectionId = "test-ws-connection";
-    when(websocketMock.textHandlerID()).thenReturn(connectionId);
-
     final JsonObject requestJson = new JsonObject().put("id", 1).put("method", "eth_x");
     final JsonRpcRequestContext expectedRequest =
         new JsonRpcRequestContext(requestJson.mapTo(WebSocketRpcRequest.class));
@@ -462,19 +461,16 @@ public class WebSocketMessageHandlerTest {
           testContext.completeNow();
         });
 
-    handler.handle(websocketMock, requestJson.toBuffer(), Optional.empty());
+    handler.handle(connection, requestJson.toBuffer(), Optional.empty());
 
     assertThat(testContext.awaitCompletion(VERTX_AWAIT_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS))
         .isTrue();
-    assertThat(removedConnectionId.get()).isEqualTo(connectionId);
+    assertThat(removedConnectionId.get()).isEqualTo(CONNECTION_ID);
   }
 
   @Test
   public void republishesSubscriptionRemovalWhenConnectionClosedAfterBatchRequest()
       throws InterruptedException {
-    final String connectionId = "test-ws-connection";
-    when(websocketMock.textHandlerID()).thenReturn(connectionId);
-
     final JsonObject requestJson = new JsonObject().put("id", 1).put("method", "eth_x");
     final JsonArray arrayJson = new JsonArray(List.of(requestJson, requestJson));
     final JsonRpcRequestContext expectedRequest =
@@ -491,11 +487,11 @@ public class WebSocketMessageHandlerTest {
           testContext.completeNow();
         });
 
-    handler.handle(websocketMock, arrayJson.toBuffer(), Optional.empty());
+    handler.handle(connection, arrayJson.toBuffer(), Optional.empty());
 
     assertThat(testContext.awaitCompletion(VERTX_AWAIT_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS))
         .isTrue();
-    assertThat(removedConnectionId.get()).isEqualTo(connectionId);
+    assertThat(removedConnectionId.get()).isEqualTo(CONNECTION_ID);
   }
 
   @Test
@@ -513,7 +509,7 @@ public class WebSocketMessageHandlerTest {
     final AtomicBoolean removalPublished = new AtomicBoolean(false);
     awaitRemovalConsumerRegistered(_ -> removalPublished.set(true));
 
-    handler.handle(websocketMock, requestJson.toBuffer(), Optional.empty());
+    handler.handle(connection, requestJson.toBuffer(), Optional.empty());
 
     assertThat(testContext.awaitCompletion(VERTX_AWAIT_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS))
         .isTrue();

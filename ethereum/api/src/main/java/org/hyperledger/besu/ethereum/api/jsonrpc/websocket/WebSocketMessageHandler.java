@@ -38,7 +38,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.ObjectWriter;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
-import io.vertx.core.http.ServerWebSocket;
 import io.vertx.core.json.DecodeException;
 import io.vertx.core.json.JsonArray;
 import io.vertx.core.json.JsonObject;
@@ -101,45 +100,39 @@ public class WebSocketMessageHandler {
   }
 
   public void handle(
-      final ServerWebSocket websocket, final Buffer buffer, final Optional<User> user) {
+      final WebSocketConnection connection, final Buffer buffer, final Optional<User> user) {
     if (buffer.length() == 0) {
-      replyToClient(websocket, errorResponse(null, RpcErrorType.INVALID_REQUEST));
+      replyToClient(connection, errorResponse(null, RpcErrorType.INVALID_REQUEST));
     } else {
       try {
         final JsonObject jsonRpcRequest = buffer.toJsonObject();
 
         if (jsonRpcExecutor.isStreamingMethod(jsonRpcRequest.getString("method"))) {
-          vertx
-              .<Void>executeBlocking(
-                  () -> {
-                    try (JsonResponseStreamer streamer = new JsonResponseStreamer(websocket)) {
-                      jsonRpcExecutor.executeStreaming(
-                          user,
-                          null,
-                          null,
-                          new IsAliveHandler(ethScheduler, timeoutSec),
-                          jsonRpcRequest,
-                          req -> {
-                            final WebSocketRpcRequest websocketRequest =
-                                req.mapTo(WebSocketRpcRequest.class);
-                            websocketRequest.setConnectionId(websocket.textHandlerID());
-                            return websocketRequest;
-                          },
-                          streamer,
-                          jsonObjectMapper);
-                      return null;
-                    }
-                  })
-              .onFailure(
-                  throwable -> {
-                    LOG.error("Error streaming JSON-RPC response", throwable);
-                    try {
-                      final Integer id = jsonRpcRequest.getInteger("id", null);
-                      replyToClient(websocket, errorResponse(id, RpcErrorType.INTERNAL_ERROR));
-                    } catch (ClassCastException idNotIntegerException) {
-                      replyToClient(websocket, errorResponse(null, RpcErrorType.INTERNAL_ERROR));
-                    }
-                  });
+          connection.sendBlocking(
+              out ->
+                  jsonRpcExecutor.executeStreaming(
+                      user,
+                      null,
+                      null,
+                      new IsAliveHandler(ethScheduler, timeoutSec),
+                      jsonRpcRequest,
+                      req -> {
+                        final WebSocketRpcRequest websocketRequest =
+                            req.mapTo(WebSocketRpcRequest.class);
+                        websocketRequest.setConnectionId(connection.id());
+                        return websocketRequest;
+                      },
+                      out,
+                      jsonObjectMapper),
+              throwable -> {
+                LOG.error("Error streaming JSON-RPC response", throwable);
+                try {
+                  final Integer id = jsonRpcRequest.getInteger("id", null);
+                  replyToClient(connection, errorResponse(id, RpcErrorType.INTERNAL_ERROR));
+                } catch (ClassCastException idNotIntegerException) {
+                  replyToClient(connection, errorResponse(null, RpcErrorType.INTERNAL_ERROR));
+                }
+              });
           return;
         }
 
@@ -155,28 +148,28 @@ public class WebSocketMessageHandler {
                         req -> {
                           final WebSocketRpcRequest websocketRequest =
                               req.mapTo(WebSocketRpcRequest.class);
-                          websocketRequest.setConnectionId(websocket.textHandlerID());
+                          websocketRequest.setConnectionId(connection.id());
                           return websocketRequest;
                         }))
             .onSuccess(
                 jsonRpcResponse -> {
-                  replyToClient(websocket, jsonRpcResponse);
-                  cleanupSubscriptionsIfConnectionClosed(websocket);
+                  replyToClient(connection, jsonRpcResponse);
+                  cleanupSubscriptionsIfConnectionClosed(connection);
                 })
             .onFailure(
                 throwable -> {
                   try {
                     final Integer id = jsonRpcRequest.getInteger("id", null);
-                    replyToClient(websocket, errorResponse(id, RpcErrorType.INTERNAL_ERROR));
+                    replyToClient(connection, errorResponse(id, RpcErrorType.INTERNAL_ERROR));
                   } catch (ClassCastException idNotIntegerException) {
-                    replyToClient(websocket, errorResponse(null, RpcErrorType.INTERNAL_ERROR));
+                    replyToClient(connection, errorResponse(null, RpcErrorType.INTERNAL_ERROR));
                   }
                 });
       } catch (DecodeException jsonObjectDecodeException) {
         try {
           final JsonArray batchJsonRpcRequest = buffer.toJsonArray();
           if (JsonRpcConfiguration.exceedsMaxBatchSize(maxBatchSize, batchJsonRpcRequest.size())) {
-            replyToClient(websocket, errorResponse(null, RpcErrorType.EXCEEDS_RPC_MAX_BATCH_SIZE));
+            replyToClient(connection, errorResponse(null, RpcErrorType.EXCEEDS_RPC_MAX_BATCH_SIZE));
             return;
           }
           vertx
@@ -201,7 +194,7 @@ public class WebSocketMessageHandler {
                               req -> {
                                 final WebSocketRpcRequest websocketRequest =
                                     req.mapTo(WebSocketRpcRequest.class);
-                                websocketRequest.setConnectionId(websocket.textHandlerID());
+                                websocketRequest.setConnectionId(connection.id());
                                 return websocketRequest;
                               }));
                     }
@@ -215,14 +208,14 @@ public class WebSocketMessageHandler {
                                 jsonRpcResponse ->
                                     jsonRpcResponse.getType() != RpcResponseType.NONE)
                             .toArray(JsonRpcResponse[]::new);
-                    replyToClient(websocket, completed);
-                    cleanupSubscriptionsIfConnectionClosed(websocket);
+                    replyToClient(connection, completed);
+                    cleanupSubscriptionsIfConnectionClosed(connection);
                   })
               .onFailure(
                   throwable ->
-                      replyToClient(websocket, errorResponse(null, RpcErrorType.INTERNAL_ERROR)));
+                      replyToClient(connection, errorResponse(null, RpcErrorType.INTERNAL_ERROR)));
         } catch (RuntimeException jsonArrayDecodeException) {
-          replyToClient(websocket, errorResponse(null, RpcErrorType.INTERNAL_ERROR));
+          replyToClient(connection, errorResponse(null, RpcErrorType.INTERNAL_ERROR));
         }
       }
     }
@@ -235,29 +228,25 @@ public class WebSocketMessageHandler {
    * that processing has completed and any subscription is registered, re-trigger removal if the
    * connection has since closed.
    *
-   * @param websocket the connection the request was received on
+   * @param connection the connection the request was received on
    */
-  private void cleanupSubscriptionsIfConnectionClosed(final ServerWebSocket websocket) {
-    if (websocket.isClosed()) {
+  private void cleanupSubscriptionsIfConnectionClosed(final WebSocketConnection connection) {
+    if (connection.isClosed()) {
       vertx
           .eventBus()
-          .publish(
-              SubscriptionManager.EVENTBUS_REMOVE_SUBSCRIPTIONS_ADDRESS, websocket.textHandlerID());
+          .publish(SubscriptionManager.EVENTBUS_REMOVE_SUBSCRIPTIONS_ADDRESS, connection.id());
     }
   }
 
-  private void replyToClient(final ServerWebSocket websocket, final Object result) {
-    vertx
-        .<Void>executeBlocking(
-            () -> {
-              traceResponse(result);
-              // JsonResponseStreamer may block while waiting for the websocket write queue to
-              // drain, so keep the full response serialization path off the event loop.
-              JSON_OBJECT_WRITER.writeValue(new JsonResponseStreamer(websocket), result);
-              return null;
-            },
-            false)
-        .onFailure(ex -> LOG.error("Error streaming JSON-RPC response", ex));
+  private void replyToClient(final WebSocketConnection connection, final Object result) {
+    connection.sendBlocking(
+        out -> {
+          traceResponse(result);
+          // Writing may block while waiting for the websocket write queue to drain, so keep the
+          // full response serialization path off the event loop.
+          JSON_OBJECT_WRITER.writeValue(out, result);
+        },
+        ex -> LOG.error("Error streaming JSON-RPC response", ex));
   }
 
   private JsonRpcResponse errorResponse(final Object id, final RpcErrorType error) {
