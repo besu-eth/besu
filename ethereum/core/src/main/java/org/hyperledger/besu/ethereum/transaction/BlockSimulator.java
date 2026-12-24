@@ -78,6 +78,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.function.BiFunction;
 import java.util.function.Supplier;
+import java.util.function.ToLongBiFunction;
 
 import com.google.common.annotations.VisibleForTesting;
 import org.apache.tuweni.bytes.Bytes;
@@ -97,6 +98,7 @@ import org.slf4j.LoggerFactory;
 public class BlockSimulator {
 
   private static final Logger LOG = LoggerFactory.getLogger(BlockSimulator.class);
+  private static final long DEFAULT_TIMESTAMP_STEP_SECONDS = 12L;
 
   private static final TransactionValidationParams STRICT_VALIDATION_PARAMS =
       TransactionValidationParams.blockSimulatorStrict();
@@ -129,6 +131,30 @@ public class BlockSimulator {
     this.rpcGasCap = rpcGasCap;
   }
 
+  private long timestampStepSeconds(
+      final BlockHeader baseHeader, final long number, final long parentTimestamp) {
+    final long period = blockPeriodSeconds(baseHeader, number, parentTimestamp);
+    // Like the BFT timer, retain the longer period when crossing a timestamp transition.
+    return Math.max(period, blockPeriodSeconds(baseHeader, number, parentTimestamp + period));
+  }
+
+  private long blockPeriodSeconds(
+      final BlockHeader baseHeader, final long number, final long timestamp) {
+    final BlockHeader lookupHeader =
+        BlockHeaderBuilder.fromHeader(baseHeader)
+            .number(number)
+            .timestamp(timestamp)
+            .blockHeaderFunctions(new MainnetBlockHeaderFunctions())
+            .buildBlockHeader();
+    // Preserve the existing 12-second simulation step when no configured period exists.
+    // PoW's slot duration is an estimate, not a configured block period.
+    return protocolSchedule
+        .getByBlockHeader(lookupHeader)
+        .getConfiguredBlockPeriod()
+        .map(duration -> Math.max(1L, duration.toSeconds()))
+        .orElse(DEFAULT_TIMESTAMP_STEP_SECONDS);
+  }
+
   /**
    * Processes a list of BlockStateCalls sequentially, collecting the results.
    *
@@ -153,8 +179,39 @@ public class BlockSimulator {
       final BlockHeader header,
       final BlockSimulationParameter blockSimulationParameter,
       final OperationTracer operationTracer) {
+    return process(
+        header,
+        blockSimulationParameter,
+        operationTracer,
+        (number, timestamp) -> DEFAULT_TIMESTAMP_STEP_SECONDS);
+  }
+
+  /**
+   * Processes a simulation using the schedule's configured period for automatic timestamps.
+   *
+   * @param header the base block header
+   * @param blockSimulationParameter the blocks to simulate
+   * @param operationTracer the tracer to use during simulation
+   * @return the simulated blocks
+   */
+  public List<BlockSimulationResult> processWithConfiguredBlockPeriod(
+      final BlockHeader header,
+      final BlockSimulationParameter blockSimulationParameter,
+      final OperationTracer operationTracer) {
+    return process(
+        header,
+        blockSimulationParameter,
+        operationTracer,
+        (number, timestamp) -> timestampStepSeconds(header, number, timestamp));
+  }
+
+  private List<BlockSimulationResult> process(
+      final BlockHeader header,
+      final BlockSimulationParameter blockSimulationParameter,
+      final OperationTracer operationTracer,
+      final ToLongBiFunction<Long, Long> timestampStep) {
     try (final MutableWorldState ws = getWorldState(header)) {
-      return process(header, blockSimulationParameter, ws, operationTracer);
+      return process(header, blockSimulationParameter, ws, operationTracer, timestampStep);
     } catch (IllegalArgumentException | BlockStateCallException e) {
       throw e;
     } catch (final Exception e) {
@@ -191,12 +248,26 @@ public class BlockSimulator {
       final BlockSimulationParameter simulationParameter,
       final MutableWorldState worldState,
       final OperationTracer operationTracer) {
+    return process(
+        blockHeader,
+        simulationParameter,
+        worldState,
+        operationTracer,
+        (number, timestamp) -> DEFAULT_TIMESTAMP_STEP_SECONDS);
+  }
+
+  private List<BlockSimulationResult> process(
+      final BlockHeader blockHeader,
+      final BlockSimulationParameter simulationParameter,
+      final MutableWorldState worldState,
+      final OperationTracer operationTracer,
+      final ToLongBiFunction<Long, Long> timestampStep) {
     int countStateCalls = simulationParameter.getBlockStateCalls().size();
     List<BlockSimulationResult> results = new ArrayList<>(countStateCalls);
 
     // Fill gaps between blocks and set the correct block number and timestamp
     List<BlockStateCall> blockStateCalls =
-        fillBlockStateCalls(simulationParameter.getBlockStateCalls(), blockHeader);
+        fillBlockStateCalls(simulationParameter.getBlockStateCalls(), blockHeader, timestampStep);
 
     BlockHeader currentBlockHeader = blockHeader;
     HashMap<Long, Hash> blockHashCache = HashMap.newHashMap(countStateCalls + 1);

@@ -120,7 +120,8 @@ public class EthSimulateV1Test {
   public void shouldReturnUpfrontCostErrorCodeWhenUpfrontCostExceedsBalanceWithValidation() {
     setupMethodWithMockSimulator();
     setupBlockchainForLatest();
-    when(blockSimulator.process(any(BlockHeader.class), any(), any(OperationTracer.class)))
+    when(blockSimulator.processWithConfiguredBlockPeriod(
+            any(BlockHeader.class), any(), any(OperationTracer.class)))
         .thenThrow(
             new BlockStateCallException(
                 "Upfront cost exceeds balance", BlockStateCallError.UPFRONT_COST_EXCEEDS_BALANCE));
@@ -138,7 +139,8 @@ public class EthSimulateV1Test {
   public void shouldReturnOriginalErrorCodeWhenUpfrontCostExceedsBalanceWithoutValidation() {
     setupMethodWithMockSimulator();
     setupBlockchainForLatest();
-    when(blockSimulator.process(any(BlockHeader.class), any(), any(OperationTracer.class)))
+    when(blockSimulator.processWithConfiguredBlockPeriod(
+            any(BlockHeader.class), any(), any(OperationTracer.class)))
         .thenThrow(
             new BlockStateCallException(
                 "Upfront cost exceeds balance", BlockStateCallError.UPFRONT_COST_EXCEEDS_BALANCE));
@@ -157,7 +159,8 @@ public class EthSimulateV1Test {
     setupMethodWithMockSimulator();
     setupBlockchainForLatest();
     final String message = "Initcode size of 49153 exceeds maximum size of 49152";
-    when(blockSimulator.process(any(BlockHeader.class), any(), any(OperationTracer.class)))
+    when(blockSimulator.processWithConfiguredBlockPeriod(
+            any(BlockHeader.class), any(), any(OperationTracer.class)))
         .thenThrow(
             new BlockStateCallException(message, TransactionInvalidReason.INITCODE_TOO_LARGE));
 
@@ -175,7 +178,8 @@ public class EthSimulateV1Test {
   public void shouldReturnSimulatorErrorWhenCallsContainDecreasingNonces() {
     setupMethodWithMockSimulator();
     setupBlockchainForLatest();
-    when(blockSimulator.process(any(BlockHeader.class), any(), any(OperationTracer.class)))
+    when(blockSimulator.processWithConfiguredBlockPeriod(
+            any(BlockHeader.class), any(), any(OperationTracer.class)))
         .thenThrow(
             new BlockStateCallException(
                 "BaseFeePerGas too low", BlockStateCallError.GAS_PRICE_BELOW_BASE_FEE));
@@ -188,14 +192,17 @@ public class EthSimulateV1Test {
     assertThat(response).isInstanceOf(JsonRpcErrorResponse.class);
     assertThat(((JsonRpcErrorResponse) response).getError().getCode())
         .isEqualTo(BlockStateCallError.GAS_PRICE_BELOW_BASE_FEE.getCode());
-    verify(blockSimulator).process(any(BlockHeader.class), any(), any(OperationTracer.class));
+    verify(blockSimulator)
+        .processWithConfiguredBlockPeriod(
+            any(BlockHeader.class), any(), any(OperationTracer.class));
   }
 
   @Test
   public void shouldNotReturnInvalidParamsWhenInputAndDataHaveDifferentValues() {
     setupMethodWithMockSimulator();
     setupBlockchainForLatest();
-    when(blockSimulator.process(any(BlockHeader.class), any(), any(OperationTracer.class)))
+    when(blockSimulator.processWithConfiguredBlockPeriod(
+            any(BlockHeader.class), any(), any(OperationTracer.class)))
         .thenReturn(List.of());
 
     // Reproduces issue #9960: both input and data provided with different values.
@@ -220,7 +227,8 @@ public class EthSimulateV1Test {
     final ArgumentCaptor<BlockSimulationParameter> captor =
         ArgumentCaptor.forClass(BlockSimulationParameter.class);
     verify(blockSimulator)
-        .process(any(BlockHeader.class), captor.capture(), any(OperationTracer.class));
+        .processWithConfiguredBlockPeriod(
+            any(BlockHeader.class), captor.capture(), any(OperationTracer.class));
     final Bytes payload =
         captor.getValue().getBlockStateCalls().get(0).getCalls().get(0).getPayload().orElseThrow();
     assertThat(payload).isEqualTo(Bytes.fromHexString("0xDEADBEEF"));
@@ -237,7 +245,8 @@ public class EthSimulateV1Test {
 
     method.response(request);
 
-    verify(blockSimulator).process(eq(blockHeader), any(), any(OperationTracer.class));
+    verify(blockSimulator)
+        .processWithConfiguredBlockPeriod(eq(blockHeader), any(), any(OperationTracer.class));
   }
 
   @Test
@@ -292,7 +301,8 @@ public class EthSimulateV1Test {
   public void shouldAcceptMaxFeePerBlobGasWithoutBlobHashes(final String maxFeePerBlobGas) {
     setupMethodWithMockSimulator();
     setupBlockchainForLatest();
-    when(blockSimulator.process(any(BlockHeader.class), any(), any(OperationTracer.class)))
+    when(blockSimulator.processWithConfiguredBlockPeriod(
+            any(BlockHeader.class), any(), any(OperationTracer.class)))
         .thenReturn(List.of());
 
     final Map<String, Object> call =
@@ -332,14 +342,17 @@ public class EthSimulateV1Test {
     setupBlockchainForLatest();
     final Address precompile = Address.fromHexString("0x4");
     when(precompileContractRegistry.getPrecompileAddresses()).thenReturn(Set.of(precompile));
-    when(blockSimulator.process(any(BlockHeader.class), any(), any(OperationTracer.class)))
+    when(blockSimulator.processWithConfiguredBlockPeriod(
+            any(BlockHeader.class), any(), any(OperationTracer.class)))
         .thenReturn(List.of());
 
     assertThat(
             method.response(
                 simulateRequestWithMovedPrecompile(precompile, Address.fromHexString("0x1234"))))
         .isNotInstanceOf(JsonRpcErrorResponse.class);
-    verify(blockSimulator).process(any(BlockHeader.class), any(), any(OperationTracer.class));
+    verify(blockSimulator)
+        .processWithConfiguredBlockPeriod(
+            any(BlockHeader.class), any(), any(OperationTracer.class));
   }
 
   private static JsonRpcRequestContext simulateRequestWithMovedPrecompile(

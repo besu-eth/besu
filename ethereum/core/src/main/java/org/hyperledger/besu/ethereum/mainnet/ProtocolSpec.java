@@ -36,6 +36,8 @@ import java.util.Optional;
 /** A protocol specification. */
 public class ProtocolSpec {
 
+  private static final Duration POW_SLOT_DURATION_ESTIMATE = Duration.ofSeconds(13);
+
   private final HardforkId hardforkId;
 
   private final EVM evm;
@@ -81,7 +83,7 @@ public class ProtocolSpec {
   private final PreExecutionProcessor preExecutionProcessor;
   private final boolean isPoS;
   private final boolean slotNumberRequired;
-  private final Duration slotDuration;
+  private final Optional<Duration> configuredBlockPeriod;
   private final boolean isReplayProtectionSupported;
   private final Optional<TransactionPoolPreProcessor> transactionPoolPreProcessor;
 
@@ -120,7 +122,7 @@ public class ProtocolSpec {
    * @param isPoS indicates whether the current spec is PoS
    * @param slotNumberRequired whether block headers of this fork must carry the EIP-7843 slot
    *     number
-   * @param slotDuration the slot duration
+   * @param configuredBlockPeriod the configured consensus period, or empty for estimated timing
    * @param isReplayProtectionSupported indicates whether the current spec supports replay
    *     protection
    * @param blockGasAccountingStrategy the strategy for calculating block gas usage
@@ -154,7 +156,7 @@ public class ProtocolSpec {
       final PreExecutionProcessor preExecutionProcessor,
       final boolean isPoS,
       final boolean slotNumberRequired,
-      final Duration slotDuration,
+      final Optional<Duration> configuredBlockPeriod,
       final boolean isReplayProtectionSupported,
       final Optional<TransactionPoolPreProcessor> transactionPoolPreProcessor,
       final Optional<BlockAccessListFactory> blockAccessListFactory,
@@ -188,7 +190,7 @@ public class ProtocolSpec {
     this.preExecutionProcessor = preExecutionProcessor;
     this.isPoS = isPoS;
     this.slotNumberRequired = slotNumberRequired;
-    this.slotDuration = slotDuration;
+    this.configuredBlockPeriod = configuredBlockPeriod;
     this.isReplayProtectionSupported = isReplayProtectionSupported;
     this.transactionPoolPreProcessor = transactionPoolPreProcessor;
     this.blockAccessListFactory = blockAccessListFactory;
@@ -403,7 +405,17 @@ public class ProtocolSpec {
   }
 
   public Duration getSlotDuration() {
-    return slotDuration;
+    return configuredBlockPeriod.orElse(POW_SLOT_DURATION_ESTIMATE);
+  }
+
+  /**
+   * Returns the configured consensus block period, or empty when only a block-time estimate is
+   * available, as with PoW. The period includes the default PoS slot duration when not overridden.
+   *
+   * @return the configured block period
+   */
+  public Optional<Duration> getConfiguredBlockPeriod() {
+    return configuredBlockPeriod;
   }
 
   /**

@@ -46,6 +46,18 @@ class BlockStateCallsTest {
     when(mockBlockHeader.getNumber()).thenReturn(1L);
   }
 
+  @Test
+  void shouldResumeAutomaticTimestampsAfterExplicitOverride() {
+    var calls =
+        BlockStateCalls.fillBlockStateCalls(
+            List.of(createBlockStateCall(null, 1050L), createBlockStateCall(5L, null)),
+            mockBlockHeader,
+            (number, timestamp) -> number < 4 ? 2L : 5L);
+    assertThat(calls)
+        .extracting(call -> call.getBlockOverrides().getTimestamp().orElseThrow())
+        .containsExactly(1050L, 1052L, 1057L, 1062L);
+  }
+
   /** Tests that gaps between block numbers are filled correctly when adding a BlockStateCall. */
   @Test
   void shouldFillGapsBetweenBlockNumbers() {
@@ -56,7 +68,8 @@ class BlockStateCallsTest {
     BlockStateCall blockStateCall = createBlockStateCall(4L, 1036L);
 
     List<BlockStateCall> blockStateCalls =
-        BlockStateCalls.fillBlockStateCalls(List.of(blockStateCall), mockBlockHeader);
+        BlockStateCalls.fillBlockStateCalls(
+            List.of(blockStateCall), mockBlockHeader, (number, timestamp) -> 12L);
     assertEquals(3, blockStateCalls.size());
     assertEquals(2L, blockStateCalls.get(0).getBlockOverrides().getBlockNumber().orElseThrow());
     assertEquals(1012L, blockStateCalls.get(0).getBlockOverrides().getTimestamp().orElseThrow());
@@ -78,7 +91,8 @@ class BlockStateCallsTest {
     long expectedBlockNumber = 2L;
     BlockStateCall blockStateCall = createBlockStateCall(null, null);
     List<BlockStateCall> blockStateCalls =
-        BlockStateCalls.fillBlockStateCalls(List.of(blockStateCall), mockBlockHeader);
+        BlockStateCalls.fillBlockStateCalls(
+            List.of(blockStateCall), mockBlockHeader, (number, timestamp) -> 12L);
 
     assertEquals(1, blockStateCalls.size());
     assertEquals(
@@ -97,7 +111,8 @@ class BlockStateCallsTest {
     long expectedTimestamp = headerTimestamp + (blockNumber - 1L) * 12;
     BlockStateCall blockStateCall = createBlockStateCall(blockNumber, null);
     List<BlockStateCall> blockStateCalls =
-        BlockStateCalls.fillBlockStateCalls(List.of(blockStateCall), mockBlockHeader);
+        BlockStateCalls.fillBlockStateCalls(
+            List.of(blockStateCall), mockBlockHeader, (number, timestamp) -> 12L);
     assertEquals(
         expectedTimestamp,
         blockStateCalls.getLast().getBlockOverrides().getTimestamp().orElseThrow());
@@ -117,7 +132,9 @@ class BlockStateCallsTest {
     blockStateCalls.add(createBlockStateCall(3L, 1024L));
     blockStateCalls.add(createBlockStateCall(5L, 1048L));
 
-    var normalizedCalls = BlockStateCalls.fillBlockStateCalls(blockStateCalls, mockBlockHeader);
+    var normalizedCalls =
+        BlockStateCalls.fillBlockStateCalls(
+            blockStateCalls, mockBlockHeader, (number, timestamp) -> 12L);
 
     assertEquals(4, normalizedCalls.size());
     assertEquals(2L, normalizedCalls.get(0).getBlockOverrides().getBlockNumber().orElseThrow());
@@ -144,7 +161,9 @@ class BlockStateCallsTest {
             BlockStateCallException.class,
             () ->
                 BlockStateCalls.fillBlockStateCalls(
-                    List.of(createBlockStateCall(1L, 1012L)), mockBlockHeader));
+                    List.of(createBlockStateCall(1L, 1012L)),
+                    mockBlockHeader,
+                    (number, timestamp) -> 12L));
     assertThat(exception.getError()).isEqualTo(BlockStateCallError.BLOCK_NUMBERS_NOT_ASCENDING);
     String expectedMessage =
         String.format(
@@ -167,7 +186,9 @@ class BlockStateCallsTest {
             BlockStateCallException.class,
             () ->
                 BlockStateCalls.fillBlockStateCalls(
-                    List.of(createBlockStateCall(2L, headerTimestamp)), mockBlockHeader));
+                    List.of(createBlockStateCall(2L, headerTimestamp)),
+                    mockBlockHeader,
+                    (number, timestamp) -> 12L));
     assertThat(exception.getError()).isEqualTo(BlockStateCallError.TIMESTAMPS_NOT_ASCENDING);
     String expectedMessage =
         String.format(
@@ -190,7 +211,9 @@ class BlockStateCallsTest {
             BlockStateCallException.class,
             () ->
                 BlockStateCalls.fillBlockStateCalls(
-                    List.of(createBlockStateCall(3L, 1012L)), mockBlockHeader));
+                    List.of(createBlockStateCall(3L, 1012L)),
+                    mockBlockHeader,
+                    (number, timestamp) -> 12L));
     assertThat(exception.getError()).isEqualTo(BlockStateCallError.TIMESTAMPS_NOT_ASCENDING);
     assertEquals(
         "Timestamp is invalid. Trying to add a call at timestamp 1012, while current timestamp is 1012.",
@@ -206,7 +229,9 @@ class BlockStateCallsTest {
     BlockStateCallException exception =
         assertThrows(
             BlockStateCallException.class,
-            () -> BlockStateCalls.fillBlockStateCalls(List.of(blockStateCall), mockBlockHeader));
+            () ->
+                BlockStateCalls.fillBlockStateCalls(
+                    List.of(blockStateCall), mockBlockHeader, (number, timestamp) -> 12L));
     assertThat(exception.getError()).isEqualTo(BlockStateCallError.TOO_MANY_BLOCK_CALLS);
     String expectedMessage =
         String.format(
@@ -224,7 +249,9 @@ class BlockStateCallsTest {
     BlockStateCallException exception =
         assertThrows(
             BlockStateCallException.class,
-            () -> BlockStateCalls.fillBlockStateCalls(blockStateCalls, mockBlockHeader));
+            () ->
+                BlockStateCalls.fillBlockStateCalls(
+                    blockStateCalls, mockBlockHeader, (number, timestamp) -> 12L));
     assertThat(exception.getError()).isEqualTo(BlockStateCallError.TOO_MANY_BLOCK_CALLS);
     assertEquals(
         "Block number 258 exceeds the limit of 257 (header: 1 + MAX_BLOCK_CALL_SIZE: 256)",
@@ -244,7 +271,8 @@ class BlockStateCallsTest {
     List<BlockStateCall> blockStateCalls =
         BlockStateCalls.fillBlockStateCalls(
             List.of(createBlockStateCall(null, null), createBlockStateCall(lastBlockNumber, null)),
-            mockBlockHeader);
+            mockBlockHeader,
+            (number, timestamp) -> 12L);
     assertEquals(MAX_BLOCK_CALL_SIZE, blockStateCalls.size());
     assertEquals(
         lastBlockNumber,
@@ -268,7 +296,8 @@ class BlockStateCallsTest {
                     List.of(
                         createBlockStateCall(null, null),
                         createBlockStateCall(lastBlockNumber, null)),
-                    mockBlockHeader));
+                    mockBlockHeader,
+                    (number, timestamp) -> 12L));
     assertThat(exception.getError()).isEqualTo(BlockStateCallError.TOO_MANY_BLOCK_CALLS);
     assertEquals(
         "Block number 258 exceeds the limit of 257 (header: 1 + MAX_BLOCK_CALL_SIZE: 256)",
@@ -291,7 +320,9 @@ class BlockStateCallsTest {
             () ->
                 assertThrows(
                     BlockStateCallException.class,
-                    () -> BlockStateCalls.fillBlockStateCalls(blockStateCalls, mockBlockHeader)));
+                    () ->
+                        BlockStateCalls.fillBlockStateCalls(
+                            blockStateCalls, mockBlockHeader, (number, timestamp) -> 12L)));
     assertThat(exception.getError()).isEqualTo(BlockStateCallError.TOO_MANY_BLOCK_CALLS);
     assertEquals(
         String.format(
@@ -308,7 +339,9 @@ class BlockStateCallsTest {
     BlockStateCallException exception =
         assertThrows(
             BlockStateCallException.class,
-            () -> BlockStateCalls.fillBlockStateCalls(blockStateCalls, mockBlockHeader));
+            () ->
+                BlockStateCalls.fillBlockStateCalls(
+                    blockStateCalls, mockBlockHeader, (number, timestamp) -> 12L));
     assertThat(exception.getError()).isEqualTo(BlockStateCallError.TOO_MANY_BLOCK_CALLS);
   }
 
@@ -316,7 +349,9 @@ class BlockStateCallsTest {
   void shouldAcceptExplicitBlockNumberAtTheLimit() {
     List<BlockStateCall> blockStateCalls =
         BlockStateCalls.fillBlockStateCalls(
-            List.of(createBlockStateCall(1 + MAX_BLOCK_CALL_SIZE, null)), mockBlockHeader);
+            List.of(createBlockStateCall(1 + MAX_BLOCK_CALL_SIZE, null)),
+            mockBlockHeader,
+            (number, timestamp) -> 12L);
     assertEquals(MAX_BLOCK_CALL_SIZE, blockStateCalls.size());
     assertEquals(
         1 + MAX_BLOCK_CALL_SIZE,
@@ -329,7 +364,8 @@ class BlockStateCallsTest {
     blockStateCalls.add(createBlockStateCall(MAX_BLOCK_CALL_SIZE, null));
     blockStateCalls.add(createBlockStateCall(null, null));
     List<BlockStateCall> filled =
-        BlockStateCalls.fillBlockStateCalls(blockStateCalls, mockBlockHeader);
+        BlockStateCalls.fillBlockStateCalls(
+            blockStateCalls, mockBlockHeader, (number, timestamp) -> 12L);
     assertEquals(MAX_BLOCK_CALL_SIZE, filled.size());
     assertEquals(
         1 + MAX_BLOCK_CALL_SIZE,
@@ -344,7 +380,9 @@ class BlockStateCallsTest {
     BlockStateCallException exception =
         assertThrows(
             BlockStateCallException.class,
-            () -> BlockStateCalls.fillBlockStateCalls(blockStateCalls, mockBlockHeader));
+            () ->
+                BlockStateCalls.fillBlockStateCalls(
+                    blockStateCalls, mockBlockHeader, (number, timestamp) -> 12L));
     assertThat(exception.getError()).isEqualTo(BlockStateCallError.TOO_MANY_BLOCK_CALLS);
     assertEquals(
         "Block number 258 exceeds the limit of 257 (header: 1 + MAX_BLOCK_CALL_SIZE: 256)",
@@ -359,7 +397,9 @@ class BlockStateCallsTest {
             BlockStateCallException.class,
             () ->
                 BlockStateCalls.fillBlockStateCalls(
-                    List.of(createBlockStateCall(Long.MIN_VALUE, null)), mockBlockHeader));
+                    List.of(createBlockStateCall(Long.MIN_VALUE, null)),
+                    mockBlockHeader,
+                    (number, timestamp) -> 12L));
     assertThat(exception.getError()).isEqualTo(BlockStateCallError.BLOCK_NUMBERS_NOT_ASCENDING);
   }
 

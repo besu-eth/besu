@@ -42,6 +42,7 @@ import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 
@@ -135,7 +136,9 @@ public class CliqueProtocolScheduleTest {
             BalConfiguration.DEFAULT,
             new NoOpMetricsSystem());
 
-    assertThat(schedule.getByBlockHeader(blockHeader(1)).getSlotDuration()).hasSeconds(3);
+    final ProtocolSpec spec = schedule.getByBlockHeader(blockHeader(1));
+    assertThat(spec.getSlotDuration()).hasSeconds(3);
+    assertThat(spec.getConfiguredBlockPeriod()).contains(Duration.ofSeconds(3));
   }
 
   @Test

@@ -90,7 +90,7 @@ public class ProtocolSpecBuilder {
   private BadBlockManager badBlockManager;
   private boolean isPoS = false;
   private boolean slotNumberRequired = false;
-  private Duration slotDuration;
+  private Optional<Duration> configuredBlockPeriod;
   private boolean isReplayProtectionSupported = false;
   private TransactionPoolPreProcessor transactionPoolPreProcessor;
   private BlockAccessListFactory blockAccessListFactory;
@@ -296,7 +296,13 @@ public class ProtocolSpecBuilder {
   }
 
   public ProtocolSpecBuilder slotDuration(final Duration slotDuration) {
-    this.slotDuration = slotDuration;
+    this.configuredBlockPeriod = Optional.of(slotDuration);
+    return this;
+  }
+
+  /** Uses the PoW timing estimate without declaring a configured consensus block period. */
+  public ProtocolSpecBuilder powTiming() {
+    this.configuredBlockPeriod = Optional.empty();
     return this;
   }
 
@@ -367,7 +373,7 @@ public class ProtocolSpecBuilder {
     checkNotNull(feeMarketBuilder, "Missing fee market");
     checkNotNull(badBlockManager, "Missing bad blocks manager");
     checkNotNull(blobSchedule, "Missing blob schedule");
-    checkNotNull(slotDuration, "Missing slot duration");
+    checkNotNull(configuredBlockPeriod, "Missing block timing configuration");
     checkNotNull(balConfiguration, "Missing BAL configuration");
 
     final FeeMarket feeMarket = feeMarketBuilder.apply(blobSchedule);
@@ -459,7 +465,7 @@ public class ProtocolSpecBuilder {
         preExecutionProcessor,
         isPoS,
         slotNumberRequired,
-        slotDuration,
+        configuredBlockPeriod,
         isReplayProtectionSupported,
         Optional.ofNullable(transactionPoolPreProcessor),
         Optional.ofNullable(blockAccessListFactory),
