@@ -42,7 +42,7 @@ public abstract class ApiConfiguration {
   public static final long DEFAULT_UPPER_BOUND_GAS_AND_PRIORITY_FEE_COEFFICIENT = Long.MAX_VALUE;
 
   /** The default gas cap used for transaction simulation */
-  public static final long DEFAULT_GAS_CAP = 100_000_000L;
+  public static final long DEFAULT_GAS_CAP = 200_000_000L;
 
   /** Default maximum total size, in bytes, of the trace files directory (0 means no limit). */
   public static final long DEFAULT_TRACE_FILES_MAX_DIR_SIZE = 0L;
@@ -133,7 +133,7 @@ public abstract class ApiConfiguration {
   }
 
   /**
-   * Returns the gas cap. Default value is 50M.
+   * Returns the gas cap. Default value is 200M.
    *
    * @return the gas cap
    */

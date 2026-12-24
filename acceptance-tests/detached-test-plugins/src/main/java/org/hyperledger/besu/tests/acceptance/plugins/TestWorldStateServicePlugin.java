@@ -14,18 +14,14 @@
  */
 package org.hyperledger.besu.tests.acceptance.plugins;
 
-import static java.nio.charset.StandardCharsets.UTF_8;
-
 import org.hyperledger.besu.datatypes.Address;
-import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.plugin.BesuPlugin;
-import org.hyperledger.besu.plugin.ServiceManager;
+import org.hyperledger.besu.plugin.RegistrationContext;
+import org.hyperledger.besu.plugin.StartContext;
 import org.hyperledger.besu.plugin.services.PicoCLIOptions;
 import org.hyperledger.besu.plugin.services.WorldStateService;
 
 import java.io.File;
-import java.io.IOException;
-import java.nio.file.Files;
 
 import com.google.auto.service.AutoService;
 import org.slf4j.Logger;
@@ -35,38 +31,37 @@ import picocli.CommandLine;
 @AutoService(BesuPlugin.class)
 public class TestWorldStateServicePlugin implements BesuPlugin {
   private static final Logger LOG = LoggerFactory.getLogger(TestWorldStateServicePlugin.class);
-  private ServiceManager serviceManager;
   private File callbackDir;
 
   @CommandLine.Option(names = "--plugin-world-state-service-test-enabled")
   boolean enabled = false;
 
   @Override
-  public void register(final ServiceManager serviceManager) {
-    LOG.info("Registering TestWorldStateServicePlugin");
-    this.serviceManager = serviceManager;
-    serviceManager
-        .getService(PicoCLIOptions.class)
-        .orElseThrow()
-        .addPicoCLIOptions("world-state-service", this);
-    callbackDir = new File(System.getProperty("besu.plugins.dir", "plugins"));
+  public void defineOptions(final PicoCLIOptions options) {
+    options.addPicoCLIOptions("world-state-service", this);
   }
 
   @Override
-  public void start() {
+  public void register(final RegistrationContext context) {
+    LOG.info("Registering TestWorldStateServicePlugin");
+    callbackDir = PluginCallbackDir.resolve(context);
+  }
+
+  @Override
+  public void start(final StartContext context) {
     if (enabled) {
       LOG.info("Starting TestWorldStateServicePlugin");
 
       try {
-        final var worldStateService =
-            serviceManager.getService(WorldStateService.class).orElseThrow();
+        final var worldStateService = context.getBesuService(WorldStateService.class);
 
         final var account =
             worldStateService
                 .getWorldView()
                 .get(Address.fromHexString("0xfe3b557e8fb62b89f4916b721be55ceb828dbd73"));
         final var balance = account.getBalance();
-        writeBalance(balance);
+        PluginCallbackDir.write(
+            callbackDir, "TestWorldStateServicePlugin.txt", balance.toHexString());
       } catch (Exception e) {
         LOG.error("Error in TestWorldStateServicePlugin", e);
         throw new RuntimeException(e);
@@ -76,21 +71,4 @@ public class TestWorldStateServicePlugin implements BesuPlugin {
 
   @Override
   public void stop() {}
-
-  private void writeBalance(final Wei balance) {
-    try {
-      final File callbackFile = new File(callbackDir, "TestWorldStateServicePlugin.txt");
-      if (!callbackFile.getParentFile().exists()) {
-        callbackFile.getParentFile().mkdirs();
-        callbackFile.getParentFile().deleteOnExit();
-      }
-
-      final var content = balance.toHexString();
-
-      Files.write(callbackFile.toPath(), content.getBytes(UTF_8));
-      callbackFile.deleteOnExit();
-    } catch (final IOException ioe) {
-      throw new RuntimeException(ioe);
-    }
-  }
 }

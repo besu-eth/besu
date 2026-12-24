@@ -76,7 +76,7 @@ public class TransactionPoolFactory {
             transactionTracker, ethProtocolConfiguration.getMaxAnnouncementsPerMessage());
 
     final TransactionEventNotifier transactionEventNotifier =
-        new TransactionEventNotifier(ethContext.getScheduler());
+        new TransactionEventNotifier(ethContext.getScheduler(), metrics);
 
     return createTransactionPool(
         protocolSchedule,
@@ -130,7 +130,9 @@ public class TransactionPoolFactory {
                 ethContext,
                 transactionTracker,
                 transactionsMessageSender,
-                newPooledTransactionHashesMessageSender),
+                newPooledTransactionHashesMessageSender,
+                transactionPoolConfiguration.getUnstable().getFullBroadcastMaxPeers(),
+                transactionPoolConfiguration.getUnstable().getRelayRemoteAsHashes()),
             ethContext,
             metrics,
             transactionPoolConfiguration,
@@ -145,6 +147,7 @@ public class TransactionPoolFactory {
                 transactionPool,
                 metrics,
                 ethProtocolConfiguration.getMaxTransactionsPerMessage()),
+            metrics,
             transactionPoolConfiguration.getUnstable().getTxMessageKeepAliveSeconds(),
             ethProtocolConfiguration.getMaxTransactionsMessageSize());
 
@@ -159,6 +162,7 @@ public class TransactionPoolFactory {
                 metrics,
                 ethProtocolConfiguration.getMaxTransactionsMessageSize(),
                 ethProtocolConfiguration.getMaxAnnouncementsPerMessage()),
+            metrics,
             transactionPoolConfiguration.getUnstable().getTxMessageKeepAliveSeconds(),
             ethProtocolConfiguration.getMaxNewPooledTransactionHashesMessageSize());
 
@@ -170,11 +174,33 @@ public class TransactionPoolFactory {
         transactionsMessageHandler,
         pooledTransactionsMessageHandler);
 
+    // nothing is enabled and no sync listener is registered here: the node starts transaction
+    // handling once its plugins have started
+    transactionPool.setTransactionHandlingStarter(
+        () ->
+            startTransactionHandling(
+                syncState,
+                transactionTracker,
+                transactionPool,
+                transactionsMessageHandler,
+                pooledTransactionsMessageHandler));
+
+    return transactionPool;
+  }
+
+  private static void startTransactionHandling(
+      final SyncState syncState,
+      final PeerTransactionTracker transactionTracker,
+      final TransactionPool transactionPool,
+      final TransactionsMessageHandler transactionsMessageHandler,
+      final NewPooledTransactionHashesMessageHandler pooledTransactionsMessageHandler) {
     if (syncState.isInitialSyncPhaseDone()) {
       LOG.info("Enabling transaction pool");
-      pooledTransactionsMessageHandler.setEnabled();
-      transactionsMessageHandler.setEnabled();
-      transactionPool.setEnabled();
+      enableTransactionHandling(
+          transactionTracker,
+          transactionPool,
+          transactionsMessageHandler,
+          pooledTransactionsMessageHandler);
     } else {
       LOG.info("Transaction pool disabled while initial sync in progress");
     }
@@ -218,8 +244,6 @@ public class TransactionPoolFactory {
             }
           }
         });
-
-    return transactionPool;
   }
 
   private static void enableTransactionHandling(
@@ -291,6 +315,7 @@ public class TransactionPoolFactory {
     } else {
       return createPendingTransactionSorter(
           protocolContext,
+          ethScheduler,
           clock,
           metrics.getMetricsSystem(),
           transactionPoolConfiguration,
@@ -301,6 +326,7 @@ public class TransactionPoolFactory {
 
   private static AbstractPendingTransactionsSorter createPendingTransactionSorter(
       final ProtocolContext protocolContext,
+      final EthScheduler ethScheduler,
       final Clock clock,
       final MetricsSystem metricsSystem,
       final TransactionPoolConfiguration transactionPoolConfiguration,
@@ -312,14 +338,16 @@ public class TransactionPoolFactory {
           clock,
           metricsSystem,
           protocolContext.getBlockchain()::getChainHeadHeader,
-          eventEmitter);
+          eventEmitter,
+          ethScheduler);
     } else {
       return new GasPricePendingTransactionsSorter(
           transactionPoolConfiguration,
           clock,
           metricsSystem,
           protocolContext.getBlockchain()::getChainHeadHeader,
-          eventEmitter);
+          eventEmitter,
+          ethScheduler);
     }
   }
 

@@ -19,7 +19,6 @@ import org.hyperledger.besu.evm.EVM;
 import org.hyperledger.besu.evm.MainnetEVMs;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
-import org.hyperledger.besu.evm.tracing.OperationTracer;
 
 import java.math.BigInteger;
 import java.util.Arrays;
@@ -135,7 +134,7 @@ public class MemoryOperationBenchmarkV2 {
     frame.setPC(0);
     frame.setGasRemaining(Long.MAX_VALUE);
     frame.setState(MessageFrame.State.CODE_EXECUTING);
-    evm.runToHalt(frame, OperationTracer.NO_TRACING);
+    evm.runToHalt(frame);
     return frame;
   }
 }

@@ -47,6 +47,7 @@ import org.hyperledger.besu.evm.worldstate.WorldState;
 import org.hyperledger.besu.plugin.data.TransactionSelectionResult;
 
 import java.util.ArrayDeque;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -77,6 +78,17 @@ public class LayeredPendingTransactions implements PendingTransactions {
     this.poolConfig = poolConfig;
     this.prioritizedTransactions = prioritizedTransactions;
     this.ethScheduler = ethScheduler;
+  }
+
+  @Override
+  public boolean requiresDelegationLimits() {
+    return true;
+  }
+
+  @Override
+  public synchronized void removeInvalidated(
+      final Collection<PendingTransaction> invalidatedTransactions) {
+    invalidatedTransactions.forEach(ptx -> prioritizedTransactions.remove(ptx, INVALIDATED));
   }
 
   @Override
@@ -301,47 +313,56 @@ public class LayeredPendingTransactions implements PendingTransactions {
     final var evaluationResults =
         selector.evaluatePendingTransactions(Collections.unmodifiableList(candidateTxsByScore));
 
-    for (final var evaluationResult : evaluationResults.entrySet()) {
-      final var evaluatedPendingTx = evaluationResult.getKey();
-      final var result = evaluationResult.getValue();
+    // results are processed asynchronously, and the result of a tx whose evaluation is still
+    // running after a timeout or a cancellation, only once it completes
+    evaluationResults.forEach(
+        (evaluatedPendingTx, futureResult) ->
+            futureResult
+                .thenAcceptAsync(
+                    result -> processSelectionResult(evaluatedPendingTx, result),
+                    ethScheduler::executeServiceTask)
+                .exceptionally(
+                    throwable -> {
+                      LOG.warn(
+                          "Selection result of transaction {} not processed",
+                          evaluatedPendingTx.getHash(),
+                          throwable);
+                      return null;
+                    }));
+  }
 
-      LOG.atTrace()
-          .setMessage("Selection result {} for transaction {}")
-          .addArgument(result)
-          .addArgument(evaluatedPendingTx::toTraceLog)
-          .log();
+  private void processSelectionResult(
+      final PendingTransaction evaluatedPendingTx, final TransactionSelectionResult result) {
+    LOG.atTrace()
+        .setMessage("Selection result {} for transaction {}")
+        .addArgument(result)
+        .addArgument(evaluatedPendingTx::toTraceLog)
+        .log();
 
-      if (result.discard()) {
-        ethScheduler.scheduleServiceTask(
-            () -> {
-              synchronized (this) {
-                getPooledInstance(evaluatedPendingTx)
-                    .ifPresent(
-                        pooledTx -> {
-                          prioritizedTransactions.remove(pooledTx, INVALIDATED);
-                          logInvalidTransaction(pooledTx, result);
-                          LOG.atTrace()
-                              .setMessage("Transaction {} removed by block selection")
-                              .addArgument(pooledTx::toTraceLog)
-                              .log();
-                        });
-              }
-            });
-      } else if (result.penalize()) {
-        ethScheduler.scheduleServiceTask(
-            () -> {
-              synchronized (this) {
-                getPooledInstance(evaluatedPendingTx)
-                    .ifPresent(
-                        pooledTx -> {
-                          prioritizedTransactions.penalize(pooledTx, result);
-                          LOG.atTrace()
-                              .setMessage("Transaction {} penalized by block selection")
-                              .addArgument(pooledTx::toTraceLog)
-                              .log();
-                        });
-              }
-            });
+    if (result.discard()) {
+      synchronized (this) {
+        getPooledInstance(evaluatedPendingTx)
+            .ifPresent(
+                pooledTx -> {
+                  prioritizedTransactions.remove(pooledTx, INVALIDATED);
+                  logInvalidTransaction(pooledTx, result);
+                  LOG.atTrace()
+                      .setMessage("Transaction {} removed by block selection")
+                      .addArgument(pooledTx::toTraceLog)
+                      .log();
+                });
+      }
+    } else if (result.penalize()) {
+      synchronized (this) {
+        getPooledInstance(evaluatedPendingTx)
+            .ifPresent(
+                pooledTx -> {
+                  prioritizedTransactions.penalize(pooledTx, result);
+                  LOG.atTrace()
+                      .setMessage("Transaction {} penalized by block selection")
+                      .addArgument(pooledTx::toTraceLog)
+                      .log();
+                });
       }
     }
   }
@@ -419,22 +440,49 @@ public class LayeredPendingTransactions implements PendingTransactions {
         .log();
 
     final var maxConfirmedNonceBySender = maxNonceBySender(blockHeader, confirmedTransactions);
+    blockAdded(blockHeader, maxConfirmedNonceBySender, reorgTransactions, feeMarket);
+  }
 
-    synchronized (this) {
-      try {
-        prioritizedTransactions.blockAdded(feeMarket, blockHeader, maxConfirmedNonceBySender);
-      } catch (final Throwable throwable) {
-        LOG.warn(
-            "Unexpected error {} when managing added block {}, maxNonceBySender {}, reorgNonceRangeBySender {}",
-            throwable,
-            blockHeader.toLogString(),
-            maxConfirmedNonceBySender,
-            reorgTransactions);
-        LOG.warn("Stack trace", throwable);
-      }
+  @Override
+  public void manageDeepChainReorg(
+      final BlockHeader blockHeader,
+      final Map<Address, Long> senderNonces,
+      final FeeMarket feeMarket) {
+    LOG.atTrace()
+        .setMessage("Managing deep chain reorg to {}")
+        .addArgument(blockHeader::toLogString)
+        .log();
 
-      logConfirmed(blockHeader, maxConfirmedNonceBySender, reorgTransactions);
+    // the nonce of a sender is the one after its highest confirmed nonce
+    final Map<Address, Long> maxConfirmedNonceBySender = HashMap.newHashMap(senderNonces.size());
+    senderNonces.forEach(
+        (sender, nonce) -> {
+          if (nonce > 0) {
+            maxConfirmedNonceBySender.put(sender, nonce - 1);
+          }
+        });
+
+    blockAdded(blockHeader, maxConfirmedNonceBySender, List.of(), feeMarket);
+  }
+
+  private synchronized void blockAdded(
+      final BlockHeader blockHeader,
+      final Map<Address, Long> maxConfirmedNonceBySender,
+      final List<Transaction> reorgTransactions,
+      final FeeMarket feeMarket) {
+    try {
+      prioritizedTransactions.blockAdded(feeMarket, blockHeader, maxConfirmedNonceBySender);
+    } catch (final Throwable throwable) {
+      LOG.warn(
+          "Unexpected error {} when managing added block {}, maxNonceBySender {}, reorgNonceRangeBySender {}",
+          throwable,
+          blockHeader.toLogString(),
+          maxConfirmedNonceBySender,
+          reorgTransactions);
+      LOG.warn("Stack trace", throwable);
     }
+
+    logConfirmed(blockHeader, maxConfirmedNonceBySender, reorgTransactions);
   }
 
   private Map<Address, Long> maxNonceBySender(

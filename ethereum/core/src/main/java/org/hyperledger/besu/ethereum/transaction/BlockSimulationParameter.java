@@ -16,7 +16,9 @@ package org.hyperledger.besu.ethereum.transaction;
 
 import static com.google.common.base.Preconditions.checkNotNull;
 import static org.hyperledger.besu.ethereum.transaction.exceptions.BlockStateCallError.BLOCK_NUMBERS_NOT_ASCENDING;
+import static org.hyperledger.besu.ethereum.transaction.exceptions.BlockStateCallError.EMPTY_BLOCK_STATE_CALLS;
 import static org.hyperledger.besu.ethereum.transaction.exceptions.BlockStateCallError.INVALID_PRECOMPILE_ADDRESS;
+import static org.hyperledger.besu.ethereum.transaction.exceptions.BlockStateCallError.PRECOMPILE_MOVE_TO_SELF;
 import static org.hyperledger.besu.ethereum.transaction.exceptions.BlockStateCallError.TIMESTAMPS_NOT_ASCENDING;
 import static org.hyperledger.besu.ethereum.transaction.exceptions.BlockStateCallError.TOO_MANY_BLOCK_CALLS;
 
@@ -113,6 +115,9 @@ public class BlockSimulationParameter {
   }
 
   public Optional<BlockStateCallError> validate(final Set<Address> validPrecompileAddresses) {
+    if (blockStateCalls.isEmpty()) {
+      return Optional.of(EMPTY_BLOCK_STATE_CALLS);
+    }
     if (blockStateCalls.size() > MAX_BLOCK_CALL_SIZE) {
       return Optional.of(TOO_MANY_BLOCK_CALLS);
     }
@@ -170,6 +175,9 @@ public class BlockSimulationParameter {
           if (override.getMovePrecompileToAddress().isPresent()) {
             if (!validPrecompileAddresses.contains(stateOverride)) {
               return Optional.of(INVALID_PRECOMPILE_ADDRESS);
+            }
+            if (override.getMovePrecompileToAddress().get().equals(stateOverride)) {
+              return Optional.of(PRECOMPILE_MOVE_TO_SELF);
             }
           }
         }

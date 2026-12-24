@@ -29,6 +29,7 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.internal.JsonRpcRequestContext;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.exception.InvalidJsonRpcParameters;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.JsonBlockStateCallParameter;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.SimulateV1Parameter;
+import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcError;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcErrorResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType;
@@ -42,6 +43,7 @@ import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
 import org.hyperledger.besu.ethereum.transaction.BlockSimulationParameter;
 import org.hyperledger.besu.ethereum.transaction.BlockSimulator;
 import org.hyperledger.besu.ethereum.transaction.ImmutableCallParameter;
+import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 import org.hyperledger.besu.ethereum.transaction.TransactionSimulator;
 import org.hyperledger.besu.ethereum.transaction.exceptions.BlockStateCallError;
 import org.hyperledger.besu.ethereum.transaction.exceptions.BlockStateCallException;
@@ -148,6 +150,25 @@ public class EthSimulateV1Test {
     assertThat(response).isInstanceOf(JsonRpcErrorResponse.class);
     assertThat(((JsonRpcErrorResponse) response).getError().getCode())
         .isEqualTo(BlockStateCallError.UPFRONT_COST_EXCEEDS_BALANCE.getCode());
+  }
+
+  @Test
+  public void shouldReturnMaxInitCodeSizeErrorCodeWhenInitCodeIsTooLarge() {
+    setupMethodWithMockSimulator();
+    setupBlockchainForLatest();
+    final String message = "Initcode size of 49153 exceeds maximum size of 49152";
+    when(blockSimulator.process(any(BlockHeader.class), any(), any(OperationTracer.class)))
+        .thenThrow(
+            new BlockStateCallException(message, TransactionInvalidReason.INITCODE_TOO_LARGE));
+
+    final JsonRpcRequestContext request = ethSimulateV1Request(simulateParameter(true), "latest");
+
+    final JsonRpcResponse response = method.response(request);
+
+    assertThat(response).isInstanceOf(JsonRpcErrorResponse.class);
+    final JsonRpcError error = ((JsonRpcErrorResponse) response).getError();
+    assertThat(error.getCode()).isEqualTo(-38025);
+    assertThat(error.getMessage()).isEqualTo(message);
   }
 
   @Test
@@ -286,6 +307,56 @@ public class EthSimulateV1Test {
         .isNotInstanceOf(JsonRpcErrorResponse.class);
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {"0x1", "0x4"})
+  public void shouldRejectPrecompileMovedToItself(final String address) {
+    setupMethodWithMockSimulator();
+    setupBlockchainForLatest();
+    final Address precompile = Address.fromHexString(address);
+    when(precompileContractRegistry.getPrecompileAddresses()).thenReturn(Set.of(precompile));
+
+    final JsonRpcResponse response =
+        method.response(simulateRequestWithMovedPrecompile(precompile, precompile));
+
+    assertThat(response).isInstanceOf(JsonRpcErrorResponse.class);
+    final var error = ((JsonRpcErrorResponse) response).getError();
+    assertThat(error.getCode()).isEqualTo(-38022);
+    assertThat(error.getMessage())
+        .isEqualTo("MovePrecompileToAddress referenced itself in replacement");
+    verifyNoInteractions(blockSimulator);
+  }
+
+  @Test
+  public void shouldAcceptPrecompileMovedToDifferentAddress() {
+    setupMethodWithMockSimulator();
+    setupBlockchainForLatest();
+    final Address precompile = Address.fromHexString("0x4");
+    when(precompileContractRegistry.getPrecompileAddresses()).thenReturn(Set.of(precompile));
+    when(blockSimulator.process(any(BlockHeader.class), any(), any(OperationTracer.class)))
+        .thenReturn(List.of());
+
+    assertThat(
+            method.response(
+                simulateRequestWithMovedPrecompile(precompile, Address.fromHexString("0x1234"))))
+        .isNotInstanceOf(JsonRpcErrorResponse.class);
+    verify(blockSimulator).process(any(BlockHeader.class), any(), any(OperationTracer.class));
+  }
+
+  private static JsonRpcRequestContext simulateRequestWithMovedPrecompile(
+      final Address source, final Address target) {
+    return simulateRequest(
+        Map.of(
+            "blockStateCalls",
+            List.of(
+                Map.of(
+                    "stateOverrides",
+                    Map.of(
+                        source.toHexString(),
+                        Map.of("movePrecompileToAddress", target.toHexString())),
+                    "calls",
+                    List.of()))));
+  }
+
   private static JsonRpcRequestContext simulateRequest(final Map<String, Object> simulateParam) {
     return new JsonRpcRequestContext(
         new JsonRpcRequest("2.0", "eth_simulateV1", new Object[] {simulateParam, "latest"}));
@@ -305,7 +376,13 @@ public class EthSimulateV1Test {
   }
 
   private SimulateV1Parameter simulateParameter(final boolean validation) {
-    return new SimulateV1Parameter(List.of(), validation, false, false, false, false);
+    return new SimulateV1Parameter(
+        List.of(new JsonBlockStateCallParameter(List.of(), null, null)),
+        validation,
+        false,
+        false,
+        false,
+        false);
   }
 
   private SimulateV1Parameter simulateParameterWithDecreasingNonces() {

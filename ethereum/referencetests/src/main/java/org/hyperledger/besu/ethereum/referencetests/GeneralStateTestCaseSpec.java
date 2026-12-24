@@ -75,7 +75,7 @@ public class GeneralStateTestCaseSpec {
                 .stateRoot(p.rootHash)
                 .blockHeaderFunctions(MAINNET_FUNCTIONS)
                 .buildBlockHeader();
-        final List<Supplier<Transaction>> txSupplierList =
+        final List<Supplier<@Nullable Transaction>> txSupplierList =
             List.of(
                 versionedTransaction.isSignable()
                     ? () -> versionedTransaction.get(p.indexes)
@@ -104,7 +104,7 @@ public class GeneralStateTestCaseSpec {
    * decode at all are just as invalid a transaction as bytes that decode into one the validator
    * rejects, so both end up as a null transaction that the test then expects to be rejected.
    */
-  private static Transaction decodeRawTransaction(final Bytes txBytes) {
+  private static @Nullable Transaction decodeRawTransaction(@Nullable final Bytes txBytes) {
     if (txBytes == null) {
       return null;
     }

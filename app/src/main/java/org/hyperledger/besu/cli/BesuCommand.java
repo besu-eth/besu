@@ -44,6 +44,7 @@ import org.hyperledger.besu.cli.error.BesuExecutionExceptionHandler;
 import org.hyperledger.besu.cli.error.BesuParameterExceptionHandler;
 import org.hyperledger.besu.cli.options.ApiConfigurationOptions;
 import org.hyperledger.besu.cli.options.BalConfigurationOptions;
+import org.hyperledger.besu.cli.options.BlockValidationOptions;
 import org.hyperledger.besu.cli.options.ChainPruningOptions;
 import org.hyperledger.besu.cli.options.DnsOptions;
 import org.hyperledger.besu.cli.options.EngineRPCConfiguration;
@@ -118,13 +119,16 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.RpcApis;
 import org.hyperledger.besu.ethereum.api.jsonrpc.authentication.JwtAlgorithm;
 import org.hyperledger.besu.ethereum.api.jsonrpc.ipc.JsonRpcIpcConfiguration;
 import org.hyperledger.besu.ethereum.api.jsonrpc.websocket.WebSocketConfiguration;
-import org.hyperledger.besu.ethereum.api.pluginadapter.RpcEndpointServiceImpl;
+import org.hyperledger.besu.ethereum.api.pluginadapter.HealthCheckServiceImpl;
+import org.hyperledger.besu.ethereum.api.pluginadapter.RpcEndpointRegistryImpl;
 import org.hyperledger.besu.ethereum.blockcreation.pluginadapter.TransactionSelectionServiceImpl;
 import org.hyperledger.besu.ethereum.chain.Blockchain;
 import org.hyperledger.besu.ethereum.chain.ChainDataPruner.ChainPruningStrategy;
-import org.hyperledger.besu.ethereum.chain.pluginadapter.BlockchainServiceImpl;
+import org.hyperledger.besu.ethereum.chain.DefaultBlockchain;
+import org.hyperledger.besu.ethereum.core.ChainId;
 import org.hyperledger.besu.ethereum.core.MiningConfiguration;
 import org.hyperledger.besu.ethereum.core.MiningParametersMetrics;
+import org.hyperledger.besu.ethereum.core.Util;
 import org.hyperledger.besu.ethereum.core.VersionMetadata;
 import org.hyperledger.besu.ethereum.eth.sync.SyncMode;
 import org.hyperledger.besu.ethereum.eth.sync.SynchronizerConfiguration;
@@ -151,7 +155,6 @@ import org.hyperledger.besu.ethereum.storage.StorageProvider;
 import org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueSegmentIdentifier;
 import org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueStorageProvider;
 import org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueStorageProviderBuilder;
-import org.hyperledger.besu.ethereum.transaction.pluginadapter.TransactionSimulationServiceImpl;
 import org.hyperledger.besu.ethereum.worldstate.DataStorageConfiguration;
 import org.hyperledger.besu.ethereum.worldstate.ExtraStorageConfiguration;
 import org.hyperledger.besu.ethereum.worldstate.ImmutableDataStorageConfiguration;
@@ -173,14 +176,13 @@ import org.hyperledger.besu.nat.NatMethod;
 import org.hyperledger.besu.plugin.CoreConfiguration;
 import org.hyperledger.besu.plugin.rpc.RpcConfiguration;
 import org.hyperledger.besu.plugin.services.BesuConfiguration;
-import org.hyperledger.besu.plugin.services.HealthCheckService;
 import org.hyperledger.besu.plugin.services.MetricsSystem;
-import org.hyperledger.besu.plugin.services.PicoCLIOptions;
 import org.hyperledger.besu.plugin.services.exception.StorageException;
 import org.hyperledger.besu.plugin.services.health.LivenessCheckPlugin;
 import org.hyperledger.besu.plugin.services.health.ReadinessCheckPlugin;
 import org.hyperledger.besu.plugin.services.securitymodule.SecurityModule;
 import org.hyperledger.besu.plugin.services.storage.DataStorageFormat;
+import org.hyperledger.besu.plugin.services.storage.SegmentIdentifier;
 import org.hyperledger.besu.plugin.services.storage.rocksdb.RocksDBPlugin;
 import org.hyperledger.besu.plugin.storage.StorageConfiguration;
 import org.hyperledger.besu.services.BesuConfigurationImpl;
@@ -314,6 +316,8 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
   private final ChainPruningOptions unstableChainPruningOptions = ChainPruningOptions.create();
   private final QBFTOptions unstableQbftOptions = QBFTOptions.create();
   private final UnstableBftOptions unstableBftOptions = UnstableBftOptions.create();
+  private final BlockValidationOptions unstableBlockValidationOptions =
+      BlockValidationOptions.create();
 
   // stable CLI options
   final DataStorageOptions dataStorageOptions = DataStorageOptions.create();
@@ -334,11 +338,11 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
   private final StorageServiceImpl storageService;
   private final SecurityModuleServiceImpl securityModuleService;
   private final PermissioningServiceImpl permissioningService;
-  private final RpcEndpointServiceImpl rpcEndpointServiceImpl;
+  private final RpcEndpointRegistryImpl rpcEndpointRegistry;
+  private final HealthCheckServiceImpl healthCheckService;
 
   private final Map<String, String> environment;
-  private final MetricCategoryRegistryImpl metricCategoryRegistry =
-      new MetricCategoryRegistryImpl();
+  private final MetricCategoryRegistryImpl metricCategoryRegistry;
 
   private final PreSynchronizationTaskRunner preSynchronizationTaskRunner =
       new PreSynchronizationTaskRunner();
@@ -364,14 +368,25 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
   protected final Supplier<GenesisConfigOptions> genesisConfigOptionsSupplier =
       Suppliers.memoize(this::readGenesisConfigOptions);
 
+  /**
+   * The mining parameters, built from the parsed options. For the node run, the same instance is
+   * shared by the configuration view, the controller, the transaction pool and the metrics, so it
+   * holds the runtime values; the blocks import and export subcommands build their own.
+   */
   private final Supplier<MiningConfiguration> miningParametersSupplier =
-      Suppliers.memoize(this::getMiningParameters);
+      Suppliers.memoize(this::createMiningParameters);
+
+  /**
+   * The mining parameters with the parts that need the genesis file and the metrics system applied,
+   * once: the block period of an IBFT2 or QBFT network and the gauges observing the parameters.
+   */
+  private final Supplier<MiningConfiguration> initialisedMiningParametersSupplier =
+      Suppliers.memoize(this::initialiseMiningParameters);
+
   private final Supplier<ApiConfiguration> apiConfigurationSupplier =
       Suppliers.memoize(this::getApiConfiguration);
 
-  private RocksDBPlugin rocksDBPlugin;
-  private LivenessCheckPlugin livenessCheckPlugin;
-  private ReadinessCheckPlugin readinessCheckPlugin;
+  private PicoCLIOptionsImpl picoCLIOptions;
 
   private int maxPeers;
   private int maxRemoteInitiatedPeers;
@@ -449,8 +464,6 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
   private final TransactionSelectionServiceImpl transactionSelectionServiceImpl;
   private final TransactionPoolValidatorServiceImpl transactionPoolValidatorServiceImpl;
   private final TransactionValidatorServiceImpl transactionValidatorServiceImpl;
-  private final TransactionSimulationServiceImpl transactionSimulationServiceImpl;
-  private final BlockchainServiceImpl blockchainServiceImpl;
   private BesuComponent besuComponent;
 
   private SyncMode syncMode = null;
@@ -668,14 +681,27 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
 
   @CommandLine.Option(
       names = {"--cache-last-blocks"},
-      description = "Specifies the number of last blocks to cache  (default: ${DEFAULT-VALUE})")
-  private final Integer numberOfBlocksToCache = 0;
+      paramLabel = MANDATORY_INTEGER_FORMAT_HELP,
+      description =
+          "Specifies the number of last blocks whose headers, bodies, receipts and block access"
+              + " lists to cache, 0 to disable (default: ${DEFAULT-VALUE})")
+  private Integer numberOfBlocksToCache = DefaultBlockchain.DEFAULT_BLOCKS_TO_CACHE;
+
+  @CommandLine.Option(
+      names = {"--cache-last-blocks-max-capacity"},
+      paramLabel = MANDATORY_LONG_FORMAT_HELP,
+      description =
+          "Max amount of memory, in bytes, that the cache of the block access lists of the last"
+              + " blocks could occupy (default: ${DEFAULT-VALUE})")
+  private Long lastBlocksCacheMaxCapacity =
+      DefaultBlockchain.DEFAULT_BLOCK_ACCESS_LISTS_CACHE_MAX_CAPACITY;
 
   @CommandLine.Option(
       names = {"--cache-last-block-headers"},
       description =
-          "Specifies the number of last block headers to cache  (default: ${DEFAULT-VALUE})")
-  private final Integer numberOfBlockHeadersToCache = 0;
+          "Specifies the number of last block headers to cache, raised to --cache-last-blocks if"
+              + " lower (default: ${DEFAULT-VALUE})")
+  private Integer numberOfBlockHeadersToCache = 0;
 
   @CommandLine.Option(
       names = {"--cache-last-block-headers-preload-enabled"},
@@ -709,15 +735,18 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
   private Optional<PermissioningConfiguration> permissioningConfiguration;
   private DataStorageConfiguration dataStorageConfiguration;
   private Collection<EnodeURLImpl> staticNodes;
-  private BesuController besuController;
+  // read by the shutdown hook thread, written by the thread running a startup
+  private volatile BesuController besuController;
+  // set by the shutdown hook thread, read by the thread running a startup
+  private volatile boolean shuttingDown;
   private BesuConfigurationImpl pluginCommonConfiguration;
 
   private Optional<Checkpoint> checkpoint = Optional.empty();
 
   private Vertx vertx;
-  private Runner runner;
+  private volatile Runner runner;
   private EnodeDnsConfiguration enodeDnsConfiguration;
-  private KeyValueStorageProvider keyValueStorageProvider;
+  private volatile KeyValueStorageProvider keyValueStorageProvider;
   private KeyPair keyPair;
   private BigInteger ephemeryNextCycleId = BigInteger.ZERO;
 
@@ -756,15 +785,18 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
         controllerBuilder,
         besuPluginContext,
         environment,
-        new StorageServiceImpl(),
-        new SecurityModuleServiceImpl(),
-        new PermissioningServiceImpl(),
-        new RpcEndpointServiceImpl(),
-        new TransactionSelectionServiceImpl(),
-        new TransactionPoolValidatorServiceImpl(),
-        new TransactionSimulationServiceImpl(),
-        new BlockchainServiceImpl(),
-        new TransactionValidatorServiceImpl(),
+        new StorageServiceImpl(
+            besuPluginContext::isRegistering, besuPluginContext::currentRegistrant),
+        new SecurityModuleServiceImpl(
+            besuPluginContext::isRegistering, besuPluginContext::currentRegistrant),
+        new PermissioningServiceImpl(besuPluginContext::isRegistering),
+        new RpcEndpointRegistryImpl(
+            besuPluginContext::isRegistering,
+            besuPluginContext::currentRegistrant,
+            besuPluginContext::isRunning),
+        new TransactionSelectionServiceImpl(besuPluginContext::isRegistering),
+        new TransactionPoolValidatorServiceImpl(besuPluginContext::isRegistering),
+        new TransactionValidatorServiceImpl(besuPluginContext::isRegistering),
         commandLogger);
   }
 
@@ -783,11 +815,9 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
    * @param storageService instance of StorageServiceImpl
    * @param securityModuleService instance of SecurityModuleServiceImpl
    * @param permissioningService instance of PermissioningServiceImpl
-   * @param rpcEndpointServiceImpl instance of RpcEndpointServiceImpl
+   * @param rpcEndpointRegistry instance of RpcEndpointRegistryImpl
    * @param transactionSelectionServiceImpl instance of TransactionSelectionServiceImpl
    * @param transactionPoolValidatorServiceImpl instance of TransactionPoolValidatorServiceImpl
-   * @param transactionSimulationServiceImpl instance of TransactionSimulationServiceImpl
-   * @param blockchainServiceImpl instance of BlockchainServiceImpl
    * @param transactionValidatorServiceImpl instance of TransactionValidatorServiceImpl
    * @param commandLogger instance of Logger for outputting to the CLI
    */
@@ -805,11 +835,9 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
       final StorageServiceImpl storageService,
       final SecurityModuleServiceImpl securityModuleService,
       final PermissioningServiceImpl permissioningService,
-      final RpcEndpointServiceImpl rpcEndpointServiceImpl,
+      final RpcEndpointRegistryImpl rpcEndpointRegistry,
       final TransactionSelectionServiceImpl transactionSelectionServiceImpl,
       final TransactionPoolValidatorServiceImpl transactionPoolValidatorServiceImpl,
-      final TransactionSimulationServiceImpl transactionSimulationServiceImpl,
-      final BlockchainServiceImpl blockchainServiceImpl,
       final TransactionValidatorServiceImpl transactionValidatorServiceImpl,
       final Logger commandLogger) {
 
@@ -826,21 +854,20 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
     this.storageService = storageService;
     this.securityModuleService = securityModuleService;
     this.permissioningService = permissioningService;
-    if (besuPluginContext.getService(BesuConfigurationImpl.class).isPresent()) {
-      this.pluginCommonConfiguration =
-          besuPluginContext.getService(BesuConfigurationImpl.class).get();
-    } else {
-      this.pluginCommonConfiguration = new BesuConfigurationImpl();
-      besuPluginContext.addService(BesuConfiguration.class, this.pluginCommonConfiguration);
-      besuPluginContext.addService(CoreConfiguration.class, this.pluginCommonConfiguration);
-      besuPluginContext.addService(StorageConfiguration.class, this.pluginCommonConfiguration);
-      besuPluginContext.addService(RpcConfiguration.class, this.pluginCommonConfiguration);
-    }
-    this.rpcEndpointServiceImpl = rpcEndpointServiceImpl;
+    this.metricCategoryRegistry =
+        new MetricCategoryRegistryImpl(
+            besuPluginContext::isRegistering, besuPluginContext::currentRegistrant);
+    this.healthCheckService =
+        new HealthCheckServiceImpl(
+            besuPluginContext::isRegistering, besuPluginContext::currentRegistrant);
+    this.pluginCommonConfiguration = new BesuConfigurationImpl();
+    besuPluginContext.addService(BesuConfiguration.class, this.pluginCommonConfiguration);
+    besuPluginContext.addService(CoreConfiguration.class, this.pluginCommonConfiguration);
+    besuPluginContext.addService(StorageConfiguration.class, this.pluginCommonConfiguration);
+    besuPluginContext.addService(RpcConfiguration.class, this.pluginCommonConfiguration);
+    this.rpcEndpointRegistry = rpcEndpointRegistry;
     this.transactionSelectionServiceImpl = transactionSelectionServiceImpl;
     this.transactionPoolValidatorServiceImpl = transactionPoolValidatorServiceImpl;
-    this.transactionSimulationServiceImpl = transactionSimulationServiceImpl;
-    this.blockchainServiceImpl = blockchainServiceImpl;
     this.transactionValidatorServiceImpl = transactionValidatorServiceImpl;
   }
 
@@ -870,14 +897,17 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
     initializeCommandLineSettings(in);
 
     // Create the execution strategy chain.
-    final IExecutionStrategy executeTask = createExecuteTask(resultHandler);
-    final IExecutionStrategy pluginRegistrationTask = createPluginRegistrationTask(executeTask);
+    final IExecutionStrategy pluginRegistrationTask = createPluginRegistrationTask(resultHandler);
+    final IExecutionStrategy optionsDefinitionTask =
+        createOptionsDefinitionTask(pluginRegistrationTask);
     final IExecutionStrategy setDefaultValueProviderTask =
-        createDefaultValueProviderTask(pluginRegistrationTask);
+        createDefaultValueProviderTask(optionsDefinitionTask);
 
     // 1- Config default value provider
-    // 2- Register plugins
-    // 3- Execute command
+    // 2- Load plugins, let them declare their CLI options, then parse the command line once
+    // 3- Register plugins with their options bound (skipped for --help, --version and
+    //    --print-paths-and-exit)
+    // 4- Execute command
     return executeCommandLine(
         setDefaultValueProviderTask, parameterExceptionHandler, executionExceptionHandler, args);
   }
@@ -894,10 +924,19 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
     preparePlugins();
   }
 
-  private IExecutionStrategy createExecuteTask(final IExecutionStrategy nextStep) {
+  private IExecutionStrategy createOptionsDefinitionTask(final IExecutionStrategy nextStep) {
     return parseResult -> {
+      if (isHelpOrVersionRequested(parseResult)
+          || (printPathsAndExit && !parseResult.hasSubcommand())) {
+        // suppressing the info log to avoid that plugin loading logs are printed
+        // before the help, the version information or the printed paths
+        suppressInfoLog();
+      }
+      besuPluginContext.initialize(PluginsConfigurationOptions.fromCommandLine(commandLine));
+      definePluginOptions();
+
+      // every option is declared: parse for real, rejecting unmatched arguments
       commandLine.setExecutionStrategy(nextStep);
-      // At this point we don't allow unmatched options since plugins were already registered
       commandLine.setUnmatchedArgumentsAllowed(false);
       return commandLine.execute(parseResult.originalArgs().toArray(new String[0]));
     };
@@ -905,35 +944,116 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
 
   private IExecutionStrategy createPluginRegistrationTask(final IExecutionStrategy nextStep) {
     return parseResult -> {
-      if (parseResult.isUsageHelpRequested() || parseResult.isVersionHelpRequested()) {
-        // suppressing the info log to avoid that plugin registrations logs are printed
-        // before the help or the version information
-        suppressInfoLog();
+      rejectDuplicateScalarOptions(parseResult);
+      // help and version only need the option list, so no plugin registers; the same predicate
+      // decided the log suppression in the define step, picocli only does the printing here
+      if (isHelpOrVersionRequested(parseResult)) {
+        return Optional.ofNullable(CommandLine.executeHelpRequest(parseResult)).orElse(0);
       }
-      besuPluginContext.initialize(PluginsConfigurationOptions.fromCommandLine(commandLine));
-      besuPluginContext.registerPlugins();
-
-      // Register built-in health-check plugins only if no external plugin already claimed the
-      // endpoint. This runs after registerPlugins() so external plugins have had their chance;
-      // the built-in field stays null when an external plugin owns the endpoint, so the
-      // start()/stop() calls skip it (no orphaned SyncStatusListener).
-      besuPluginContext
-          .getService(HealthCheckService.class)
-          .ifPresent(
-              healthCheckService -> {
-                if (!healthCheckService.getHealthCheck("/liveness").isPresent()) {
-                  livenessCheckPlugin = new LivenessCheckPlugin();
-                  livenessCheckPlugin.register(besuPluginContext);
-                }
-                if (!healthCheckService.getHealthCheck("/readiness").isPresent()) {
-                  readinessCheckPlugin = new ReadinessCheckPlugin();
-                  readinessCheckPlugin.register(besuPluginContext);
-                }
-              });
-
-      commandLine.setExecutionStrategy(nextStep);
-      return commandLine.execute(parseResult.originalArgs().toArray(new String[0]));
+      // --print-paths-and-exit only reads the data path and the genesis file, and the Docker
+      // entrypoint runs it as root: no plugin registers, so no plugin code runs as root and
+      // nothing is logged ahead of the printed paths
+      if (printPathsAndExit && !parseResult.hasSubcommand()) {
+        return nextStep.execute(parseResult);
+      }
+      registerPlugins();
+      return nextStep.execute(parseResult);
     };
+  }
+
+  private static boolean isHelpOrVersionRequested(final ParseResult parseResult) {
+    return parseResult.asCommandLineList().stream()
+        .anyMatch(cl -> cl.isUsageHelpRequested() || cl.isVersionHelpRequested());
+  }
+
+  /** Option-definition phase: every plugin declares its CLI options, then the registry closes. */
+  private void definePluginOptions() {
+    besuPluginContext.defineOptions(picoCLIOptions);
+    picoCLIOptions.optionsDefinitionCompleted();
+  }
+
+  /**
+   * Registration phase: every plugin registers with its parsed options bound. Runs before dispatch,
+   * so subcommands see plugin registrations too.
+   */
+  private void registerPlugins() {
+    // --logging is bound now: apply it before anything registers, so plugin registration logs and
+    // option warnings honour the configured level (run() announces it later)
+    configureLogging(false);
+    initPluginCommonConfiguration();
+
+    besuPluginContext.beginRegistration();
+
+    // Besu's own default security module registers inside the window like every other
+    // registration, ahead of the plugins so that a plugin can still provide a module of its own
+    securityModuleService.register(
+        DEFAULT_SECURITY_MODULE, Suppliers.memoize(this::defaultSecurityModule));
+
+    // registration runs the built-in plugins ahead of the external ones, so an external plugin
+    // can look up a storage factory in its own register(), and a check it registers for
+    // /liveness or /readiness replaces the built-in one
+    besuPluginContext.registerPlugins();
+    besuPluginContext.endRegistration();
+  }
+
+  /**
+   * Stops the plugins the current Ephemery cycle started, before the node's services stop, as a
+   * shutdown does.
+   */
+  public void stopPluginsForRestart() {
+    besuPluginContext.stopPluginsForRestart();
+  }
+
+  /**
+   * Rewinds the plugin context after {@link #stopPluginsForRestart()}, refreshes the configuration
+   * views for the current data path and registers the same plugin instances again, for an Ephemery
+   * restart. The storage provider is built again from the factory the storage plugin registers for
+   * the new cycle.
+   */
+  public void reRegisterPlugins() {
+    besuPluginContext.resetState();
+    keyValueStorageProvider = null;
+    initPluginCommonConfiguration();
+    besuPluginContext.beginRegistration();
+    try {
+      besuPluginContext.registerPlugins();
+    } finally {
+      // a failure here is logged by the restart thread and the process stays up, so the window
+      // must close or registration-tier services would keep accepting late registrations
+      besuPluginContext.endRegistration();
+    }
+  }
+
+  /**
+   * Fills the plugin configuration views from the parsed options, before plugins register. The
+   * mining parameters are the shared instance that {@link #setupControllerBuilder()} later
+   * completes with the genesis block period and the metrics gauges, so the view reports the runtime
+   * values from registration onwards.
+   */
+  private void initPluginCommonConfiguration() {
+    pluginCommonConfiguration
+        .init(dataDir(), dataDir().resolve(DATABASE_PATH), getDataStorageConfiguration())
+        .withIgnorableSegments(ignorableStorageSegments())
+        .withJsonRpcHttpOptions(jsonRpcHttpOptions, unstableRPCOptions.getHttpTimeoutSec())
+        .withMiningParameters(miningParametersSupplier.get());
+  }
+
+  /**
+   * The segments a storage factory need not create: the chain pruner state when nothing prunes, and
+   * the flat state the SNAP2 sync stages on Forest, created only for that sync.
+   */
+  private List<SegmentIdentifier> ignorableStorageSegments() {
+    final List<SegmentIdentifier> ignorable = new ArrayList<>();
+    if (unstableChainPruningOptions.getChainPruningStrategy().equals(ChainPruningStrategy.NONE)
+        && !getDataStorageConfiguration().getHistoryExpiryPruneEnabled()) {
+      ignorable.add(KeyValueSegmentIdentifier.CHAIN_PRUNER_STATE);
+    }
+    if (getDefaultSyncModeIfNotSet() != SyncMode.SNAP2
+        || getDataStorageConfiguration().getDataStorageFormat() != DataStorageFormat.FOREST) {
+      ignorable.add(KeyValueSegmentIdentifier.SNAPSYNC_FLAT_ACCOUNTS);
+      ignorable.add(KeyValueSegmentIdentifier.SNAPSYNC_FLAT_STORAGE);
+    }
+    return List.copyOf(ignorable);
   }
 
   @SuppressWarnings("BannedMethod")
@@ -999,16 +1119,6 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
       final BesuExecutionExceptionHandler executionExceptionHandler,
       final String... args) {
 
-    try {
-      // Parse and run duplicate-check
-      // As this happens before the plugins registration and plugins can add options, we must
-      // allow unmatched options
-      final ParseResult pr = commandLine.setUnmatchedArgumentsAllowed(true).parseArgs(args);
-      rejectDuplicateScalarOptions(pr); // your generic validator
-    } catch (ParameterException e) {
-      // ← Send it to the standard handler: prints one line & exits status 1
-      return parameterExceptionHandler.handleParseException(e, args);
-    }
     return commandLine
         .setExecutionStrategy(executionStrategy)
         .setParameterExceptionHandler(parameterExceptionHandler)
@@ -1058,7 +1168,14 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
 
       validateOptions();
 
+      // installed once, before storage opens: a startup that fails at any point, or a signal during
+      // it, still closes what was opened; the Ephemery restart re-enters initialProcess() without
+      // passing here again
+      addShutdownHook();
       initialProcess();
+      // A trusted setup loading in the background may still be loading: wait for it, so that a
+      // failed load stops the node now rather than at its first KZG operation. No-op otherwise.
+      KZGPointEvalPrecompiledContract.awaitTrustedSetup();
 
       if (network.equals(EPHEMERY)) {
         long lastGenesisTimestamp = parseLong(genesisConfigOverrides.get("timestamp"));
@@ -1099,20 +1216,35 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
       configurePrecompileCaching();
     }
 
+    // a shutdown that began meanwhile is closing what exists: nothing more is built on top of it
+    abandonStartupIfShuttingDown();
     besuController = buildController();
 
-    besuPluginContext.beforeExternalServices();
-
+    abandonStartupIfShuttingDown();
     runner = buildRunner();
-    runner.startExternalServices();
 
-    startPlugins(runner);
-    setReleaseMetrics();
-    preSynchronization();
+    try {
+      startPlugins(runner);
+      runner.startExternalServices();
+      setReleaseMetrics();
+      preSynchronization();
 
-    runner.startEthereumMainLoop();
+      runner.startEthereumMainLoop();
 
-    besuPluginContext.afterExternalServicesMainLoop();
+      BesuPluginServiceRegistrar.registerRunningServices(besuPluginContext, besuController, runner);
+      besuPluginContext.afterMainLoop();
+    } catch (final Exception | LinkageError e) {
+      // the plugins that started are stopped, newest first, before the failure propagates: on a
+      // first start the process then exits through the hook, which finds nothing left to stop; an
+      // Ephemery cycle that failed to start stays up, and must not leave its plugins running
+      try {
+        besuPluginContext.stopPluginsForRestart();
+      } catch (final IllegalStateException alreadyStopped) {
+        // the shutdown hook stopped them first: a signal arrived during the failing startup
+        logger.debug("The plugins were already stopped when the startup failed", alreadyStopped);
+      }
+      throw e;
+    }
   }
 
   private void configurePrecompileCaching() {
@@ -1340,38 +1472,37 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
             .put("Chain Data Pruning Options", unstableChainPruningOptions)
             .put("QBFT Options", unstableQbftOptions)
             .put("BFT Options", unstableBftOptions)
+            .put("Block Validation", unstableBlockValidationOptions)
             .build();
 
     UnstableOptionsSubCommand.createUnstableOptions(commandLine, unstableOptions);
   }
 
   private void preparePlugins() {
-    besuPluginContext.addService(PicoCLIOptions.class, new PicoCLIOptionsImpl(commandLine));
+    picoCLIOptions = new PicoCLIOptionsImpl(commandLine);
 
     metricCategoryRegistry.addCategories(BesuMetricCategory.class);
     metricCategoryRegistry.addCategories(StandardMetricCategory.class);
 
-    BesuPluginServiceRegistrar.registerEarlyServices(
+    BesuPluginServiceRegistrar.registerRegistrationServices(
         besuPluginContext,
         securityModuleService,
         storageService,
         metricCategoryRegistry,
         permissioningService,
-        rpcEndpointServiceImpl,
+        rpcEndpointRegistry,
         transactionSelectionServiceImpl,
         transactionPoolValidatorServiceImpl,
-        transactionSimulationServiceImpl,
-        blockchainServiceImpl,
-        transactionValidatorServiceImpl);
+        transactionValidatorServiceImpl,
+        healthCheckService);
 
-    // register built-in plugins
-    rocksDBPlugin = new RocksDBPlugin();
-    rocksDBPlugin.register(besuPluginContext);
-    new InMemoryStoragePlugin().register(besuPluginContext);
-
-    // register default security module
-    securityModuleService.register(
-        DEFAULT_SECURITY_MODULE, Suppliers.memoize(this::defaultSecurityModule));
+    // the built-in plugins go through the context like the external ones, ahead of them; their
+    // options and registration run later from the execution strategy chain, the remaining phases
+    // from initialProcess()
+    besuPluginContext.addBuiltInPlugin(new RocksDBPlugin());
+    besuPluginContext.addBuiltInPlugin(new InMemoryStoragePlugin());
+    besuPluginContext.addBuiltInPlugin(new LivenessCheckPlugin());
+    besuPluginContext.addBuiltInPlugin(new ReadinessCheckPlugin());
   }
 
   private SecurityModule defaultSecurityModule() {
@@ -1416,38 +1547,15 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
   }
 
   private void startPlugins(final Runner runner) {
-    blockchainServiceImpl.init(
-        besuController.getProtocolContext().getBlockchain(),
-        besuController.getProtocolSchedule(),
-        besuController.getProtocolManager().getBlockBroadcaster(),
-        besuController.getProtocolContext().getBadBlockManager());
-    transactionSimulationServiceImpl.init(
-        besuController.getProtocolContext().getBlockchain(),
-        besuController.getTransactionSimulator());
-    rpcEndpointServiceImpl.init(runner.getInProcessRpcMethods());
-
-    BesuPluginServiceRegistrar.registerRuntimeServices(
+    BesuPluginServiceRegistrar.registerStartServices(
         besuPluginContext,
         besuController,
         runner,
         getMetricsSystem(),
-        miningParametersSupplier.get());
+        miningParametersSupplier.get(),
+        inProcessRpcConfiguration.isEnabled());
 
     besuPluginContext.startPlugins();
-    if (livenessCheckPlugin != null) {
-      try {
-        livenessCheckPlugin.start();
-      } catch (final Exception e) {
-        logger.warn("Failed to start livenessCheckPlugin", e);
-      }
-    }
-    if (readinessCheckPlugin != null) {
-      try {
-        readinessCheckPlugin.start();
-      } catch (final Exception e) {
-        logger.warn("Failed to start readinessCheckPlugin", e);
-      }
-    }
   }
 
   private void setReleaseMetrics() {
@@ -1533,10 +1641,12 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
     }
 
     if (hasKzgFork(readGenesisConfigOptions())) {
+      final boolean loadInBackground =
+          unstableNativeLibraryOptions.getKzgTrustedSetupBackgroundLoad();
       if (kzgTrustedSetupFile != null) {
-        KZGPointEvalPrecompiledContract.init(kzgTrustedSetupFile);
+        KZGPointEvalPrecompiledContract.init(kzgTrustedSetupFile, loadInBackground);
       } else {
-        KZGPointEvalPrecompiledContract.init();
+        KZGPointEvalPrecompiledContract.init(loadInBackground);
       }
     } else if (kzgTrustedSetupFile != null) {
       throw new ParameterException(
@@ -1592,9 +1702,11 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
     validateAndResolveCheckpointRelatedConfig();
     validateTransactionPoolOptions();
     validateDataStorageOptions();
+    validateCacheOptions();
     validateGraphQlOptions();
     validatePluginOptions();
     validateUnstableNetworkingOptions();
+    validateEvmOptions();
   }
 
   private void validatePluginOptions() {
@@ -1605,33 +1717,59 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
     unstableNetworkingOptions.validate(commandLine);
   }
 
+  private void validateEvmOptions() {
+    unstableEvmOptions.validate(commandLine, genesisConfigOptionsSupplier.get());
+  }
+
   private void validateApiOptions() {
     apiConfigurationOptions.validate(commandLine, logger);
   }
 
   private void validateTransactionPoolOptions() {
-    transactionPoolOptions.validate(commandLine, genesisConfigOptionsSupplier.get());
+    transactionPoolOptions.validate(commandLine, genesisConfigOptionsSupplier.get(), logger);
   }
 
   private void validateDataStorageOptions() {
     dataStorageOptions.validate(commandLine);
     // the SNAP2 sync storage is on Bonsai and Forest, not on an archive
-    final DataStorageFormat format = dataStorageOptions.toDomainObject().getDataStorageFormat();
+    final DataStorageConfiguration storageConfig = dataStorageOptions.toDomainObject();
+    final DataStorageFormat format = storageConfig.getDataStorageFormat();
     if (getDefaultSyncModeIfNotSet() == SyncMode.SNAP2
         && format == DataStorageFormat.X_BONSAI_ARCHIVE) {
       throw new ParameterException(
           commandLine,
           "--sync-mode=SNAP2 needs --data-storage-format=BONSAI or FOREST, not " + format);
     }
+    // proof history starts at genesis, which snap sync skips
+    if (getDefaultSyncModeIfNotSet() == SyncMode.SNAP
+        && format == DataStorageFormat.X_BONSAI_ARCHIVE
+        && storageConfig
+            .getExtraStorageConfiguration()
+            .getUnstable()
+            .getBonsaiArchiveStateProofsEnabled()) {
+      throw new ParameterException(
+          commandLine,
+          ExtraStorageOptions.STATE_PROOFS_ENABLED + " needs --sync-mode=FULL, not SNAP");
+    }
+  }
+
+  private void validateCacheOptions() {
+    if (numberOfBlocksToCache < 0) {
+      throw new ParameterException(
+          this.commandLine, "--cache-last-blocks must be >= 0 (0 disables the caches)");
+    }
+    if (lastBlocksCacheMaxCapacity < 0) {
+      throw new ParameterException(
+          this.commandLine, "--cache-last-blocks-max-capacity must be >= 0");
+    }
+    if (numberOfBlockHeadersToCache < 0) {
+      throw new ParameterException(this.commandLine, "--cache-last-block-headers must be >= 0");
+    }
   }
 
   private void validateMiningParams() {
     miningOptions.validate(
-        commandLine,
-        genesisConfigOptionsSupplier.get(),
-        isMergeEnabled(),
-        genesisFile == null,
-        logger);
+        commandLine, genesisConfigOptionsSupplier.get(), genesisFile == null, logger);
   }
 
   private void validateP2POptions() {
@@ -1702,7 +1840,7 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
         apiName ->
             Arrays.stream(RpcApis.values())
                     .anyMatch(builtInApi -> apiName.equals(builtInApi.name()))
-                || rpcEndpointServiceImpl.hasNamespace(apiName);
+                || rpcEndpointRegistry.hasNamespace(apiName);
     jsonRpcHttpOptions.validate(logger, commandLine, configuredApis);
   }
 
@@ -1711,7 +1849,7 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
         apiName ->
             Arrays.stream(RpcApis.values())
                     .anyMatch(builtInApi -> apiName.equals(builtInApi.name()))
-                || rpcEndpointServiceImpl.hasNamespace(apiName);
+                || rpcEndpointRegistry.hasNamespace(apiName);
     rpcWebsocketOptions.validate(logger, commandLine, configuredApis);
   }
 
@@ -2057,17 +2195,26 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
             unstableRPCOptions.getHttpTimeoutSec(),
             unstableRPCOptions.getHttpStreamingTimeoutSec());
     logger.info("RPC HTTP JSON-RPC config: {}", jsonRpcConfiguration);
+    final long maxRequestContentLength;
     if (isEngineApiEnabled()) {
       engineJsonRpcConfiguration = createEngineJsonRpcConfiguration();
       logger.info("Engine JSON-RPC config: {}", engineJsonRpcConfiguration);
-      // align JSON decoding limit with HTTP body limit
+      // align JSON decoding limit with the largest HTTP body limit across both services
       // character count is close to size in bytes
-      final long maxRequestContentLength =
+      maxRequestContentLength =
           Math.max(
               jsonRpcConfiguration.getMaxRequestContentLength(),
               engineJsonRpcConfiguration.getMaxRequestContentLength());
-      configureVertxJsonDecodingMaxLength((int) maxRequestContentLength);
+    } else {
+      maxRequestContentLength = jsonRpcConfiguration.getMaxRequestContentLength();
     }
+    // Configure the shared Vert.x JSON decoder for every node, not only engine-enabled ones.
+    // DatabindCodec.mapper() is a single global mapper shared by the JSON-RPC and Engine JSON-RPC
+    // parsers; leaving it unconfigured on a non-engine node falls back to Jackson defaults, which
+    // place no limit on the number of tokens and let a single request inflate into a very large
+    // in-memory node tree.
+    configureVertxJsonDecodingConstraints(
+        maxRequestContentLength, unstableRPCOptions.getMaxRequestTokenCount());
 
     graphQLConfiguration =
         graphQlOptions.graphQLConfiguration(
@@ -2108,15 +2255,32 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
     logger.info("Security Module: {}", securityModuleName);
   }
 
-  private static void configureVertxJsonDecodingMaxLength(final int maxStringLength) {
-    // Supports large sized engine_newPayload decoding
-
-    // This is a global setting for the Vert.x ObjectMapper
-    // which is used by both the JsonRpc and EngineJsonRpc services
-    // Attempting to limit the scope of the mapper config leads to extra serialisation steps
+  @VisibleForTesting
+  static void configureVertxJsonDecodingConstraints(
+      final long maxRequestContentLength, final long maxRequestTokenCount) {
+    // Used by both the JsonRpc and EngineJsonRpc.
+    //
+    // maxStringLength is sized to the HTTP body limit so large engine_newPayload fields still
+    // decode (character count is close to size in bytes). A non-positive body limit means no limit.
+    //
+    // maxTokenCount is the limit that bounds the cost of decoding a request. The body limit alone
+    // does not: a body of tiny tokens such as [{},{},...] that fits under it still decodes into
+    // millions of nodes, and the batch size is only checked after the whole parse. The parser
+    // aborts as soon as the count is exceeded, before the tree is built. Engine payloads are large
+    // but have few tokens, since transactions and the block access list are single hex strings, so
+    // one cap protects every service sharing this mapper. A non-positive value disables the limit.
+    //
+    // maxNestingDepth is left at Jackson's default via the builder.
+    final int maxStringLength =
+        maxRequestContentLength <= 0
+            ? Integer.MAX_VALUE
+            : (int) Math.min(maxRequestContentLength, Integer.MAX_VALUE);
     ObjectMapper om = DatabindCodec.mapper();
     StreamReadConstraints src =
-        StreamReadConstraints.builder().maxStringLength(maxStringLength).build();
+        StreamReadConstraints.builder()
+            .maxStringLength(maxStringLength)
+            .maxTokenCount(maxRequestTokenCount)
+            .build();
     om.getFactory().setStreamReadConstraints(src);
   }
 
@@ -2160,7 +2324,11 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
    */
   public BesuController buildController() {
     try {
-      return setupControllerBuilder().build();
+      final BesuController controller = setupControllerBuilder().build();
+      // the chain id is fixed for the life of the node: register it, so that every chain id with
+      // the same value, like the ones of the decoded transactions, shares the same instance
+      ChainId.initNetworkChainId(controller.getProtocolSchedule().getChainId());
+      return controller;
     } catch (final Exception e) {
       throw new ExecutionException(this.commandLine, e.getMessage(), e);
     }
@@ -2172,10 +2340,11 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
    * @return instance of BesuControllerBuilder
    */
   public BesuControllerBuilder setupControllerBuilder() {
-    pluginCommonConfiguration
-        .init(dataDir(), dataDir().resolve(DATABASE_PATH), getDataStorageConfiguration())
-        .withMiningParameters(miningParametersSupplier.get())
-        .withJsonRpcHttpOptions(jsonRpcHttpOptions);
+    Util.setParallelRootHashingEnabled(
+        unstableBlockValidationOptions.getParallelBlockRootsEnabled());
+
+    initPluginCommonConfiguration();
+    final MiningConfiguration miningParameters = initialisedMiningParametersSupplier.get();
     final KeyValueStorageProvider storageProvider = keyValueStorageProvider(keyValueStorageName);
     final ApiConfiguration apiConfiguration = apiConfigurationSupplier.get();
     final BalConfiguration balConfiguration = balConfigurationOptions.toDomainObject();
@@ -2189,7 +2358,7 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
             .networkConfiguration(unstableNetworkingOptions.toDomainObject())
             .dataDirectory(dataDir())
             .dataStorageConfiguration(getDataStorageConfiguration())
-            .miningParameters(miningParametersSupplier.get())
+            .miningParameters(miningParameters)
             .transactionPoolConfiguration(buildTransactionPoolConfiguration())
             .nodeKey(new NodeKey(securityModule()))
             .metricsSystem((ObservableMetricsSystem) besuComponent.getMetricsSystem())
@@ -2207,6 +2376,7 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
             .randomPeerPriority(p2PDiscoveryOptions.randomPeerPriority)
             .chainPruningConfiguration(unstableChainPruningOptions.toDomainObject())
             .cacheLastBlocks(numberOfBlocksToCache)
+            .cacheLastBlocksMaxCapacity(lastBlocksCacheMaxCapacity)
             .cacheLastBlockHeaders(numberOfBlockHeadersToCache)
             .isCacheLastBlockHeadersPreloadEnabled(isCacheLastBlockHeadersPreloadEnabled)
             .senderNonceIndexingEnabled(txSenderNonceIndexEnabled)
@@ -2235,6 +2405,25 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
     engineConfig.setPort(engineRPCConfig.engineRpcPort());
     engineConfig.setRpcApis(Arrays.asList("ENGINE", "ETH"));
     engineConfig.setEnabled(isEngineApiEnabled());
+    // The engine port shares --rpc-http-max-request-content-length with the main HTTP port, whose
+    // default is too small for large execution payloads (engine_newPayload). Unless the operator
+    // set the option, use the engine default instead; a value they set applies to both ports.
+    if (!isOptionSet(commandLine, "--rpc-http-max-request-content-length")) {
+      engineConfig.setMaxRequestContentLength(
+          JsonRpcConfiguration.createEngineDefault().getMaxRequestContentLength());
+    }
+    // Bound the total body size of the requests the engine port processes at once; the main HTTP
+    // port keeps its unlimited default. A non-positive value disables the limit.
+    engineConfig.setMaxActiveRequestBytes(
+        Math.max(0, unstableRPCOptions.getEngineMaxActiveRequestBytes()));
+    if (engineConfig.getMaxActiveRequestBytes() > 0
+        && engineConfig.getMaxRequestContentLength() > engineConfig.getMaxActiveRequestBytes()) {
+      logger.warn(
+          "Engine API in-flight request body limit ({} bytes) is below the per-request body limit"
+              + " ({} bytes); requests larger than the in-flight limit will always be rejected",
+          engineConfig.getMaxActiveRequestBytes(),
+          engineConfig.getMaxRequestContentLength());
+    }
     if (!engineRPCConfig.isEngineAuthDisabled()) {
       engineConfig.setAuthenticationEnabled(true);
       engineConfig.setAuthenticationAlgorithm(JwtAlgorithm.HS256);
@@ -2303,8 +2492,6 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
 
   private KeyValueStorageProvider keyValueStorageProvider(final String name) {
     if (this.keyValueStorageProvider == null) {
-      // before the database opens, for the node and the subcommands alike
-      setIgnorableStorageSegments();
       this.keyValueStorageProvider =
           new KeyValueStorageProviderBuilder()
               .withStorageFactory(
@@ -2395,13 +2582,23 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
     return txPoolConfBuilder.build();
   }
 
-  private MiningConfiguration getMiningParameters() {
+  private MiningConfiguration createMiningParameters() {
+    miningOptions.setMempoolPrewarmEnabledByDefault(isMempoolPrewarmEnabledByDefault());
     miningOptions.setTransactionSelectionService(transactionSelectionServiceImpl);
-    final var miningParameters = miningOptions.toDomainObject();
+    return miningOptions.toDomainObject();
+  }
+
+  /**
+   * Completes the shared mining parameters with what needs the genesis file and the metrics system:
+   * the block period of an IBFT2 or QBFT network, read by the block producer once the controller is
+   * built, and the gauges, which only observe the parameters. Both are applied once, to the same
+   * instance the configuration view and every other reader hold.
+   */
+  private MiningConfiguration initialiseMiningParameters() {
+    final var miningParameters = miningParametersSupplier.get();
     getBlockPeriodSeconds(readGenesisConfigOptions())
         .ifPresent(miningParameters::setBlockPeriodSeconds);
     initMiningParametersMetrics(miningParameters);
-
     return miningParameters;
   }
 
@@ -2420,12 +2617,14 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
       dataStorageConfiguration = dataStorageOptions.toDomainObject();
     }
 
-    // BAL prefetch warms VersionedFlatDbCacheManager; enable the cross-block cache when prefetch is
-    // on so those reads are not discarded by the no-op cache. Only Bonsai (non-archive) benefits:
-    // Forest ignores the flag, and archive getMultipleFlat is a no-op, so auto-enabling there would
-    // only change default memory behaviour.
+    // BAL prefetch and mempool prewarming warm VersionedFlatDbCacheManager; enable the cross-block
+    // cache when either is on so those reads are not discarded by the no-op cache. Only Bonsai
+    // (non-archive) benefits: Forest ignores the flag, and archive getMultipleFlat is a no-op, so
+    // auto-enabling there would only change default memory behaviour.
+    final boolean balPrefetch =
+        balConfigurationOptions.toDomainObject().isBalPreFetchReadingEnabled();
     if (DataStorageFormat.BONSAI.equals(dataStorageConfiguration.getDataStorageFormat())
-        && balConfigurationOptions.toDomainObject().isBalPreFetchReadingEnabled()
+        && (balPrefetch || miningParametersSupplier.get().isMempoolPrewarmEnabled())
         && !dataStorageConfiguration
             .getExtraStorageConfiguration()
             .getUnstable()
@@ -2441,7 +2640,9 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
                                       .getExtraStorageConfiguration()
                                       .getUnstable())
                               .withBonsaiCrossBlockCacheEnabled(true)));
-      logger.info("Bonsai cross-block cache enabled for BAL prefetch reading");
+      logger.info(
+          "Bonsai cross-block cache enabled for {}",
+          balPrefetch ? "BAL prefetch reading" : "mempool prewarming");
     }
 
     if (SyncMode.FULL.equals(getDefaultSyncModeIfNotSet())
@@ -2551,7 +2752,8 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
             .autoLogBloomCaching(autoLogBloomCachingEnabled)
             .ethstatsOptions(ethstatsOptions)
             .storageProvider(keyValueStorageProvider(keyValueStorageName))
-            .rpcEndpointService(rpcEndpointServiceImpl)
+            .rpcEndpointRegistry(rpcEndpointRegistry)
+            .healthCheckService(healthCheckService)
             .enodeDnsConfiguration(getEnodeDnsConfiguration())
             .allowedSubnets(p2PDiscoveryConfig.allowedSubnets())
             .poaDiscoveryRetryBootnodes(p2PDiscoveryConfig.poaDiscoveryRetryBootnodes())
@@ -2559,8 +2761,6 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
             .discoveryMode(p2PDiscoveryConfig.discoveryMode())
             .transactionValidatorService(transactionValidatorServiceImpl)
             .build();
-
-    addShutdownHook(runner);
 
     return runner;
   }
@@ -2579,34 +2779,83 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
         .build();
   }
 
-  private void addShutdownHook(final Runner runner) {
-    Runtime.getRuntime()
-        .addShutdownHook(
-            new Thread(
-                () -> {
-                  try {
-                    if (readinessCheckPlugin != null) {
-                      try {
-                        readinessCheckPlugin.stop();
-                      } catch (final Exception e) {
-                        logger.warn("Failed to stop readinessCheckPlugin", e);
-                      }
-                    }
-                    if (livenessCheckPlugin != null) {
-                      try {
-                        livenessCheckPlugin.stop();
-                      } catch (final Exception e) {
-                        logger.warn("Failed to stop livenessCheckPlugin", e);
-                      }
-                    }
-                    besuPluginContext.stopPlugins();
-                    runner.close();
-                    LogConfigurator.shutdown();
-                  } catch (final Exception e) {
-                    logger.error("Failed to stop Besu");
-                  }
-                },
-                "BesuCommand-Shutdown-Hook"));
+  @VisibleForTesting
+  void addShutdownHook() {
+    Runtime.getRuntime().addShutdownHook(new Thread(this::shutdown, "BesuCommand-Shutdown-Hook"));
+  }
+
+  /**
+   * The work of the shutdown hook, on whatever startup reached: the plugins that started are
+   * stopped, then the runner is closed, which saves the transaction pool and closes the controller
+   * and with it the database. The controller, when one was built, is closed next in any case: a
+   * no-op when the runner did it, the real close when the runner's stop threw before reaching it,
+   * when no runner was built, or when an Ephemery restart had replaced the controller but not yet
+   * the runner. Then a storage provider no controller owns is closed, one opened by a controller
+   * build that failed. The plugin class loader is closed last, once nothing can call into plugin
+   * code. Each step runs whatever the one before it threw.
+   */
+  @VisibleForTesting
+  void shutdown() {
+    // first, so a startup thread between two build steps sees it before it builds the next thing
+    shuttingDown = true;
+    final Runner runnerToClose = runner;
+    final BesuController controllerToClose = besuController;
+    final KeyValueStorageProvider storageToClose = keyValueStorageProvider;
+    shutdownStep("stop the plugins", besuPluginContext::stopPlugins);
+    shutdownStep(
+        "stop Besu",
+        () -> {
+          if (runnerToClose != null) {
+            runnerToClose.close();
+          }
+        });
+    // the runner closes its own controller at the end of its service stop, which a stop that threw
+    // on the way never reaches; a controller may also have no runner yet, on a startup that failed
+    // before the runner was built or an Ephemery restart that has replaced the controller but not
+    // the runner: the controller is closed here in every case, a second close being a no-op
+    shutdownStep(
+        "close the controller",
+        () -> {
+          if (controllerToClose != null) {
+            controllerToClose.close();
+          }
+        });
+    // the controller closes its own storage provider; one no controller owns was opened by a
+    // controller build that failed, and is closed by itself
+    shutdownStep(
+        "close the storage",
+        () -> {
+          if (storageToClose != null
+              && (controllerToClose == null
+                  || controllerToClose.getStorageProvider() != storageToClose)) {
+            storageToClose.close();
+          }
+        });
+    shutdownStep("close the plugin class loader", besuPluginContext::closePluginClassLoader);
+    LogConfigurator.shutdown();
+  }
+
+  private void shutdownStep(final String action, final ShutdownStep step) {
+    try {
+      step.run();
+    } catch (final Throwable t) {
+      logger.error("Failed to {}", action, t);
+    }
+  }
+
+  private interface ShutdownStep {
+    void run() throws Exception;
+  }
+
+  /**
+   * Ends the startup once the shutdown hook has begun, so the thread running it builds nothing the
+   * hook will not see; a build already under way is not interrupted, the hook does not wait for it.
+   */
+  private void abandonStartupIfShuttingDown() {
+    if (shuttingDown) {
+      throw new IllegalStateException(
+          "Shutdown requested while the node was starting; the startup is abandoned");
+    }
   }
 
   private EthNetworkConfig updateNetworkConfig(final NetworkDefinition network) {
@@ -3014,20 +3263,6 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
         genesisConfigOptionsSupplier.get().getTerminalTotalDifficulty().isPresent());
   }
 
-  /** Set ignorable segments in RocksDB Storage Provider plugin. */
-  private void setIgnorableStorageSegments() {
-    if (unstableChainPruningOptions.getChainPruningStrategy().equals(ChainPruningStrategy.NONE)
-        && !getDataStorageConfiguration().getHistoryExpiryPruneEnabled()) {
-      rocksDBPlugin.addIgnorableSegmentIdentifier(KeyValueSegmentIdentifier.CHAIN_PRUNER_STATE);
-    }
-    // the flat state the SNAP2 sync stages on Forest, created only for that sync
-    if (getDefaultSyncModeIfNotSet() != SyncMode.SNAP2
-        || getDataStorageConfiguration().getDataStorageFormat() != DataStorageFormat.FOREST) {
-      rocksDBPlugin.addIgnorableSegmentIdentifier(KeyValueSegmentIdentifier.SNAPSYNC_FLAT_ACCOUNTS);
-      rocksDBPlugin.addIgnorableSegmentIdentifier(KeyValueSegmentIdentifier.SNAPSYNC_FLAT_STORAGE);
-    }
-  }
-
   private void validateAndResolveCheckpointRelatedConfig() {
     if (checkpointOverride != null) {
       checkpoint = Optional.of(checkpointOverride);
@@ -3082,6 +3317,14 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
                 : SyncMode.FULL);
   }
 
+  private boolean isMempoolPrewarmEnabledByDefault() {
+    // not getDataStorageConfiguration(): it reads the mining parameters, which call this
+    return genesisFile == null
+        && network.isMempoolPrewarmEnabledByDefault()
+        && DataStorageFormat.BONSAI.equals(
+            dataStorageOptions.toDomainObject().getDataStorageFormat());
+  }
+
   private Boolean getDefaultVersionCompatibilityProtectionIfNotSet() {
     // Version compatibility protection is enabled by default for non-named networks
     return Optional.ofNullable(versionCompatibilityProtection)
@@ -3119,6 +3362,7 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
         getDataStorageConfiguration()
             .getExtraStorageConfiguration()
             .getParallelTxProcessingEnabled());
+    builder.setMempoolPrewarmEnabled(miningParametersSupplier.get().isMempoolPrewarmEnabled());
 
     if (jsonRpcConfiguration != null && jsonRpcConfiguration.isEnabled()) {
       builder
@@ -3139,10 +3383,6 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
           builder.setEngineJwtFile(dataDir().toAbsolutePath() + "/" + EPHEMERAL_JWT_FILE);
         }
       }
-    }
-
-    if (rocksDBPlugin.isHighSpecEnabled()) {
-      builder.setHighSpecEnabled();
     }
 
     if (DataStorageFormat.BONSAI.equals(getDataStorageConfiguration().getDataStorageFormat())) {
@@ -3192,9 +3432,7 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
         .setEvmV2(unstableEvmOptions.toDomainObject().enableEvmV2())
         .setPluginContext(this.besuPluginContext)
         .setHistoryExpiryPruneEnabled(getDataStorageConfiguration().getHistoryExpiryPruneEnabled())
-        .setBlobDBSettings(rocksDBPlugin.getBlobDBSettings())
-        .setRocksDbMaxOpenFiles(
-            rocksDBPlugin.getResolvedMaxOpenFiles(), rocksDBPlugin.isMaxOpenFilesExplicitlySet());
+        .setPluginConfigurationOverview(besuPluginContext.getConfigurationOverviewLines());
 
     return framed ? builder.build() : builder.buildCompact();
   }
@@ -3224,15 +3462,6 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
    */
   public Runner getRunner() {
     return this.runner;
-  }
-
-  /**
-   * returns rocksDBPlugin for Ephemery restart.
-   *
-   * @return rocksDBPlugin
-   */
-  public RocksDBPlugin getRocksDBPlugin() {
-    return this.rocksDBPlugin;
   }
 
   /**

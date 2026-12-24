@@ -29,6 +29,8 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
+import org.apache.tuweni.bytes.Bytes;
+
 public interface BlockchainStorage {
 
   Optional<Hash> getChainHead();
@@ -43,7 +45,19 @@ public interface BlockchainStorage {
 
   Optional<BlockBody> getBlockBody(Hash blockHash);
 
+  Optional<Bytes> getBlockBodyRlp(Hash blockHash);
+
   Optional<BlockAccessList> getBlockAccessList(Hash blockHash);
+
+  Optional<Bytes> getBlockAccessListRlp(Hash blockHash);
+
+  /**
+   * Decodes a block access list in the format {@link Updater#putBlockAccessList} stores it.
+   *
+   * @param rlp The stored RLP.
+   * @return The decoded block access list.
+   */
+  BlockAccessList decodeBlockAccessList(Bytes rlp);
 
   Optional<List<TransactionReceipt>> getTransactionReceipts(Hash blockHash);
 
@@ -54,6 +68,8 @@ public interface BlockchainStorage {
   Optional<TransactionLocation> getTransactionLocation(Hash transactionHash);
 
   Optional<Hash> getTransactionHashBySenderAndNonce(Address sender, long nonce);
+
+  Optional<InclusionListStatus> getInclusionListStatus(Hash blockHash);
 
   /**
    * Returns the block from which a sync stored every body and receipts up to the chain head, or
@@ -71,6 +87,26 @@ public interface BlockchainStorage {
     return updater();
   }
 
+  /**
+   * Returns an updater committed as one write batch whose block data skips the write-ahead log: a
+   * crash, or closing the storage, loses it until {@link #flush()} returns. For blocks that can be
+   * downloaded again.
+   */
+  default Updater unloggedBatchUpdater() {
+    return batchUpdater();
+  }
+
+  /** Writes the block data held in memory to disk, and returns once it is there. */
+  default void flush() {}
+
+  /**
+   * Returns whether the storage is behind with putting the block data on disk. Storing more while
+   * it is can make the storage stop every write, the import of a block included.
+   */
+  default boolean isBehindOnWrites() {
+    return false;
+  }
+
   interface Updater {
 
     void putBlockHeader(Hash blockHash, BlockHeader blockHeader);
@@ -79,7 +115,14 @@ public interface BlockchainStorage {
 
     void putSyncBlockBody(Hash blockHash, SyncBlockBody blockBody);
 
-    void putBlockAccessList(Hash blockHash, BlockAccessList blockAccessList);
+    /**
+     * Puts the supplied block access list in the database against the supplied block hash.
+     *
+     * @param blockHash The block hash to store the block access list against
+     * @param blockAccessList The block access list to be stored
+     * @return The RLP that was stored
+     */
+    Bytes putBlockAccessList(Hash blockHash, BlockAccessList blockAccessList);
 
     void putSyncBlockAccessList(Hash blockHash, SyncBlockAccessList syncBlockAccessList);
 
@@ -138,6 +181,10 @@ public interface BlockchainStorage {
     void removeTransactionHashBySenderAndNonce(Address sender, long nonce);
 
     void removeTotalDifficulty(final Hash blockHash);
+
+    void removeInclusionListStatus(Hash blockHash);
+
+    void putInclusionListStatus(Hash blockHash, InclusionListStatus inclusionListStatus);
 
     void commit();
 

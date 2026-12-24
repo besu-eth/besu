@@ -14,6 +14,8 @@
  */
 package org.hyperledger.besu.evm.processor;
 
+import static com.google.common.base.Preconditions.checkState;
+
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.evm.Code;
@@ -21,7 +23,6 @@ import org.hyperledger.besu.evm.EVM;
 import org.hyperledger.besu.evm.ModificationNotAllowedException;
 import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.frame.MessageFrame;
-import org.hyperledger.besu.evm.tracing.OperationTracer;
 
 import java.util.ArrayList;
 import java.util.Set;
@@ -46,15 +47,15 @@ import org.slf4j.LoggerFactory;
  * </tr>
  * <tr>
  * <td>{@link MessageFrame.State#NOT_STARTED}</td>
- * <td>{@link AbstractMessageProcessor#start(MessageFrame, OperationTracer)}</td>
+ * <td>{@link AbstractMessageProcessor#start(MessageFrame)}</td>
  * </tr>
  * <tr>
  * <td>{@link MessageFrame.State#CODE_EXECUTING}</td>
- * <td>{@link AbstractMessageProcessor#codeExecute(MessageFrame, OperationTracer)}</td>
+ * <td>{@link AbstractMessageProcessor#codeExecute(MessageFrame)}</td>
  * </tr>
  * <tr>
  * <td>{@link MessageFrame.State#CODE_SUCCESS}</td>
- * <td>{@link AbstractMessageProcessor#codeSuccess(MessageFrame, OperationTracer)}</td>
+ * <td>{@link AbstractMessageProcessor#codeSuccess(MessageFrame)}</td>
  * </tr>
  * <tr>
  * <td>{@link MessageFrame.State#COMPLETED_FAILED}</td>
@@ -71,7 +72,7 @@ public abstract class AbstractMessageProcessor {
 
   // List of addresses to force delete when they are touched but empty
   // when the state changes in the message are were not meant to be committed.
-  private final Set<? super Address> forceDeleteAccountsWhenEmpty;
+  final Set<Address> forceDeleteAccountsWhenEmpty;
   final EVM evm;
 
   /**
@@ -96,20 +97,29 @@ public abstract class AbstractMessageProcessor {
   }
 
   /**
+   * Returns whether a call to an account with an EIP-7702 delegation designator runs the code of
+   * the delegation target.
+   *
+   * @return true from Prague on
+   * @see EVM#followsCodeDelegation()
+   */
+  public boolean followsCodeDelegation() {
+    return evm.followsCodeDelegation();
+  }
+
+  /**
    * Start.
    *
    * @param frame the frame
-   * @param operationTracer the operation tracer
    */
-  protected abstract void start(MessageFrame frame, final OperationTracer operationTracer);
+  protected abstract void start(MessageFrame frame);
 
   /**
    * Gets called when the message frame code executes successfully.
    *
    * @param frame The message frame
-   * @param operationTracer The tracer recording execution
    */
-  protected abstract void codeSuccess(MessageFrame frame, final OperationTracer operationTracer);
+  protected abstract void codeSuccess(MessageFrame frame);
 
   private void clearAccumulatedStateBesidesGasAndOutput(final MessageFrame frame) {
     final var worldUpdater = frame.getWorldUpdater();
@@ -165,7 +175,7 @@ public abstract class AbstractMessageProcessor {
     handleStateGasOnFrameFailure(frame);
 
     frame.setState(MessageFrame.State.COMPLETED_FAILED);
-    traceFrameExit(frame, "HALT");
+    logFrameExit(frame, "HALT");
     frame.clearGasRemaining();
     frame.clearOutputData();
   }
@@ -179,7 +189,7 @@ public abstract class AbstractMessageProcessor {
     handleStateGasOnFrameFailure(frame);
 
     frame.setState(MessageFrame.State.COMPLETED_FAILED);
-    traceFrameExit(frame, "REVERT");
+    logFrameExit(frame, "REVERT");
   }
 
   /**
@@ -189,13 +199,13 @@ public abstract class AbstractMessageProcessor {
    */
   private void completedSuccess(final MessageFrame frame) {
     frame.getWorldUpdater().commit();
-    traceFrameExit(frame, "SUCCESS");
+    logFrameExit(frame, "SUCCESS");
     frame.getMessageFrameStack().removeFirst();
     frame.notifyCompletion();
     frame.releaseStackV2();
   }
 
-  private static void traceFrameExit(final MessageFrame frame, final String status) {
+  private static void logFrameExit(final MessageFrame frame, final String status) {
     if (LOG.isTraceEnabled()) {
       final var contractAddress = frame.getContractAddress();
       LOG.trace(
@@ -224,11 +234,10 @@ public abstract class AbstractMessageProcessor {
    * Executes the message frame code until it halts.
    *
    * @param frame The message frame
-   * @param operationTracer The tracer recording execution
    */
-  private void codeExecute(final MessageFrame frame, final OperationTracer operationTracer) {
+  private void codeExecute(final MessageFrame frame) {
     try {
-      evm.runToHalt(frame, operationTracer);
+      evm.runToHalt(frame);
     } catch (final ModificationNotAllowedException e) {
       frame.setState(MessageFrame.State.REVERT);
     }
@@ -238,38 +247,31 @@ public abstract class AbstractMessageProcessor {
    * Process.
    *
    * @param frame the frame
-   * @param operationTracer the operation tracer
    */
-  public void process(final MessageFrame frame, final OperationTracer operationTracer) {
+  public void process(final MessageFrame frame) {
     if (LOG.isTraceEnabled() && frame.getState() == MessageFrame.State.NOT_STARTED) {
-      final var contractAddress = frame.getContractAddress();
-      LOG.trace(
-          "EIP-8037 FRAME_ENTER depth={} contractAddress={} gasLimit={} reservoir={} stateGasUsed={}",
-          frame.getDepth(),
-          contractAddress == null ? "" : contractAddress.toHexString(),
-          frame.getRemainingGas(),
-          frame.getStateGasReservoir(),
-          frame.getStateGasUsed());
+      logFrameEnter(frame);
     }
-    if (operationTracer != null) {
-      if (frame.getState() == MessageFrame.State.NOT_STARTED) {
-        operationTracer.traceContextEnter(frame);
-        start(frame, operationTracer);
-      } else {
-        operationTracer.traceContextReEnter(frame);
+    final boolean isTracingEnabled = frame.isTracingEnabled();
+    if (frame.getState() == MessageFrame.State.NOT_STARTED) {
+      if (isTracingEnabled) {
+        frame.getOperationTracer().traceContextEnter(frame);
       }
+      start(frame);
+    } else if (isTracingEnabled) {
+      frame.getOperationTracer().traceContextReEnter(frame);
     }
 
     final boolean wasCodeExecuting = (frame.getState() == MessageFrame.State.CODE_EXECUTING);
     if (wasCodeExecuting) {
-      codeExecute(frame, operationTracer);
+      codeExecute(frame);
 
       if (frame.getState() == MessageFrame.State.CODE_SUSPENDED) {
         return;
       }
 
       if (frame.getState() == MessageFrame.State.CODE_SUCCESS) {
-        codeSuccess(frame, operationTracer);
+        codeSuccess(frame);
       }
     }
 
@@ -281,18 +283,58 @@ public abstract class AbstractMessageProcessor {
       revert(frame);
     }
 
+    // at this stage there's no other frame state than not COMPLETED_*
+    if (isTracingEnabled) {
+      frame.getOperationTracer().traceContextExit(frame);
+    }
+
     if (frame.getState() == MessageFrame.State.COMPLETED_SUCCESS) {
-      if (operationTracer != null) {
-        operationTracer.traceContextExit(frame);
-      }
       completedSuccess(frame);
-    }
-    if (frame.getState() == MessageFrame.State.COMPLETED_FAILED) {
-      if (operationTracer != null) {
-        operationTracer.traceContextExit(frame);
-      }
+    } else if (frame.getState() == MessageFrame.State.COMPLETED_FAILED) {
       completedFailed(frame);
+    } else {
+      throw new IllegalStateException("illegal frame state: " + frame.getState());
     }
+  }
+
+  /**
+   * Fails a frame that ran out of gas before it started, without executing it. It goes through the
+   * same halt path as a frame that runs out of gas while executing, and tracers still see it enter
+   * and exit like any other failed call.
+   *
+   * @param frame the frame, not started and with its exceptional halt reason already set
+   * @throws IllegalStateException if the frame has started or has no exceptional halt reason
+   */
+  public void haltBeforeStart(final MessageFrame frame) {
+    checkState(
+        frame.getState() == MessageFrame.State.NOT_STARTED,
+        "Frame already started, state %s",
+        frame.getState());
+    checkState(
+        frame.getExceptionalHaltReason().isPresent(), "Frame has no exceptional halt reason");
+    if (LOG.isTraceEnabled()) {
+      logFrameEnter(frame);
+    }
+    boolean isTracingEnabled = frame.isTracingEnabled();
+    if (isTracingEnabled) {
+      frame.getOperationTracer().traceContextEnter(frame);
+    }
+    exceptionalHalt(frame);
+    if (isTracingEnabled) {
+      frame.getOperationTracer().traceContextExit(frame);
+    }
+    completedFailed(frame);
+  }
+
+  private static void logFrameEnter(final MessageFrame frame) {
+    final var contractAddress = frame.getContractAddress();
+    LOG.trace(
+        "EIP-8037 FRAME_ENTER depth={} contractAddress={} gasLimit={} reservoir={} stateGasUsed={}",
+        frame.getDepth(),
+        contractAddress == null ? "" : contractAddress.toHexString(),
+        frame.getRemainingGas(),
+        frame.getStateGasReservoir(),
+        frame.getStateGasUsed());
   }
 
   /**

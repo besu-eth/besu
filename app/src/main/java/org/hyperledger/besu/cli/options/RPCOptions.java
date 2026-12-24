@@ -42,6 +42,24 @@ public class RPCOptions {
       description = "Web socket timeout in seconds (default: ${DEFAULT-VALUE})")
   private final Long wsTimeoutSec = TimeoutOptions.defaultOptions().getTimeoutSeconds();
 
+  @CommandLine.Option(
+      hidden = true,
+      names = {"--Xrpc-max-request-token-count"},
+      description =
+          "Maximum number of JSON tokens decoded from a single JSON-RPC, Engine API, WebSocket or"
+              + " GraphQL request, a non-positive value disables the limit (default: ${DEFAULT-VALUE})")
+  private final Long maxRequestTokenCount = JsonRpcConfiguration.DEFAULT_MAX_REQUEST_TOKEN_COUNT;
+
+  @CommandLine.Option(
+      hidden = true,
+      names = {"--Xengine-rpc-max-active-request-bytes"},
+      description =
+          "Maximum total size in bytes of the Engine API HTTP request bodies processed at once;"
+              + " a request that would exceed it is answered with HTTP 429. A non-positive value"
+              + " disables the limit (default: ${DEFAULT-VALUE})")
+  private final Long engineMaxActiveRequestBytes =
+      JsonRpcConfiguration.DEFAULT_ENGINE_MAX_ACTIVE_REQUEST_BYTES;
+
   /** Default Constructor. */
   RPCOptions() {}
 
@@ -79,5 +97,23 @@ public class RPCOptions {
    */
   public Long getWsTimeoutSec() {
     return wsTimeoutSec;
+  }
+
+  /**
+   * Gets the maximum number of JSON tokens decoded from a single request.
+   *
+   * @return the maximum request token count, non-positive if unlimited
+   */
+  public Long getMaxRequestTokenCount() {
+    return maxRequestTokenCount;
+  }
+
+  /**
+   * Gets the maximum total body size of the Engine API HTTP requests processed at once.
+   *
+   * @return the maximum total in-flight engine request body bytes, non-positive if unlimited
+   */
+  public Long getEngineMaxActiveRequestBytes() {
+    return engineMaxActiveRequestBytes;
   }
 }

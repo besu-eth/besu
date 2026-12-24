@@ -240,11 +240,16 @@ public abstract class PathBasedWorldState
         .addArgument(() -> Optional.ofNullable(blockHeader))
         .log();
 
+    // no other writer races a persist, so it needs no conflict checks
     final BonsaiWorldStateKeyValueStorage.Updater stateUpdater =
-        worldStateKeyValueStorage.updater();
+        worldStateKeyValueStorage.batchUpdater();
     try {
       final StateRootComputation computation = committer.compute(this, blockHeader, accumulator);
       if (!isStorageFrozen()) {
+        // Trie-disabled persists write no trie nodes, so skip the trie-node strategy hook.
+        if (blockHeader != null && !isTrieDisabled()) {
+          stateUpdater.beginBlockPersist(blockHeader);
+        }
         computation.applyTo(stateUpdater);
       }
       final Hash calculatedRootHash = computation.root();

@@ -27,6 +27,7 @@ import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.Transaction;
+import org.hyperledger.besu.ethereum.eth.manager.EthScheduler;
 import org.hyperledger.besu.ethereum.eth.transactions.BlobCache;
 import org.hyperledger.besu.ethereum.eth.transactions.PendingTransaction;
 import org.hyperledger.besu.ethereum.eth.transactions.PendingTransactions;
@@ -46,7 +47,7 @@ import org.hyperledger.besu.plugin.services.metrics.Counter;
 import org.hyperledger.besu.plugin.services.metrics.LabelledMetric;
 
 import java.time.Clock;
-import java.time.temporal.ChronoUnit;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Iterator;
@@ -94,18 +95,21 @@ public abstract class AbstractPendingTransactionsSorter implements PendingTransa
   protected final Supplier<BlockHeader> chainHeadHeaderSupplier;
   private final TransactionEventNotifier.Emitter eventEmitter;
   private final BlobCache blobCache;
+  private final EthScheduler ethScheduler;
 
   public AbstractPendingTransactionsSorter(
       final TransactionPoolConfiguration poolConfig,
       final Clock clock,
       final MetricsSystem metricsSystem,
       final Supplier<BlockHeader> chainHeadHeaderSupplier,
-      final TransactionEventNotifier.Emitter eventEmitter) {
+      final TransactionEventNotifier.Emitter eventEmitter,
+      final EthScheduler ethScheduler) {
     this.poolConfig = poolConfig;
     this.pendingTransactions = new ConcurrentHashMap<>(poolConfig.getTxPoolMaxSize());
     this.clock = clock;
     this.chainHeadHeaderSupplier = chainHeadHeaderSupplier;
     this.eventEmitter = eventEmitter;
+    this.ethScheduler = ethScheduler;
     this.transactionReplacementHandler =
         new TransactionPoolReplacementHandler(
             poolConfig.getPriceBump(), poolConfig.getBlobPriceBump());
@@ -143,22 +147,31 @@ public abstract class AbstractPendingTransactionsSorter implements PendingTransa
 
   @Override
   public void evictOldTransactions() {
-    final long removeTransactionsBefore =
-        clock
-            .instant()
-            .minus(poolConfig.getPendingTxRetentionPeriod(), ChronoUnit.HOURS)
-            .toEpochMilli();
+    final Duration retention = poolConfig.getPendingTxRetentionDuration();
+    final long removeTransactionsBefore = clock.instant().minus(retention).toEpochMilli();
 
-    pendingTransactions.values().stream()
-        .filter(transaction -> transaction.getAddedAt() < removeTransactionsBefore)
-        .forEach(
-            transactionInfo -> {
-              LOG.atTrace()
-                  .setMessage("Evicted {} due to age")
-                  .addArgument(transactionInfo::toTraceLog)
-                  .log();
-              removeTransaction(transactionInfo, TIMED_EVICTION);
-            });
+    final long evictedCount =
+        pendingTransactions.values().stream()
+            .filter(transaction -> transaction.getAddedAt() < removeTransactionsBefore)
+            .filter(
+                transactionInfo -> {
+                  LOG.atTrace()
+                      .setMessage("Evicted {} due to age")
+                      .addArgument(transactionInfo::toTraceLog)
+                      .log();
+                  return removeTransaction(transactionInfo, TIMED_EVICTION);
+                })
+            .count();
+
+    // logged at INFO, since silently evicting txs that can never be mined makes problems hard to
+    // diagnose
+    if (evictedCount > 0) {
+      LOG.info(
+          "Evicted {} transaction(s) from the pool as they exceeded the configured retention"
+              + " period of {} seconds",
+          evictedCount,
+          retention.toSeconds());
+    }
   }
 
   @Override
@@ -193,7 +206,7 @@ public abstract class AbstractPendingTransactionsSorter implements PendingTransa
     return transactionAddedStatus;
   }
 
-  void removeTransaction(
+  boolean removeTransaction(
       final PendingTransaction pendingTransaction, final SequencedRemovalReason reason) {
     // notify while holding the lock, so that the events are notified in the order they happen, and
     // only if this pending tx is still in the pool, since it could have been removed already, and
@@ -202,8 +215,10 @@ public abstract class AbstractPendingTransactionsSorter implements PendingTransa
       if (pendingTransaction.equals(pendingTransactions.get(pendingTransaction.getHash()))) {
         removeTransaction(pendingTransaction.getTransaction(), false);
         eventEmitter.notifyPendingTransactionDropped(pendingTransaction, reason);
+        return true;
       }
     }
+    return false;
   }
 
   @Override
@@ -213,7 +228,35 @@ public abstract class AbstractPendingTransactionsSorter implements PendingTransa
       final List<Transaction> reorgTransactions,
       final FeeMarket feeMarket) {
     synchronized (lock) {
+      reorgTransactions.forEach(this::transactionReorged);
       confirmedTransactions.forEach(this::transactionAddedToBlock);
+      manageBlockAdded(blockHeader);
+    }
+  }
+
+  @Override
+  public void manageDeepChainReorg(
+      final BlockHeader blockHeader,
+      final Map<Address, Long> senderNonces,
+      final FeeMarket feeMarket) {
+    synchronized (lock) {
+      senderNonces.forEach(
+          (sender, nonce) -> {
+            final PendingTransactionsForSender senderTxs = transactionsBySender.get(sender);
+            if (senderTxs != null) {
+              senderTxs
+                  .streamPendingTransactions()
+                  .filter(pendingTx -> pendingTx.getNonce() < nonce)
+                  .map(PendingTransaction::getTransaction)
+                  .toList()
+                  .forEach(this::transactionAddedToBlock);
+              final PendingTransactionsForSender remaining = transactionsBySender.get(sender);
+              if (remaining != null) {
+                remaining.updateCurrentNonce(nonce);
+              }
+            }
+          });
+
       manageBlockAdded(blockHeader);
     }
   }
@@ -221,7 +264,22 @@ public abstract class AbstractPendingTransactionsSorter implements PendingTransa
   protected abstract void manageBlockAdded(final BlockHeader blockHeader);
 
   public void transactionAddedToBlock(final Transaction transaction) {
-    removeTransaction(transaction, true);
+    synchronized (lock) {
+      removeTransaction(transaction, true);
+      final PendingTransactionsForSender senderTxs =
+          transactionsBySender.get(transaction.getSender());
+      if (senderTxs != null) {
+        senderTxs.advanceNoncePast(transaction.getNonce());
+      }
+    }
+  }
+
+  private void transactionReorged(final Transaction transaction) {
+    final PendingTransactionsForSender senderTxs =
+        transactionsBySender.get(transaction.getSender());
+    if (senderTxs != null) {
+      senderTxs.rewindNonceTo(transaction.getNonce());
+    }
   }
 
   private void incrementTransactionRemovedCounter(
@@ -260,17 +318,64 @@ public abstract class AbstractPendingTransactionsSorter implements PendingTransa
 
     final var selectionResults = selector.evaluatePendingTransactions(candidateTxs);
 
-    for (final var selectionResult : selectionResults.entrySet()) {
-      final var pendingTransaction = selectionResult.getKey();
-      final var result = selectionResult.getValue();
+    // results are processed asynchronously, and the result of a tx whose evaluation is still
+    // running after a timeout or a cancellation, only once it completes
+    selectionResults.forEach(
+        (pendingTransaction, futureResult) ->
+            futureResult
+                .thenAcceptAsync(
+                    result -> processSelectionResult(pendingTransaction, result),
+                    ethScheduler::executeServiceTask)
+                .exceptionally(
+                    throwable -> {
+                      LOG.warn(
+                          "Selection result of transaction {} not processed",
+                          pendingTransaction.getHash(),
+                          throwable);
+                      return null;
+                    }));
+  }
 
-      if (result.discard()) {
-        synchronized (lock) {
-          removeTransaction(pendingTransaction, INVALID);
-        }
-        logDiscardedTransaction(pendingTransaction, result);
+  private void processSelectionResult(
+      final PendingTransaction pendingTransaction, final TransactionSelectionResult result) {
+    if (result.discard()) {
+      synchronized (lock) {
+        removeTransaction(pendingTransaction, INVALID);
       }
+      logDiscardedTransaction(pendingTransaction, result);
+    } else if (result.penalize()) {
+      penalizeTransaction(pendingTransaction, result);
     }
+  }
+
+  /**
+   * A transaction whose selection result asks for it to be penalized (e.g. because its execution
+   * did not complete in the allotted time) is moved to the back of the selection order so it
+   * doesn't semi-permanently block newer, smaller transactions from being selected. If it is never
+   * successfully selected it is eventually removed when the TX pool retention period expires.
+   *
+   * @param pendingTransaction the evaluated transaction
+   * @param result the reason why it was not selected
+   */
+  private void penalizeTransaction(
+      final PendingTransaction pendingTransaction, final TransactionSelectionResult result) {
+    synchronized (lock) {
+      // the tx could have been removed or replaced while the selection was running
+      if (!pendingTransaction.equals(pendingTransactions.get(pendingTransaction.getHash()))) {
+        return;
+      }
+      // the score is part of the prioritization order, so the tx must be removed from the
+      // ordered structures before it is changed, and re-inserted afterwards
+      removePrioritizedTransaction(pendingTransaction);
+      pendingTransaction.decrementScore();
+      prioritizeTransaction(pendingTransaction);
+    }
+    LOG.atDebug()
+        .setMessage("Transaction {} penalized by block selection with result {}, new score {}")
+        .addArgument(pendingTransaction::getHash)
+        .addArgument(result)
+        .addArgument(pendingTransaction::getScore)
+        .log();
   }
 
   private void logDiscardedTransaction(
@@ -292,7 +397,7 @@ public abstract class AbstractPendingTransactionsSorter implements PendingTransa
 
   private AccountTransactionOrder createSenderTransactionOrder(final Address address) {
     return new AccountTransactionOrder(
-        transactionsBySender.get(address).streamPendingTransactions());
+        transactionsBySender.get(address).streamPendingTransactionsBeforeGap());
   }
 
   private TransactionAddedResult addTransactionForSenderAndNonce(

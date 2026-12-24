@@ -15,28 +15,37 @@
 package org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods;
 
 import org.hyperledger.besu.datatypes.AccessListEntry;
+import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.ethereum.api.jsonrpc.RpcMethod;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.JsonRpcRequestContext;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.CreateAccessListResult;
 import org.hyperledger.besu.ethereum.api.query.BlockchainQueries;
 import org.hyperledger.besu.ethereum.core.ProcessableBlockHeader;
+import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
 import org.hyperledger.besu.ethereum.transaction.CallParameter;
 import org.hyperledger.besu.ethereum.transaction.ImmutableCallParameter;
 import org.hyperledger.besu.ethereum.transaction.TransactionSimulator;
 import org.hyperledger.besu.ethereum.transaction.TransactionSimulatorResult;
 import org.hyperledger.besu.evm.tracing.AccessListOperationTracer;
 
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Function;
 
 public class EthCreateAccessList extends AbstractEstimateGas {
 
+  private final ProtocolSchedule protocolSchedule;
+
   public EthCreateAccessList(
-      final BlockchainQueries blockchainQueries, final TransactionSimulator transactionSimulator) {
+      final BlockchainQueries blockchainQueries,
+      final TransactionSimulator transactionSimulator,
+      final ProtocolSchedule protocolSchedule) {
     super(blockchainQueries, transactionSimulator);
+    this.protocolSchedule = protocolSchedule;
   }
 
   @Override
@@ -53,28 +62,58 @@ public class EthCreateAccessList extends AbstractEstimateGas {
       final long gasLimitUpperBound,
       final long minTxCost) {
 
-    final AccessListOperationTracer tracer = AccessListOperationTracer.create();
+    final Set<Address> excludedAddresses = excludedAddresses(callParams, blockHeader);
+    final CallParameter accessListCallParams = withAccessList(callParams);
+    final AccessListOperationTracer tracer = AccessListOperationTracer.create(excludedAddresses);
     if (attemptOptimisticSimulationWithMinimumBlockGasUsed(
-        minTxCost, callParams, simulationFunction, tracer)) {
+        minTxCost, accessListCallParams, simulationFunction, tracer)) {
       return new CreateAccessListResult(tracer.getAccessList(), minTxCost);
     }
     // Otherwise, do the calculation with the provided gasLimit
     final Optional<TransactionSimulatorResult> firstResult =
-        simulationFunction.simulate(overrideGasLimit(callParams, gasLimitUpperBound), tracer);
+        simulationFunction.simulate(
+            overrideGasLimit(accessListCallParams, gasLimitUpperBound), tracer);
 
     // if the call accessList is different from the simulation result, calculate gas and return
     if (shouldProcessWithAccessListOverride(callParams, tracer)) {
       final AccessListSimulatorResult result =
           processTransactionWithAccessListOverride(
-              callParams, gasLimitUpperBound, tracer.getAccessList(), simulationFunction);
+              accessListCallParams,
+              gasLimitUpperBound,
+              tracer.getAccessList(),
+              simulationFunction,
+              excludedAddresses);
       return createResponse(requestContext, result);
     } else {
       return createResponse(requestContext, new AccessListSimulatorResult(firstResult, tracer));
     }
   }
 
+  private Set<Address> excludedAddresses(
+      final CallParameter callParams, final ProcessableBlockHeader blockHeader) {
+    final Set<Address> excluded = new HashSet<>();
+    callParams.getSender().ifPresent(excluded::add);
+    callParams.getTo().ifPresent(excluded::add);
+    excluded.addAll(
+        protocolSchedule
+            .getByBlockHeader(blockHeader)
+            .getPrecompileContractRegistry()
+            .getPrecompileAddresses());
+    return excluded;
+  }
+
+  private CallParameter withAccessList(final CallParameter callParams) {
+    if (callParams.getAccessList().isPresent()) {
+      return callParams;
+    }
+    return ImmutableCallParameter.builder().from(callParams).accessList(List.of()).build();
+  }
+
   private Object createResponse(
       final JsonRpcRequestContext requestContext, final AccessListSimulatorResult result) {
+    if (result.result().isPresent() && result.result().get().isInvalid()) {
+      return errorResponse(requestContext, result.result().get());
+    }
     return result
         .result()
         .map(createResponse(result.tracer()))
@@ -112,9 +151,10 @@ public class EthCreateAccessList extends AbstractEstimateGas {
       final CallParameter callParameter,
       final long gasLimit,
       final List<AccessListEntry> accessList,
-      final TransactionSimulationFunction simulationFunction) {
+      final TransactionSimulationFunction simulationFunction,
+      final Set<Address> excludedAddresses) {
 
-    final AccessListOperationTracer tracer = AccessListOperationTracer.create();
+    final AccessListOperationTracer tracer = AccessListOperationTracer.create(excludedAddresses);
     final CallParameter modifiedCallParameter =
         overrideAccessList(callParameter, gasLimit, accessList);
 

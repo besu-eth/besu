@@ -26,7 +26,6 @@ import org.hyperledger.besu.evm.contractvalidation.PrefixCodeRule;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.evm.testutils.TestMessageFrameBuilder;
-import org.hyperledger.besu.evm.tracing.OperationTracer;
 
 import java.util.Collections;
 
@@ -54,7 +53,7 @@ class ContractCreationProcessorTest
     messageFrame.setOutputData(contractCode);
     messageFrame.setGasRemaining(10600L);
 
-    processor.codeSuccess(messageFrame, OperationTracer.NO_TRACING);
+    processor.codeSuccess(messageFrame);
     // EIP-8037: validation failures use EXCEPTIONAL_HALT so handleStateGasHalt refunds
     // execution state gas to the reservoir; gasRemaining is cleared by exceptionalHalt() in
     // process(), not codeSuccess() in isolation.
@@ -70,7 +69,7 @@ class ContractCreationProcessorTest
     messageFrame.setOutputData(contractCode);
     messageFrame.setGasRemaining(10600L);
 
-    processor.codeSuccess(messageFrame, OperationTracer.NO_TRACING);
+    processor.codeSuccess(messageFrame);
     assertThat(messageFrame.getState()).isEqualTo(COMPLETED_SUCCESS);
   }
 
@@ -82,7 +81,7 @@ class ContractCreationProcessorTest
     messageFrame.setOutputData(contractCode);
     messageFrame.setGasRemaining(10600L);
 
-    processor.codeSuccess(messageFrame, OperationTracer.NO_TRACING);
+    processor.codeSuccess(messageFrame);
     assertThat(messageFrame.getState()).isEqualTo(COMPLETED_SUCCESS);
   }
 
@@ -101,7 +100,7 @@ class ContractCreationProcessorTest
     messageFrame.setOutputData(contractCode);
     messageFrame.setGasRemaining(10_000_000L);
 
-    processor.codeSuccess(messageFrame, OperationTracer.NO_TRACING);
+    processor.codeSuccess(messageFrame);
     // EIP-8037: validation failures use EXCEPTIONAL_HALT so handleStateGasHalt refunds
     // execution state gas to the reservoir; gasRemaining is cleared by exceptionalHalt() in
     // process(), not codeSuccess() in isolation.
@@ -123,7 +122,7 @@ class ContractCreationProcessorTest
     messageFrame.setOutputData(contractCode);
     messageFrame.setGasRemaining(5_000_000L);
 
-    processor.codeSuccess(messageFrame, OperationTracer.NO_TRACING);
+    processor.codeSuccess(messageFrame);
     assertThat(messageFrame.getState()).isEqualTo(COMPLETED_SUCCESS);
   }
 
@@ -142,7 +141,7 @@ class ContractCreationProcessorTest
     messageFrame.setOutputData(contractCode);
     messageFrame.setGasRemaining(10_000_000L);
 
-    processor.codeSuccess(messageFrame, OperationTracer.NO_TRACING);
+    processor.codeSuccess(messageFrame);
     // EIP-8037: validation failures use EXCEPTIONAL_HALT so handleStateGasHalt refunds
     // execution state gas to the reservoir; gasRemaining is cleared by exceptionalHalt() in
     // process(), not codeSuccess() in isolation.
@@ -165,7 +164,7 @@ class ContractCreationProcessorTest
     // EIP-7954: 64KiB code deposit costs 200 * 0x10000 = 13_107_200 execution gas.
     messageFrame.setGasRemaining(15_000_000L);
 
-    processor.codeSuccess(messageFrame, OperationTracer.NO_TRACING);
+    processor.codeSuccess(messageFrame);
     assertThat(messageFrame.getState()).isEqualTo(COMPLETED_SUCCESS);
   }
 
@@ -183,7 +182,7 @@ class ContractCreationProcessorTest
     messageFrame.setOutputData(contractCode);
     messageFrame.setGasRemaining(10_000_000L);
 
-    processor.codeSuccess(messageFrame, OperationTracer.NO_TRACING);
+    processor.codeSuccess(messageFrame);
     assertThat(messageFrame.getState()).isEqualTo(COMPLETED_SUCCESS);
   }
 
@@ -195,7 +194,7 @@ class ContractCreationProcessorTest
     messageFrame.setOutputData(contractCode);
     messageFrame.setGasRemaining(5_000_000L);
 
-    processor.codeSuccess(messageFrame, OperationTracer.NO_TRACING);
+    processor.codeSuccess(messageFrame);
     assertThat(messageFrame.getState()).isEqualTo(COMPLETED_SUCCESS);
   }
 

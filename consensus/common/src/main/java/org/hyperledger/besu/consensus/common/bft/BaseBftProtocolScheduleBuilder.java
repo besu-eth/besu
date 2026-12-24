@@ -19,9 +19,11 @@ import org.hyperledger.besu.config.GenesisConfigOptions;
 import org.hyperledger.besu.config.JsonBftConfigOptions;
 import org.hyperledger.besu.consensus.common.ForksSchedule;
 import org.hyperledger.besu.datatypes.Wei;
+import org.hyperledger.besu.ethereum.BlockValidator;
 import org.hyperledger.besu.ethereum.GasLimitCalculator;
 import org.hyperledger.besu.ethereum.MainnetBlockValidatorBuilder;
 import org.hyperledger.besu.ethereum.chain.BadBlockManager;
+import org.hyperledger.besu.ethereum.core.BlockImporter;
 import org.hyperledger.besu.ethereum.core.MiningConfiguration;
 import org.hyperledger.besu.ethereum.mainnet.BalConfiguration;
 import org.hyperledger.besu.ethereum.mainnet.BlockHeaderValidator;
@@ -39,6 +41,7 @@ import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.plugin.services.MetricsSystem;
 
 import java.math.BigInteger;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -127,6 +130,16 @@ public abstract class BaseBftProtocolScheduleBuilder {
   protected abstract BlockHeaderValidator.Builder createBlockHeaderRuleset(
       final BftConfigOptions config, final FeeMarket feeMarket);
 
+  /**
+   * Create the block importer of each protocol spec.
+   *
+   * @param blockValidator the block validator of the protocol spec
+   * @return the block importer
+   */
+  protected BlockImporter createBlockImporter(final BlockValidator blockValidator) {
+    return new MainnetBlockImporter(blockValidator);
+  }
+
   private ProtocolSpecBuilder applyBftChanges(
       final ProtocolSpecBuilder builder,
       final BftConfigOptions configOptions,
@@ -147,18 +160,44 @@ public abstract class BaseBftProtocolScheduleBuilder {
                 createBlockHeaderRuleset(configOptions, feeMarket))
         .blockBodyValidatorBuilder(MainnetBlockBodyValidator::new)
         .blockValidatorBuilder(MainnetBlockValidatorBuilder::frontier)
-        .blockImporterBuilder(MainnetBlockImporter::new)
+        .blockImporterBuilder(this::createBlockImporter)
         .difficultyCalculator((time, parent) -> BigInteger.ONE)
         // BFT is a PoA consensus, so specs must not be marked as PoS even when the network is
         // configured with an execution fork that is PoS on mainnet (Paris and later). Otherwise
         // any behaviour conditioned on ProtocolSpec.isPoS() would wrongly follow the PoS path.
         .isPoS(false)
+        // Same for slot duration: Paris overwrites the genesis block period with the PoS slot
+        // (default 12s). eth_estimateGas pending headers advance by getSlotDuration().toSeconds(),
+        // so keep the BFT block period here. eth_simulateV1 still uses a fixed PoS slot elsewhere.
+        // Block production itself still reads blockperiodseconds / xblockperiodmilliseconds
+        // from BftConfigOptions (BlockTimer), not from ProtocolSpec.slotDuration.
+        .slotDuration(blockPeriodDuration(configOptions))
         .blockHeaderFunctions(BftBlockHeaderFunctions.forOnchainBlock(bftExtraDataCodec))
         .blockRewardProcessor(BlockRewardProcessor.of(Wei.of(configOptions.getBlockRewardWei())))
         .withdrawalsValidator(new WithdrawalsValidator.NotApplicableWithdrawals())
         .miningBeneficiaryCalculator(
             header -> configOptions.getMiningBeneficiary().orElseGet(header::getCoinbase))
         .gasLimitCalculatorBuilder(createCustomGasCalculator(builder, configOptions));
+  }
+
+  /**
+   * Slot duration used by pending-block RPC. Prefer {@code xblockperiodmilliseconds} when set
+   * (test-only); otherwise {@code blockperiodseconds}.
+   *
+   * <p>{@link
+   * org.hyperledger.besu.ethereum.transaction.TransactionSimulator#simulatePendingBlockHeader()}
+   * advances the pending timestamp with {@link Duration#toSeconds()}, which truncates a sub-second
+   * period to 0 and would reuse the head timestamp. Cap the converted period at a minimum of 1
+   * second (ceiling of whole seconds) so estimate/simulate still move forward. Production block
+   * timing is unaffected: {@code BlockTimer} reads the raw config period.
+   */
+  private static Duration blockPeriodDuration(final BftConfigOptions configOptions) {
+    final long millis = configOptions.getBlockPeriodMilliseconds();
+    if (millis > 0) {
+      final long seconds = Math.max(1L, (millis + 999L) / 1000L);
+      return Duration.ofSeconds(seconds);
+    }
+    return Duration.ofSeconds(configOptions.getBlockPeriodSeconds());
   }
 
   private ProtocolSpecBuilder.GasLimitCalculatorBuilder createCustomGasCalculator(
@@ -180,14 +219,34 @@ public abstract class BaseBftProtocolScheduleBuilder {
               + ")");
     }
 
-    final long effectiveCap = cap == 0 ? Long.MAX_VALUE : cap;
-
-    final ProtocolSpecBuilder.GasLimitCalculatorBuilder delegateBuilder =
+    // Pass the raw configured cap. 0 disables the BFT override (keep fork caps); N > 0 overrides
+    // tx.gas, intrinsic/storage, and EIP-8037 execution-gas caps to N (can raise above
+    // Osaka/Amsterdam defaults). Do not rewrite 0 to Long.MAX_VALUE — that used to disable
+    // EIP-7825 via the "no cap" sentinel.
+    //
+    // ProtocolScheduleBuilder reuses the previous milestone's ProtocolSpecBuilder when inserting a
+    // BFT transition, so the builder may already carry an earlier fork's override. An explicit 0
+    // must unwrap those overrides; otherwise block N would keep the previous pertxgaslimit.
+    final ProtocolSpecBuilder.GasLimitCalculatorBuilder currentBuilder =
         builder.getGasLimitCalculatorBuilder();
+    if (cap == 0L) {
+      return (feeMarket, gasCalculator, blobSchedule) ->
+          unwrapBftTransactionGasLimitOverride(
+              currentBuilder.apply(feeMarket, gasCalculator, blobSchedule));
+    }
     return (feeMarket, gasCalculator, blobSchedule) -> {
       final GasLimitCalculator delegate =
-          delegateBuilder.apply(feeMarket, gasCalculator, blobSchedule);
-      return new TransactionGasLimitOverrideGasLimitCalculator(delegate, effectiveCap);
+          currentBuilder.apply(feeMarket, gasCalculator, blobSchedule);
+      return new TransactionGasLimitOverrideGasLimitCalculator(delegate, cap);
     };
+  }
+
+  private static GasLimitCalculator unwrapBftTransactionGasLimitOverride(
+      final GasLimitCalculator calculator) {
+    GasLimitCalculator current = calculator;
+    while (current instanceof TransactionGasLimitOverrideGasLimitCalculator override) {
+      current = override.getDelegate();
+    }
+    return current;
   }
 }

@@ -40,7 +40,23 @@ public class JsonRpcConfiguration {
   public static final long DEFAULT_HTTP_TIMEOUT_SEC =
       TimeoutOptions.defaultOptions().getTimeoutSeconds();
   public static final long DEFAULT_HTTP_STREAMING_TIMEOUT_SEC = 600; // 10 minutes
-  public static final long DEFAULT_MAX_REQUEST_CONTENT_LENGTH = 128 * 1024 * 1024; // 128MB
+  public static final long DEFAULT_MAX_REQUEST_CONTENT_LENGTH = 10 * 1024 * 1024; // 10MB
+  // The Engine API must accept large execution payloads (engine_newPayload), so its body limit is
+  // kept well above the main HTTP port's limit. The main port is unauthenticated by default, so its
+  // limit is kept small to bound the cost of parsing a hostile request into an in-memory node tree.
+  public static final long DEFAULT_ENGINE_MAX_REQUEST_CONTENT_LENGTH = 128 * 1024 * 1024; // 128MB
+  // Bounds the number of JSON tokens decoded from a single request, which is what the cost of
+  // parsing it scales with. Above the largest legitimate requests (a full batch, or an
+  // eth_simulateV1 with large state overrides filling the main body limit, is ~150k tokens), and
+  // engine payloads are token-sparse since transactions and the block access list are hex strings.
+  public static final long DEFAULT_MAX_REQUEST_TOKEN_COUNT = 500_000L;
+  // Bounds the total declared body size of the requests the engine port buffers or executes at
+  // once. Each in-flight request can hold its raw body, parsed JSON tree and decoded payload
+  // until its response is written, so this bound caps the memory those requests retain. Sized in
+  // bytes rather than requests so that any number of small calls pass while a handful of
+  // body-limit-sized payloads cannot accumulate: consensus clients put no cap of their own on
+  // concurrent small calls, but their large payloads arrive essentially one at a time.
+  public static final long DEFAULT_ENGINE_MAX_ACTIVE_REQUEST_BYTES = 512L * 1024 * 1024;
   public static final boolean DEFAULT_PRETTY_JSON_ENABLED = false;
 
   private boolean enabled;
@@ -58,6 +74,7 @@ public class JsonRpcConfiguration {
   private long httpTimeoutSec = DEFAULT_HTTP_TIMEOUT_SEC;
   private long httpStreamingTimeoutSec = DEFAULT_HTTP_STREAMING_TIMEOUT_SEC;
   private int maxActiveConnections;
+  private long maxActiveRequestBytes;
   private int maxBatchSize;
   private long maxRequestContentLength;
   private boolean prettyJsonEnabled;
@@ -87,6 +104,8 @@ public class JsonRpcConfiguration {
     config.setAuthenticationEnabled(true);
     config.setAuthenticationAlgorithm(JwtAlgorithm.HS256);
     config.setAuthenticationPublicKeyFile(null); // ephemeral key will be generated on startup.
+    config.setMaxRequestContentLength(DEFAULT_ENGINE_MAX_REQUEST_CONTENT_LENGTH);
+    config.setMaxActiveRequestBytes(DEFAULT_ENGINE_MAX_ACTIVE_REQUEST_BYTES);
     return config;
   }
 
@@ -234,6 +253,7 @@ public class JsonRpcConfiguration {
         .add("tlsConfiguration", tlsConfiguration)
         .add("httpTimeoutSec", httpTimeoutSec)
         .add("maxActiveConnections", maxActiveConnections)
+        .add("maxActiveRequestBytes", maxActiveRequestBytes)
         .add("maxBatchSize", maxBatchSize)
         .toString();
   }
@@ -282,8 +302,33 @@ public class JsonRpcConfiguration {
     this.maxActiveConnections = maxActiveConnections;
   }
 
+  /**
+   * Total declared body size, in bytes, that in-flight requests may hold at once; zero means
+   * unlimited.
+   */
+  public long getMaxActiveRequestBytes() {
+    return maxActiveRequestBytes;
+  }
+
+  public void setMaxActiveRequestBytes(final long maxActiveRequestBytes) {
+    this.maxActiveRequestBytes = maxActiveRequestBytes;
+  }
+
   public int getMaxBatchSize() {
     return maxBatchSize;
+  }
+
+  /**
+   * Whether a batch of {@code batchSize} requests exceeds {@code maxBatchSize}. Every JSON-RPC
+   * transport (HTTP, WebSocket and IPC) applies the limit through this check, so that they cannot
+   * drift apart; zero or less means no limit.
+   *
+   * @param maxBatchSize the maximum number of requests in a batch; zero or less means no limit
+   * @param batchSize the number of requests in the batch
+   * @return true if the batch exceeds the limit and must be rejected
+   */
+  public static boolean exceedsMaxBatchSize(final int maxBatchSize, final int batchSize) {
+    return maxBatchSize > 0 && batchSize > maxBatchSize;
   }
 
   public void setMaxBatchSize(final int maxBatchSize) {

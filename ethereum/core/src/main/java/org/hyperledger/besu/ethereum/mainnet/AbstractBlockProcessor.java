@@ -42,11 +42,13 @@ import org.hyperledger.besu.ethereum.mainnet.requests.RequestProcessingContext;
 import org.hyperledger.besu.ethereum.mainnet.requests.RequestProcessorCoordinator;
 import org.hyperledger.besu.ethereum.mainnet.systemcall.BlockProcessingContext;
 import org.hyperledger.besu.ethereum.processing.TransactionProcessingResult;
+import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 import org.hyperledger.besu.ethereum.trie.MerkleTrieException;
 import org.hyperledger.besu.ethereum.trie.common.StateRootMismatchException;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.BonsaiWorldState;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.accumulator.BonsaiWorldStateUpdateAccumulator;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
+import org.hyperledger.besu.evm.internal.EvmInterruptedException;
 import org.hyperledger.besu.evm.tracing.OperationTracer;
 import org.hyperledger.besu.evm.worldstate.StackedUpdater;
 import org.hyperledger.besu.evm.worldstate.WorldState;
@@ -54,7 +56,6 @@ import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 import org.hyperledger.besu.plugin.services.BlockImportTracerProvider;
 import org.hyperledger.besu.plugin.services.MetricsSystem;
-import org.hyperledger.besu.plugin.services.exception.StorageException;
 import org.hyperledger.besu.plugin.services.tracer.BlockAwareOperationTracer;
 import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
 import org.hyperledger.besu.plugin.services.worldstate.StateRootCommitter;
@@ -134,8 +135,8 @@ public abstract class AbstractBlockProcessor implements BlockProcessor {
     if (blockImportTracerProvider == null) {
       // fetch from context once, and keep.
       blockImportTracerProvider =
-          Optional.ofNullable(protocolContext.getPluginServiceManager())
-              .flatMap(serviceManager -> serviceManager.getService(BlockImportTracerProvider.class))
+          Optional.ofNullable(protocolContext.getPluginProvidedServices())
+              .flatMap(services -> services.lookup(BlockImportTracerProvider.class))
               // if block import tracer provider is not specified by plugin, default to no tracing
               .orElse(
                   ignored -> {
@@ -205,21 +206,11 @@ public abstract class AbstractBlockProcessor implements BlockProcessor {
       final Optional<AccessLocationTracker> preExecutionAccessLocationTracker =
           blockAccessListBuilder.map(
               b -> BlockAccessListBuilder.createPreExecutionAccessLocationTracker());
-      final BlockProcessingContext blockProcessingContext =
-          new BlockProcessingContext(
-              blockHeader,
-              worldState,
-              protocolSpec,
-              blockHashLookup,
-              !blockTracer.isEnabled() ? OperationTracer.NO_TRACING : blockTracer,
-              blockAccessListBuilder);
-      protocolSpec
-          .getPreExecutionProcessor()
-          .process(blockProcessingContext, preExecutionAccessLocationTracker);
-
       Optional<BlockHeader> maybeParentHeader =
           blockchain.getBlockHeader(blockHeader.getParentHash());
 
+      // The system calls see the same blob gas price as the transactions, so it is computed
+      // before them
       Wei blobGasPrice =
           maybeParentHeader
               .map(
@@ -229,6 +220,20 @@ public abstract class AbstractBlockProcessor implements BlockProcessor {
                           .blobGasPricePerGas(
                               calculateExcessBlobGasForParent(protocolSpec, parentHeader)))
               .orElse(Wei.ZERO);
+
+      final BlockProcessingContext blockProcessingContext =
+          new BlockProcessingContext(
+              blockHeader,
+              worldState,
+              protocolSpec,
+              blockHashLookup,
+              !blockTracer.isEnabled() ? OperationTracer.NO_TRACING : blockTracer,
+              blockAccessListBuilder,
+              miningBeneficiary,
+              blobGasPrice);
+      protocolSpec
+          .getPreExecutionProcessor()
+          .process(blockProcessingContext, preExecutionAccessLocationTracker);
 
       if (!context.isSequentialExecutionRequested()) {
         parallelProcessor =
@@ -262,6 +267,7 @@ public abstract class AbstractBlockProcessor implements BlockProcessor {
             cumulativeExecutionGasUsed,
             cumulativeStateGasUsed,
             protocolSpec)) {
+          resetWorldStateOnFailure(worldState);
           return BlockProcessingResult.INSUFFICIENT_BLOCK_GAS;
         }
 
@@ -280,6 +286,15 @@ public abstract class AbstractBlockProcessor implements BlockProcessor {
                 transactionLocationTracker);
 
         if (transactionProcessingResult.isInvalid()) {
+          if (isExecutionInterrupted(transactionProcessingResult)) {
+            // rethrown, as the transaction processor caught the interruption of this thread and
+            // turned it into an invalid result; the outer catch makes it a local failure and
+            // logs the block context
+            throw new EvmInterruptedException(
+                MessageFormat.format(
+                    "interrupted at transaction {0}",
+                    transaction.getHash().getBytes().toHexString()));
+          }
           String errorMessage =
               MessageFormat.format(
                   "Block processing error: transaction invalid {0}. Block {1} Transaction {2}",
@@ -287,9 +302,7 @@ public abstract class AbstractBlockProcessor implements BlockProcessor {
                   blockHeader.getHash().getBytes().toHexString(),
                   transaction.getHash().getBytes().toHexString());
           LOG.info(errorMessage);
-          if (worldState instanceof BonsaiWorldState) {
-            ((BonsaiWorldStateUpdateAccumulator) blockUpdater).reset();
-          }
+          resetWorldStateOnFailure(worldState);
           return new BlockProcessingResult(Optional.empty(), errorMessage);
         }
 
@@ -320,6 +333,7 @@ public abstract class AbstractBlockProcessor implements BlockProcessor {
                 .getBlockGasAccountingStrategy()
                 .effectiveGasUsed(cumulativeExecutionGasUsed, cumulativeStateGasUsed);
         if (gasMeteredSoFar > blockHeader.getGasLimit()) {
+          resetWorldStateOnFailure(worldState);
           return new BlockProcessingResult(Optional.empty(), "gas metered exceeds block gas limit");
         }
 
@@ -355,9 +369,7 @@ public abstract class AbstractBlockProcessor implements BlockProcessor {
                   "block did not consume expected blob gas: header %d, transactions %d",
                   headerBlobGasUsed, currentBlobGasUsed);
           LOG.error(errorMessage);
-          if (worldState instanceof BonsaiWorldState) {
-            ((BonsaiWorldStateUpdateAccumulator) worldState.updater()).reset();
-          }
+          resetWorldStateOnFailure(worldState);
           return new BlockProcessingResult(Optional.empty(), errorMessage);
         }
       }
@@ -395,9 +407,7 @@ public abstract class AbstractBlockProcessor implements BlockProcessor {
                   blockAccessListBuilder);
         } catch (final Exception e) {
           LOG.error("failed processing withdrawals", e);
-          if (worldState instanceof BonsaiWorldState) {
-            ((BonsaiWorldStateUpdateAccumulator) worldState.updater()).reset();
-          }
+          resetWorldStateOnFailure(worldState);
           return new BlockProcessingResult(Optional.empty(), e);
         }
       }
@@ -416,18 +426,14 @@ public abstract class AbstractBlockProcessor implements BlockProcessor {
                       .get()
                       .process(requestProcessingContext, postExecutionAccessLocationTracker));
         }
+      } catch (final EvmInterruptedException e) {
+        // kept out of the catch below, the outer catch returns it as a local failure
+        throw e;
       } catch (final Exception e) {
         LOG.error("failed processing requests", e);
-        if (worldState instanceof BonsaiWorldState) {
-          ((BonsaiWorldStateUpdateAccumulator) worldState.updater()).reset();
-        }
+        resetWorldStateOnFailure(worldState);
         return new BlockProcessingResult(Optional.empty(), e);
       }
-
-      applyAccessLocationTracker(
-          postExecutionAccessLocationTracker,
-          blockAccessListBuilder,
-          worldState.updater().updater());
 
       final var optionalRequestsHash = blockHeader.getRequestsHash();
       if (maybeRequests.isPresent()) {
@@ -435,9 +441,7 @@ public abstract class AbstractBlockProcessor implements BlockProcessor {
           final String errorMessage =
               "Block has execution requests but header is missing the requestsHash field";
           LOG.error(errorMessage);
-          if (worldState instanceof BonsaiWorldState) {
-            ((BonsaiWorldStateUpdateAccumulator) worldState.updater()).reset();
-          }
+          resetWorldStateOnFailure(worldState);
           return new BlockProcessingResult(Optional.empty(), errorMessage);
         }
         final List<Request> requests = maybeRequests.get();
@@ -450,22 +454,29 @@ public abstract class AbstractBlockProcessor implements BlockProcessor {
                   calculatedRequestHash.getBytes().toHexString(),
                   headerRequestsHash.getBytes().toHexString());
           LOG.error(errorMessage);
-          if (worldState instanceof BonsaiWorldState) {
-            ((BonsaiWorldStateUpdateAccumulator) worldState.updater()).reset();
-          }
+          resetWorldStateOnFailure(worldState);
           return new BlockProcessingResult(Optional.empty(), errorMessage);
         }
       }
 
       if (!protocolSpec
           .getBlockRewardProcessor()
-          .rewardBeneficiaries(worldState, blockHeader, ommers, miningBeneficiary)) {
+          .rewardBeneficiaries(
+              worldState,
+              blockHeader,
+              ommers,
+              miningBeneficiary,
+              postExecutionAccessLocationTracker,
+              blockAccessListBuilder)) {
         // no need to log, rewardBeneficiaries logs the error.
-        if (worldState instanceof BonsaiWorldState) {
-          ((BonsaiWorldStateUpdateAccumulator) worldState.updater()).reset();
-        }
+        resetWorldStateOnFailure(worldState);
         return new BlockProcessingResult(Optional.empty(), "ommer too old");
       }
+
+      applyAccessLocationTracker(
+          postExecutionAccessLocationTracker,
+          blockAccessListBuilder,
+          worldState.updater().updater());
 
       final Optional<BlockAccessList> maybeBlockAccessList;
       try {
@@ -480,9 +491,7 @@ public abstract class AbstractBlockProcessor implements BlockProcessor {
                       blockAccessList,
                       balConfiguration.shouldLogBalsOnMismatch());
           if (constructedBalError.isPresent()) {
-            if (worldState instanceof BonsaiWorldState) {
-              ((BonsaiWorldStateUpdateAccumulator) worldState.updater()).reset();
-            }
+            resetWorldStateOnFailure(worldState);
             return new BlockProcessingResult(
                 Optional.empty(),
                 constructedBalError.get().errorMessage(),
@@ -496,14 +505,24 @@ public abstract class AbstractBlockProcessor implements BlockProcessor {
         }
       } catch (Exception e) {
         LOG.error("Error validating block access list", e);
-        if (worldState instanceof BonsaiWorldState) {
-          ((BonsaiWorldStateUpdateAccumulator) worldState.updater()).reset();
-        }
+        resetWorldStateOnFailure(worldState);
         return new BlockProcessingResult(Optional.empty(), e);
       }
 
       LOG.trace("traceEndBlock for {}", blockHeader.getNumber());
       blockTracer.traceEndBlock(blockHeader, blockBody);
+
+      // EIP-8037: gas_metered = max(cumulative_execution, cumulative_state)
+      final long gasMetered = Math.max(cumulativeExecutionGasUsed, cumulativeStateGasUsed);
+
+      // persisting moves a head world state onto the block, so a mismatch must be caught first
+      final Optional<BlockExecutionContext.OutputValidator> outputValidator =
+          context.getOutputValidator();
+      if (outputValidator.isPresent() && !outputValidator.get().validate(receipts, gasMetered)) {
+        resetWorldStateOnFailure(worldState);
+        return new BlockProcessingResult(
+            Optional.empty(), "failed to validate output of imported block");
+      }
 
       try {
         worldState.persist(blockHeader, stateRootCommitter);
@@ -521,9 +540,6 @@ public abstract class AbstractBlockProcessor implements BlockProcessor {
         return new BlockProcessingResult(Optional.empty(), e);
       }
 
-      // EIP-8037: gas_metered = max(cumulative_execution, cumulative_state)
-      final long gasMetered = Math.max(cumulativeExecutionGasUsed, cumulativeStateGasUsed);
-
       return new BlockProcessingResult(
           Optional.of(
               new BlockProcessingOutputs(
@@ -535,11 +551,18 @@ public abstract class AbstractBlockProcessor implements BlockProcessor {
                   blockHashLookup.getAccessedAncestors(),
                   inclusionListValidationResult)),
           parallelizedTxFound ? Optional.of(nbParallelTx) : Optional.empty());
-    } catch (final MerkleTrieException | StorageException e) {
+    } catch (final EvmInterruptedException e) {
+      // this thread was interrupted, which says nothing about the block: fail with the
+      // interruption as the cause so that the block is neither recorded as bad nor reported
+      // invalid, whether it hit a transaction or a pre-execution or request system call
+      LOG.info("Block processing interrupted. Block {}: {}", blockHeader.getHash(), e.getMessage());
+      resetWorldStateOnFailure(worldState);
+      // the kill switch cleared the interrupt it threw on, and the caller must still see it
+      Thread.currentThread().interrupt();
+      return new BlockProcessingResult(Optional.empty(), e);
+    } catch (final RuntimeException | Error e) {
       // the block may be processed again on this world state, without the transactions before
-      if (worldState instanceof BonsaiWorldState) {
-        ((BonsaiWorldStateUpdateAccumulator) worldState.updater()).reset();
-      }
+      resetWorldStateOnFailure(worldState);
       throw e;
     } finally {
       stateRootCommitter.cancel();
@@ -621,6 +644,15 @@ public abstract class AbstractBlockProcessor implements BlockProcessor {
         accessLocationTracker);
   }
 
+  /**
+   * Whether a transaction failed because the thread executing it was interrupted, rather than
+   * because the transaction is invalid.
+   */
+  private static boolean isExecutionInterrupted(final TransactionProcessingResult result) {
+    return result.getValidationResult().getInvalidReason()
+        == TransactionInvalidReason.EXECUTION_INTERRUPTED;
+  }
+
   @VisibleForTesting
   @SuppressWarnings(
       "java:S2629") // INFO level logging rarely disabled in this project per maintainer feedback
@@ -651,6 +683,14 @@ public abstract class AbstractBlockProcessor implements BlockProcessor {
     }
 
     return true;
+  }
+
+  // the world state can be reused for another block on the same parent, which must not see the
+  // changes of the failed block
+  private static void resetWorldStateOnFailure(final MutableWorldState worldState) {
+    if (worldState instanceof BonsaiWorldState) {
+      ((BonsaiWorldStateUpdateAccumulator) worldState.updater()).reset();
+    }
   }
 
   private Optional<AccessLocationTracker> createTransactionAccessLocationTracker(

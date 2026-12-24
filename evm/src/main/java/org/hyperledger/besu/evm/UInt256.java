@@ -616,13 +616,48 @@ public record UInt256(long u3, long u2, long u1, long u0) {
    * @return The product.
    */
   public UInt256 mul(final UInt256 other) {
-    if (isZero() || other.isZero()) return ZERO;
-    if (other.isOne()) return this;
-    if (this.isOne()) return other;
-    if (u3 != 0) return mul256(other).UInt256Value();
-    if (u2 != 0) return mul192(other).UInt256Value();
-    if (u1 != 0) return mul128(other);
-    return mul64(other);
+    if ((u3 | u2 | u1) == 0) return mul64(other);
+
+    final long a0 = u0, a1 = u1, a2 = u2;
+    final long b0 = other.u0, b1 = other.u1, b2 = other.u2;
+
+    long p = a0 * b0;
+    final long z0 = p;
+    long carry = Math.unsignedMultiplyHigh(a0, b0);
+
+    p = a1 * b0;
+    long z1 = p + carry;
+    carry = Math.unsignedMultiplyHigh(a1, b0) + carryOf(z1, p);
+
+    p = a2 * b0;
+    long z2 = p + carry;
+    carry = Math.unsignedMultiplyHigh(a2, b0) + carryOf(z2, p);
+
+    long z3 = u3 * b0 + carry;
+
+    p = a0 * b1;
+    z1 += p;
+    carry = Math.unsignedMultiplyHigh(a0, b1) + carryOf(z1, p);
+
+    p = a1 * b1;
+    z2 += p;
+    final long overflow = carryOf(z2, p);
+    z2 += carry;
+    carry = Math.unsignedMultiplyHigh(a1, b1) + overflow + carryOf(z2, carry);
+
+    z3 += a2 * b1 + carry;
+
+    p = a0 * b2;
+    z2 += p;
+    carry = Math.unsignedMultiplyHigh(a0, b2) + carryOf(z2, p);
+
+    z3 += a1 * b2 + carry + a0 * other.u3;
+
+    return new UInt256(z3, z2, z1, z0);
+  }
+
+  private static long carryOf(final long sum, final long addend) {
+    return Long.compareUnsigned(sum, addend) < 0 ? 1 : 0;
   }
 
   /**
@@ -653,11 +688,9 @@ public record UInt256(long u3, long u2, long u1, long u0) {
    */
   public UInt256 signedMod(final UInt256 modulus) {
     if (isZero() || modulus.isZeroOrOne() || modulus.equals(MAX)) return ZERO;
-    UInt256 a = abs();
-    UInt256 m = modulus.abs();
-    UInt256 r = a.mod(m);
-    if (isNegative()) r = r.neg();
-    return r;
+    final boolean negate = isNegative();
+    final UInt256 r = abs().mod(modulus.abs());
+    return negate ? r.neg() : r;
   }
 
   /**
@@ -708,11 +741,9 @@ public record UInt256(long u3, long u2, long u1, long u0) {
    */
   public UInt256 signedDiv(final UInt256 divisor) {
     if (isZero() || divisor.isZero()) return ZERO;
-    UInt256 a = abs();
-    UInt256 d = divisor.abs();
-    UInt256 q = a.div(d);
-    if (isNegative() != divisor.isNegative()) q = q.neg();
-    return q;
+    final boolean negate = isNegative() != divisor.isNegative();
+    final UInt256 q = abs().div(divisor.abs());
+    return negate ? q.neg() : q;
   }
 
   /**

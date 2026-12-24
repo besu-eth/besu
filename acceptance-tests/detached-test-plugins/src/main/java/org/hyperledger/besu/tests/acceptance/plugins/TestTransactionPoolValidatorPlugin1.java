@@ -14,9 +14,12 @@
  */
 package org.hyperledger.besu.tests.acceptance.plugins;
 
+import org.hyperledger.besu.datatypes.Transaction;
 import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.plugin.BesuPlugin;
-import org.hyperledger.besu.plugin.ServiceManager;
+import org.hyperledger.besu.plugin.RegistrationContext;
+import org.hyperledger.besu.plugin.StartContext;
+import org.hyperledger.besu.plugin.services.BlockchainService;
 import org.hyperledger.besu.plugin.services.PicoCLIOptions;
 import org.hyperledger.besu.plugin.services.TransactionPoolValidatorService;
 
@@ -31,32 +34,38 @@ public class TestTransactionPoolValidatorPlugin1 implements BesuPlugin {
   @Option(names = "--plugin-txpool-validator1-test-enabled")
   boolean enabled = false;
 
-  private ServiceManager serviceManager;
+  // assigned in start() only, so the validator can report being consulted before start() has run
+  private volatile BlockchainService blockchainService;
 
   @Override
-  public void register(final ServiceManager serviceManager) {
-    this.serviceManager = serviceManager;
-    serviceManager
-        .getService(PicoCLIOptions.class)
-        .orElseThrow()
-        .addPicoCLIOptions("txpool-validator1", this);
+  public void defineOptions(final PicoCLIOptions options) {
+    options.addPicoCLIOptions("txpool-validator1", this);
   }
 
   @Override
-  public void beforeExternalServices() {
-    serviceManager
-        .getService(TransactionPoolValidatorService.class)
-        .orElseThrow()
-        .registerPluginTransactionValidatorFactory(
-            () ->
-                (tx, isLocal, hasPriority) ->
-                    enabled && !tx.getType().equals(TransactionType.FRONTIER)
-                        ? Optional.of("Only Frontier transactions are allowed here")
-                        : Optional.empty());
+  public void register(final RegistrationContext context) {
+    context
+        .getBesuService(TransactionPoolValidatorService.class)
+        .registerPluginTransactionValidatorFactory(() -> this::validate);
+  }
+
+  private Optional<String> validate(
+      final Transaction tx, final boolean isLocal, final boolean hasPriority) {
+    if (!enabled) {
+      return Optional.empty();
+    }
+    if (blockchainService == null) {
+      return Optional.of("Pool validator consulted before start() returned");
+    }
+    return tx.getType().equals(TransactionType.FRONTIER)
+        ? Optional.empty()
+        : Optional.of("Only Frontier transactions are allowed here");
   }
 
   @Override
-  public void start() {}
+  public void start(final StartContext context) {
+    blockchainService = context.getBesuService(BlockchainService.class);
+  }
 
   @Override
   public void stop() {}

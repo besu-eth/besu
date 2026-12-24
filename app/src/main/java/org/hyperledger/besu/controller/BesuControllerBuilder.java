@@ -49,6 +49,7 @@ import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.Difficulty;
 import org.hyperledger.besu.ethereum.core.MiningConfiguration;
 import org.hyperledger.besu.ethereum.core.Synchronizer;
+import org.hyperledger.besu.ethereum.core.plugins.PluginProvidedServices;
 import org.hyperledger.besu.ethereum.eth.EthProtocol;
 import org.hyperledger.besu.ethereum.eth.EthProtocolConfiguration;
 import org.hyperledger.besu.ethereum.eth.SnapProtocol;
@@ -61,6 +62,7 @@ import org.hyperledger.besu.ethereum.eth.manager.MergePeerFilter;
 import org.hyperledger.besu.ethereum.eth.manager.MonitoredExecutors;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.PeerTaskExecutor;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.PeerTaskRequestSender;
+import org.hyperledger.besu.ethereum.eth.manager.snap.Snap2Advertiser;
 import org.hyperledger.besu.ethereum.eth.manager.snap.SnapProtocolManager;
 import org.hyperledger.besu.ethereum.eth.peervalidation.PeerValidator;
 import org.hyperledger.besu.ethereum.eth.peervalidation.RequiredBlocksPeerValidator;
@@ -74,6 +76,7 @@ import org.hyperledger.besu.ethereum.eth.sync.common.PivotSelectorFromSafeBlock;
 import org.hyperledger.besu.ethereum.eth.sync.common.SingleBlockHeaderDownloader;
 import org.hyperledger.besu.ethereum.eth.sync.common.checkpoint.Checkpoint;
 import org.hyperledger.besu.ethereum.eth.sync.fullsync.SyncTerminationCondition;
+import org.hyperledger.besu.ethereum.eth.sync.snap2.Snap2SyncFactory;
 import org.hyperledger.besu.ethereum.eth.sync.snap2.chain.ForkchoiceHeadTracker;
 import org.hyperledger.besu.ethereum.eth.sync.state.SyncState;
 import org.hyperledger.besu.ethereum.eth.transactions.BlobCache;
@@ -93,7 +96,6 @@ import org.hyperledger.besu.ethereum.trie.forest.ForestWorldStateArchive;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.BonsaiArchiveFlatDbStrategy;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.BonsaiArchiveWorldStateProvider;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.BonsaiFlatDbToArchiveMigrator;
-import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.archive.trienode.ArchiveTrieNodeStrategy;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.code.BonsaiCodeCache;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.provider.BonsaiWorldStateProvider;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiWorldStateKeyValueStorage;
@@ -107,7 +109,6 @@ import org.hyperledger.besu.ethereum.worldstate.WorldStateArchive;
 import org.hyperledger.besu.ethereum.worldstate.WorldStateStorageCoordinator;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.metrics.ObservableMetricsSystem;
-import org.hyperledger.besu.plugin.ServiceManager;
 import org.hyperledger.besu.plugin.services.permissioning.NodeMessagePermissioningProvider;
 import org.hyperledger.besu.plugin.services.storage.DataStorageFormat;
 import org.hyperledger.besu.plugin.services.storage.WorldStateKeyValueStorage;
@@ -125,7 +126,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -212,6 +212,8 @@ public abstract class BesuControllerBuilder implements MiningConfigurationOverri
   protected Optional<BesuComponent> besuComponent = Optional.empty();
 
   private int numberOfBlocksToCache = 0;
+  private long blockAccessListsCacheMaxCapacity =
+      DefaultBlockchain.DEFAULT_BLOCK_ACCESS_LISTS_CACHE_MAX_CAPACITY;
   private int numberOfBlockHeadersToCache = 0;
   private boolean isCacheLastBlockHeadersPreloadEnabled;
   private boolean senderNonceIndexingEnabled = false;
@@ -523,6 +525,18 @@ public abstract class BesuControllerBuilder implements MiningConfigurationOverri
   }
 
   /**
+   * Sets the number of bytes the cache of block access lists may hold.
+   *
+   * @param blockAccessListsCacheMaxCapacity the max capacity in bytes of the cache
+   * @return the besu controller builder
+   */
+  public BesuControllerBuilder cacheLastBlocksMaxCapacity(
+      final Long blockAccessListsCacheMaxCapacity) {
+    this.blockAccessListsCacheMaxCapacity = blockAccessListsCacheMaxCapacity;
+    return this;
+  }
+
+  /**
    * Sets the number of block headers to cache.
    *
    * @param numberOfBlockHeadersToCache the number of block headers to cache
@@ -664,6 +678,11 @@ public abstract class BesuControllerBuilder implements MiningConfigurationOverri
     checkNotNull(dataStorageConfiguration, "Missing data storage configuration");
     checkNotNull(besuComponent, "Must supply a BesuComponent");
 
+    if (genesisConfigOptions.getEvmStackSize().isPresent()) {
+      LOG.warn(
+          "The evmstacksize genesis option is deprecated and will be removed in a future release. System calls already ignore it and use a stack size of 1024.");
+    }
+
     this.codeCache = besuComponent.map(BesuComponent::getCodeCache).orElse(new BonsaiCodeCache());
     this.codeCache.setupMetricsSystem(metricsSystem);
 
@@ -671,11 +690,18 @@ public abstract class BesuControllerBuilder implements MiningConfigurationOverri
 
     final List<Closeable> closeables = new ArrayList<>();
     final ProtocolSchedule protocolSchedule = createProtocolSchedule();
-
     final VariablesStorage variablesStorage = storageProvider.createVariablesStorage();
 
     final WorldStateStorageCoordinator worldStateStorageCoordinator =
         storageProvider.createWorldStateStorageCoordinator(dataStorageConfiguration);
+
+    syncConfig =
+        Snap2SyncFactory.snap2OrSnap(
+            syncConfig,
+            worldStateStorageCoordinator,
+            amsterdamOrLaterMilestone(protocolSchedule),
+            clock,
+            dataDirectory);
 
     final BlockchainStorage blockchainStorage =
         storageProvider.createBlockchainStorage(
@@ -689,11 +715,27 @@ public abstract class BesuControllerBuilder implements MiningConfigurationOverri
             protocolSchedule,
             codeCache);
 
+    // peers that passed the status handshake but are not yet admitted can already gossip, so
+    // they count towards the submitters the per-peer task cap divides the queue between
+    final int maxTxTaskSubmitters = maxPeers + EthPeers.maxIncompleteConnections(maxPeers);
+    final int txWorkerQueueCapacity = syncConfig.getTxWorkerQueueCapacity();
+    if (txWorkerQueueCapacity < 2 * maxTxTaskSubmitters) {
+      LOG.warn(
+          "Transaction worker queue capacity {} is less than twice the {} peers that may submit"
+              + " tasks concurrently: a transaction gossip flood may evict other peers' gossip."
+              + " Consider raising --Xsynchronizer-tx-worker-queue-capacity or lowering"
+              + " --max-peers.",
+          txWorkerQueueCapacity,
+          maxTxTaskSubmitters);
+    }
     final EthScheduler scheduler =
         new EthScheduler(
             syncConfig.getDownloaderParallelism(),
             syncConfig.getTransactionsParallelism(),
+            txWorkerQueueCapacity,
+            EthScheduler.maxInFlightTxTasksPerPeer(txWorkerQueueCapacity, maxTxTaskSubmitters),
             syncConfig.getComputationParallelism(),
+            syncConfig.getSnapSyncConfiguration().getSnapServerThreads(),
             metricsSystem);
 
     final MutableBlockchain blockchain =
@@ -704,6 +746,7 @@ public abstract class BesuControllerBuilder implements MiningConfigurationOverri
             reorgLoggingThreshold,
             dataDirectory.toString(),
             numberOfBlocksToCache,
+            blockAccessListsCacheMaxCapacity,
             numberOfBlockHeadersToCache,
             senderNonceIndexingEnabled);
 
@@ -717,63 +760,6 @@ public abstract class BesuControllerBuilder implements MiningConfigurationOverri
         besuComponent
             .map(BesuComponent::getCachedMerkleTrieLoader)
             .orElseGet(() -> new BonsaiCachedMerkleTrieLoader(metricsSystem));
-
-    final WorldStateArchive worldStateArchive =
-        createWorldStateArchive(
-            worldStateStorageCoordinator,
-            blockchain,
-            bonsaiCachedMerkleTrieLoader,
-            protocolSchedule);
-
-    // Install the archive strategy before the genesis write so block 0 is captured.
-    ArchiveTrieNodeStrategy archiveTrieNodeStrategy = null;
-    if (DataStorageFormat.X_BONSAI_ARCHIVE.equals(dataStorageConfiguration.getDataStorageFormat())
-        && dataStorageConfiguration
-            .getExtraStorageConfiguration()
-            .getUnstable()
-            .getBonsaiArchiveStateProofsEnabled()) {
-      final ExtraStorageConfiguration.Unstable archiveUnstable =
-          dataStorageConfiguration.getExtraStorageConfiguration().getUnstable();
-      final BonsaiWorldStateKeyValueStorage keyValueStorage =
-          worldStateStorageCoordinator.getStrategy(BonsaiWorldStateKeyValueStorage.class);
-      final ExecutorService trieCapturePool =
-          MonitoredExecutors.newFixedThreadPool(
-              "trie-capture", syncConfig.getComputationParallelism(), metricsSystem);
-      archiveTrieNodeStrategy =
-          ArchiveTrieNodeStrategy.createArchiveStrategy(
-              keyValueStorage.getComposedWorldStateStorage(),
-              trieCapturePool,
-              archiveUnstable.getBonsaiArchiveShallowCheckpointInterval(),
-              archiveUnstable.getBonsaiArchiveDeepCheckpointInterval());
-      keyValueStorage.setTrieNodeStrategy(archiveTrieNodeStrategy);
-      closeables.add(archiveTrieNodeStrategy);
-      LOG.info("Bonsai archive proofs enabled (--Xbonsai-archive-state-proofs-enabled)");
-    }
-
-    if (maybeStoredGenesisBlockHash.isEmpty()) {
-      genesisState.writeStateTo(worldStateArchive.getWorldState());
-    }
-
-    transactionSimulator =
-        new TransactionSimulator(
-            blockchain,
-            worldStateArchive,
-            protocolSchedule,
-            miningConfiguration,
-            apiConfiguration.getGasCap());
-
-    final var consensusContext =
-        createConsensusContext(blockchain, worldStateArchive, protocolSchedule);
-
-    final ProtocolContext protocolContext =
-        createProtocolContext(
-            blockchain,
-            worldStateArchive,
-            consensusContext,
-            besuComponent
-                .map(BesuComponent::getBesuPluginContext)
-                .orElse(new BesuPluginContextImpl()));
-    validateContext(protocolContext);
 
     final int maxMessageSize = ethereumWireProtocolConfiguration.getMaxMessageSize();
     final Supplier<ProtocolSpec> currentProtocolSpecSupplier =
@@ -797,6 +783,39 @@ public abstract class BesuControllerBuilder implements MiningConfigurationOverri
             syncConfig.getSyncMode(),
             forkIdManager);
 
+    final boolean fullSyncDisabled = syncConfig.getSyncMode() != SyncMode.FULL;
+    final boolean hasInitialSyncPhase = fullSyncDisabled && p2pEnabled;
+    final SyncState syncState =
+        new SyncState(blockchain, ethPeers, hasInitialSyncPhase, checkpoint);
+
+    final WorldStateArchive worldStateArchive =
+        createWorldStateArchive(
+            worldStateStorageCoordinator,
+            blockchain,
+            bonsaiCachedMerkleTrieLoader,
+            protocolSchedule,
+            syncState);
+
+    if (maybeStoredGenesisBlockHash.isEmpty()) {
+      genesisState.writeStateTo(worldStateArchive.getWorldState());
+    }
+
+    transactionSimulator =
+        new TransactionSimulator(
+            blockchain,
+            worldStateArchive,
+            protocolSchedule,
+            miningConfiguration,
+            apiConfiguration.getGasCap());
+
+    final var consensusContext =
+        createConsensusContext(blockchain, worldStateArchive, protocolSchedule);
+
+    final ProtocolContext protocolContext =
+        createProtocolContext(
+            blockchain, worldStateArchive, consensusContext, pluginProvidedServices());
+    validateContext(protocolContext);
+
     final EthMessages ethMessages = new EthMessages();
     final EthMessages snapMessages = new EthMessages();
 
@@ -807,10 +826,6 @@ public abstract class BesuControllerBuilder implements MiningConfigurationOverri
             metricsSystem);
     final EthContext ethContext =
         new EthContext(ethPeers, ethMessages, snapMessages, scheduler, peerTaskExecutor);
-    final boolean fullSyncDisabled = syncConfig.getSyncMode() != SyncMode.FULL;
-    final boolean hasInitialSyncPhase = fullSyncDisabled && p2pEnabled;
-    final SyncState syncState =
-        new SyncState(blockchain, ethPeers, hasInitialSyncPhase, checkpoint);
 
     protocolContext
         .safeConsensusContext(MergeContext.class)
@@ -909,14 +924,6 @@ public abstract class BesuControllerBuilder implements MiningConfigurationOverri
 
     ethPeers.setTrailingPeerRequirementsSupplier(synchronizer::calculateTrailingPeerRequirements);
 
-    if (archiveTrieNodeStrategy != null) {
-      archiveTrieNodeStrategy.setHasChainEstimate(
-          () -> syncState.getBestPeerChainHead().isPresent());
-      synchronizer.subscribeInSync(
-          archiveTrieNodeStrategy,
-          dataStorageConfiguration.getExtraStorageConfiguration().getMaxLayersToLoad());
-    }
-
     if (syncConfig.getSyncMode().usesSnap()) {
       synchronizer.subscribeInSync((b) -> ethPeers.snapServerPeersNeeded(!b));
       ethPeers.snapServerPeersNeeded(true);
@@ -937,6 +944,13 @@ public abstract class BesuControllerBuilder implements MiningConfigurationOverri
             snapMessages,
             scheduler,
             synchronizer);
+    if (startsSnap2Advertiser(
+        syncConfig.getSyncMode(),
+        syncConfig.getSnapSyncConfiguration().isSnapServerEnabled(),
+        dataStorageConfiguration.getDataStorageFormat())) {
+      maybeSnapProtocolManager.ifPresent(
+          snapProtocolManager -> Snap2Advertiser.start(snapProtocolManager, syncState, blockchain));
+    }
 
     final MiningCoordinator miningCoordinator =
         createMiningCoordinator(
@@ -1390,25 +1404,38 @@ public abstract class BesuControllerBuilder implements MiningConfigurationOverri
   }
 
   /**
+   * The services plugins published during registration, which the world state and the block
+   * processor consume.
+   *
+   * @return the plugin-provided services, empty when the node runs without a plugin context
+   */
+  private PluginProvidedServices pluginProvidedServices() {
+    return besuComponent
+        .map(BesuComponent::getBesuPluginContext)
+        .map(BesuPluginContextImpl::pluginProvidedServices)
+        .orElse(PluginProvidedServices.NONE);
+  }
+
+  /**
    * Create protocol context protocol context.
    *
    * @param blockchain the blockchain
    * @param worldStateArchive the world state archive
    * @param consensusContext the consensus context
-   * @param serviceManager plugin service manager
+   * @param pluginProvidedServices the services plugins published during registration
    * @return the protocol context
    */
   protected ProtocolContext createProtocolContext(
       final MutableBlockchain blockchain,
       final WorldStateArchive worldStateArchive,
       final ConsensusContext consensusContext,
-      final ServiceManager serviceManager) {
+      final PluginProvidedServices pluginProvidedServices) {
     return new ProtocolContext.Builder()
         .withBlockchain(blockchain)
         .withWorldStateArchive(worldStateArchive)
         .withConsensusContext(consensusContext)
         .withBadBlockManager(badBlockManager)
-        .withServiceManager(serviceManager)
+        .withPluginProvidedServices(pluginProvidedServices)
         .build();
   }
 
@@ -1448,11 +1475,18 @@ public abstract class BesuControllerBuilder implements MiningConfigurationOverri
         .min(Long::compareUnsigned);
   }
 
+  // a SNAP2 node advertises snap/2 from the start, any other once it holds block access lists
+  static boolean startsSnap2Advertiser(
+      final SyncMode syncMode, final boolean snapServerEnabled, final DataStorageFormat format) {
+    return syncMode != SyncMode.SNAP2 && snapServerEnabled && format.isBonsaiFormat();
+  }
+
   WorldStateArchive createWorldStateArchive(
       final WorldStateStorageCoordinator worldStateStorageCoordinator,
       final Blockchain blockchain,
       final BonsaiCachedMerkleTrieLoader bonsaiCachedMerkleTrieLoader,
-      final ProtocolSchedule protocolSchedule) {
+      final ProtocolSchedule protocolSchedule,
+      final SyncState syncState) {
     final Optional<Long> amsterdamMilestone = amsterdamOrLaterMilestone(protocolSchedule);
     return switch (dataStorageConfiguration.getDataStorageFormat()) {
       case BONSAI -> {
@@ -1464,7 +1498,7 @@ public abstract class BesuControllerBuilder implements MiningConfigurationOverri
             blockchain,
             dataStorageConfiguration.getExtraStorageConfiguration(),
             bonsaiCachedMerkleTrieLoader,
-            besuComponent.map(BesuComponent::getBesuPluginContext).orElse(null),
+            pluginProvidedServices(),
             evmConfiguration,
             codeCache,
             amsterdamMilestone);
@@ -1478,11 +1512,16 @@ public abstract class BesuControllerBuilder implements MiningConfigurationOverri
             blockchain,
             dataStorageConfiguration,
             bonsaiCachedMerkleTrieLoader,
-            besuComponent.map(BesuComponent::getBesuPluginContext).orElse(null),
+            pluginProvidedServices(),
             evmConfiguration,
             codeCache,
             metricsSystem,
-            amsterdamMilestone);
+            amsterdamMilestone,
+            () ->
+                MonitoredExecutors.newFixedThreadPool(
+                    "trie-capture", syncConfig.getComputationParallelism(), metricsSystem),
+            genesisConfigOptions,
+            syncState::bestChainHeight);
       }
       case FOREST -> {
         final WorldStatePreimageStorage preimageStorage =

@@ -33,6 +33,7 @@ import org.hyperledger.besu.ethereum.eth.sync.snapsync.request.heal.AccountFlatD
 import org.hyperledger.besu.ethereum.eth.sync.snapsync.request.heal.StorageFlatDatabaseHealingRangeRequest;
 import org.hyperledger.besu.ethereum.eth.sync.snapsync.request.heal.TrieNodeHealingRequest;
 import org.hyperledger.besu.ethereum.proof.WorldStateProofProvider;
+import org.hyperledger.besu.ethereum.trie.MerkleTrie;
 import org.hyperledger.besu.ethereum.trie.RangeManager;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiWorldStateKeyValueStorage;
 import org.hyperledger.besu.ethereum.worldstate.FlatDbMode;
@@ -104,9 +105,14 @@ public class RequestDataStep {
             (response, error) -> {
               downloadState.removeOutstandingTask(getAccountTask);
               if (response != null) {
-                accountDataRequest.setRootHash(blockHeader.getStateRoot());
-                accountDataRequest.addResponse(
-                    worldStateProofProvider, response.accounts(), response.proofs());
+                // an exception would restart snap sync, so the request is retried instead
+                try {
+                  accountDataRequest.setRootHash(blockHeader.getStateRoot());
+                  accountDataRequest.addResponse(
+                      worldStateProofProvider, response.accounts(), response.proofs());
+                } catch (final Exception e) {
+                  LOG.error("Error while processing account range response", e);
+                }
               }
               if (error != null) {
                 LOG.atDebug()
@@ -122,21 +128,35 @@ public class RequestDataStep {
 
   public CompletableFuture<List<Task<SnapDataRequest>>> requestStorage(
       final List<Task<SnapDataRequest>> requestTasks) {
+    final BlockHeader blockHeader = fastSyncState.getPivotBlockHeader().get();
+    final Hash stateRoot = blockHeader.getStateRoot();
+    // Peers send nothing for an account without storage, which would never complete its requests,
+    // so the requests of an account that a refresh proved empty at this pivot are completed here.
+    final List<StorageRangeDataRequest> requestsToSend = new ArrayList<>();
+    for (final Task<SnapDataRequest> task : requestTasks) {
+      // the storage pipelines only carry storage range requests
+      final StorageRangeDataRequest request = (StorageRangeDataRequest) task.getData();
+      if (isProvenWithoutStorage(request.getAccountHash(), stateRoot)) {
+        request.setRootHash(stateRoot);
+        request.addResponse(
+            downloadState, worldStateProofProvider, new TreeMap<>(), new ArrayDeque<>());
+      } else {
+        requestsToSend.add(request);
+      }
+    }
+    if (requestsToSend.isEmpty()) {
+      return CompletableFuture.completedFuture(requestTasks);
+    }
     final List<Hash> accountHashes =
-        requestTasks.stream()
-            .map(Task::getData)
-            .map(StorageRangeDataRequest.class::cast)
+        requestsToSend.stream()
             .map(StorageRangeDataRequest::getAccountHash)
             .collect(Collectors.toList());
-    final BlockHeader blockHeader = fastSyncState.getPivotBlockHeader().get();
     final Bytes32 minRange =
-        requestTasks.size() == 1
-            ? ((StorageRangeDataRequest) requestTasks.get(0).getData()).getStartKeyHash()
+        requestsToSend.size() == 1
+            ? requestsToSend.get(0).getStartKeyHash()
             : RangeManager.MIN_RANGE;
     final Bytes32 maxRange =
-        requestTasks.size() == 1
-            ? ((StorageRangeDataRequest) requestTasks.get(0).getData()).getEndKeyHash()
-            : RangeManager.MAX_RANGE;
+        requestsToSend.size() == 1 ? requestsToSend.get(0).getEndKeyHash() : RangeManager.MAX_RANGE;
     final List<Bytes32> accountHashesAsBytes32 =
         accountHashes.stream()
             .map(hash -> Bytes32.wrap(hash.getBytes()))
@@ -169,14 +189,16 @@ public class RequestDataStep {
                     slots.addAll(response.slots());
                   }
                   for (int i = 0; i < slots.size(); i++) {
-                    final StorageRangeDataRequest request =
-                        (StorageRangeDataRequest) requestTasks.get(i).getData();
-                    request.setRootHash(blockHeader.getStateRoot());
+                    final StorageRangeDataRequest request = requestsToSend.get(i);
+                    request.setRootHash(stateRoot);
                     request.addResponse(
                         downloadState,
                         worldStateProofProvider,
                         slots.get(i),
                         i < slots.size() - 1 ? new ArrayDeque<>() : response.proofs());
+                  }
+                  if (response.slots().isEmpty() && response.proofs().isEmpty()) {
+                    refreshOutdatedStorageRoots(requestsToSend, stateRoot);
                   }
                 } catch (final Exception e) {
                   LOG.error("Error while processing storage range response", e);
@@ -190,6 +212,32 @@ public class RequestDataStep {
               }
               return requestTasks;
             });
+  }
+
+  private boolean isProvenWithoutStorage(final Hash accountHash, final Hash stateRoot) {
+    return downloadState
+        .getRefreshedStorageRoot(accountHash)
+        .filter(
+            refreshed ->
+                refreshed.stateRoot().equals(stateRoot)
+                    && refreshed.storageRoot().equals(MerkleTrie.EMPTY_TRIE_NODE_HASH))
+        .isPresent();
+  }
+
+  /**
+   * A peer that sends neither slots nor proofs has no storage to give for the requested accounts,
+   * as is the case for an account whose storage was cleared since the pivot its storage root is
+   * from. A peer that cannot serve the request answers the same way, so the storage roots that may
+   * be outdated are refreshed to tell the two apart. A root already proven at this pivot cannot be
+   * outdated and is not refreshed.
+   */
+  private void refreshOutdatedStorageRoots(
+      final List<StorageRangeDataRequest> requests, final Hash stateRoot) {
+    for (final StorageRangeDataRequest request : requests) {
+      if (!request.isStorageRootValidAt(stateRoot)) {
+        downloadState.requestStorageRootRefresh(request.getAccountHash());
+      }
+    }
   }
 
   public CompletableFuture<List<Task<SnapDataRequest>>> requestCode(
@@ -317,10 +365,11 @@ public class RequestDataStep {
 
     final List<Bytes> proofs = new ArrayList<>();
     if (!accounts.isEmpty()) {
-      // generate range proof if accounts are present
+      // generate range proof if accounts are present; it must cover the path of the start key,
+      // which is not an account in a range that continues a previous one
       proofs.addAll(
           worldStateProofProvider.getAccountProofRelatedNodes(
-              blockHeader.getStateRoot(), accounts.firstKey()));
+              blockHeader.getStateRoot(), accountDataRequest.getStartKeyHash()));
       proofs.addAll(
           worldStateProofProvider.getAccountProofRelatedNodes(
               blockHeader.getStateRoot(), accounts.lastKey()));
@@ -372,12 +421,13 @@ public class RequestDataStep {
 
     final List<Bytes> proofs = new ArrayList<>();
     if (!slots.isEmpty()) {
-      // generate range proof if slots are present
+      // generate range proof if slots are present; it must cover the path of the start key,
+      // which is not a slot in a range that continues a previous one
       proofs.addAll(
           worldStateProofProvider.getStorageProofRelatedNodes(
               storageDataRequest.getStorageRoot(),
               Bytes32.wrap(storageDataRequest.getAccountHash().getBytes()),
-              slots.firstKey()));
+              storageDataRequest.getStartKeyHash()));
       proofs.addAll(
           worldStateProofProvider.getStorageProofRelatedNodes(
               storageDataRequest.getStorageRoot(),

@@ -16,23 +16,37 @@ package org.hyperledger.besu.ethereum.eth.manager;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.hyperledger.besu.ethereum.core.kzg.CKZG4844Helper.CELLS_PER_EXT_BLOB;
+import static org.hyperledger.besu.ethereum.core.kzg.CKZG4844Helper.CELL_PROOFS_PER_BLOB;
 import static org.hyperledger.besu.ethereum.eth.core.Utils.serializeReceiptsList;
+import static org.hyperledger.besu.ethereum.eth.core.transactions.DevP2PUtils.createPooledTransactionsMessage;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import org.hyperledger.besu.datatypes.Hash;
+import org.hyperledger.besu.datatypes.TransactionType;
+import org.hyperledger.besu.datatypes.VersionedHash;
 import org.hyperledger.besu.ethereum.chain.Blockchain;
 import org.hyperledger.besu.ethereum.core.Block;
 import org.hyperledger.besu.ethereum.core.BlockBody;
 import org.hyperledger.besu.ethereum.core.BlockDataGenerator;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
+import org.hyperledger.besu.ethereum.core.CellsOnlyBlobTransactionFixture;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.TransactionReceipt;
 import org.hyperledger.besu.ethereum.core.encoding.BlockAccessListEncoder;
+import org.hyperledger.besu.ethereum.core.encoding.EncodingContext;
 import org.hyperledger.besu.ethereum.core.encoding.receipt.TransactionReceiptEncoder;
 import org.hyperledger.besu.ethereum.core.encoding.receipt.TransactionReceiptEncodingConfiguration;
+import org.hyperledger.besu.ethereum.core.kzg.Blob;
+import org.hyperledger.besu.ethereum.core.kzg.BlobsWithCommitments;
+import org.hyperledger.besu.ethereum.core.kzg.Cell;
+import org.hyperledger.besu.ethereum.core.kzg.CellMask;
+import org.hyperledger.besu.ethereum.core.kzg.CellsWithMask;
+import org.hyperledger.besu.ethereum.core.kzg.KZGCommitment;
+import org.hyperledger.besu.ethereum.core.kzg.KZGProof;
 import org.hyperledger.besu.ethereum.eth.EthProtocol;
 import org.hyperledger.besu.ethereum.eth.EthProtocolConfiguration;
 import org.hyperledger.besu.ethereum.eth.EthProtocolVersion;
@@ -41,9 +55,12 @@ import org.hyperledger.besu.ethereum.eth.manager.exceptions.ProtocolViolationExc
 import org.hyperledger.besu.ethereum.eth.messages.BlockAccessListsMessage;
 import org.hyperledger.besu.ethereum.eth.messages.BlockBodiesMessage;
 import org.hyperledger.besu.ethereum.eth.messages.BlockHeadersMessage;
+import org.hyperledger.besu.ethereum.eth.messages.CellsMessage;
+import org.hyperledger.besu.ethereum.eth.messages.EthProtocolMessages;
 import org.hyperledger.besu.ethereum.eth.messages.GetBlockAccessListsMessage;
 import org.hyperledger.besu.ethereum.eth.messages.GetBlockBodiesMessage;
 import org.hyperledger.besu.ethereum.eth.messages.GetBlockHeadersMessage;
+import org.hyperledger.besu.ethereum.eth.messages.GetCellsMessage;
 import org.hyperledger.besu.ethereum.eth.messages.GetPaginatedReceiptsMessage;
 import org.hyperledger.besu.ethereum.eth.messages.GetPooledTransactionsMessage;
 import org.hyperledger.besu.ethereum.eth.messages.GetReceiptsMessage;
@@ -53,10 +70,13 @@ import org.hyperledger.besu.ethereum.eth.messages.ReceiptsMessage;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPool;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.MessageData;
+import org.hyperledger.besu.ethereum.p2p.rlpx.wire.RawMessage;
 import org.hyperledger.besu.ethereum.rlp.BytesValueRLPOutput;
 import org.hyperledger.besu.ethereum.rlp.RLP;
 
 import java.util.ArrayList;
+import java.util.BitSet;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -66,6 +86,8 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import org.apache.tuweni.bytes.Bytes;
+import org.apache.tuweni.bytes.Bytes32;
+import org.apache.tuweni.bytes.Bytes48;
 import org.junit.jupiter.api.Test;
 
 public class EthServerTest {
@@ -122,6 +144,46 @@ public class EthServerTest {
     final BlockHeadersMessage expectedMsg = BlockHeadersMessage.create(expectedHeaders);
     final Optional<MessageData> result = ethMessages.dispatch(ethMsg, EthProtocol.LATEST);
     assertThat(result).contains(expectedMsg);
+  }
+
+  @Test
+  public void shouldReturnNoBlockHeadersWhenLimitIsZero() {
+    final List<Block> blocks = setupBlocks(10);
+    final long start = blocks.get(3).getHeader().getNumber();
+    setupEthServer();
+
+    final BlockHeadersMessage expectedMsg = BlockHeadersMessage.create(Collections.emptyList());
+    assertThat(requestBlockHeaders(start, 0, 0, false)).contains(expectedMsg);
+    assertThat(requestBlockHeaders(start, 0, 0, true)).contains(expectedMsg);
+  }
+
+  @Test
+  public void shouldNotRepeatOrReverseBlockHeadersWhenSkipExceedsIntRange() {
+    final List<Block> blocks = setupBlocks(10);
+    final BlockHeader startHeader = blocks.get(5).getHeader();
+    final long start = startHeader.getNumber();
+    setupEthServer();
+
+    // No block lies 2^31 or more away from the start, so only the start header can be returned.
+    final BlockHeadersMessage expectedMsg = BlockHeadersMessage.create(List.of(startHeader));
+    for (final long skip : new long[] {0x7FFFFFFFL, 0x80000000L, 0xFFFFFFFEL, 0xFFFFFFFFL}) {
+      assertThat(requestBlockHeaders(start, 5, skip, false)).contains(expectedMsg);
+      assertThat(requestBlockHeaders(start, 5, skip, true)).contains(expectedMsg);
+    }
+  }
+
+  @Test
+  public void shouldServeBlockHeadersWhenLimitExceedsIntRange() {
+    final List<Block> blocks = setupBlocks(10);
+    final List<BlockHeader> allHeaders =
+        blocks.stream().map(Block::getHeader).collect(Collectors.toList());
+    final long start = allHeaders.get(0).getNumber();
+    setupEthServer();
+
+    final BlockHeadersMessage expectedMsg = BlockHeadersMessage.create(allHeaders);
+    for (final long limit : new long[] {0x7FFFFFFFL, 0x80000000L, 0xFFFFFFFFL}) {
+      assertThat(requestBlockHeaders(start, limit, 0, false)).contains(expectedMsg);
+    }
   }
 
   @Test
@@ -246,7 +308,7 @@ public class EthServerTest {
     final EthMessage ethMsg = new EthMessage(ethPeer, msgData);
 
     // Check response
-    final PooledTransactionsMessage expectedMsg = PooledTransactionsMessage.create(expectedResult);
+    final PooledTransactionsMessage expectedMsg = createPooledTransactionsMessage(expectedResult);
     final Optional<MessageData> result = ethMessages.dispatch(ethMsg, EthProtocol.LATEST);
     assertThat(result).contains(expectedMsg);
   }
@@ -267,9 +329,43 @@ public class EthServerTest {
     final EthMessage ethMsg = new EthMessage(ethPeer, msgData);
 
     // Check response
-    final PooledTransactionsMessage expectedMsg = PooledTransactionsMessage.create(expectedResult);
+    final PooledTransactionsMessage expectedMsg = createPooledTransactionsMessage(expectedResult);
     final Optional<MessageData> result = ethMessages.dispatch(ethMsg, EthProtocol.LATEST);
     assertThat(result).contains(expectedMsg);
+  }
+
+  @Test
+  public void shouldServeTheBlobElidedFormToAnEth72Peer() {
+    final Transaction cellsOnly = new CellsOnlyBlobTransactionFixture().create(1, CellMask.FULL);
+    when(transactionPool.getTransactionByHash(cellsOnly.getHash()))
+        .thenReturn(Optional.of(cellsOnly));
+    setupEthServer();
+
+    final EthMessage request =
+        new EthMessage(ethPeer, GetPooledTransactionsMessage.create(List.of(cellsOnly.getHash())));
+
+    // What an eth/72 peer was announced is the size of the blob-elided form, so that is the form
+    // the response has to carry. For this transaction, held only as cells, there is no other.
+    assertThat(ethMessages.dispatch(request, EthProtocolVersion.V72.getCapability()))
+        .contains(
+            createPooledTransactionsMessage(
+                List.of(cellsOnly), EncodingContext.POOLED_TRANSACTION_ETH_72));
+  }
+
+  @Test
+  public void shouldOmitATransactionAPreEth72PeerCannotBeServed() {
+    final Transaction cellsOnly = new CellsOnlyBlobTransactionFixture().create(1, CellMask.FULL);
+    when(transactionPool.getTransactionByHash(cellsOnly.getHash()))
+        .thenReturn(Optional.of(cellsOnly));
+    setupEthServer();
+
+    final EthMessage request =
+        new EthMessage(ethPeer, GetPooledTransactionsMessage.create(List.of(cellsOnly.getHash())));
+
+    // The pre-eth/72 pooled form needs the blob payloads this node does not hold. Answering
+    // without the transaction is a legitimate response; failing to encode one is not.
+    assertThat(ethMessages.dispatch(request, EthProtocolVersion.V71.getCapability()))
+        .contains(createPooledTransactionsMessage(List.of()));
   }
 
   @Test
@@ -441,6 +537,21 @@ public class EthServerTest {
   }
 
   @Test
+  public void shouldThrowProtocolViolationWhenFirstBlockReceiptIndexExceedsIntRange() {
+    final Hash blockHash = dataGenerator.hash();
+    final List<TransactionReceipt> receipts =
+        List.of(dataGenerator.receipt(), dataGenerator.receipt());
+    when(blockchain.getTxReceipts(blockHash)).thenReturn(Optional.of(receipts));
+    setupEthServer();
+
+    for (final long firstIndex : new long[] {0x7FFFFFFFL, 0x80000000L, 0xFFFFFFFFL}) {
+      assertThatThrownBy(() -> requestPaginatedReceipts(List.of(blockHash), firstIndex))
+          .isInstanceOf(ProtocolViolationException.class)
+          .hasMessageContaining("firstBlockReceiptIndex " + firstIndex);
+    }
+  }
+
+  @Test
   public void shouldTreatFirstBlockReceiptIndexEqualToSizeAsValidAndReturnEmptyFirstBlock() {
     // skipBefore == blockReceipts.size() is valid (condition is strictly >):
     // the first block contributes an empty receipt list and subsequent blocks are returned
@@ -506,8 +617,9 @@ public class EthServerTest {
     final Hash unavailableHash = dataGenerator.hash();
     final BlockAccessList available = dataGenerator.blockAccessList();
 
-    when(blockchain.getBlockAccessList(availableHash)).thenReturn(Optional.of(available));
-    when(blockchain.getBlockAccessList(unavailableHash)).thenReturn(Optional.empty());
+    when(blockchain.getBlockAccessListRlp(availableHash))
+        .thenReturn(Optional.of(available.encode()));
+    when(blockchain.getBlockAccessListRlp(unavailableHash)).thenReturn(Optional.empty());
 
     final GetBlockAccessListsMessage request =
         GetBlockAccessListsMessage.create(List.of(availableHash, unavailableHash));
@@ -533,7 +645,7 @@ public class EthServerTest {
       final BlockAccessList bal = dataGenerator.blockAccessList();
       hashes.add(h);
       accessLists.add(bal);
-      when(blockchain.getBlockAccessList(h)).thenReturn(Optional.of(bal));
+      when(blockchain.getBlockAccessListRlp(h)).thenReturn(Optional.of(bal.encode()));
     }
 
     final GetBlockAccessListsMessage request = GetBlockAccessListsMessage.create(hashes);
@@ -556,7 +668,7 @@ public class EthServerTest {
     for (int i = 0; i < count; i++) {
       final Hash h = dataGenerator.hash();
       hashes.add(h);
-      when(blockchain.getBlockAccessList(h)).thenReturn(Optional.of(bal));
+      when(blockchain.getBlockAccessListRlp(h)).thenReturn(Optional.of(bal.encode()));
     }
 
     final int balEncodedSize = calculateRlpEncodedSize(bal);
@@ -587,10 +699,11 @@ public class EthServerTest {
     final BlockAccessList firstAvailable = dataGenerator.blockAccessList();
     final BlockAccessList secondAvailable = dataGenerator.blockAccessList();
 
-    when(blockchain.getBlockAccessList(firstAvailableHash)).thenReturn(Optional.of(firstAvailable));
-    when(blockchain.getBlockAccessList(unavailableHash)).thenReturn(Optional.empty());
-    when(blockchain.getBlockAccessList(secondAvailableHash))
-        .thenReturn(Optional.of(secondAvailable));
+    when(blockchain.getBlockAccessListRlp(firstAvailableHash))
+        .thenReturn(Optional.of(firstAvailable.encode()));
+    when(blockchain.getBlockAccessListRlp(unavailableHash)).thenReturn(Optional.empty());
+    when(blockchain.getBlockAccessListRlp(secondAvailableHash))
+        .thenReturn(Optional.of(secondAvailable.encode()));
 
     final GetBlockAccessListsMessage request =
         GetBlockAccessListsMessage.create(
@@ -602,7 +715,7 @@ public class EthServerTest {
 
     assertThat(ethMessages.dispatch(new EthMessage(ethPeer, request), EthProtocol.LATEST))
         .contains(expected);
-    verify(blockchain, never()).getBlockAccessList(secondAvailableHash);
+    verify(blockchain, never()).getBlockAccessListRlp(secondAvailableHash);
   }
 
   @Test
@@ -615,15 +728,15 @@ public class EthServerTest {
     final BlockAccessList firstBal = dataGenerator.blockAccessList();
     final BlockAccessList secondBal = dataGenerator.blockAccessList();
 
-    when(blockchain.getBlockAccessList(firstHash)).thenReturn(Optional.of(firstBal));
-    when(blockchain.getBlockAccessList(secondHash)).thenReturn(Optional.of(secondBal));
+    when(blockchain.getBlockAccessListRlp(firstHash)).thenReturn(Optional.of(firstBal.encode()));
+    when(blockchain.getBlockAccessListRlp(secondHash)).thenReturn(Optional.of(secondBal.encode()));
 
     final GetBlockAccessListsMessage request =
         GetBlockAccessListsMessage.create(List.of(firstHash, secondHash));
 
     assertThat(ethMessages.dispatch(new EthMessage(ethPeer, request), EthProtocol.LATEST))
         .contains(BlockAccessListsMessage.create(List.of()));
-    verify(blockchain, never()).getBlockAccessList(secondHash);
+    verify(blockchain, never()).getBlockAccessListRlp(secondHash);
   }
 
   private void setupEthServer() {
@@ -640,10 +753,47 @@ public class EthServerTest {
     new EthServer(blockchain, transactionPool, ethMessages, ethConfig);
   }
 
+  /**
+   * Sends a GetBlockHeaders request by number and returns the response. The request is encoded by
+   * hand, since limit and skip are unsigned on the wire and {@link GetBlockHeadersMessage#create}
+   * takes ints.
+   */
+  private Optional<MessageData> requestBlockHeaders(
+      final long blockNumber, final long limit, final long skip, final boolean reverse) {
+    final BytesValueRLPOutput out = new BytesValueRLPOutput();
+    out.startList();
+    out.writeLongScalar(blockNumber);
+    out.writeLongScalar(limit);
+    out.writeLongScalar(skip);
+    out.writeLongScalar(reverse ? 1 : 0);
+    out.endList();
+    final MessageData request =
+        new RawMessage(EthProtocolMessages.GET_BLOCK_HEADERS, out.encoded());
+    return ethMessages.dispatch(new EthMessage(ethPeer, request), EthProtocol.LATEST);
+  }
+
+  /**
+   * Sends an eth/70 GetReceipts request and returns the response. The request is encoded by hand,
+   * since firstBlockReceiptIndex is unsigned on the wire and {@link
+   * GetPaginatedReceiptsMessage#create} takes an int.
+   */
+  private Optional<MessageData> requestPaginatedReceipts(
+      final List<Hash> blockHashes, final long firstBlockReceiptIndex) {
+    final BytesValueRLPOutput out = new BytesValueRLPOutput();
+    out.writeLongScalar(firstBlockReceiptIndex);
+    out.startList();
+    blockHashes.forEach(hash -> out.writeBytes(hash.getBytes()));
+    out.endList();
+    final MessageData request = new RawMessage(EthProtocolMessages.GET_RECEIPTS, out.encoded());
+    return ethMessages.dispatch(
+        new EthMessage(ethPeer, request), EthProtocolVersion.V70.getCapability());
+  }
+
   private List<Block> setupBlocks(final int count) {
     final List<Block> blocks = dataGenerator.blockSequence(count);
     for (Block block : blocks) {
-      when(blockchain.getBlockBody(block.getHash())).thenReturn(Optional.of(block.getBody()));
+      when(blockchain.getBlockBodyRlp(block.getHash()))
+          .thenReturn(Optional.of(RLP.encode(block.getBody()::writeWrappedBodyTo)));
       when(blockchain.getBlockHeader(block.getHash())).thenReturn(Optional.of(block.getHeader()));
       when(blockchain.getBlockHeader(block.getHeader().getNumber()))
           .thenReturn(Optional.of(block.getHeader()));
@@ -662,6 +812,250 @@ public class EthServerTest {
     }
 
     return txReceiptsByHash;
+  }
+
+  @Test
+  public void shouldLimitCellsByMessageSize() {
+    // Each tx here is 2 blobs x 128 cells, so about 515 KiB of cells. A cap that fits two but not
+    // three exercises the truncation boundary rather than the trivial cases either side of it.
+    final List<Transaction> txs = setupBlobTransactions(3, 2);
+    final int msgSizeLimit = 1_200_000;
+
+    final MessageData response =
+        EthServer.constructGetCellsResponse(
+            transactionPool, ethPeer, GetCellsMessage.create(txs, CellMask.FULL), 16, msgSizeLimit);
+
+    // The real encoded message, not the estimate, must respect the cap.
+    assertThat(response.getData().size()).isLessThanOrEqualTo(msgSizeLimit);
+
+    final CellsMessage cells = CellsMessage.readFrom(response);
+    assertThat(cells.txHashes()).hasSize(2);
+    assertThat(cells.txHashes()).containsExactly(txs.get(0).getHash(), txs.get(1).getHash());
+    assertThat(cells.cellsList()).allSatisfy(group -> assertThat(group).hasSize(2 * 128));
+  }
+
+  @Test
+  public void shouldOmitNonBlobTransactionsFromCellsResponse() {
+    // A peer asking for cells of a non-blob transaction gets that hash left out, not a
+    // disconnect: go-ethereum skips anything it cannot serve, and devp2p's disconnect rule for
+    // these messages is about a responder sending bad data, not a requester naming a bad hash.
+    final List<Transaction> blobTxs = setupBlobTransactions(1, 1);
+    final List<Transaction> plainTxs = setupTransactions(1);
+
+    final List<Transaction> requested = new ArrayList<>(plainTxs);
+    requested.addAll(blobTxs);
+
+    final MessageData response =
+        EthServer.constructGetCellsResponse(
+            transactionPool,
+            ethPeer,
+            GetCellsMessage.create(requested, CellMask.FULL),
+            16,
+            EthProtocolConfiguration.DEFAULT_MAX_MESSAGE_SIZE);
+
+    final CellsMessage cells = CellsMessage.readFrom(response);
+    assertThat(cells.txHashes()).containsExactly(blobTxs.getFirst().getHash());
+  }
+
+  @Test
+  public void shouldOmitABlobTransactionThatCarriesNoCells() {
+    // A pre-Osaka blob transaction has no cells, and its mask reads as full because there is
+    // nothing missing from one that was never meant to have any. Serving it by that mask would
+    // read cells that are not there, which is a crash in the message handler rather than a
+    // response, and a peer on eth/72 can ask for any hash in the pool.
+    final Transaction cellLessTx = setupBlobTransactionWithoutCells();
+    final List<Transaction> withCells = setupBlobTransactions(1, 1);
+
+    final List<Transaction> requested = new ArrayList<>(List.of(cellLessTx));
+    requested.addAll(withCells);
+
+    final MessageData response =
+        EthServer.constructGetCellsResponse(
+            transactionPool,
+            ethPeer,
+            GetCellsMessage.create(requested, CellMask.FULL),
+            16,
+            EthProtocolConfiguration.DEFAULT_MAX_MESSAGE_SIZE);
+
+    final CellsMessage cells = CellsMessage.readFrom(response);
+    assertThat(cells.txHashes()).containsExactly(withCells.getFirst().getHash());
+  }
+
+  @Test
+  public void shouldLimitTheNumberOfTransactionsServedCells() {
+    final List<Transaction> txs = setupBlobTransactions(3, 1);
+
+    final MessageData response =
+        EthServer.constructGetCellsResponse(
+            transactionPool,
+            ethPeer,
+            GetCellsMessage.create(txs, CellMask.FULL),
+            2,
+            EthProtocolConfiguration.DEFAULT_MAX_MESSAGE_SIZE);
+
+    final CellsMessage cells = CellsMessage.readFrom(response);
+    assertThat(cells.txHashes()).containsExactly(txs.get(0).getHash(), txs.get(1).getHash());
+  }
+
+  @Test
+  public void shouldOmitATransactionWhoseCellsDoNotCoverTheRequest() {
+    // The responder may truncate how many transactions it answers for, but not which cells: the
+    // response carries one mask for all of them, so a transaction this node holds too little of
+    // is left out rather than answered short.
+    final Transaction halfHeld = setupBlobTransactions(1, 1, range(0, 64)).getFirst();
+    final Transaction fullyHeld = setupBlobTransactions(1, 1, CellMask.FULL).getFirst();
+
+    final MessageData response =
+        EthServer.constructGetCellsResponse(
+            transactionPool,
+            ethPeer,
+            GetCellsMessage.create(List.of(halfHeld, fullyHeld), CellMask.FULL),
+            16,
+            EthProtocolConfiguration.DEFAULT_MAX_MESSAGE_SIZE);
+
+    final CellsMessage cells = CellsMessage.readFrom(response);
+    assertThat(cells.txHashes()).containsExactly(fullyHeld.getHash());
+  }
+
+  @Test
+  public void shouldServeExactlyTheRequestedCells() {
+    // Each synthetic cell's bytes repeat its own index, so the content says which cell was picked.
+    final List<Transaction> txs = setupBlobTransactions(1, 2);
+    final CellMask requestedMask = range(32, 48);
+
+    final MessageData response =
+        EthServer.constructGetCellsResponse(
+            transactionPool,
+            ethPeer,
+            GetCellsMessage.create(txs, requestedMask),
+            16,
+            EthProtocolConfiguration.DEFAULT_MAX_MESSAGE_SIZE);
+
+    final CellsMessage cells = CellsMessage.readFrom(response);
+    assertThat(cells.cellMask()).isEqualTo(requestedMask);
+    final List<Cell> served = cells.cellsList().getFirst();
+    // blob major: for each of the 2 blobs in turn, the requested cells by ascending index
+    assertThat(served.stream().map(cell -> (int) cell.getData().get(0)).toList())
+        .containsExactlyElementsOf(
+            Stream.concat(
+                    requestedMask.streamIndexes().boxed(), requestedMask.streamIndexes().boxed())
+                .toList());
+  }
+
+  @Test
+  public void shouldAnswerAnEmptyMaskRequestWithAnEmptyResponse() {
+    // An empty mask is contained in every held one, so without the short circuit each named blob
+    // transaction would come back with an empty cell group attached — wire-valid noise.
+    final List<Transaction> txs = setupBlobTransactions(1, 1);
+
+    final MessageData response =
+        EthServer.constructGetCellsResponse(
+            transactionPool,
+            ethPeer,
+            GetCellsMessage.create(txs, CellMask.EMPTY),
+            16,
+            EthProtocolConfiguration.DEFAULT_MAX_MESSAGE_SIZE);
+
+    final CellsMessage cells = CellsMessage.readFrom(response);
+    assertThat(cells.txHashes()).isEmpty();
+    assertThat(cells.cellsList()).isEmpty();
+  }
+
+  @Test
+  public void shouldReturnEmptyCellsResponseWhenNothingFitsTheMessageSize() {
+    final List<Transaction> txs = setupBlobTransactions(1, 6);
+
+    final MessageData response =
+        EthServer.constructGetCellsResponse(
+            transactionPool, ethPeer, GetCellsMessage.create(txs, CellMask.FULL), 16, 1024);
+
+    // devp2p allows an empty response, and it is preferable to emitting a message the peer drops.
+    final CellsMessage cells = CellsMessage.readFrom(response);
+    assertThat(cells.txHashes()).isEmpty();
+    assertThat(cells.cellsList()).isEmpty();
+  }
+
+  /** A blob transaction of the type from before cells existed, so it carries none. */
+  private Transaction setupBlobTransactionWithoutCells() {
+    final Transaction tx = mock(Transaction.class);
+    final Hash hash = Hash.wrap(Bytes32.wrap(Bytes.repeat((byte) 0x7f, 32)));
+    when(tx.getHash()).thenReturn(hash);
+    when(tx.getType()).thenReturn(TransactionType.BLOB);
+    when(tx.getBlobsWithCommitments())
+        .thenReturn(
+            Optional.of(
+                BlobsWithCommitments.createFromBlobsType0(
+                    List.of(new KZGCommitment(Bytes48.wrap(Bytes.repeat((byte) 1, 48)))),
+                    // the payload is never read on this path, so its contents do not matter
+                    List.of(new Blob(Bytes.repeat((byte) 3, 32))),
+                    List.of(new KZGProof(Bytes48.wrap(Bytes.repeat((byte) 2, 48)))),
+                    List.of(
+                        new VersionedHash(
+                            Bytes32.wrap(
+                                Bytes.concatenate(
+                                    Bytes.of((byte) 1), Bytes.repeat((byte) 0x7f, 31))))))));
+    when(transactionPool.getTransactionByHash(hash)).thenReturn(Optional.of(tx));
+    return tx;
+  }
+
+  /**
+   * Blob transactions whose cells are synthetic: the server serves cells without verifying them, so
+   * sizing behaviour can be exercised without a KZG trusted setup.
+   */
+  /** Distinguishes the blob transactions of one test from another's, hash collisions included. */
+  private byte blobTxSeed = 0;
+
+  private List<Transaction> setupBlobTransactions(final int count, final int blobsPerTx) {
+    return setupBlobTransactions(count, blobsPerTx, CellMask.FULL);
+  }
+
+  /** Each cell's bytes repeat its own index, so a served cell says which one it is. */
+  private List<Transaction> setupBlobTransactions(
+      final int count, final int blobsPerTx, final CellMask heldMask) {
+    final List<Transaction> txs = new ArrayList<>(count);
+    for (int t = 0; t < count; t++) {
+      final List<KZGCommitment> commitments = new ArrayList<>(blobsPerTx);
+      final List<CellsWithMask> cellsWithMasks = new ArrayList<>(blobsPerTx);
+      final List<KZGProof> proofs = new ArrayList<>(blobsPerTx * CELL_PROOFS_PER_BLOB);
+      final List<VersionedHash> versionedHashes = new ArrayList<>(blobsPerTx);
+      for (int b = 0; b < blobsPerTx; b++) {
+        final List<Cell> cells = new ArrayList<>(heldMask.cardinality());
+        heldMask
+            .streamIndexes()
+            .forEach(index -> cells.add(new Cell(Bytes.repeat((byte) index, Cell.SIZE))));
+        commitments.add(new KZGCommitment(Bytes48.wrap(Bytes.repeat((byte) 1, 48))));
+        cellsWithMasks.add(new CellsWithMask(cells, heldMask));
+        // Proofs are never elided on the wire, so every blob carries a full set of them.
+        proofs.addAll(
+            Collections.nCopies(
+                CELL_PROOFS_PER_BLOB, new KZGProof(Bytes48.wrap(Bytes.repeat((byte) 2, 48)))));
+        versionedHashes.add(
+            new VersionedHash(
+                Bytes32.wrap(
+                    Bytes.concatenate(Bytes.of((byte) 1), Bytes.repeat((byte) (t + 3), 31)))));
+      }
+      final Transaction tx = mock(Transaction.class);
+      final Hash hash = Hash.wrap(Bytes32.wrap(Bytes.repeat(++blobTxSeed, 32)));
+      when(tx.getHash()).thenReturn(hash);
+      when(tx.getType()).thenReturn(TransactionType.BLOB);
+      when(tx.getBlobsWithCommitments())
+          .thenReturn(
+              Optional.of(
+                  BlobsWithCommitments.createFromBlobCells(
+                      commitments, cellsWithMasks, proofs, versionedHashes)));
+      when(transactionPool.getTransactionByHash(hash)).thenReturn(Optional.of(tx));
+      txs.add(tx);
+    }
+    return txs;
+  }
+
+  private static CellMask range(final int fromInclusive, final int toExclusive) {
+    final BitSet bits = new BitSet(CELLS_PER_EXT_BLOB);
+    bits.set(fromInclusive, toExclusive);
+    final byte[] bytes = new byte[CellMask.BYTE_LENGTH];
+    final byte[] set = bits.toByteArray();
+    System.arraycopy(set, 0, bytes, 0, set.length);
+    return CellMask.fromBytes(Bytes.wrap(bytes));
   }
 
   private List<Transaction> setupTransactions(final int count) {

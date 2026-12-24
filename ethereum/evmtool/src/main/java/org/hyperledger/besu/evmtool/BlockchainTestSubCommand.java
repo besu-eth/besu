@@ -26,6 +26,7 @@ import org.hyperledger.besu.ethereum.chain.MutableBlockchain;
 import org.hyperledger.besu.ethereum.core.Block;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.BlockImporter;
+import org.hyperledger.besu.ethereum.core.plugins.PluginProvidedServices;
 import org.hyperledger.besu.ethereum.mainnet.BlockImportResult;
 import org.hyperledger.besu.ethereum.mainnet.HeaderValidationMode;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
@@ -46,7 +47,6 @@ import org.hyperledger.besu.evm.tracing.OpCodeTracerConfigBuilder;
 import org.hyperledger.besu.evm.tracing.OpCodeTracerConfigBuilder.OpCodeTracerConfig;
 import org.hyperledger.besu.evm.tracing.StreamingOperationTracer;
 import org.hyperledger.besu.evm.worldstate.WorldView;
-import org.hyperledger.besu.plugin.ServiceManager;
 import org.hyperledger.besu.plugin.services.BlockImportTracerProvider;
 import org.hyperledger.besu.plugin.services.tracer.BlockAwareOperationTracer;
 import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
@@ -133,6 +133,9 @@ public class BlockchainTestSubCommand implements Runnable, IExitCodeGenerator {
       description = "Output file for traces (default: stderr). Requires --json or --trace flag.")
   private @Nullable String traceOutput = null;
 
+  // Opened once per run and shared by every test, so a run over many fixtures holds one handle
+  private @Nullable PrintStream traceOutputWriter;
+
   @Option(
       names = {"--workers"},
       description =
@@ -215,6 +218,16 @@ public class BlockchainTestSubCommand implements Runnable, IExitCodeGenerator {
       }
     }
 
+    if (parentCommand.showJsonResults && traceOutput != null) {
+      try {
+        traceOutputWriter = new PrintStream(new FileOutputStream(traceOutput, true), true, UTF_8);
+      } catch (final IOException e) {
+        System.err.println("Failed to open trace output: " + e.getMessage());
+        exitCode = 1;
+        return;
+      }
+    }
+
     boolean setupFailed = false;
     try {
       if (blockchainTestFiles.isEmpty()) {
@@ -253,6 +266,10 @@ public class BlockchainTestSubCommand implements Runnable, IExitCodeGenerator {
       System.err.println("Error: " + e.getMessage());
       e.printStackTrace(System.err);
     } finally {
+      if (traceOutputWriter != null) {
+        traceOutputWriter.close();
+        traceOutputWriter = null;
+      }
       // Fail an empty run, so a typo in --test-name or a fixture tree that did not materialise
       // cannot be mistaken for a clean sweep. Not printed under --json-array, where that output is
       // parsed and only the array belongs.
@@ -354,8 +371,32 @@ public class BlockchainTestSubCommand implements Runnable, IExitCodeGenerator {
       parentCommand.out.println("Running " + test);
     }
     final MutableBlockchain blockchain = spec.buildBlockchain();
+
+    BlockTestTracerManager tracerManager = null;
+    // the tracer is published the way a plugin would publish a BlockImportTracerProvider, so it
+    // has to exist before the protocol context that carries the plugin-provided services
+    PluginProvidedServices pluginProvidedServices = PluginProvidedServices.NONE;
+    if (parentCommand.showJsonResults && isLastIteration) {
+      final PrintStream traceWriter =
+          traceOutputWriter != null ? traceOutputWriter : new PrintStream(System.err, true, UTF_8);
+      tracerManager =
+          new BlockTestTracerManager(
+              traceWriter,
+              parentCommand.showMemory,
+              !parentCommand.hideStack,
+              parentCommand.showReturnData,
+              parentCommand.showStorage);
+
+      pluginProvidedServices =
+          PluginProvidedServices.of(
+              Map.of(
+                  BlockImportTracerProvider.class,
+                  new BlockchainTestTracerProvider(tracerManager)));
+    }
+
     final ProtocolContext context =
-        spec.buildProtocolContext(DataStorageConfiguration.DEFAULT_BONSAI_CONFIG, blockchain);
+        spec.buildProtocolContext(
+            DataStorageConfiguration.DEFAULT_BONSAI_CONFIG, blockchain, pluginProvidedServices);
 
     final BlockHeader genesisBlockHeader = spec.getGenesisBlockHeader();
     final MutableWorldState worldState =
@@ -384,30 +425,6 @@ public class BlockchainTestSubCommand implements Runnable, IExitCodeGenerator {
         recordResult(test, spec, blockchain, false, reason, results);
       }
       return;
-    }
-
-    BlockTestTracerManager tracerManager = null;
-    if (parentCommand.showJsonResults && isLastIteration) {
-      try {
-        final PrintStream traceWriter =
-            traceOutput != null
-                ? new PrintStream(new FileOutputStream(traceOutput, true), true, UTF_8)
-                : new PrintStream(System.err, true, UTF_8);
-        tracerManager =
-            new BlockTestTracerManager(
-                traceWriter,
-                parentCommand.showMemory,
-                !parentCommand.hideStack,
-                parentCommand.showReturnData,
-                parentCommand.showStorage);
-
-        final ServiceManager serviceManager = context.getPluginServiceManager();
-        final BlockchainTestTracerProvider tracerProvider =
-            new BlockchainTestTracerProvider(tracerManager);
-        serviceManager.addService(BlockImportTracerProvider.class, tracerProvider);
-      } catch (final IOException e) {
-        throw new IllegalStateException("Failed to open trace output: " + e.getMessage(), e);
-      }
     }
 
     boolean testPassed = true;

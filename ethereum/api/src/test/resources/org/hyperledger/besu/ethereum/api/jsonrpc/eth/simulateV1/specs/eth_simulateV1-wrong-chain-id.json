@@ -1,0 +1,42 @@
+{
+  "comment": "A call whose chainId is not this chain's fails validation with WRONG_CHAIN_ID, reported as -32000 Invalid request instead of -32603 Internal error.",
+  "request": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "eth_simulateV1",
+    "params": [
+      {
+        "blockStateCalls": [
+          {
+            "stateOverrides": {
+              "0xc000000000000000000000000000000000000000": {
+                "balance": "0xde0b6b3a7640000"
+              }
+            },
+            "calls": [
+              {
+                "from": "0xc000000000000000000000000000000000000000",
+                "to": "0xc100000000000000000000000000000000000000",
+                "gas": "0x5208",
+                "maxFeePerGas": "0x3b9aca00",
+                "maxPriorityFeePerGas": "0x0",
+                "chainId": "0x1"
+              }
+            ]
+          }
+        ],
+        "validation": true
+      },
+      "latest"
+    ]
+  },
+  "response": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "error": {
+      "code": -32000,
+      "message": "transaction was meant for chain id 1 and not this chain id 3503995874084926"
+    }
+  },
+  "statusCode": 200
+}

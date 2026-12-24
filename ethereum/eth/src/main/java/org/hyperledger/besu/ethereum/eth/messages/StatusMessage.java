@@ -360,6 +360,19 @@ public final class StatusMessage extends AbstractMessageData {
 
   public record BlockRange(long earliestBlock, long latestBlock) {
 
+    /**
+     * Whether this range and the hash of its latest block are valid under EIP-7642: the earliest
+     * block must not be above the latest, and the hash must not be zero. Block numbers are RLP
+     * scalars of up to 8 bytes, read into a {@code long}, so they are compared as unsigned values.
+     *
+     * @param latestBlockHash the hash of the latest block in the range
+     * @return true if the range and hash are valid
+     */
+    public boolean isValidWith(final Hash latestBlockHash) {
+      return Long.compareUnsigned(earliestBlock, latestBlock) <= 0
+          && !latestBlockHash.equals(Hash.ZERO);
+    }
+
     @Override
     public String toString() {
       return "{" + "earliestBlock=" + earliestBlock + ", latestBlock=" + latestBlock + '}';

@@ -42,6 +42,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
+import org.slf4j.Logger;
 import picocli.CommandLine;
 
 /** The Transaction pool Cli stable options. */
@@ -113,7 +114,7 @@ public class TransactionPoolOptions implements CLIOptions<TransactionPoolConfigu
   @CommandLine.Option(
       names = {RPC_TX_FEECAP},
       description =
-          "Maximum transaction fees (in Wei) accepted for transaction submitted through RPC (default: ${DEFAULT-VALUE})")
+          "Maximum transaction fees (in Wei) accepted for transaction submitted through RPC. A value of 0 caps fees to 0, rejecting any transaction with a positive gas price (default: ${DEFAULT-VALUE})")
   private Wei txFeeCap = TransactionPoolConfiguration.DEFAULT_RPC_TX_FEE_CAP;
 
   @CommandLine.Option(
@@ -226,6 +227,7 @@ public class TransactionPoolOptions implements CLIOptions<TransactionPoolConfigu
 
   static class Sequenced {
     private static final String TX_POOL_RETENTION_HOURS = "--tx-pool-retention-hours";
+    private static final String TX_POOL_RETENTION_SECONDS = "--tx-pool-retention-seconds";
     private static final String TX_POOL_LIMIT_BY_ACCOUNT_PERCENTAGE =
         "--tx-pool-limit-by-account-percentage";
     private static final String TX_POOL_MAX_SIZE = "--tx-pool-max-size";
@@ -234,8 +236,23 @@ public class TransactionPoolOptions implements CLIOptions<TransactionPoolConfigu
         names = {TX_POOL_RETENTION_HOURS},
         paramLabel = MANDATORY_INTEGER_FORMAT_HELP,
         description =
-            "Maximum retention period of pending transactions in hours (default: ${DEFAULT-VALUE})")
+            "Maximum retention period of pending transactions in hours. If "
+                + TX_POOL_RETENTION_SECONDS
+                + " is also configured then "
+                + TX_POOL_RETENTION_HOURS
+                + " is ignored and a warning is logged. (default: ${DEFAULT-VALUE})")
     Integer pendingTxRetentionPeriod = TransactionPoolConfiguration.DEFAULT_TX_RETENTION_HOURS;
+
+    @CommandLine.Option(
+        names = {TX_POOL_RETENTION_SECONDS},
+        paramLabel = MANDATORY_INTEGER_FORMAT_HELP,
+        description =
+            "Maximum retention period of pending transactions in seconds. Must be greater than 0 or -1 to disable. If "
+                + TX_POOL_RETENTION_HOURS
+                + " is also configured then "
+                + TX_POOL_RETENTION_HOURS
+                + " is ignored and warning is logged. (default: ${DEFAULT-VALUE}, disabled)")
+    Integer pendingTxRetentionSeconds = TransactionPoolConfiguration.DEFAULT_TX_RETENTION_SECONDS;
 
     @CommandLine.Option(
         names = {TX_POOL_LIMIT_BY_ACCOUNT_PERCENTAGE},
@@ -269,6 +286,10 @@ public class TransactionPoolOptions implements CLIOptions<TransactionPoolConfigu
         "--Xpeer-tracker-forget-evicted-txs";
     private static final String TX_POOL_SAVE_RESTORE_TIMEOUT_FLAG =
         "--Xtx-pool-save-restore-timeout";
+    private static final String TX_POOL_FULL_BROADCAST_MAX_PEERS_FLAG =
+        "--Xtx-pool-full-broadcast-max-peers";
+    private static final String TX_POOL_RELAY_REMOTE_AS_HASHES_FLAG =
+        "--Xtx-pool-relay-remote-as-hashes";
 
     @CommandLine.Option(
         names = {TX_MESSAGE_KEEP_ALIVE_SEC_FLAG},
@@ -326,6 +347,26 @@ public class TransactionPoolOptions implements CLIOptions<TransactionPoolConfigu
             "Timeout in milliseconds for acquiring the disk access lock during txpool save/restore operations (default: ${DEFAULT-VALUE})")
     private Duration saveRestoreTimeout =
         TransactionPoolConfiguration.Unstable.DEFAULT_SAVE_RESTORE_TIMEOUT;
+
+    @CommandLine.Option(
+        names = {TX_POOL_FULL_BROADCAST_MAX_PEERS_FLAG},
+        paramLabel = "<INTEGER>",
+        hidden = true,
+        description =
+            "When the peer count is at most this threshold, send full transactions to every peer instead of sqrt(peers) (default: ${DEFAULT-VALUE})")
+    private int fullBroadcastMaxPeers =
+        TransactionPoolConfiguration.Unstable.DEFAULT_FULL_BROADCAST_MAX_PEERS;
+
+    @CommandLine.Option(
+        names = {TX_POOL_RELAY_REMOTE_AS_HASHES_FLAG},
+        paramLabel = "<BOOLEAN>",
+        hidden = true,
+        description =
+            "Relay transactions received from peers as hash announcements only, when the peer count is at most --Xtx-pool-full-broadcast-max-peers (default: ${DEFAULT-VALUE})",
+        arity = "0..1",
+        fallbackValue = "true")
+    private boolean relayRemoteAsHashes =
+        TransactionPoolConfiguration.Unstable.DEFAULT_RELAY_REMOTE_AS_HASHES;
   }
 
   private TransactionPoolOptions() {}
@@ -384,6 +425,7 @@ public class TransactionPoolOptions implements CLIOptions<TransactionPoolConfigu
         config.getTxPoolLimitByAccountPercentage();
     options.sequencedOptions.txPoolMaxSize = config.getTxPoolMaxSize();
     options.sequencedOptions.pendingTxRetentionPeriod = config.getPendingTxRetentionPeriod();
+    options.sequencedOptions.pendingTxRetentionSeconds = config.getPendingTxRetentionSeconds();
     options.transactionPoolValidatorService = config.getTransactionPoolValidatorService();
     options.unstableOptions.txMessageKeepAliveSeconds =
         config.getUnstable().getTxMessageKeepAliveSeconds();
@@ -395,6 +437,8 @@ public class TransactionPoolOptions implements CLIOptions<TransactionPoolConfigu
     options.unstableOptions.peerTrackerForgetEvictedTxs =
         config.getUnstable().getPeerTrackerForgetEvictedTxs();
     options.unstableOptions.saveRestoreTimeout = config.getUnstable().getSaveRestoreTimeout();
+    options.unstableOptions.fullBroadcastMaxPeers = config.getUnstable().getFullBroadcastMaxPeers();
+    options.unstableOptions.relayRemoteAsHashes = config.getUnstable().getRelayRemoteAsHashes();
     return options;
   }
 
@@ -404,9 +448,12 @@ public class TransactionPoolOptions implements CLIOptions<TransactionPoolConfigu
    *
    * @param commandLine the full commandLine to check all the options specified by the user
    * @param genesisConfigOptions the genesis config options
+   * @param logger the logger used to report configuration warnings
    */
   public void validate(
-      final CommandLine commandLine, final GenesisConfigOptions genesisConfigOptions) {
+      final CommandLine commandLine,
+      final GenesisConfigOptions genesisConfigOptions,
+      final Logger logger) {
     CommandLineUtils.failIfOptionDoesntMeetRequirement(
         commandLine,
         "Could not use legacy or sequenced transaction pool options with layered implementation",
@@ -428,6 +475,25 @@ public class TransactionPoolOptions implements CLIOptions<TransactionPoolConfigu
     if (maxTxBytes <= 0) {
       throw new CommandLine.ParameterException(
           commandLine, "Max transaction bytes must be greater than 0");
+    }
+
+    if (sequencedOptions.pendingTxRetentionSeconds <= 0
+        && sequencedOptions.pendingTxRetentionSeconds
+            != TransactionPoolConfiguration.DEFAULT_TX_RETENTION_SECONDS) {
+      throw new CommandLine.ParameterException(
+          commandLine,
+          "Transaction pool retention seconds must be greater than 0, or "
+              + TransactionPoolConfiguration.DEFAULT_TX_RETENTION_SECONDS
+              + " to disable it");
+    }
+
+    if (sequencedOptions.pendingTxRetentionSeconds > 0
+        && CommandLineUtils.isOptionSet(commandLine, Sequenced.TX_POOL_RETENTION_HOURS)) {
+      logger.warn(
+          Sequenced.TX_POOL_RETENTION_HOURS
+              + " is ignored when "
+              + Sequenced.TX_POOL_RETENTION_SECONDS
+              + " is set");
     }
   }
 
@@ -455,6 +521,7 @@ public class TransactionPoolOptions implements CLIOptions<TransactionPoolConfigu
         .txPoolLimitByAccountPercentage(sequencedOptions.txPoolLimitByAccountPercentage)
         .txPoolMaxSize(sequencedOptions.txPoolMaxSize)
         .pendingTxRetentionPeriod(sequencedOptions.pendingTxRetentionPeriod)
+        .pendingTxRetentionSeconds(sequencedOptions.pendingTxRetentionSeconds)
         .transactionPoolValidatorService(transactionPoolValidatorService)
         .unstable(
             ImmutableTransactionPoolConfiguration.Unstable.builder()
@@ -466,6 +533,8 @@ public class TransactionPoolOptions implements CLIOptions<TransactionPoolConfigu
                     Optional.ofNullable(unstableOptions.peerTrackerForgetEvictedTxs)
                         .orElse(deriveDefaultPeersTrackerForgetEvictedTxs(txPoolImplementation)))
                 .saveRestoreTimeout(unstableOptions.saveRestoreTimeout)
+                .fullBroadcastMaxPeers(unstableOptions.fullBroadcastMaxPeers)
+                .relayRemoteAsHashes(unstableOptions.relayRemoteAsHashes)
                 .build())
         .build();
   }

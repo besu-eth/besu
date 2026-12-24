@@ -18,9 +18,12 @@ import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.ProcessableBlockHeader;
+import org.hyperledger.besu.ethereum.mainnet.block.access.list.AccessLocationTracker;
+import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList.BlockAccessListBuilder;
 import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
 
 import java.util.List;
+import java.util.Optional;
 
 /**
  * Pays no rewards and leaves the world state untouched. Use {@link
@@ -35,7 +38,9 @@ final class NoBlockRewardProcessor implements BlockRewardProcessor {
       final MutableWorldState worldState,
       final ProcessableBlockHeader header,
       final List<BlockHeader> ommers,
-      final Address miningBeneficiary) {
+      final Address miningBeneficiary,
+      final Optional<AccessLocationTracker> tracker,
+      final Optional<BlockAccessListBuilder> builder) {
     return true;
   }
 

@@ -26,7 +26,6 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.EnginePaylo
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.ExecutionPayloadV3;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.ExecutionPayloadV4;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.JsonRpcParameter.JsonRpcParameterException;
-import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.WithdrawalParameter;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcError;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcErrorResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcResponse;
@@ -59,7 +58,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.stream.Collectors;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
@@ -157,7 +155,7 @@ public class TestingBuildBlockV1 implements JsonRpcMethod {
     final Optional<BlockHeader> maybeParentHeader = blockchain.getBlockHeader(parentBlockHash);
 
     if (maybeParentHeader.isEmpty()) {
-      return new JsonRpcErrorResponse(
+      return errorResponse(
           requestId,
           ValidationResult.invalid(
               RpcErrorType.INVALID_PARAMS, "Parent block not found: " + parentBlockHash));
@@ -166,7 +164,7 @@ public class TestingBuildBlockV1 implements JsonRpcMethod {
     final BlockHeader parentHeader = maybeParentHeader.get();
 
     if (payloadAttributes == null) {
-      return new JsonRpcErrorResponse(
+      return errorResponse(
           requestId,
           ValidationResult.invalid(RpcErrorType.INVALID_PARAMS, "Missing payloadAttributes field"));
     }
@@ -174,7 +172,7 @@ public class TestingBuildBlockV1 implements JsonRpcMethod {
     final ValidationResult<RpcErrorType> attributesValidation =
         validatePayloadAttributes(payloadAttributes);
     if (!attributesValidation.isValid()) {
-      return new JsonRpcErrorResponse(requestId, attributesValidation);
+      return errorResponse(requestId, attributesValidation);
     }
 
     final List<Transaction> transactions = new ArrayList<>();
@@ -183,7 +181,7 @@ public class TestingBuildBlockV1 implements JsonRpcMethod {
         transactions.add(DomainObjectDecodeUtils.decodeRawTransaction(rawTx));
       } catch (Exception e) {
         LOG.debug("Failed to decode transaction: {}", rawTx, e);
-        return new JsonRpcErrorResponse(
+        return errorResponse(
             requestId,
             ValidationResult.invalid(
                 RpcErrorType.INVALID_TRANSACTION_PARAMS,
@@ -200,11 +198,7 @@ public class TestingBuildBlockV1 implements JsonRpcMethod {
         useTransactionsFromTxPool ? Optional.empty() : Optional.of(transactions);
 
     final List<Withdrawal> withdrawals =
-        payloadAttributes.getWithdrawals() != null
-            ? payloadAttributes.getWithdrawals().stream()
-                .map(WithdrawalParameter::toWithdrawal)
-                .collect(Collectors.toList())
-            : List.of();
+        Objects.requireNonNullElse(payloadAttributes.getWithdrawals(), List.of());
 
     final Bytes32 prevRandao = payloadAttributes.getPrevRandao();
     final Bytes32 parentBeaconBlockRoot = payloadAttributes.getParentBeaconBlockRoot();
@@ -270,7 +264,7 @@ public class TestingBuildBlockV1 implements JsonRpcMethod {
 
     } catch (Exception e) {
       LOG.error("Error building block", e);
-      return new JsonRpcErrorResponse(
+      return errorResponse(
           requestId,
           ValidationResult.invalid(
               RpcErrorType.INTERNAL_ERROR, "Error building block: " + e.getMessage()));
@@ -339,5 +333,16 @@ public class TestingBuildBlockV1 implements JsonRpcMethod {
           RpcErrorType.INVALID_PARAMS, "Missing suggestedFeeRecipient field");
     }
     return ValidationResult.valid();
+  }
+
+  private static JsonRpcErrorResponse errorResponse(
+      final Object requestId, final ValidationResult<RpcErrorType> validationResult) {
+    final RpcErrorType errorType = validationResult.getInvalidReason();
+    return new JsonRpcErrorResponse(
+        requestId,
+        new JsonRpcError(
+            errorType.getCode(),
+            errorType.getMessage() + ": " + validationResult.getErrorMessage(),
+            null));
   }
 }

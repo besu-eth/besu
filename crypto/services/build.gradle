@@ -35,14 +35,14 @@ tasks.named('compileTestSupportJava', JavaCompile).configure {
 }
 
 jar {
-  archiveBaseName = calculateArtifactId(project)
+  archiveBaseName = rootProject.calculateArtifactId(project)
   manifest {
     attributes(
       'Specification-Title': archiveBaseName,
       'Specification-Version': project.version,
       'Implementation-Title': archiveBaseName,
-      'Implementation-Version': calculateVersion(),
-      'Commit-Hash': getGitCommitDetails(40).hash,
+      'Implementation-Version': rootProject.calculateVersion(),
+      'Commit-Hash': rootProject.getGitCommitDetails(40).hash,
       'Automatic-Module-Name': 'org.hyperledger.besu.internal.crypto'
       )
   }
@@ -51,6 +51,8 @@ jar {
 dependencies {
   api project(':crypto:algorithms')
   api project(':plugin-api')
+
+  implementation project(':util')
 
   implementation 'javax.inject:javax.inject'
 

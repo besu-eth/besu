@@ -19,6 +19,7 @@ import static java.util.stream.Collectors.toList;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 import static org.assertj.core.api.Assertions.assertThatNoException;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.hyperledger.besu.cli.options.ChainPruningOptions.CHAIN_DATA_PRUNING_RETAINED_MINIMUM;
 import static org.hyperledger.besu.config.NetworkDefinition.EPHEMERY;
 import static org.hyperledger.besu.config.NetworkDefinition.EXPERIMENTAL_EIPS;
@@ -41,18 +42,23 @@ import static org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueSegmentIden
 import static org.hyperledger.besu.plugin.services.storage.DataStorageFormat.BONSAI;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNotNull;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.atLeastOnce;
-import static org.mockito.Mockito.mockConstruction;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 import org.hyperledger.besu.cli.config.EthNetworkConfig;
 import org.hyperledger.besu.cli.config.NativeRequirement;
@@ -69,21 +75,28 @@ import org.hyperledger.besu.ethereum.api.graphql.GraphQLConfiguration;
 import org.hyperledger.besu.ethereum.api.handlers.TimeoutOptions;
 import org.hyperledger.besu.ethereum.api.jsonrpc.JsonRpcConfiguration;
 import org.hyperledger.besu.ethereum.api.jsonrpc.websocket.WebSocketConfiguration;
+import org.hyperledger.besu.ethereum.core.ChainId;
 import org.hyperledger.besu.ethereum.core.Difficulty;
 import org.hyperledger.besu.ethereum.core.MiningConfiguration;
+import org.hyperledger.besu.ethereum.core.Util;
 import org.hyperledger.besu.ethereum.eth.sync.SyncMode;
 import org.hyperledger.besu.ethereum.eth.sync.SynchronizerConfiguration;
 import org.hyperledger.besu.ethereum.eth.sync.common.checkpoint.ImmutableCheckpoint;
 import org.hyperledger.besu.ethereum.p2p.config.DiscoveryMode;
 import org.hyperledger.besu.ethereum.p2p.peers.EnodeURLImpl;
+import org.hyperledger.besu.ethereum.storage.StorageProvider;
 import org.hyperledger.besu.ethereum.worldstate.DataStorageConfiguration;
 import org.hyperledger.besu.evm.precompile.AbstractAltBnPrecompiledContract;
 import org.hyperledger.besu.evm.precompile.KZGPointEvalPrecompiledContract;
 import org.hyperledger.besu.metrics.StandardMetricCategory;
 import org.hyperledger.besu.metrics.prometheus.MetricsConfiguration;
+import org.hyperledger.besu.plugin.BesuPlugin;
 import org.hyperledger.besu.plugin.data.EnodeURL;
+import org.hyperledger.besu.plugin.services.mining.MiningService;
+import org.hyperledger.besu.plugin.services.p2p.P2PService;
 import org.hyperledger.besu.plugin.services.storage.DataStorageFormat;
-import org.hyperledger.besu.plugin.services.storage.rocksdb.RocksDBPlugin;
+import org.hyperledger.besu.plugin.services.storage.SegmentedKeyValueStorage;
+import org.hyperledger.besu.plugin.services.sync.SynchronizationService;
 import org.hyperledger.besu.util.BesuVersionUtils;
 import org.hyperledger.besu.util.number.Fraction;
 import org.hyperledger.besu.util.number.Percentage;
@@ -97,6 +110,7 @@ import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.Arrays;
@@ -110,9 +124,11 @@ import java.util.Optional;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import com.fasterxml.jackson.core.StreamReadConstraints;
 import com.google.common.base.Splitter;
 import com.google.common.io.Resources;
 import io.vertx.core.json.JsonObject;
+import io.vertx.core.json.jackson.DatabindCodec;
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.toml.Toml;
 import org.apache.tuweni.toml.TomlParseResult;
@@ -125,7 +141,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
-import org.mockito.MockedConstruction;
+import org.mockito.InOrder;
 import org.mockito.MockedStatic;
 import org.mockito.junit.jupiter.MockitoExtension;
 import picocli.CommandLine;
@@ -284,6 +300,22 @@ public class BesuCommandTest extends CommandTestAbstract {
   }
 
   @Test
+  public void nodeDoesNotStartIfTheNetworkChainIdIsAlreadyRegistered() {
+    // like a plugin registering it before the node does
+    when(mockControllerBuilder.build())
+        .thenAnswer(
+            invocation -> {
+              ChainId.initNetworkChainId(ChainId.of(1));
+              return mockController;
+            });
+
+    parseCommand();
+
+    assertThat(commandErrorOutput.toString(UTF_8))
+        .contains("Network chain id already initialized to 1");
+  }
+
+  @Test
   public void callingHelpSubCommandMustDisplayUsage() {
     parseCommand("--help");
     final String expectedOutputStart = String.format("Usage:%n%nbesu [OPTIONS] [COMMAND]");
@@ -304,6 +336,394 @@ public class BesuCommandTest extends CommandTestAbstract {
     assertThat(commandOutput.toString(UTF_8))
         .isEqualToIgnoringWhitespace(BesuVersionUtils.version());
     assertThat(commandErrorOutput.toString(UTF_8)).isEmpty();
+  }
+
+  @Test
+  public void callingHelpDefinesPluginOptionsButDoesNotRegisterPlugins() {
+    parseCommand("--help");
+    verify(getBesuPluginContext()).defineOptions(any());
+    verify(getBesuPluginContext(), never()).registerPlugins();
+  }
+
+  @Test
+  public void callingHelpDefinesBuiltInPluginOptionsOnTheCommandLine() {
+    final TestBesuCommand command = parseCommand("--help");
+    assertThat(command.getCommandLine().getCommandSpec().mixins()).containsKey("Plugin rocksdb");
+  }
+
+  @Test
+  public void callingVersionDoesNotRegisterPlugins() {
+    parseCommand("--version");
+    verify(getBesuPluginContext(), never()).registerPlugins();
+  }
+
+  @Test
+  public void callingSubcommandHelpDoesNotRegisterPlugins() {
+    parseCommand("blocks", "--help");
+    assertThat(commandErrorOutput.toString(UTF_8)).isEmpty();
+    assertThat(commandOutput.toString(UTF_8)).contains("blocks");
+    verify(getBesuPluginContext(), never()).registerPlugins();
+  }
+
+  @Test
+  public void reRegisterPluginsRefreshesTheConfigurationViewsFirst(final @TempDir Path path) {
+    final Path cycleDir = path.resolve("Ephemery-data-chain-1");
+    final TestBesuCommand command = parseCommand("--data-path", cycleDir.toString());
+    assertThat(commonPluginConfiguration.getDataPath()).isEqualTo(cycleDir.toAbsolutePath());
+
+    // what stopEphemery() does before the restart re-registers the plugins
+    command.setDataPathToParent();
+    command.reRegisterPlugins();
+
+    assertThat(commonPluginConfiguration.getDataPath()).isEqualTo(path.toAbsolutePath());
+    verify(getBesuPluginContext(), times(2)).registerPlugins();
+    final InOrder inOrder = inOrder(getBesuPluginContext());
+    inOrder.verify(getBesuPluginContext()).resetState();
+    inOrder.verify(getBesuPluginContext()).beginRegistration();
+    inOrder.verify(getBesuPluginContext()).registerPlugins();
+    inOrder.verify(getBesuPluginContext()).endRegistration();
+    // the previous cycle's plugins were stopped by stopEphemery(), not here
+    verify(getBesuPluginContext(), never()).stopPluginsForRestart();
+  }
+
+  @Test
+  public void stopPluginsForRestartHandsOverToTheContext() {
+    final TestBesuCommand command = parseCommand();
+
+    command.stopPluginsForRestart();
+
+    verify(getBesuPluginContext()).stopPluginsForRestart();
+  }
+
+  @Test
+  public void reRegisterPluginsClosesRegistrationWhenAPluginFails() {
+    final TestBesuCommand command = parseCommand();
+    doThrow(new RuntimeException("register failed")).when(getBesuPluginContext()).registerPlugins();
+
+    assertThatExceptionOfType(RuntimeException.class)
+        .isThrownBy(command::reRegisterPlugins)
+        .withMessage("register failed");
+
+    // once for the first registration, once for the failed re-registration
+    verify(getBesuPluginContext(), times(2)).beginRegistration();
+    verify(getBesuPluginContext(), times(2)).endRegistration();
+  }
+
+  @Test
+  public void builtInPluginsAreHandedToTheContextBeforeTheOptionsAreDefined() {
+    parseCommand();
+
+    final ArgumentCaptor<BesuPlugin> builtIns = ArgumentCaptor.forClass(BesuPlugin.class);
+    final InOrder inOrder = inOrder(getBesuPluginContext());
+    inOrder.verify(getBesuPluginContext(), times(4)).addBuiltInPlugin(builtIns.capture());
+    inOrder.verify(getBesuPluginContext()).defineOptions(any());
+    assertThat(builtIns.getAllValues())
+        .extracting(plugin -> plugin.getClass().getSimpleName())
+        .containsExactly(
+            "RocksDBPlugin",
+            "InMemoryStoragePlugin",
+            "LivenessCheckPlugin",
+            "ReadinessCheckPlugin");
+  }
+
+  @Test
+  public void chainPrunerStateIsIgnorableWhenNothingPrunes() {
+    parseCommand("--Xchain-pruning-enabled=NONE");
+
+    assertThat(commonPluginConfiguration.getIgnorableSegments())
+        .containsExactly(CHAIN_PRUNER_STATE, SNAPSYNC_FLAT_ACCOUNTS, SNAPSYNC_FLAT_STORAGE);
+  }
+
+  @Test
+  public void chainPrunerStateIsNotIgnorableWhenTheChainPrunerRuns() {
+    parseCommand();
+
+    assertThat(commonPluginConfiguration.getIgnorableSegments())
+        .containsExactly(SNAPSYNC_FLAT_ACCOUNTS, SNAPSYNC_FLAT_STORAGE);
+  }
+
+  @Test
+  public void chainPrunerStateIsNotIgnorableWhenHistoryExpiryPrunes() {
+    parseCommand("--Xchain-pruning-enabled=NONE", "--history-expiry-prune=true");
+
+    assertThat(commonPluginConfiguration.getIgnorableSegments())
+        .containsExactly(SNAPSYNC_FLAT_ACCOUNTS, SNAPSYNC_FLAT_STORAGE);
+  }
+
+  @Test
+  public void ignorableSegmentsAreOnTheConfigurationViewBeforePluginsRegister() {
+    parseCommand("--Xchain-pruning-enabled=NONE");
+
+    final InOrder inOrder = inOrder(commonPluginConfiguration, getBesuPluginContext());
+    inOrder.verify(commonPluginConfiguration).withIgnorableSegments(any());
+    inOrder.verify(getBesuPluginContext()).registerPlugins();
+  }
+
+  @Test
+  public void reRegisterPluginsRebuildsTheStorageProviderFromTheNewRegistration() {
+    final TestBesuCommand command = parseCommand();
+    command.getStorageProvider();
+    verify(storageService, times(1)).getByName("rocksdb");
+
+    command.reRegisterPlugins();
+    command.getStorageProvider();
+
+    verify(storageService, times(2)).getByName("rocksdb");
+  }
+
+  @Test
+  public void minGasPriceIsOnTheConfigurationViewBeforePluginsRegister() {
+    parseCommand("--min-gas-price", "1234");
+
+    assertThat(commonPluginConfiguration.getMinGasPrice()).isEqualTo(Wei.of(1234));
+    final InOrder inOrder = inOrder(commonPluginConfiguration, getBesuPluginContext());
+    inOrder.verify(commonPluginConfiguration).withMiningParameters(any());
+    inOrder.verify(getBesuPluginContext()).registerPlugins();
+  }
+
+  @Test
+  public void pluginsRegisterAfterTheirOptionsAreDefined() {
+    parseCommand();
+    final InOrder inOrder = inOrder(getBesuPluginContext());
+    inOrder.verify(getBesuPluginContext()).defineOptions(any());
+    inOrder.verify(getBesuPluginContext()).registerPlugins();
+    inOrder.verify(getBesuPluginContext()).startPlugins();
+  }
+
+  @Test
+  public void pluginsStartBeforeTheExternalServicesOpenTheirPorts() {
+    parseCommand();
+
+    final InOrder inOrder = inOrder(mockRunner, getBesuPluginContext());
+    inOrder.verify(getBesuPluginContext()).startPlugins();
+    inOrder.verify(mockRunner).startExternalServices();
+    inOrder.verify(mockRunner).startEthereumMainLoop();
+  }
+
+  @Test
+  public void startedPluginsAreStoppedWhenAServerFailsToStart() {
+    doThrow(new IllegalStateException("Service jsonRpc failed to start"))
+        .when(mockRunner)
+        .startExternalServices();
+
+    parseCommand();
+
+    // the plugins had started when the servers failed, so they are stopped before the failure
+    // propagates; the runner is left to the shutdown hook, which closes it on exit
+    final InOrder inOrder = inOrder(mockRunner, getBesuPluginContext());
+    inOrder.verify(getBesuPluginContext()).startPlugins();
+    inOrder.verify(mockRunner).startExternalServices();
+    inOrder.verify(getBesuPluginContext()).stopPluginsForRestart();
+    verify(mockRunner, never()).startEthereumMainLoop();
+    verify(mockRunner, never()).close();
+    assertThat(commandErrorOutput.toString(UTF_8)).contains("Service jsonRpc failed to start");
+  }
+
+  @Test
+  public void shutdownRunsTheRemainingStepsWhenStoppingThePluginsThrows() {
+    final TestBesuCommand command = parseCommand();
+    doThrow(new NoClassDefFoundError("gone/Missing")).when(getBesuPluginContext()).stopPlugins();
+
+    command.shutdown();
+
+    final InOrder inOrder = inOrder(mockRunner, mockController, getBesuPluginContext());
+    inOrder.verify(getBesuPluginContext()).stopPlugins();
+    inOrder.verify(mockRunner).close();
+    inOrder.verify(mockController).close();
+    inOrder.verify(getBesuPluginContext()).closePluginClassLoader();
+  }
+
+  @Test
+  public void shutdownClosesTheControllerWhenClosingTheRunnerThrows() {
+    final TestBesuCommand command = parseCommand();
+    doThrow(new IllegalStateException("Scheduler already stopped")).when(mockRunner).close();
+
+    command.shutdown();
+
+    // a runner stop that throws exits before its own close of the controller, leaving the database
+    // open: the hook closes the controller itself, then the class loader
+    final InOrder inOrder = inOrder(mockRunner, mockController, getBesuPluginContext());
+    inOrder.verify(mockRunner).close();
+    inOrder.verify(mockController).close();
+    inOrder.verify(getBesuPluginContext()).closePluginClassLoader();
+  }
+
+  @Test
+  public void shutdownClosesTheControllerWhenTheRunnerCouldNotBeBuilt() {
+    when(mockRunnerBuilder.build())
+        .thenThrow(new RuntimeException("You can not override built in methods [eth_blockNumber]"));
+    final TestBesuCommand command = parseCommand();
+    assertThat(commandErrorOutput.toString(UTF_8))
+        .contains("You can not override built in methods");
+
+    command.shutdown();
+
+    // storage opened with the controller before the runner build failed: the controller is closed
+    final InOrder inOrder = inOrder(mockController, getBesuPluginContext());
+    inOrder.verify(getBesuPluginContext()).stopPlugins();
+    inOrder.verify(mockController).close();
+    inOrder.verify(getBesuPluginContext()).closePluginClassLoader();
+    verify(mockRunner, never()).close();
+  }
+
+  @Test
+  public void shutdownClosesTheControllerAfterTheRunner() {
+    final TestBesuCommand command = parseCommand();
+
+    command.shutdown();
+
+    // the runner closes the controller it owns, so this close is a no-op after a runner stop that
+    // ran to its end; it is the real close when that stop threw first, or when an Ephemery restart
+    // has replaced the controller but not yet the runner
+    final InOrder inOrder = inOrder(mockRunner, mockController, getBesuPluginContext());
+    inOrder.verify(getBesuPluginContext()).stopPlugins();
+    inOrder.verify(mockRunner).close();
+    inOrder.verify(mockController).close();
+    inOrder.verify(getBesuPluginContext()).closePluginClassLoader();
+  }
+
+  @Test
+  public void shutdownClosesTheStorageWhenTheControllerCouldNotBeBuilt() throws Exception {
+    final SegmentedKeyValueStorage openedStorage = mock(SegmentedKeyValueStorage.class);
+    when(rocksDBStorageFactory.create(anyList(), any(), any())).thenReturn(openedStorage);
+    final StorageProvider[] provider = new StorageProvider[1];
+    doAnswer(
+            invocation -> {
+              provider[0] = invocation.getArgument(0);
+              return mockControllerBuilder;
+            })
+        .when(mockControllerBuilder)
+        .storageProvider(any());
+    // the controller build opens storage, then fails on the genesis block it reads from it
+    when(mockControllerBuilder.build())
+        .thenAnswer(
+            invocation -> {
+              provider[0].createVariablesStorage();
+              throw new IllegalStateException(
+                  "Supplied genesis block does not match chain data stored in the data directory");
+            });
+    final TestBesuCommand command = parseCommand();
+    assertThat(commandErrorOutput.toString(UTF_8)).contains("does not match chain data");
+
+    command.shutdown();
+
+    // no controller was built to own the storage provider, so the hook closes it by itself
+    verify(openedStorage).close();
+    verify(mockRunner, never()).close();
+    verify(mockController, never()).close();
+  }
+
+  @Test
+  public void shutdownLeavesTheStorageToTheControllerThatOwnsIt() throws Exception {
+    final SegmentedKeyValueStorage openedStorage = mock(SegmentedKeyValueStorage.class);
+    when(rocksDBStorageFactory.create(anyList(), any(), any())).thenReturn(openedStorage);
+    final StorageProvider[] provider = new StorageProvider[1];
+    doAnswer(
+            invocation -> {
+              provider[0] = invocation.getArgument(0);
+              return mockControllerBuilder;
+            })
+        .when(mockControllerBuilder)
+        .storageProvider(any());
+    when(mockControllerBuilder.build())
+        .thenAnswer(
+            invocation -> {
+              provider[0].createVariablesStorage();
+              return mockController;
+            });
+    when(mockController.getStorageProvider()).thenAnswer(invocation -> provider[0]);
+    when(mockRunnerBuilder.build())
+        .thenThrow(new RuntimeException("You can not override built in methods [eth_blockNumber]"));
+    final TestBesuCommand command = parseCommand();
+
+    command.shutdown();
+
+    // the controller closes the storage provider it was built from; the hook does not close it
+    // a second time
+    verify(mockController).close();
+    verify(openedStorage, never()).close();
+  }
+
+  @Test
+  public void aShutdownDuringThePluginStartAbandonsTheStartup() {
+    doThrow(new IllegalStateException("Shutdown requested while the plugins were starting"))
+        .when(getBesuPluginContext())
+        .startPlugins();
+
+    parseCommand();
+
+    // the hook is closing the node: the startup starts nothing else on the runner it is closing
+    verify(mockRunner, never()).startExternalServices();
+    verify(mockRunner, never()).startEthereumMainLoop();
+    verify(getBesuPluginContext()).stopPluginsForRestart();
+    assertThat(commandErrorOutput.toString(UTF_8))
+        .contains("Shutdown requested while the plugins were starting");
+  }
+
+  @Test
+  public void theShutdownHookIsInstalledBeforeTheControllerOpensStorage() {
+    final TestBesuCommand command = parseCommand();
+
+    // a failure inside the controller build, or a signal during it, already finds the hook in place
+    assertThat(command.startupEvents)
+        .containsExactly("shutdown hook installed", "controller built");
+  }
+
+  @Test
+  public void aStartupFailureIsReportedEvenWhenTheHookStoppedThePluginsFirst() {
+    doThrow(new IllegalStateException("Service jsonRpc failed to start"))
+        .when(mockRunner)
+        .startExternalServices();
+    // the hook ran stopPlugins() meanwhile, so the context refuses the restart stop
+    doThrow(new IllegalStateException("BesuContext should be in state REGISTERED"))
+        .when(getBesuPluginContext())
+        .stopPluginsForRestart();
+
+    parseCommand();
+
+    // the state complaint is swallowed; the startup failure is the one reported
+    assertThat(commandErrorOutput.toString(UTF_8))
+        .contains("Service jsonRpc failed to start")
+        .doesNotContain("should be in state");
+  }
+
+  @Test
+  public void aStartupBeginningAfterTheHookRanBuildsNothing() {
+    final TestBesuCommand command = parseCommand();
+    command.shutdown();
+    // the startup thread re-entering (as the Ephemery restart does) finds the shutdown under way
+    command.clearAllocatedPorts();
+
+    assertThatThrownBy(command::initialProcess)
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("Shutdown requested while the node was starting");
+
+    // only the first startup built a controller and a runner
+    verify(mockControllerBuilder, times(1)).build();
+    verify(mockRunnerBuilder, times(1)).build();
+  }
+
+  @Test
+  @SuppressWarnings("removal") // MiningService is deprecated for removal; drop it from here with it
+  public void runningServicesAreAddedOnceTheMainLoopIsUp() {
+    parseCommand();
+
+    final InOrder inOrder = inOrder(mockRunner, getBesuPluginContext());
+    inOrder.verify(mockRunner).startEthereumMainLoop();
+    inOrder.verify(getBesuPluginContext()).addService(eq(SynchronizationService.class), any());
+    inOrder.verify(getBesuPluginContext()).addService(eq(P2PService.class), any());
+    inOrder.verify(getBesuPluginContext()).addService(eq(MiningService.class), any());
+    inOrder.verify(getBesuPluginContext()).afterMainLoop();
+  }
+
+  @Test
+  public void defaultSecurityModuleRegistersInsideTheRegistrationWindow() {
+    parseCommand();
+
+    final InOrder inOrder = inOrder(getBesuPluginContext(), securityModuleService);
+    inOrder.verify(getBesuPluginContext()).beginRegistration();
+    inOrder.verify(securityModuleService).register(eq("localfile"), any());
+    inOrder.verify(getBesuPluginContext()).endRegistration();
   }
 
   @Test
@@ -1369,20 +1789,17 @@ public class BesuCommandTest extends CommandTestAbstract {
   // any other node leaves them out, so that it can still go back to an older version
   @Test
   public void syncMode_snap2OnForestCreatesTheSegmentsItStagesTheStateIn() {
-    try (MockedConstruction<RocksDBPlugin> plugins = mockConstruction(RocksDBPlugin.class)) {
-      parseCommand(
-          "--sync-mode",
-          "SNAP2",
-          "--data-storage-format",
-          "FOREST",
-          "--Xchain-pruning-enabled",
-          "NONE");
+    parseCommand(
+        "--sync-mode",
+        "SNAP2",
+        "--data-storage-format",
+        "FOREST",
+        "--Xchain-pruning-enabled",
+        "NONE");
 
-      final RocksDBPlugin plugin = plugins.constructed().getFirst();
-      verify(plugin).addIgnorableSegmentIdentifier(CHAIN_PRUNER_STATE);
-      verify(plugin, never()).addIgnorableSegmentIdentifier(SNAPSYNC_FLAT_ACCOUNTS);
-      verify(plugin, never()).addIgnorableSegmentIdentifier(SNAPSYNC_FLAT_STORAGE);
-    }
+    assertThat(commonPluginConfiguration.getIgnorableSegments())
+        .containsExactly(CHAIN_PRUNER_STATE)
+        .doesNotContain(SNAPSYNC_FLAT_ACCOUNTS, SNAPSYNC_FLAT_STORAGE);
     assertThat(commandErrorOutput.toString(UTF_8)).isEmpty();
   }
 
@@ -1558,7 +1975,7 @@ public class BesuCommandTest extends CommandTestAbstract {
 
   @Test
   public void balPrefetchReadingDisabledDoesNotForceBonsaiCrossBlockCache() {
-    parseCommand("--Xbal-prefetch-reading-enabled=false");
+    parseCommand("--Xbal-prefetch-reading-enabled=false", "--mempool-prewarm-enabled=false");
     verify(mockControllerBuilder)
         .dataStorageConfiguration(dataStorageConfigurationArgumentCaptor.capture());
 
@@ -1570,6 +1987,48 @@ public class BesuCommandTest extends CommandTestAbstract {
                 .getUnstable()
                 .getBonsaiCrossBlockCacheEnabled())
         .isFalse();
+    assertThat(commandOutput.toString(UTF_8)).isEmpty();
+    assertThat(commandErrorOutput.toString(UTF_8)).isEmpty();
+  }
+
+  @Test
+  public void mempoolPrewarmingOnByDefaultAutoEnablesBonsaiCrossBlockCache() {
+    parseCommand("--Xbal-prefetch-reading-enabled=false");
+    verify(mockControllerBuilder)
+        .dataStorageConfiguration(dataStorageConfigurationArgumentCaptor.capture());
+
+    final DataStorageConfiguration dataStorageConfiguration =
+        dataStorageConfigurationArgumentCaptor.getValue();
+    assertThat(
+            dataStorageConfiguration
+                .getExtraStorageConfiguration()
+                .getUnstable()
+                .getBonsaiCrossBlockCacheEnabled())
+        .isTrue();
+    assertThat(commandOutput.toString(UTF_8)).isEmpty();
+    assertThat(commandErrorOutput.toString(UTF_8)).isEmpty();
+  }
+
+  @Test
+  public void mempoolPrewarmingEnabledWithGenesisFileAutoEnablesBonsaiCrossBlockCache()
+      throws IOException {
+    final Path genesisFile = createFakeGenesisFile(GENESIS_VALID_JSON);
+    parseCommand(
+        "--genesis-file",
+        genesisFile.toString(),
+        "--Xbal-prefetch-reading-enabled=false",
+        "--mempool-prewarm-enabled");
+    verify(mockControllerBuilder)
+        .dataStorageConfiguration(dataStorageConfigurationArgumentCaptor.capture());
+
+    final DataStorageConfiguration dataStorageConfiguration =
+        dataStorageConfigurationArgumentCaptor.getValue();
+    assertThat(
+            dataStorageConfiguration
+                .getExtraStorageConfiguration()
+                .getUnstable()
+                .getBonsaiCrossBlockCacheEnabled())
+        .isTrue();
     assertThat(commandOutput.toString(UTF_8)).isEmpty();
     assertThat(commandErrorOutput.toString(UTF_8)).isEmpty();
   }
@@ -2527,6 +2986,52 @@ public class BesuCommandTest extends CommandTestAbstract {
   }
 
   @Test
+  public void assertThatDefaultMaxRequestTokenCountIsApplied() {
+    final StreamReadConstraints original =
+        DatabindCodec.mapper().getFactory().streamReadConstraints();
+    try {
+      parseCommand();
+      assertThat(commandErrorOutput.toString(UTF_8)).isEmpty();
+      assertThat(DatabindCodec.mapper().getFactory().streamReadConstraints().getMaxTokenCount())
+          .isEqualTo(JsonRpcConfiguration.DEFAULT_MAX_REQUEST_TOKEN_COUNT);
+    } finally {
+      // the decoder is a global singleton, leave it as it was for other tests
+      DatabindCodec.mapper().getFactory().setStreamReadConstraints(original);
+    }
+  }
+
+  @Test
+  public void assertThatNonPositiveMaxRequestContentLengthDoesNotLimitStrings() {
+    final StreamReadConstraints original =
+        DatabindCodec.mapper().getFactory().streamReadConstraints();
+    try {
+      parseCommand("--rpc-http-max-request-content-length=-1");
+      assertThat(commandErrorOutput.toString(UTF_8)).isEmpty();
+      verify(mockRunnerBuilder).build();
+      assertThat(DatabindCodec.mapper().getFactory().streamReadConstraints().getMaxStringLength())
+          .isEqualTo(Integer.MAX_VALUE);
+    } finally {
+      // the decoder is a global singleton, leave it as it was for other tests
+      DatabindCodec.mapper().getFactory().setStreamReadConstraints(original);
+    }
+  }
+
+  @Test
+  public void assertThatMaxRequestTokenCountWorks() {
+    final StreamReadConstraints original =
+        DatabindCodec.mapper().getFactory().streamReadConstraints();
+    try {
+      parseCommand("--Xrpc-max-request-token-count=4242");
+      assertThat(commandErrorOutput.toString(UTF_8)).isEmpty();
+      assertThat(DatabindCodec.mapper().getFactory().streamReadConstraints().getMaxTokenCount())
+          .isEqualTo(4242);
+    } finally {
+      // the decoder is a global singleton, leave it as it was for other tests
+      DatabindCodec.mapper().getFactory().setStreamReadConstraints(original);
+    }
+  }
+
+  @Test
   public void assertThatDiscoveryUdpAndMetricsTcpMaySharePort() {
     parseCommand("--p2p-discovery-port=44444", "--metrics-enabled", "--metrics-port=44444");
     assertThat(commandErrorOutput.toString(UTF_8)).isEmpty();
@@ -2703,6 +3208,26 @@ public class BesuCommandTest extends CommandTestAbstract {
   }
 
   @Test
+  public void parallelBlockRootsAreEnabledByDefault() {
+    parseCommand();
+
+    assertThat(Util.isParallelRootHashingEnabled()).isTrue();
+    assertThat(commandErrorOutput.toString(UTF_8)).isEmpty();
+  }
+
+  @Test
+  public void parallelBlockRootsCanBeDisabled() {
+    try {
+      parseCommand("--Xparallel-block-roots-enabled", "false");
+
+      assertThat(Util.isParallelRootHashingEnabled()).isFalse();
+      assertThat(commandErrorOutput.toString(UTF_8)).isEmpty();
+    } finally {
+      Util.setParallelRootHashingEnabled(true);
+    }
+  }
+
+  @Test
   public void logsWarningWhenFailToLoadJemalloc() {
     assumeTrue(PlatformDetector.getOSType().equals("linux"));
     setEnvironmentVariable("BESU_USING_JEMALLOC", "false");
@@ -2729,6 +3254,29 @@ public class BesuCommandTest extends CommandTestAbstract {
   public void logWarnIfFastSyncMinPeersUsedWithFullSync() {
     parseCommand("--sync-mode", "FULL", "--sync-min-peers", "1");
     verify(mockLogger).warn("--sync-min-peers is ignored in FULL sync-mode");
+  }
+
+  @Test
+  public void logWarnIfTxPoolRetentionHoursSetWithRetentionSeconds() {
+    parseCommand(
+        "--tx-pool=sequenced",
+        "--tx-pool-retention-seconds",
+        "30",
+        "--tx-pool-retention-hours",
+        "5");
+    verify(mockLogger)
+        .warn("--tx-pool-retention-hours is ignored when --tx-pool-retention-seconds is set");
+  }
+
+  @Test
+  public void noWarnIfTxPoolRetentionHoursSetWithRetentionSecondsDisabled() {
+    parseCommand(
+        "--tx-pool=sequenced",
+        "--tx-pool-retention-seconds",
+        "-1",
+        "--tx-pool-retention-hours",
+        "5");
+    verify(mockLogger, never()).warn(contains("--tx-pool-retention-hours"));
   }
 
   @Test
@@ -2790,6 +3338,41 @@ public class BesuCommandTest extends CommandTestAbstract {
   }
 
   @Test
+  public void evmV2RejectsAGenesisStackSize() throws IOException {
+    parseCommand("--genesis-file", genesisWithEvmStackSize(2048).toString(), "--Xevm-v2=true");
+
+    assertThat(commandOutput.toString(UTF_8)).isEmpty();
+    assertThat(commandErrorOutput.toString(UTF_8))
+        .contains("--Xevm-v2 supports only an evmstacksize of 1024");
+  }
+
+  @Test
+  public void evmV2AcceptsTheDefaultGenesisStackSize() throws IOException {
+    parseCommand("--genesis-file", genesisWithEvmStackSize(1024).toString(), "--Xevm-v2=true");
+
+    verify(mockControllerBuilder).build();
+    assertThat(commandErrorOutput.toString(UTF_8)).isEmpty();
+  }
+
+  @Test
+  public void evmV1AcceptsAGenesisStackSize() throws IOException {
+    parseCommand("--genesis-file", genesisWithEvmStackSize(2048).toString());
+
+    verify(mockControllerBuilder).build();
+    assertThat(commandErrorOutput.toString(UTF_8)).isEmpty();
+  }
+
+  private Path genesisWithEvmStackSize(final int evmStackSize) throws IOException {
+    return createFakeGenesisFile(
+        new JsonObject()
+            .put(
+                "config",
+                new JsonObject()
+                    .put("chainId", GENESIS_CONFIG_TEST_CHAINID)
+                    .put("evmstacksize", evmStackSize)));
+  }
+
+  @Test
   public void kzgTrustedSetupFileLoadedWithCustomGenesisFile()
       throws IOException, URISyntaxException {
     final Path testSetupAbsolutePath =
@@ -2803,6 +3386,60 @@ public class BesuCommandTest extends CommandTestAbstract {
 
     assertThat(commandOutput.toString(UTF_8)).isEmpty();
     assertThat(commandErrorOutput.toString(UTF_8)).isEmpty();
+  }
+
+  @Test
+  public void kzgTrustedSetupLoadsOnCallingThreadByDefault() throws IOException {
+    final Path genesisFileWithBlobs = createFakeGenesisFile(GENESIS_WITH_DATA_BLOBS_ENABLED);
+    try (MockedStatic<KZGPointEvalPrecompiledContract> kzg =
+        mockStatic(KZGPointEvalPrecompiledContract.class)) {
+      parseCommand("--genesis-file", genesisFileWithBlobs.toString());
+
+      kzg.verify(() -> KZGPointEvalPrecompiledContract.init(false));
+      kzg.verify(() -> KZGPointEvalPrecompiledContract.init(true), never());
+    }
+    assertThat(commandErrorOutput.toString(UTF_8)).isEmpty();
+  }
+
+  @Test
+  public void kzgTrustedSetupBackgroundLoadIsEnabledAndAwaited()
+      throws IOException, URISyntaxException {
+    final Path testSetupAbsolutePath =
+        Path.of(BesuCommandTest.class.getResource("/trusted_setup.txt").toURI());
+    final Path genesisFileWithBlobs = createFakeGenesisFile(GENESIS_WITH_DATA_BLOBS_ENABLED);
+    try (MockedStatic<KZGPointEvalPrecompiledContract> kzg =
+        mockStatic(KZGPointEvalPrecompiledContract.class)) {
+      parseCommand(
+          "--genesis-file",
+          genesisFileWithBlobs.toString(),
+          "--kzg-trusted-setup",
+          testSetupAbsolutePath.toString(),
+          "--Xkzg-trusted-setup-background-load-enabled",
+          "true");
+
+      kzg.verify(() -> KZGPointEvalPrecompiledContract.init(testSetupAbsolutePath, true));
+      kzg.verify(KZGPointEvalPrecompiledContract::awaitTrustedSetup);
+    }
+    assertThat(commandErrorOutput.toString(UTF_8)).isEmpty();
+  }
+
+  @Test
+  public void failedKzgTrustedSetupBackgroundLoadFailsStartup(final @TempDir Path dir)
+      throws IOException {
+    final Path invalidSetup = dir.resolve("invalid_trusted_setup.txt");
+    Files.writeString(invalidSetup, "not a trusted setup");
+    final Path genesisFileWithBlobs = createFakeGenesisFile(GENESIS_WITH_DATA_BLOBS_ENABLED);
+    parseCommand(
+        "--genesis-file",
+        genesisFileWithBlobs.toString(),
+        "--kzg-trusted-setup",
+        invalidSetup.toString(),
+        "--Xkzg-trusted-setup-background-load-enabled",
+        "true");
+
+    assertThat(commandErrorOutput.toString(UTF_8)).contains("KZG trusted setup failed to load");
+    verify(mockRunnerBuilder).build();
+    verify(mockRunner, never()).awaitStop();
   }
 
   @Test
@@ -2941,15 +3578,72 @@ public class BesuCommandTest extends CommandTestAbstract {
   }
 
   @Test
+  public void bonsaiArchiveStateProofsRejectSnapSync() {
+    parseCommand(
+        "--data-storage-format=X_BONSAI_ARCHIVE",
+        "--Xbonsai-archive-state-proofs-enabled",
+        "--sync-mode=SNAP");
+    verifyNoInteractions(mockRunnerBuilder);
+    assertThat(commandErrorOutput.toString(UTF_8))
+        .contains("--Xbonsai-archive-state-proofs-enabled needs --sync-mode=FULL, not SNAP");
+  }
+
+  @Test
+  public void bonsaiArchiveStateProofsRejectDefaultSnapSync() {
+    parseCommand(
+        "--network=sepolia",
+        "--data-storage-format=X_BONSAI_ARCHIVE",
+        "--Xbonsai-archive-state-proofs-enabled");
+    verifyNoInteractions(mockRunnerBuilder);
+    assertThat(commandErrorOutput.toString(UTF_8))
+        .contains("--Xbonsai-archive-state-proofs-enabled needs --sync-mode=FULL, not SNAP");
+  }
+
+  @Test
+  public void bonsaiArchiveStateProofsAcceptFullSync() {
+    parseCommand(
+        "--data-storage-format=X_BONSAI_ARCHIVE",
+        "--Xbonsai-archive-state-proofs-enabled",
+        "--sync-mode=FULL");
+    assertThat(commandErrorOutput.toString(UTF_8)).isEmpty();
+  }
+
+  @Test
   public void cacheLastBlocksOptionShouldWork() {
-    int numberOfBlocksToCache = 512;
-    parseCommand("--cache-last-blocks", String.valueOf(numberOfBlocksToCache));
+    parseCommand("--cache-last-blocks", "512", "--cache-last-blocks-max-capacity", "1048576");
     verify(mockControllerBuilder).cacheLastBlocks(intArgumentCaptor.capture());
+    verify(mockControllerBuilder).cacheLastBlocksMaxCapacity(longArgumentCaptor.capture());
     verify(mockControllerBuilder).build();
 
-    assertThat(intArgumentCaptor.getValue()).isEqualTo(numberOfBlocksToCache);
+    assertThat(intArgumentCaptor.getValue()).isEqualTo(512);
+    assertThat(longArgumentCaptor.getValue()).isEqualTo(1048576L);
     assertThat(commandOutput.toString(UTF_8)).isEmpty();
     assertThat(commandErrorOutput.toString(UTF_8)).isEmpty();
+  }
+
+  @Test
+  public void cacheLastBlocksOptionsDefaultToSnapServingWindowAnd128MiB() {
+    parseCommand();
+    verify(mockControllerBuilder).cacheLastBlocks(intArgumentCaptor.capture());
+    verify(mockControllerBuilder).cacheLastBlocksMaxCapacity(longArgumentCaptor.capture());
+
+    assertThat(intArgumentCaptor.getValue()).isEqualTo(128);
+    assertThat(longArgumentCaptor.getValue()).isEqualTo(128L * 1024 * 1024);
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "--cache-last-blocks",
+        "--cache-last-blocks-max-capacity",
+        "--cache-last-block-headers"
+      })
+  public void cacheOptionsRejectNegativeValues(final String option) {
+    parseCommand(option, "-1");
+
+    verifyNoInteractions(mockRunnerBuilder);
+    assertThat(commandOutput.toString(UTF_8)).isEmpty();
+    assertThat(commandErrorOutput.toString(UTF_8)).contains(option + " must be >= 0");
   }
 
   @Test
@@ -3348,6 +4042,16 @@ public class BesuCommandTest extends CommandTestAbstract {
     final Stream<String> stringStream =
         stringArgumentCaptor.getAllValues().stream().filter(p -> p.contains("####"));
     return stringStream.findFirst().orElseThrow();
+  }
+
+  @Test
+  public void shouldLogErrorIfDuplicatePluginOptionUsed() {
+    // plugin options are only defined on the final parse, which is where duplicates are rejected
+    parseCommand(
+        "--Xplugin-rocksdb-high-spec-enabled=true", "--Xplugin-rocksdb-high-spec-enabled=false");
+    assertThat(commandErrorOutput.toString(UTF_8))
+        .containsIgnoringCase(
+            "option '--Xplugin-rocksdb-high-spec-enabled' should be specified only once");
   }
 
   @Test

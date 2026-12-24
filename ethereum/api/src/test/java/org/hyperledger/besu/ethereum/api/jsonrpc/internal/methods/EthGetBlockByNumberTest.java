@@ -25,7 +25,6 @@ import static org.mockito.Mockito.when;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.JsonRpcRequest;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.JsonRpcRequestContext;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.exception.InvalidJsonRpcParameters;
-import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcErrorResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcSuccessResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType;
@@ -150,19 +149,29 @@ public class EthGetBlockByNumberTest {
   }
 
   @Test
-  public void errorWhenAskingFinalizedButFinalizedIsNotPresent() {
-    JsonRpcResponse resp = method.response(requestWithParams("finalized", "false"));
-    assertThat(resp.getType()).isEqualTo(RpcResponseType.ERROR);
-    JsonRpcErrorResponse errorResp = (JsonRpcErrorResponse) resp;
-    assertThat(errorResp.getErrorType()).isEqualTo(RpcErrorType.UNKNOWN_BLOCK);
+  public void exceptionWhenBoolParamIsEmptyString() {
+    // Jackson coerces "" to a null Boolean; that used to end in a NullPointerException and an
+    // internal error instead of an invalid-params error.
+    assertThatThrownBy(() -> method.response(requestWithParams("0x0", "")))
+        .isInstanceOf(InvalidJsonRpcParameters.class)
+        .hasMessage("Invalid return complete transaction parameter (index 1)")
+        .hasFieldOrPropertyWithValue(
+            "rpcErrorType", RpcErrorType.INVALID_RETURN_COMPLETE_TRANSACTION_PARAMS);
+    verifyNoMoreInteractions(blockchainQueries);
   }
 
   @Test
-  public void errorWhenAskingSafeButSafeIsNotPresent() {
+  public void nullWhenAskingFinalizedButFinalizedIsNotPresent() {
+    JsonRpcResponse resp = method.response(requestWithParams("finalized", "false"));
+    assertThat(resp.getType()).isEqualTo(RpcResponseType.SUCCESS);
+    assertThat(((JsonRpcSuccessResponse) resp).getResult()).isNull();
+  }
+
+  @Test
+  public void nullWhenAskingSafeButSafeIsNotPresent() {
     JsonRpcResponse resp = method.response(requestWithParams("safe", "false"));
-    assertThat(resp.getType()).isEqualTo(RpcResponseType.ERROR);
-    JsonRpcErrorResponse errorResp = (JsonRpcErrorResponse) resp;
-    assertThat(errorResp.getErrorType()).isEqualTo(RpcErrorType.UNKNOWN_BLOCK);
+    assertThat(resp.getType()).isEqualTo(RpcResponseType.SUCCESS);
+    assertThat(((JsonRpcSuccessResponse) resp).getResult()).isNull();
   }
 
   @Test

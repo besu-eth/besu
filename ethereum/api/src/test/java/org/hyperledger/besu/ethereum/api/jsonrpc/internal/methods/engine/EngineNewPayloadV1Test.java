@@ -26,6 +26,7 @@ import static org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods.engine.
 import static org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType.INVALID_PARAMS;
 import static org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType.UNSUPPORTED_FORK;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -35,6 +36,8 @@ import static org.mockito.Mockito.when;
 
 import org.hyperledger.besu.consensus.merge.MergeContext;
 import org.hyperledger.besu.consensus.merge.blockcreation.MergeMiningCoordinator;
+import org.hyperledger.besu.crypto.KeyPair;
+import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.BlockProcessingOutputs;
@@ -55,15 +58,27 @@ import org.hyperledger.besu.ethereum.core.Block;
 import org.hyperledger.besu.ethereum.core.BlockBody;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.BlockHeaderTestFixture;
+import org.hyperledger.besu.ethereum.core.Transaction;
+import org.hyperledger.besu.ethereum.core.TransactionTestFixture;
+import org.hyperledger.besu.ethereum.core.encoding.EncodingContext;
+import org.hyperledger.besu.ethereum.core.encoding.TransactionEncoder;
 import org.hyperledger.besu.ethereum.eth.manager.EthPeers;
+import org.hyperledger.besu.ethereum.eth.manager.EthScheduler;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPool;
+import org.hyperledger.besu.ethereum.mainnet.BodyValidation;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
+import org.hyperledger.besu.ethereum.mainnet.feemarket.FeeMarket;
 import org.hyperledger.besu.ethereum.trie.MerkleTrieException;
 import org.hyperledger.besu.ethereum.worldstate.WorldStateArchive;
+import org.hyperledger.besu.evm.gascalculator.GasCalculator;
+import org.hyperledger.besu.evm.gascalculator.LondonGasCalculator;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 import org.hyperledger.besu.plugin.services.exception.StorageException;
 import org.hyperledger.besu.plugin.services.rpc.RpcResponseType;
 
+import java.lang.reflect.Field;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -71,7 +86,10 @@ import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
+import java.util.stream.Stream;
 
 import io.vertx.core.Vertx;
 import org.apache.commons.lang3.ArrayUtils;
@@ -80,6 +98,10 @@ import org.apache.tuweni.bytes.Bytes32;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
@@ -136,6 +158,8 @@ public class EngineNewPayloadV1Test extends AbstractScheduledApiTest {
         .thenAnswer(
             invocation -> badBlockManager.checkAndMarkBadDescendant(invocation.getArgument(0)));
     when(protocolSchedule.getByBlockHeader(any())).thenReturn(protocolSpec);
+    when(protocolSpec.getGasCalculator()).thenReturn(new LondonGasCalculator());
+    when(protocolSpec.getFeeMarket()).thenReturn(FeeMarket.london(0L));
     when(protocolContext.getWorldStateArchive()).thenReturn(worldStateArchive);
     when(ethPeers.peerCount()).thenReturn(1);
     createMethod();
@@ -324,6 +348,8 @@ public class EngineNewPayloadV1Test extends AbstractScheduledApiTest {
     PayloadStatusV1 res = fromSuccessResp(resp);
     assertThat(res.getStatus()).isEqualTo(getExpectedInvalidBlockHashStatus());
     verify(engineCallListener, times(1)).executionEngineCalled();
+    // fired before the payload is checked
+    verify(mergeContext).fireNewUnverifiedPayloadEvent();
   }
 
   @Test
@@ -342,7 +368,8 @@ public class EngineNewPayloadV1Test extends AbstractScheduledApiTest {
 
   @Test
   public void shouldReturnInvalidOnMalformedTransactions() {
-    BlockHeader mockHeader = setupPayloadV1(getMinSupportedTimestamp());
+    BlockHeader mockHeader =
+        setupPayloadV1(getMinSupportedTimestamp(), null, fixture -> fixture.gasLimit(30_000_000L));
 
     var executionPayload = mockEnginePayloadParam(mockHeader, List.of("0xDEAD", "0xBEEF"));
 
@@ -452,8 +479,10 @@ public class EngineNewPayloadV1Test extends AbstractScheduledApiTest {
     verify(engineCallListener, times(1)).executionEngineCalled();
   }
 
-  @Test
-  public void shouldReturnUnsupportedForkIfBlockTimestampIsAfterSupportedForkWindow() {
+  @ParameterizedTest(name = "{0} transactions over the bound")
+  @ValueSource(ints = {0, 1})
+  public void shouldReturnUnsupportedForkIfBlockTimestampIsAfterSupportedForkWindow(
+      final int overTheBound) {
     getMaxSupportedTimestamp()
         .ifPresent(
             maxSupportedTimestamp -> {
@@ -461,9 +490,13 @@ public class EngineNewPayloadV1Test extends AbstractScheduledApiTest {
                   setupPayloadV1(
                       maxSupportedTimestamp + 1,
                       new BlockProcessingResult(
-                          Optional.of(new BlockProcessingOutputs(null, List.of()))));
+                          Optional.of(new BlockProcessingOutputs(null, List.of()))),
+                      fixture -> fixture.gasLimit(minimumGasPerTransaction()));
 
-              var resp = resp(requestParams(mockEnginePayloadParam(mockHeader, emptyList())));
+              var resp =
+                  resp(
+                      requestParams(
+                          mockEnginePayloadParam(mockHeader, junkTransactions(2 * overTheBound))));
 
               final JsonRpcError jsonRpcError = fromErrorResp(resp);
               assertThat(jsonRpcError.getCode()).isEqualTo(UNSUPPORTED_FORK.getCode());
@@ -501,6 +534,382 @@ public class EngineNewPayloadV1Test extends AbstractScheduledApiTest {
   protected JsonRpcResponse resp(final Object... params) {
     return method.response(
         new JsonRpcRequestContext(new JsonRpcRequest("2.0", this.method.getName(), params)));
+  }
+
+  @Test
+  public void shouldRecoverSignaturesOnABoundedNumberOfTasks() {
+    final List<Transaction> transactions = signedTransactions(20);
+    final List<Supplier<?>> recoveryTasks = captureSignatureRecoveryTasks();
+    final BlockHeader header = setupPayloadWithTransactions(transactions);
+    when(mergeCoordinator.rememberBlock(any(), any(), any(Executor.class)))
+        .thenReturn(new BlockProcessingResult("error 42"));
+
+    resp(requestParams(mockEnginePayloadParam(header, encoded(transactions))));
+
+    // not one task per transaction, whatever the payload carries
+    assertThat(recoveryTasks).hasSize(SignatureRecoveryPrecomputation.MAX_WORKERS);
+  }
+
+  @Test
+  public void shouldNotRecoverSignaturesAfterThePayloadIsFoundInvalid() {
+    final List<Transaction> transactions = signedTransactions(20);
+    final List<Supplier<?>> recoveryTasks = captureSignatureRecoveryTasks();
+    final BlockHeader header = setupPayloadWithTransactions(transactions);
+    final AtomicReference<Block> executedBlock = new AtomicReference<>();
+    when(mergeCoordinator.rememberBlock(any(), any(), any(Executor.class)))
+        .thenAnswer(
+            invocation -> {
+              executedBlock.set(invocation.getArgument(0));
+              return new BlockProcessingResult("error 42");
+            });
+
+    final PayloadStatusV1 status =
+        fromSuccessResp(resp(requestParams(mockEnginePayloadParam(header, encoded(transactions)))));
+    assertThat(status.getStatus()).isEqualTo(INVALID);
+
+    // the computation pool only gets to the queued tasks after the verdict
+    runRecoveryTasks(recoveryTasks);
+
+    assertThat(executedBlock.get().getBody().getTransactions())
+        .hasSameSizeAs(transactions)
+        .noneMatch(EngineNewPayloadV1Test::senderRecovered);
+  }
+
+  @Test
+  public void shouldRecoverSignaturesWhileThePayloadExecutes() {
+    final List<Transaction> transactions = signedTransactions(20);
+    final List<Supplier<?>> recoveryTasks = captureSignatureRecoveryTasks();
+    final BlockHeader header = setupPayloadWithTransactions(transactions);
+    final AtomicReference<Block> executedBlock = new AtomicReference<>();
+    when(mergeCoordinator.rememberBlock(any(), any(), any(Executor.class)))
+        .thenAnswer(
+            invocation -> {
+              executedBlock.set(invocation.getArgument(0));
+              // the computation pool runs the queued tasks while the payload executes
+              runRecoveryTasks(recoveryTasks);
+              return new BlockProcessingResult("error 42");
+            });
+
+    resp(requestParams(mockEnginePayloadParam(header, encoded(transactions))));
+
+    assertThat(executedBlock.get().getBody().getTransactions())
+        .hasSameSizeAs(transactions)
+        .allMatch(EngineNewPayloadV1Test::senderRecovered);
+  }
+
+  @ParameterizedTest(name = "{0} transactions over the bound")
+  @ValueSource(ints = {0, 1})
+  public void shouldRejectMoreTransactionsThanTheGasLimitCanPayFor(final int overTheBound) {
+    final long minimumGasPerTransaction = minimumGasPerTransaction();
+    final List<Transaction> transactions = signedTransactions(2 + overTheBound);
+    captureSignatureRecoveryTasks();
+    final BlockHeader header =
+        setupPayloadV1(
+            getMinSupportedTimestamp(),
+            new BlockProcessingResult("error 42"),
+            fixture ->
+                fixture
+                    .gasLimit(2 * minimumGasPerTransaction)
+                    .transactionsRoot(BodyValidation.transactionsRoot(transactions)));
+
+    final PayloadStatusV1 res =
+        fromSuccessResp(resp(requestParams(mockEnginePayloadParam(header, encoded(transactions)))));
+
+    assertThat(res.getStatus()).isEqualTo(INVALID);
+    if (overTheBound == 0) {
+      // the payload passes the bound and reaches execution
+      assertThat(res.getError()).isEqualTo("error 42");
+    } else {
+      assertThat(res.getLatestValidHash()).isNull();
+      assertThat(res.getError()).startsWith("Block has 3 transactions, more than gas limit");
+      // rejected before the block hash check, which builds the transaction trie
+      verify(mergeCoordinator, never()).isBadBlock(any(Hash.class));
+      verify(mergeCoordinator, never()).rememberBlock(any(), any(), any(Executor.class));
+    }
+  }
+
+  @Test
+  public void shouldRejectAnOverBoundPayloadWithoutDecodingItsTransactions() {
+    final BlockHeader header =
+        setupPayloadV1(
+            getMinSupportedTimestamp(),
+            null,
+            fixture -> fixture.gasLimit(minimumGasPerTransaction()));
+
+    // none of these decodes, so any attempt to decode them would answer with the decode error
+    final PayloadStatusV1 res =
+        fromSuccessResp(
+            resp(requestParams(mockEnginePayloadParam(header, List.of("0xDEAD", "0xBEEF")))));
+
+    assertThat(res.getStatus()).isEqualTo(INVALID);
+    assertThat(res.getLatestValidHash()).isNull();
+    assertThat(res.getError()).startsWith("Block has 2 transactions, more than gas limit");
+  }
+
+  @Test
+  public void shouldBoundByTheParentWhenThePayloadGasLimitIsAboveWhatTheParentAllows() {
+    final long parentGasLimit = 2 * minimumGasPerTransaction();
+    final long parentAllowed = parentGasLimit + parentGasLimit / 1024 - 1;
+    final BlockHeader header =
+        setupPayloadV1(
+            getMinSupportedTimestamp(), null, fixture -> fixture.gasLimit(parentGasLimit));
+    stubParentGasLimit(header, parentGasLimit);
+
+    final PayloadStatusV1 res =
+        fromSuccessResp(
+            resp(
+                requestParams(
+                    withUnsignedMaxGasLimit(mockEnginePayloadParam(header, junkTransactions(3))))));
+
+    assertThat(res.getStatus()).isEqualTo(INVALID);
+    assertThat(res.getLatestValidHash()).isNull();
+    assertThat(res.getError())
+        .isEqualTo(
+            "Block has 3 transactions, more than gas limit "
+                + parentAllowed
+                + " can pay for (at most 2)");
+    verify(mergeCoordinator, never()).isBadBlock(any(Hash.class));
+  }
+
+  @ParameterizedTest(name = "parent allows {0} below the payload gas limit")
+  @ValueSource(longs = {0, 1})
+  public void shouldBoundByTheLargestGasLimitTheParentAllows(final long belowPayloadGasLimit) {
+    final long payloadGasLimit = 2 * minimumGasPerTransaction();
+    // the smallest parent gas limit whose children may reach the payload gas limit, given that the
+    // delta rule requires the difference to stay strictly below parentGasLimit / 1024
+    long parentGasLimit = payloadGasLimit;
+    while ((parentGasLimit - 1) + (parentGasLimit - 1) / 1024 - 1 >= payloadGasLimit) {
+      parentGasLimit--;
+    }
+    final BlockHeader header =
+        setupPayloadV1(
+            getMinSupportedTimestamp(), null, fixture -> fixture.gasLimit(payloadGasLimit));
+    stubParentGasLimit(header, parentGasLimit - belowPayloadGasLimit);
+
+    final PayloadStatusV1 res =
+        fromSuccessResp(resp(requestParams(mockEnginePayloadParam(header, junkTransactions(2)))));
+
+    assertThat(res.getStatus()).isEqualTo(INVALID);
+    if (belowPayloadGasLimit == 0) {
+      // the bound lets the two transactions through to decoding
+      assertThat(res.getError()).startsWith("Failed to decode transactions from block parameter");
+    } else {
+      assertThat(res.getError())
+          .isEqualTo(
+              "Block has 2 transactions, more than gas limit "
+                  + (payloadGasLimit - 1)
+                  + " can pay for (at most 1)");
+    }
+  }
+
+  @ParameterizedTest(name = "{0} transactions over the payload gas limit")
+  @ValueSource(ints = {0, 1})
+  public void shouldBoundOnlyByThePayloadGasLimitWhenTheParentIsUnknown(final int overTheBound) {
+    final long minimumGasPerTransaction = minimumGasPerTransaction();
+    final List<Transaction> transactions = signedTransactions(2 + overTheBound);
+    captureSignatureRecoveryTasks();
+    final BlockHeader header =
+        setupPayloadV1(
+            getMinSupportedTimestamp(),
+            null,
+            fixture ->
+                fixture
+                    .gasLimit(2 * minimumGasPerTransaction)
+                    .transactionsRoot(BodyValidation.transactionsRoot(transactions)));
+    when(blockchain.getBlockHeader(header.getParentHash())).thenReturn(Optional.empty());
+    // a chain head left behind by the sync allows fewer transactions than the payload holds
+    final BlockHeader head = mock(BlockHeader.class);
+    when(head.getGasLimit()).thenReturn(minimumGasPerTransaction);
+    when(blockchain.getChainHeadHeader()).thenReturn(head);
+    when(mergeContext.isInitialSyncDone()).thenReturn(true);
+    when(mergeCoordinator.appendNewPayloadToSync(any(), any()))
+        .thenReturn(CompletableFuture.completedFuture(null));
+
+    final PayloadStatusV1 res =
+        fromSuccessResp(resp(requestParams(mockEnginePayloadParam(header, encoded(transactions)))));
+
+    if (overTheBound == 0) {
+      assertThat(res.getStatus()).isEqualTo(SYNCING);
+      verify(mergeCoordinator).appendNewPayloadToSync(any(), any());
+    } else {
+      assertThat(res.getStatus()).isEqualTo(INVALID);
+      assertThat(res.getLatestValidHash()).isNull();
+      assertThat(res.getError())
+          .isEqualTo(
+              "Block has 3 transactions, more than gas limit "
+                  + 2 * minimumGasPerTransaction
+                  + " can pay for (at most 2)");
+      verify(mergeCoordinator, never()).appendNewPayloadToSync(any(), any());
+    }
+  }
+
+  @ParameterizedTest(name = "{index}: {0}")
+  @MethodSource("undecodableTransactions")
+  public void shouldReturnInvalidForUndecodableTransactionsInAnUnderBoundPayload(
+      final Object transactions, final String expectedError) {
+    final BlockHeader header =
+        setupPayloadV1(getMinSupportedTimestamp(), null, fixture -> fixture.gasLimit(30_000_000L));
+    final Map<String, Object> payload = mockEnginePayloadParam(header, emptyList());
+    payload.put("transactions", transactions);
+
+    final PayloadStatusV1 res = fromSuccessResp(resp(requestParams(payload)));
+
+    assertThat(res.getStatus()).isEqualTo(INVALID);
+    assertThat(res.getLatestValidHash()).isNull();
+    assertThat(res.getError())
+        .isEqualTo("Failed to decode transactions from block parameter (" + expectedError + ")");
+    verify(mergeCoordinator, never()).rememberBlock(any(), any(), any(Executor.class));
+  }
+
+  @ParameterizedTest(name = "{0}: {1}")
+  @MethodSource("oddBlockNumberOrParentHash")
+  public void shouldReturnInvalidForUndecodableTransactionsWithOddBlockNumberOrParentHash(
+      final String field, final Object value) {
+    // DefaultBlockchain rejects a null hash
+    when(blockchain.getBlockHeader(isNull())).thenThrow(NullPointerException.class);
+    final BlockHeader header =
+        setupPayloadV1(getMinSupportedTimestamp(), null, fixture -> fixture.gasLimit(30_000_000L));
+    final Map<String, Object> payload = mockEnginePayloadParam(header, junkTransactions(1));
+    if (value == null) {
+      payload.remove(field);
+    } else {
+      payload.put(field, value);
+    }
+
+    final PayloadStatusV1 res = fromSuccessResp(resp(requestParams(payload)));
+
+    assertThat(res.getStatus()).isEqualTo(INVALID);
+    assertThat(res.getLatestValidHash()).isNull();
+    assertThat(res.getError()).startsWith("Failed to decode transactions from block parameter");
+  }
+
+  static Stream<Arguments> oddBlockNumberOrParentHash() {
+    return Stream.of(
+        // a uint64 above Long.MAX_VALUE, carried as a negative long
+        Arguments.of("blockNumber", "0xffffffffffffffff"),
+        // absent
+        Arguments.of("parentHash", null));
+  }
+
+  static Stream<Arguments> undecodableTransactions() {
+    final String arrayListOfTransactions =
+        "Cannot deserialize value of type `java.util.ArrayList<org.hyperledger.besu.ethereum.core.Transaction>`";
+    return Stream.of(
+        Arguments.of(
+            List.of("0xDEAD", "0xBEEF"),
+            "Input doesn't have enough data for RLP encoding: encoding advertise a payload ending at"
+                + " byte 31 but input has size 2 (at bytes 0-2: [dead])"),
+        Arguments.of(List.of("0x"), "Empty opaque bytes"),
+        Arguments.of(
+            List.of("zz"), "Illegal character 'z' found at index 0 in hex binary representation"),
+        Arguments.of(List.of(123), "Invalid odd-length hex binary representation"),
+        Arguments.of(
+            List.of(Map.of("a", 1)),
+            "Cannot deserialize value of type `java.lang.String` from Object value (token"
+                + " `JsonToken.START_OBJECT`)"),
+        Arguments.of(
+            List.of(List.of("0x01")),
+            "Cannot deserialize value of type `java.lang.String` from Array value (token"
+                + " `JsonToken.START_ARRAY`)"),
+        Arguments.of(
+            List.of(encoded(signedTransactions(1)).getFirst(), "0xc0"),
+            "Cannot read a long scalar, input is fully consumed (at bytes 1-1: c0[])"),
+        Arguments.of(
+            "0x00",
+            arrayListOfTransactions + " from String value (token `JsonToken.VALUE_STRING`)"),
+        Arguments.of(
+            Map.of("a", 1),
+            arrayListOfTransactions + " from Object value (token `JsonToken.START_OBJECT`)"),
+        Arguments.of(
+            5,
+            arrayListOfTransactions + " from Integer value (token `JsonToken.VALUE_NUMBER_INT`)"));
+  }
+
+  private static void runRecoveryTasks(final List<Supplier<?>> tasks) {
+    // each task keeps recovering until no transaction is left or it is cancelled, then ends
+    for (final Supplier<?> task : tasks) {
+      final Object unused = task.get();
+    }
+  }
+
+  @SuppressWarnings("DirectInvocationOnMock") // reads back the version-specific gas calculator stub
+  protected long minimumGasPerTransaction() {
+    final GasCalculator gasCalculator = protocolSpec.getGasCalculator();
+    return gasCalculator.getMinimumTransactionCost()
+        - gasCalculator.getMinimumTransactionCost() / gasCalculator.getMaxRefundQuotient();
+  }
+
+  private void stubParentGasLimit(final BlockHeader header, final long parentGasLimit) {
+    final BlockHeader parent = mock(BlockHeader.class);
+    when(parent.getGasLimit()).thenReturn(parentGasLimit);
+    when(blockchain.getBlockHeader(header.getParentHash())).thenReturn(Optional.of(parent));
+  }
+
+  private static Map<String, Object> withUnsignedMaxGasLimit(final Map<String, Object> payload) {
+    // the bound runs before the block hash check, so the header need not match
+    payload.put("gasLimit", "0xffffffffffffffff");
+    return payload;
+  }
+
+  protected static List<String> junkTransactions(final int count) {
+    // none of these decodes, so a payload that passes the bound fails at decoding
+    return Collections.nCopies(count, "0xDEAD");
+  }
+
+  private BlockHeader setupPayloadWithTransactions(final List<Transaction> transactions) {
+    return setupPayloadV1(
+        getMinSupportedTimestamp(),
+        null,
+        fixture ->
+            fixture
+                .gasLimit(30_000_000L)
+                .transactionsRoot(BodyValidation.transactionsRoot(transactions)));
+  }
+
+  private List<Supplier<?>> captureSignatureRecoveryTasks() {
+    final EthScheduler ethScheduler = mock(EthScheduler.class);
+    final List<Supplier<?>> tasks = new ArrayList<>();
+    when(ethScheduler.scheduleComputationTask(any()))
+        .thenAnswer(
+            invocation -> {
+              tasks.add(invocation.getArgument(0));
+              return new CompletableFuture<>();
+            });
+    when(mergeCoordinator.getEthScheduler()).thenReturn(ethScheduler);
+    return tasks;
+  }
+
+  private static List<Transaction> signedTransactions(final int count) {
+    final KeyPair keyPair = SignatureAlgorithmFactory.getInstance().generateKeyPair();
+    final List<Transaction> transactions = new ArrayList<>(count);
+    for (int nonce = 0; nonce < count; nonce++) {
+      transactions.add(new TransactionTestFixture().nonce(nonce).createTransaction(keyPair));
+    }
+    return transactions;
+  }
+
+  private static List<String> encoded(final List<Transaction> transactions) {
+    return transactions.stream()
+        .map(
+            transaction ->
+                TransactionEncoder.encodeOpaqueBytes(transaction, EncodingContext.BLOCK_BODY)
+                    .toHexString())
+        .toList();
+  }
+
+  /**
+   * Whether the sender of a transaction decoded from the payload has been recovered: it is cached
+   * in the transaction the first time it is, and the payload's transactions are decoded without
+   * one.
+   */
+  private static boolean senderRecovered(final Transaction transaction) {
+    try {
+      final Field sender = Transaction.class.getDeclaredField("sender");
+      sender.setAccessible(true);
+      return sender.get(transaction) != null;
+    } catch (final ReflectiveOperationException e) {
+      throw new LinkageError("Transaction no longer caches its sender in a 'sender' field", e);
+    }
   }
 
   protected Map<String, Object> mockEnginePayloadParam(
@@ -563,8 +972,7 @@ public class EngineNewPayloadV1Test extends AbstractScheduledApiTest {
 
     BlockHeader mockHeader = createBlockHeader(timestamp, versionSpecificModifier);
     when(blockchain.getBlockByHash(mockHeader.getHash())).thenReturn(Optional.empty());
-    when(blockchain.getBlockHeader(mockHeader.getParentHash()))
-        .thenReturn(Optional.of(mock(BlockHeader.class)));
+    stubParentGasLimit(mockHeader, mockHeader.getGasLimit());
     when(mergeCoordinator.getLatestValidAncestor(any(BlockHeader.class)))
         .thenReturn(Optional.of(mockHash));
     when(mergeCoordinator.rememberBlock(any(), any(), any(Executor.class))).thenReturn(value);
