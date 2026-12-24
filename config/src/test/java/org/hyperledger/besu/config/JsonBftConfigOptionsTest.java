@@ -249,6 +249,37 @@ public class JsonBftConfigOptionsTest {
   }
 
   @Test
+  public void shouldGetBeneficiariesContractAddressFromConfig() {
+    final Address contract = Address.fromHexString("0xfe3b557e8fb62b89f4916b721be55ceb828dbd73");
+    final BftConfigOptions config =
+        fromConfigOptions(singletonMap("beneficiariescontractaddress", contract.toString()));
+    assertThat(config.getBeneficiariesContractAddress()).contains(contract);
+  }
+
+  @Test
+  public void beneficiariesContractAddressIsEmptyByDefault() {
+    assertThat(fromConfigOptions(emptyMap()).getBeneficiariesContractAddress()).isEmpty();
+    assertThat(JsonBftConfigOptions.DEFAULT.getBeneficiariesContractAddress()).isEmpty();
+  }
+
+  @Test
+  public void blankBeneficiariesContractAddressIsEmpty() {
+    final BftConfigOptions config =
+        fromConfigOptions(singletonMap("beneficiariescontractaddress", " "));
+    assertThat(config.getBeneficiariesContractAddress()).isEmpty();
+  }
+
+  @Test
+  public void shouldThrowOnInvalidBeneficiariesContractAddress() {
+    final BftConfigOptions config =
+        fromConfigOptions(singletonMap("beneficiariescontractaddress", "bla"));
+    assertThatThrownBy(config::getBeneficiariesContractAddress)
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining(
+            "Beneficiary contract address in config is not a valid ethereum address");
+  }
+
+  @Test
   public void getTransactionGasLimitAbsent() {
     final BftConfigOptions config = fromConfigOptions(emptyMap());
     assertThat(config.getTransactionGasLimit()).isEmpty();

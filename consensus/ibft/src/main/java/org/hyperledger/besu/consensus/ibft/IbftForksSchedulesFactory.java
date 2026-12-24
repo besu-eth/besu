@@ -52,6 +52,10 @@ public class IbftForksSchedulesFactory {
     fork.getTransactionGasLimit()
         .ifPresent(val -> bftConfigOptions.setTransactionGasLimit(OptionalLong.of(val)));
 
+    if (fork.isBeneficiariesContractAddressConfigured()) {
+      bftConfigOptions.setBeneficiariesContractAddress(fork.getBeneficiariesContractAddress());
+    }
+
     if (fork.isMiningBeneficiaryConfigured()) {
       // Only override if mining beneficiary is explicitly configured
       bftConfigOptions.setMiningBeneficiary(fork.getMiningBeneficiary());
