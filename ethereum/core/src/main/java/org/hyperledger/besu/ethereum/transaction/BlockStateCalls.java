@@ -36,7 +36,8 @@ public class BlockStateCalls {
    *
    * @param blockStateCalls the list of BlockStateCalls to normalize
    * @param header the initial block header
-   * @param timestampStepSeconds selects the timestamp step in seconds for each generated block
+   * @param timestampStepSeconds takes the number of the block being added and the preceding block's
+   *     timestamp, and returns the step in seconds
    * @return a normalized list of BlockStateCalls
    */
   public static List<BlockStateCall> fillBlockStateCalls(
