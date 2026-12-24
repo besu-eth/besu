@@ -28,6 +28,7 @@ import org.hyperledger.besu.ethereum.eth.sync.state.SyncState;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -77,7 +78,10 @@ public class PivotSelectorFromPeers implements PivotBlockSelector {
     return ethContext
         .getEthPeers()
         .waitForPeer((peer) -> peer.estimatedChainHeight() >= estimatedPivotBlock)
-        .thenRun(() -> {});
+        // waitForPeer only re-checks on new connections, so without a timeout this can hang
+        // forever when the existing peers never match. Time out and let the caller retry.
+        .orTimeout(5, TimeUnit.SECONDS)
+        .handle((ignored, ignored2) -> null);
   }
 
   @Override

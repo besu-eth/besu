@@ -14,6 +14,8 @@
  */
 package org.hyperledger.besu.ethereum.eth.sync.common;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 
 import org.hyperledger.besu.ethereum.core.Difficulty;
@@ -28,6 +30,8 @@ import org.hyperledger.besu.ethereum.eth.sync.snapsync.SnapSyncProcessState;
 import org.hyperledger.besu.ethereum.eth.sync.state.SyncState;
 import org.hyperledger.besu.ethereum.p2p.rlpx.connections.PeerConnection;
 
+import java.time.Duration;
+import java.util.concurrent.CompletableFuture;
 import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Assertions;
@@ -149,6 +153,18 @@ public class PivotSelectorFromPeersTest {
     } catch (Exception e) {
       // Expected - the future should fail when there are insufficient peers
     }
+  }
+
+  @Test
+  public void prepareRetryCompletesEvenWhenWaitForPeerNeverCompletes() {
+    Mockito.when(ethContext.getEthPeers()).thenReturn(ethPeers);
+    Mockito.when(ethPeers.streamAvailablePeers()).thenReturn(Stream.empty());
+    Mockito.when(ethPeers.waitForPeer(any()))
+        .thenAnswer(invocation -> new CompletableFuture<EthPeer>());
+    Mockito.when(syncState.getLocalChainHeight()).thenReturn(8L);
+    Mockito.when(syncState.bestChainHeight()).thenReturn(8L);
+
+    assertThat(selector.prepareRetry()).succeedsWithin(Duration.ofSeconds(10));
   }
 
   private EthPeer mockPeer(
