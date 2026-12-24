@@ -14,6 +14,7 @@
  */
 package org.hyperledger.besu.ethereum.mainnet;
 
+import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.mainnet.feemarket.BaseFeeMarket;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 
@@ -50,9 +51,7 @@ public class CancunTargetingGasLimitCalculator extends LondonTargetingGasLimitCa
 
   @Override
   public long computeExcessBlobGas(
-      final long parentExcessBlobGas,
-      final long parentBlobGasUsed,
-      final long parentBaseFeePerGas) {
+      final long parentExcessBlobGas, final long parentBlobGasUsed, final Wei parentBaseFeePerGas) {
     final long currentExcessBlobGas = parentExcessBlobGas + parentBlobGasUsed;
     if (currentExcessBlobGas < targetBlobGasPerBlock) {
       return 0L;

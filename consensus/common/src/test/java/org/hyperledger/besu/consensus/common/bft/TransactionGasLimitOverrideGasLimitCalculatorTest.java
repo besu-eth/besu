@@ -19,6 +19,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.GasLimitCalculator;
 import org.hyperledger.besu.ethereum.mainnet.AmsterdamTargetingGasLimitCalculator;
 import org.hyperledger.besu.ethereum.mainnet.OsakaTargetingGasLimitCalculator;
@@ -133,10 +134,10 @@ public class TransactionGasLimitOverrideGasLimitCalculatorTest {
   public void computeExcessBlobGasDelegates() {
     final TransactionGasLimitOverrideGasLimitCalculator calculator =
         new TransactionGasLimitOverrideGasLimitCalculator(delegate, 0L);
-    when(delegate.computeExcessBlobGas(1L, 2L, 3L)).thenReturn(4L);
+    when(delegate.computeExcessBlobGas(1L, 2L, Wei.of(3))).thenReturn(4L);
 
-    assertThat(calculator.computeExcessBlobGas(1L, 2L, 3L)).isEqualTo(4L);
-    verify(delegate).computeExcessBlobGas(1L, 2L, 3L);
+    assertThat(calculator.computeExcessBlobGas(1L, 2L, Wei.of(3))).isEqualTo(4L);
+    verify(delegate).computeExcessBlobGas(1L, 2L, Wei.of(3));
   }
 
   @Test

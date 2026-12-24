@@ -55,7 +55,7 @@ public class BlobGasValidationRule implements DetachedBlockHeaderValidationRule 
 
     long calculatedExcessBlobGas =
         gasLimitCalculator.computeExcessBlobGas(
-            parentExcessBlobGas, parentBlobGasUsed, parent.getBaseFee().orElse(Wei.ZERO).toLong());
+            parentExcessBlobGas, parentBlobGasUsed, parent.getBaseFee().orElse(Wei.ZERO));
 
     if (headerExcessBlobGas != calculatedExcessBlobGas) {
       LOG.info(
