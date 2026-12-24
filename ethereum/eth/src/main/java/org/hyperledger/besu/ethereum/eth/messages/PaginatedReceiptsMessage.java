@@ -48,15 +48,15 @@ public final class PaginatedReceiptsMessage extends ReceiptsMessage {
 
   public boolean lastBlockIncomplete() {
     if (lastBlockIncomplete == null) {
-      deserialize();
+      deserialize(Integer.MAX_VALUE);
     }
     return lastBlockIncomplete;
   }
 
   @Override
-  protected void deserialize() {
+  protected void deserialize(final int maxBlocks) {
     final RLPInput input = new BytesValueRLPInput(data, false);
     lastBlockIncomplete = input.readLongScalar() == 1;
-    deserializeReceiptLists(input);
+    deserializeReceiptLists(input, maxBlocks);
   }
 }

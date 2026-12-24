@@ -105,9 +105,14 @@ public class RequestDataStep {
             (response, error) -> {
               downloadState.removeOutstandingTask(getAccountTask);
               if (response != null) {
-                accountDataRequest.setRootHash(blockHeader.getStateRoot());
-                accountDataRequest.addResponse(
-                    worldStateProofProvider, response.accounts(), response.proofs());
+                // an exception would restart snap sync, so the request is retried instead
+                try {
+                  accountDataRequest.setRootHash(blockHeader.getStateRoot());
+                  accountDataRequest.addResponse(
+                      worldStateProofProvider, response.accounts(), response.proofs());
+                } catch (final Exception e) {
+                  LOG.error("Error while processing account range response", e);
+                }
               }
               if (error != null) {
                 LOG.atDebug()

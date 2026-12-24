@@ -32,6 +32,7 @@ import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
 import org.apache.tuweni.bytes.MutableBytes;
 import org.apache.tuweni.units.bigints.UInt256;
+import org.jspecify.annotations.Nullable;
 
 /**
  * This class helps to generate ranges according to several parameters (the start and the end of the
@@ -191,7 +192,11 @@ public class RangeManager {
     try {
       storageTrie.visitAll(bytesNode -> {});
     } catch (MerkleTrieException e) {
-      return Optional.of(InnerNodeDiscoveryManager.decodePath(e.getLocation()));
+      final Bytes location = e.getLocation();
+      if (location == null) {
+        throw e;
+      }
+      return Optional.of(InnerNodeDiscoveryManager.decodePath(location));
     }
 
     // visitAll completes whenever every node it touches resolves through the supplied node
@@ -234,11 +239,13 @@ public class RangeManager {
    * @return {@code true} if the location is within the range (inclusive); {@code false} otherwise.
    */
   public static boolean isInRange(
-      final Bytes location, final Bytes startKeyPath, final Bytes endKeyPath) {
+      final @Nullable Bytes location, final Bytes startKeyPath, final Bytes endKeyPath) {
+    if (location == null || location.isEmpty()) {
+      return false;
+    }
     final MutableBytes path = MutableBytes.create(Bytes32.SIZE * 2);
     path.set(0, location);
-    return !location.isEmpty()
-        && Arrays.compare(path.toArrayUnsafe(), startKeyPath.toArrayUnsafe()) >= 0
+    return Arrays.compare(path.toArrayUnsafe(), startKeyPath.toArrayUnsafe()) >= 0
         && Arrays.compare(path.toArrayUnsafe(), endKeyPath.toArrayUnsafe()) <= 0;
   }
 

@@ -150,6 +150,7 @@ public class MergeBesuControllerBuilderTest {
         .thenReturn(new InMemoryKeyValueStorage());
     lenient().when(synchronizerConfiguration.getDownloaderParallelism()).thenReturn(1);
     lenient().when(synchronizerConfiguration.getTransactionsParallelism()).thenReturn(1);
+    lenient().when(synchronizerConfiguration.getTxWorkerQueueCapacity()).thenReturn(1);
     lenient().when(synchronizerConfiguration.getComputationParallelism()).thenReturn(1);
     lenient().when(synchronizerConfiguration.getSyncMode()).thenReturn(SyncMode.FULL);
     lenient()

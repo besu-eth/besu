@@ -42,17 +42,7 @@ public class BlockStateCalls {
    */
   public static List<BlockStateCall> fillBlockStateCalls(
       final List<? extends BlockStateCall> blockStateCalls, final BlockHeader header) {
-    long lastPresentBlockNumber = findLastBlockNumber(blockStateCalls, header.getNumber());
-    if (lastPresentBlockNumber > header.getNumber() + MAX_BLOCK_CALL_SIZE) {
-      String errorMessage =
-          String.format(
-              "Block number %d exceeds the limit of %d (header: %d + MAX_BLOCK_CALL_SIZE: %d)",
-              lastPresentBlockNumber,
-              header.getNumber() + MAX_BLOCK_CALL_SIZE,
-              header.getNumber(),
-              MAX_BLOCK_CALL_SIZE);
-      throw new BlockStateCallException(errorMessage, BlockStateCallError.TOO_MANY_BLOCK_CALLS);
-    }
+    checkBlockNumbersWithinLimit(blockStateCalls, header);
     List<BlockStateCall> filledCalls = new ArrayList<>();
     long currentBlock = header.getNumber();
     long currentTimestamp = header.getTimestamp();
@@ -60,8 +50,7 @@ public class BlockStateCalls {
       long nextBlockNumber =
           blockStateCall.getBlockOverrides().getBlockNumber().orElse(currentBlock + 1);
       List<BlockStateCall> intermediateBlocks =
-          new ArrayList<>(
-              generateIntermediateBlocks(nextBlockNumber, currentBlock, currentTimestamp));
+          generateIntermediateBlocks(nextBlockNumber, currentBlock, currentTimestamp);
       // Add intermediate blocks
       for (BlockStateCall intermediateBlock : intermediateBlocks) {
         add(filledCalls, intermediateBlock, currentBlock, currentTimestamp);
@@ -110,10 +99,13 @@ public class BlockStateCalls {
   private static List<BlockStateCall> generateIntermediateBlocks(
       final long targetBlockNumber, final long startBlockNumber, final long startTimestamp) {
     List<BlockStateCall> intermediateBlocks = new ArrayList<>();
-    long blockNumberDiff = targetBlockNumber - startBlockNumber;
-    for (long i = 1; i < blockNumberDiff; i++) {
-      long nextBlockNumber = startBlockNumber + i;
-      long nextTimestamp = startTimestamp + SLOT_DURATION_SECONDS * i;
+    // counts up to the target rather than subtracting from it, which could overflow: a target
+    // below the start generates nothing, and the ascending check rejects it
+    for (long nextBlockNumber = startBlockNumber + 1;
+        nextBlockNumber < targetBlockNumber;
+        nextBlockNumber++) {
+      long nextTimestamp =
+          startTimestamp + SLOT_DURATION_SECONDS * (nextBlockNumber - startBlockNumber);
       var nextBlockOverrides =
           BlockOverrides.builder().blockNumber(nextBlockNumber).timestamp(nextTimestamp).build();
       intermediateBlocks.add(new BlockStateCall(nextBlockOverrides));
@@ -121,16 +113,25 @@ public class BlockStateCalls {
     return intermediateBlocks;
   }
 
-  private static long findLastBlockNumber(
-      final List<? extends BlockStateCall> blockStateCalls, final long baseBlockNumber) {
-    // A call without a block number takes the number after the previous call, as in
-    // fillBlockStateCalls, so a call before a numbered one does not count again after it.
-    long blockNumber = baseBlockNumber;
-    long lastBlockNumber = baseBlockNumber;
+  /**
+   * Rejects the calls if any block they produce, by its own number or the one implied by its
+   * position, is past the limit. Checks each block number on its own, so a large number cannot wrap
+   * around and pass, and no filler block is ever generated beyond the limit.
+   */
+  private static void checkBlockNumbersWithinLimit(
+      final List<? extends BlockStateCall> blockStateCalls, final BlockHeader header) {
+    final long limit = header.getNumber() + MAX_BLOCK_CALL_SIZE;
+    long blockNumber = header.getNumber();
     for (BlockStateCall blockStateCall : blockStateCalls) {
+      // blockNumber is at most limit here, so adding one cannot overflow
       blockNumber = blockStateCall.getBlockOverrides().getBlockNumber().orElse(blockNumber + 1);
-      lastBlockNumber = Math.max(lastBlockNumber, blockNumber);
+      if (blockNumber > limit) {
+        throw new BlockStateCallException(
+            String.format(
+                "Block number %d exceeds the limit of %d (header: %d + MAX_BLOCK_CALL_SIZE: %d)",
+                blockNumber, limit, header.getNumber(), MAX_BLOCK_CALL_SIZE),
+            BlockStateCallError.TOO_MANY_BLOCK_CALLS);
+      }
     }
-    return lastBlockNumber;
   }
 }

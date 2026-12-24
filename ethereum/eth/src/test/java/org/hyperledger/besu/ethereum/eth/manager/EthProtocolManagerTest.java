@@ -1362,7 +1362,16 @@ public final class EthProtocolManagerTest {
     final ExecutorService snapServer = mock(ExecutorService.class);
     final EthScheduler ethScheduler =
         new EthScheduler(
-            worker, scheduled, transactions, services, computations, blockCreation, snapServer);
+            worker,
+            scheduled,
+            transactions,
+            services,
+            computations,
+            blockCreation,
+            snapServer,
+            DeterministicEthScheduler.MAX_IN_FLIGHT_TX_TASKS_PER_PEER,
+            0,
+            Integer.MAX_VALUE);
 
     // Create the fake TransactionMessage to feed to the EthManager.
     final BlockDataGenerator gen = new BlockDataGenerator(1);
@@ -1394,7 +1403,7 @@ public final class EthProtocolManagerTest {
               ethProtocolConfiguration,
               new BlobCache(),
               MiningConfiguration.newDefault())
-          .setEnabled();
+          .startTransactionHandling();
 
       // Send just a transaction message.
       final PeerConnection peer = setupPeer(ethManager, (cap, msg, connection) -> {});

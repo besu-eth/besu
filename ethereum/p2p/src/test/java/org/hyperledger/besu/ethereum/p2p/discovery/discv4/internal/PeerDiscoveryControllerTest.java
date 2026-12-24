@@ -35,6 +35,7 @@ import org.hyperledger.besu.crypto.Hash;
 import org.hyperledger.besu.crypto.SignatureAlgorithm;
 import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
 import org.hyperledger.besu.cryptoservices.NodeKey;
+import org.hyperledger.besu.ethereum.p2p.config.DiscoveryConfiguration;
 import org.hyperledger.besu.ethereum.p2p.discovery.DiscoveryPeerFactory;
 import org.hyperledger.besu.ethereum.p2p.discovery.discv4.Endpoint;
 import org.hyperledger.besu.ethereum.p2p.discovery.discv4.PeerDiscoveryTestHelper;
@@ -59,6 +60,7 @@ import org.hyperledger.besu.ethereum.p2p.permissions.PeerPermissions.Action;
 import org.hyperledger.besu.ethereum.p2p.permissions.PeerPermissionsDenylist;
 import org.hyperledger.besu.ethereum.p2p.rlpx.ConnectSource;
 import org.hyperledger.besu.ethereum.p2p.rlpx.RlpxAgent;
+import org.hyperledger.besu.ethereum.p2p.rlpx.RlpxAgentAtDiscV4DialCap;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 
 import java.time.Clock;
@@ -687,6 +689,45 @@ public class PeerDiscoveryControllerTest {
   }
 
   @Test
+  public void bondsPeerWhoseDialIsRefusedAtThePendingDiscV4DialCap() {
+    final List<NodeKey> nodeKeys = PeerDiscoveryTestHelper.generateNodeKeys(1);
+    final NodeKey nodeKey = nodeKeys.getFirst();
+    final DiscoveryPeerV4 refusedPeer = helper.createDiscoveryPeers(nodeKeys).getFirst();
+
+    final RlpxAgent rlpxAgent = RlpxAgentAtDiscV4DialCap.create();
+    final OutboundMessageHandler outboundMessageHandler = mock(OutboundMessageHandler.class);
+    controller =
+        getControllerBuilder()
+            .outboundMessageHandler(outboundMessageHandler)
+            .rlpxAgent(rlpxAgent)
+            .build();
+
+    final PingPacketData mockPing =
+        packetPackage
+            .pingPacketDataFactory()
+            .create(
+                Optional.ofNullable(localPeer.getEndpoint()),
+                refusedPeer.getEndpoint(),
+                UInt64.ONE);
+    final Packet mockPacket =
+        packetPackage.packetFactory().create(PacketType.PING, mockPing, nodeKey);
+    mockPingPacketCreation(mockPacket);
+    controller.setRetryDelayFunction(PeerDiscoveryControllerTest::longDelayFunction);
+    controller.start();
+
+    controller.handleBondingRequest(refusedPeer);
+    respondWithPong(refusedPeer, nodeKey, mockPacket.getHash());
+
+    verify(controller, times(1)).connectOnRlpxLayer(eq(refusedPeer));
+    // The refused dial must leave the peer bonded, in the peer table and not dialing, because
+    // DefaultP2PNetwork's periodic sweep only dials such peers.
+    assertThat(refusedPeer.getStatus()).isEqualTo(PeerDiscoveryStatus.BONDED);
+    assertThat(controller.streamDiscoveredPeers()).contains(refusedPeer);
+    assertThat(peerTable.isIpAddressInvalid(refusedPeer.getEndpoint())).isFalse();
+    assertThat(rlpxAgent.isConnectingOrConnected(refusedPeer.getId())).isFalse();
+  }
+
+  @Test
   public void shouldRetryUnbondedBootnodesOnRefreshWhenUnderPeeredOnNonPoaNetwork() {
     final List<NodeKey> nodeKeys = PeerDiscoveryTestHelper.generateNodeKeys(2);
     final List<DiscoveryPeerV4> bootnodes = helper.createDiscoveryPeers(nodeKeys);
@@ -988,6 +1029,88 @@ public class PeerDiscoveryControllerTest {
 
     verify(outboundMessageHandler, times(1))
         .send(eq(peers.get(2)), matchPacketOfType(PacketType.PING));
+  }
+
+  @Test
+  public void neighborsAtAnAddressThatIsNeverAPeerAreNotBonded() {
+    final List<NodeKey> nodeKeys = PeerDiscoveryTestHelper.generateNodeKeys(6);
+    final DiscoveryPeerV4 bootnode = helper.createDiscoveryPeer(nodeKeys.get(0));
+    final DiscoveryPeerV4 linkLocal = neighborAt(nodeKeys.get(1), "169.254.169.254");
+    final DiscoveryPeerV4 linkLocalV6 = neighborAt(nodeKeys.get(2), "fe80::1");
+    final DiscoveryPeerV4 metadata = neighborAt(nodeKeys.get(3), "100.100.100.200");
+    final DiscoveryPeerV4 privatePeer = neighborAt(nodeKeys.get(4), "10.0.0.1");
+
+    final OutboundMessageHandler outboundMessageHandler = bondedBootnode(bootnode, nodeKeys.get(0));
+
+    sendNeighbors(bootnode, nodeKeys.get(0), linkLocal, linkLocalV6, metadata, privatePeer);
+
+    // The bootnode is on loopback, so it may introduce a private address; these it may not
+    verify(outboundMessageHandler).send(eq(privatePeer), matchPacketOfType(PacketType.PING));
+    verify(outboundMessageHandler, never()).send(eq(linkLocal), any());
+    verify(outboundMessageHandler, never()).send(eq(linkLocalV6), any());
+    verify(outboundMessageHandler, never()).send(eq(metadata), any());
+  }
+
+  @Test
+  public void neighborsMorePrivateThanThePeerThatSentThemAreNotBonded() {
+    final List<NodeKey> nodeKeys = PeerDiscoveryTestHelper.generateNodeKeys(5);
+    // A bootnode on the public internet may only introduce public addresses
+    final DiscoveryPeerV4 bootnode = neighborAt(nodeKeys.get(0), "203.0.113.7");
+    final DiscoveryPeerV4 loopback = neighborAt(nodeKeys.get(1), "127.0.0.2");
+    final DiscoveryPeerV4 privatePeer = neighborAt(nodeKeys.get(2), "10.0.0.1");
+    final DiscoveryPeerV4 publicPeer = neighborAt(nodeKeys.get(3), "198.51.100.1");
+
+    final OutboundMessageHandler outboundMessageHandler = bondedBootnode(bootnode, nodeKeys.get(0));
+
+    sendNeighbors(bootnode, nodeKeys.get(0), loopback, privatePeer, publicPeer);
+
+    verify(outboundMessageHandler).send(eq(publicPeer), matchPacketOfType(PacketType.PING));
+    verify(outboundMessageHandler, never()).send(eq(loopback), any());
+    verify(outboundMessageHandler, never()).send(eq(privatePeer), any());
+  }
+
+  /** Starts the controller with the bootnode and bonds with it, returning the message handler. */
+  private OutboundMessageHandler bondedBootnode(
+      final DiscoveryPeerV4 bootnode, final NodeKey bootnodeKey) {
+    final OutboundMessageHandler outboundMessageHandler = mock(OutboundMessageHandler.class);
+    controller =
+        getControllerBuilder()
+            .peers(bootnode)
+            .outboundMessageHandler(outboundMessageHandler)
+            .discoveryConfiguration(DiscoveryConfiguration.create())
+            .build();
+    final PingPacketData pingPacketData =
+        packetPackage
+            .pingPacketDataFactory()
+            .create(
+                Optional.ofNullable(localPeer.getEndpoint()), bootnode.getEndpoint(), UInt64.ONE);
+    final Packet pingPacket =
+        packetPackage.packetFactory().create(PacketType.PING, pingPacketData, bootnodeKey);
+    mockPingPacketCreation(pingPacket);
+    controller.setRetryDelayFunction(PeerDiscoveryControllerTest::longDelayFunction);
+    controller.start();
+
+    respondWithPong(bootnode, bootnodeKey, pingPacket.getHash());
+    verify(outboundMessageHandler).send(eq(bootnode), matchPacketOfType(PacketType.FIND_NEIGHBORS));
+    return outboundMessageHandler;
+  }
+
+  private void sendNeighbors(
+      final DiscoveryPeerV4 bootnode, final NodeKey bootnodeKey, final DiscoveryPeerV4... peers) {
+    final NeighborsPacketData neighbors =
+        packetPackage.neighborsPacketDataFactory().create(List.of(peers));
+    controller.onMessage(
+        packetPackage.packetFactory().create(PacketType.NEIGHBORS, neighbors, bootnodeKey),
+        bootnode);
+  }
+
+  private static DiscoveryPeerV4 neighborAt(final NodeKey nodeKey, final String ip) {
+    return DiscoveryPeerV4.fromEnode(
+        EnodeURLImpl.builder()
+            .nodeId(nodeKey.getPublicKey().getEncodedBytes())
+            .ipAddress(InetAddresses.forString(ip))
+            .discoveryAndListeningPorts(30303)
+            .build());
   }
 
   @Test
@@ -2315,6 +2438,9 @@ public class PeerDiscoveryControllerTest {
     private Optional<Endpoint> localPeerV6Endpoint = Optional.empty();
     private PeerRequirement peerRequirement = PEER_REQUIREMENT;
     private boolean includeBootnodesOnPeerRefresh = true;
+    // Test peers are on 127.0.0.1, and so are the senders that introduce them, so they are
+    // allowed without any configuration
+    private DiscoveryConfiguration discoveryConfiguration = DiscoveryConfiguration.create();
 
     public static ControllerBuilder create() {
       return new ControllerBuilder();
@@ -2322,6 +2448,11 @@ public class PeerDiscoveryControllerTest {
 
     ControllerBuilder peerRequirement(final PeerRequirement peerRequirement) {
       this.peerRequirement = peerRequirement;
+      return this;
+    }
+
+    ControllerBuilder discoveryConfiguration(final DiscoveryConfiguration discoveryConfiguration) {
+      this.discoveryConfiguration = discoveryConfiguration;
       return this;
     }
 
@@ -2423,6 +2554,7 @@ public class PeerDiscoveryControllerTest {
               .filterOnEnrForkId(filterOnForkId)
               .rlpxAgent(rlpxAgent)
               .dispatchExecutor(dispatchExecutor)
+              .discoveryConfiguration(discoveryConfiguration)
               .build());
     }
   }
