@@ -25,6 +25,7 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.JsonRpcPara
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.StorageSlotsRequest;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcError;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcErrorResponse;
+import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType;
 import org.hyperledger.besu.ethereum.api.query.BlockchainQueries;
 import org.hyperledger.besu.evm.account.Account;
@@ -49,6 +50,12 @@ public class EthGetStorageValues extends AbstractBlockParameterOrBlockHashMethod
   @Override
   public String getName() {
     return RpcMethod.ETH_GET_STORAGE_VALUES.getMethodName();
+  }
+
+  @Override
+  protected JsonRpcResponse blockNotFoundResponse(final JsonRpcRequestContext requestContext) {
+    // Same block parameter as eth_getStorageAt, so an unknown block gets the same -32001.
+    return resourceNotFoundResponse(requestContext);
   }
 
   @Override

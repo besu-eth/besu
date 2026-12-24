@@ -39,8 +39,9 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 /**
  * A block number above the head, or a block hash with no block, is an unknown block. EIP-1898
- * recommends a -32001 error then, so the six methods it covers return one. The block getters whose
- * result schema allows null keep returning null.
+ * recommends a -32001 error then, so the six methods it covers return one, and so does
+ * eth_getStorageValues, which reads state like eth_getStorageAt. The block getters whose result
+ * schema allows null keep returning null.
  */
 public class UnknownBlockResponseTest {
 
@@ -68,6 +69,9 @@ public class UnknownBlockResponseTest {
                     Arguments.of("eth_getBalance", new Object[] {ADDRESS, block}),
                     Arguments.of("eth_getCode", new Object[] {ADDRESS, block}),
                     Arguments.of("eth_getStorageAt", new Object[] {ADDRESS, "0x0", block}),
+                    Arguments.of(
+                        "eth_getStorageValues",
+                        new Object[] {Map.of(ADDRESS, List.of("0x0")), block}),
                     Arguments.of("eth_getTransactionCount", new Object[] {ADDRESS, block}),
                     Arguments.of("eth_getProof", new Object[] {ADDRESS, new String[0], block}),
                     Arguments.of("eth_call", new Object[] {Map.of("to", ADDRESS), block})));
@@ -107,6 +111,7 @@ public class UnknownBlockResponseTest {
       case "eth_getBalance" -> new EthGetBalance(blockchainQueries);
       case "eth_getCode" -> new EthGetCode(blockchainQueries);
       case "eth_getStorageAt" -> new EthGetStorageAt(blockchainQueries);
+      case "eth_getStorageValues" -> new EthGetStorageValues(blockchainQueries);
       case "eth_getTransactionCount" ->
           new EthGetTransactionCount(blockchainQueries, mock(TransactionPool.class));
       case "eth_getProof" -> new EthGetProof(blockchainQueries);
