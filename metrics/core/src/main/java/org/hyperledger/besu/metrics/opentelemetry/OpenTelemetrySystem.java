@@ -383,10 +383,10 @@ public class OpenTelemetrySystem implements ObservableMetricsSystem {
               MemoryUsage nonHeapUsage = memoryBean.getNonHeapMemoryUsage();
               resultLongObserver.record(heapUsage.getUsed(), usedHeap);
               resultLongObserver.record(nonHeapUsage.getUsed(), usedNonHeap);
-              resultLongObserver.record(heapUsage.getUsed(), committedHeap);
-              resultLongObserver.record(nonHeapUsage.getUsed(), committedNonHeap);
-              resultLongObserver.record(heapUsage.getUsed(), maxHeap);
-              resultLongObserver.record(nonHeapUsage.getUsed(), maxNonHeap);
+              resultLongObserver.record(heapUsage.getCommitted(), committedHeap);
+              resultLongObserver.record(nonHeapUsage.getCommitted(), committedNonHeap);
+              resultLongObserver.record(heapUsage.getMax(), maxHeap);
+              resultLongObserver.record(nonHeapUsage.getMax(), maxNonHeap);
             });
     final List<Attributes> usedLabelSets = new ArrayList<>(poolBeans.size());
     final List<Attributes> committedLabelSets = new ArrayList<>(poolBeans.size());
