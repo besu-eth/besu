@@ -82,6 +82,15 @@ public final class AbortiveWebSocketClient {
     socket.close();
   }
 
+  /** Sends one more text frame on a socket that has completed the handshake. */
+  public static void sendText(final Socket socket, final String jsonRpcPayload) throws IOException {
+    final byte[] payload = jsonRpcPayload.getBytes(StandardCharsets.UTF_8);
+    if (payload.length > 125) {
+      throw new IllegalArgumentException("payload must be <= 125 bytes for this helper");
+    }
+    writeMaskedFrame(socket.getOutputStream(), 0x81, payload);
+  }
+
   /** Sends a close frame with status 1000 and leaves the socket open, still not reading. */
   public static void sendCloseFrame(final Socket socket) throws IOException {
     writeMaskedFrame(socket.getOutputStream(), 0x88, new byte[] {0x03, (byte) 0xE8});

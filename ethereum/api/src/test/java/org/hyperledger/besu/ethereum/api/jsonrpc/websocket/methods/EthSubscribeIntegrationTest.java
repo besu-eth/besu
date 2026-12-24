@@ -25,6 +25,7 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.execution.BaseJsonRpcProcessor;
 import org.hyperledger.besu.ethereum.api.jsonrpc.execution.JsonRpcExecutor;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.JsonRpcRequest;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcSuccessResponse;
+import org.hyperledger.besu.ethereum.api.jsonrpc.websocket.WebSocketConnection;
 import org.hyperledger.besu.ethereum.api.jsonrpc.websocket.WebSocketMessageHandler;
 import org.hyperledger.besu.ethereum.api.jsonrpc.websocket.subscription.Subscription;
 import org.hyperledger.besu.ethereum.api.jsonrpc.websocket.subscription.SubscriptionManager;
@@ -90,12 +91,13 @@ public class EthSubscribeIntegrationTest {
         new JsonRpcSuccessResponse(subscribeRequestBody.getId(), "0x1");
 
     final ServerWebSocket websocketMock = mock(ServerWebSocket.class);
-    when(websocketMock.textHandlerID()).thenReturn(CONNECTION_ID_1);
     when(websocketMock.writeFrame(argThat(this::isFinalFrame)))
         .then(completeOnLastFrame(testContext, websocketMock));
 
     webSocketMessageHandler.handle(
-        websocketMock, Json.encodeToBuffer(subscribeRequestBody), Optional.empty());
+        new WebSocketConnection(vertx, websocketMock, CONNECTION_ID_1),
+        Json.encodeToBuffer(subscribeRequestBody),
+        Optional.empty());
 
     testContext.awaitCompletion(ASYNC_TIMEOUT, TimeUnit.MILLISECONDS);
 
@@ -119,17 +121,19 @@ public class EthSubscribeIntegrationTest {
         new JsonRpcSuccessResponse(subscribeRequestBody2.getId(), "0x2");
 
     final ServerWebSocket websocketMock1 = mock(ServerWebSocket.class);
-    when(websocketMock1.textHandlerID()).thenReturn(CONNECTION_ID_1);
     when(websocketMock1.writeFrame(argThat(this::isFinalFrame))).then(countDownOnLastFrame(latch));
 
     final ServerWebSocket websocketMock2 = mock(ServerWebSocket.class);
-    when(websocketMock2.textHandlerID()).thenReturn(CONNECTION_ID_2);
     when(websocketMock2.writeFrame(argThat(this::isFinalFrame))).then(countDownOnLastFrame(latch));
 
     webSocketMessageHandler.handle(
-        websocketMock1, Json.encodeToBuffer(subscribeRequestBody1), Optional.empty());
+        new WebSocketConnection(vertx, websocketMock1, CONNECTION_ID_1),
+        Json.encodeToBuffer(subscribeRequestBody1),
+        Optional.empty());
     webSocketMessageHandler.handle(
-        websocketMock2, Json.encodeToBuffer(subscribeRequestBody2), Optional.empty());
+        new WebSocketConnection(vertx, websocketMock2, CONNECTION_ID_2),
+        Json.encodeToBuffer(subscribeRequestBody2),
+        Optional.empty());
 
     latch.await(ASYNC_TIMEOUT, TimeUnit.MILLISECONDS);
 
