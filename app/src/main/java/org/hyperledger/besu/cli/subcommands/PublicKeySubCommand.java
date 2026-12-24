@@ -36,8 +36,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.function.Function;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import picocli.CommandLine;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Mixin;
@@ -54,7 +52,6 @@ import picocli.CommandLine.Spec;
     versionProvider = VersionProvider.class,
     subcommands = {ExportSubCommand.class, AddressSubCommand.class})
 public class PublicKeySubCommand implements Runnable {
-  private static final Logger LOG = LoggerFactory.getLogger(PublicKeySubCommand.class);
 
   /** The constant COMMAND_NAME. */
   public static final String COMMAND_NAME = "public-key";
@@ -198,7 +195,10 @@ public class PublicKeySubCommand implements Runnable {
         try (final BufferedWriter fileWriter = Files.newBufferedWriter(path, UTF_8)) {
           fileWriter.write(output);
         } catch (final IOException e) {
-          LOG.error("An error occurred while trying to write to output file", e);
+          throw new CommandLine.ParameterException(
+              spec.commandLine(),
+              "An error occurred while trying to write to output file: " + e.getMessage(),
+              e);
         }
       } else {
         parentCommand.out.println(output);
