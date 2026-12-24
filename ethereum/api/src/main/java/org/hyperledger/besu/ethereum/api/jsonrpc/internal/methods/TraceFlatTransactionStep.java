@@ -74,6 +74,7 @@ public class TraceFlatTransactionStep
                                   .or(
                                       () ->
                                           Optional.ofNullable(trace.getAction().getRefundAddress()))
+                                  // a reward has no recipient but its author
                                   .or(() -> Optional.ofNullable(trace.getAction().getAuthor()))
                                   .map(Address::fromHexString))));
 
