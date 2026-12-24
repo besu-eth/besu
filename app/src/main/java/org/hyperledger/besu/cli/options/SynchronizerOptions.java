@@ -14,8 +14,6 @@
  */
 package org.hyperledger.besu.cli.options;
 
-import static org.hyperledger.besu.ethereum.eth.sync.snapsync.SnapSyncConfiguration.DEFAULT_SNAP_SYNC_SAVE_PRE_MERGE_HEADERS_ONLY_ENABLED;
-
 import org.hyperledger.besu.ethereum.eth.sync.SynchronizerConfiguration;
 import org.hyperledger.besu.ethereum.eth.sync.snapsync.ImmutableSnapSyncConfiguration;
 import org.hyperledger.besu.ethereum.eth.sync.snapsync.SnapSyncConfiguration;
@@ -56,6 +54,8 @@ public class SynchronizerOptions implements CLIOptions<SynchronizerConfiguration
       "--Xsynchronizer-header-download-parallelism-factor";
   private static final String TRANSACTIONS_PARALLELISM_FLAG =
       "--Xsynchronizer-transactions-parallelism";
+  private static final String TX_WORKER_QUEUE_CAPACITY_FLAG =
+      "--Xsynchronizer-tx-worker-queue-capacity";
   private static final String COMPUTATION_PARALLELISM_FLAG =
       "--Xsynchronizer-computation-parallelism";
   private static final String PIVOT_DISTANCE_FROM_HEAD_FLAG = "--Xsynchronizer-pivot-distance";
@@ -109,9 +109,6 @@ public class SynchronizerOptions implements CLIOptions<SynchronizerConfiguration
   private static final String SNAP_SERVER_THREADS_FLAG = "--Xsnapsync-server-threads";
 
   private static final String CHECKPOINT_POST_MERGE_FLAG = "--Xcheckpoint-post-merge-enabled";
-
-  private static final String SNAP_SYNC_SAVE_PRE_CHECKPOINT_HEADERS_ONLY_FLAG =
-      "--snapsync-synchronizer-pre-checkpoint-headers-only-enabled";
 
   private static final String SNAP_SYNC_SKIP_PRE_CHECKPOINT_HEADERS_FLAG =
       "--snapsync-synchronizer-skip-pre-checkpoint-headers-enabled";
@@ -215,6 +212,14 @@ public class SynchronizerOptions implements CLIOptions<SynchronizerConfiguration
       description =
           "Number of threads to commit to transaction processing (default: ${DEFAULT-VALUE})")
   private int transactionsParallelism = SynchronizerConfiguration.DEFAULT_TRANSACTIONS_PARALLELISM;
+
+  @CommandLine.Option(
+      names = TX_WORKER_QUEUE_CAPACITY_FLAG,
+      hidden = true,
+      paramLabel = "<INTEGER>",
+      description =
+          "Maximum number of queued transaction gossip processing tasks (default: ${DEFAULT-VALUE})")
+  private int txWorkerQueueCapacity = SynchronizerConfiguration.DEFAULT_TX_WORKER_QUEUE_CAPACITY;
 
   @CommandLine.Option(
       names = COMPUTATION_PARALLELISM_FLAG,
@@ -445,21 +450,6 @@ public class SynchronizerOptions implements CLIOptions<SynchronizerConfiguration
   private Boolean snap2SortedIngestEnabled =
       SnapSyncConfiguration.DEFAULT_SNAP2_SORTED_INGEST_ENABLED;
 
-  /**
-   * @deprecated No longer used. Accepted for backwards compatibility. The flag will be removed in a
-   *     future release.
-   */
-  @Deprecated(forRemoval = true)
-  @SuppressWarnings("unused")
-  @CommandLine.Option(
-      names = {SNAP_SYNC_SAVE_PRE_CHECKPOINT_HEADERS_ONLY_FLAG},
-      hidden = true,
-      paramLabel = "<Boolean>",
-      arity = "0..1",
-      description = "Deprecated, no-op.")
-  private Boolean snapSyncSavePreCheckpointHeadersOnlyEnabled =
-      DEFAULT_SNAP_SYNC_SAVE_PRE_MERGE_HEADERS_ONLY_ENABLED;
-
   @CommandLine.Option(
       names = {SNAP_SYNC_SKIP_PRE_CHECKPOINT_HEADERS_FLAG},
       paramLabel = "<Boolean>",
@@ -547,6 +537,7 @@ public class SynchronizerOptions implements CLIOptions<SynchronizerConfiguration
     options.downloaderParallelism = config.getDownloaderParallelism();
     options.headerDownloadParallelismFactor = config.getHeaderDownloadParallelismFactor();
     options.transactionsParallelism = config.getTransactionsParallelism();
+    options.txWorkerQueueCapacity = config.getTxWorkerQueueCapacity();
     options.computationParallelism = config.getComputationParallelism();
     options.pivotDistance = config.getSyncPivotDistance();
     options.fastSyncFullValidationRate = config.getFastSyncFullValidationRate();
@@ -605,6 +596,7 @@ public class SynchronizerOptions implements CLIOptions<SynchronizerConfiguration
     builder.downloaderParallelism(downloaderParallelism);
     builder.headerDownloadParallelismFactor(headerDownloadParallelismFactor);
     builder.transactionsParallelism(transactionsParallelism);
+    builder.txWorkerQueueCapacity(txWorkerQueueCapacity);
     builder.computationParallelism(computationParallelism);
     builder.syncPivotDistance(pivotDistance);
     builder.fastSyncFullValidationRate(fastSyncFullValidationRate);
@@ -664,6 +656,8 @@ public class SynchronizerOptions implements CLIOptions<SynchronizerConfiguration
             OptionParser.format(headerDownloadParallelismFactor),
             TRANSACTIONS_PARALLELISM_FLAG,
             OptionParser.format(transactionsParallelism),
+            TX_WORKER_QUEUE_CAPACITY_FLAG,
+            OptionParser.format(txWorkerQueueCapacity),
             COMPUTATION_PARALLELISM_FLAG,
             OptionParser.format(computationParallelism),
             PIVOT_DISTANCE_FROM_HEAD_FLAG,

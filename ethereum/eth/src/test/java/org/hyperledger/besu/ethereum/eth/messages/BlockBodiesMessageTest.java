@@ -37,6 +37,7 @@ import org.hyperledger.besu.ethereum.mainnet.ScheduleBasedBlockHeaderFunctions;
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.MessageData;
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.RawMessage;
 import org.hyperledger.besu.ethereum.rlp.BytesValueRLPInput;
+import org.hyperledger.besu.ethereum.rlp.BytesValueRLPOutput;
 import org.hyperledger.besu.ethereum.rlp.RLP;
 import org.hyperledger.besu.ethereum.rlp.RLPException;
 import org.hyperledger.besu.ethereum.rlp.RLPInput;
@@ -46,6 +47,7 @@ import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Optional;
@@ -169,6 +171,39 @@ public final class BlockBodiesMessageTest {
     final BlockBodiesMessage message = BlockBodiesMessage.readFrom(raw);
     final List<BlockBody> bodies = message.bodies(protocolSchedule);
     bodies.forEach(blockBody -> Assertions.assertThat(blockBody.isEmpty()).isTrue());
+  }
+
+  @Test
+  public void rejectsMoreSyncBodiesThanRequested() {
+    final BlockBodiesMessage message = messageWithEmptyBodies(1_000);
+    Assertions.assertThatThrownBy(() -> message.syncBodies(protocolSchedule, 2))
+        .isInstanceOf(RLPException.class)
+        .hasMessageContaining("exceeds the maximum permitted size of 2");
+  }
+
+  @Test
+  public void rejectsMoreBodiesThanRequested() {
+    final BlockBodiesMessage message = messageWithEmptyBodies(1_000);
+    Assertions.assertThatThrownBy(() -> message.bodies(protocolSchedule, 2))
+        .isInstanceOf(RLPException.class)
+        .hasMessageContaining("exceeds the maximum permitted size of 2");
+  }
+
+  @Test
+  public void decodesBodiesUpToTheRequestedCount() {
+    final BlockBodiesMessage message = messageWithEmptyBodies(3);
+    Assertions.assertThat(message.syncBodies(protocolSchedule, 3)).hasSize(3);
+    Assertions.assertThat(message.bodies(protocolSchedule, 3)).hasSize(3);
+  }
+
+  private static BlockBodiesMessage messageWithEmptyBodies(final int count) {
+    final byte[] emptyBodies = new byte[count];
+    Arrays.fill(emptyBodies, (byte) 0xc0);
+    final BytesValueRLPOutput out = new BytesValueRLPOutput();
+    out.startList();
+    out.writeRaw(Bytes.wrap(emptyBodies));
+    out.endList();
+    return BlockBodiesMessage.createUnsafe(out.encoded());
   }
 
   @Test

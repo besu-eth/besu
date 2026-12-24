@@ -56,7 +56,6 @@ import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 import org.hyperledger.besu.plugin.services.BlockImportTracerProvider;
 import org.hyperledger.besu.plugin.services.MetricsSystem;
-import org.hyperledger.besu.plugin.services.exception.StorageException;
 import org.hyperledger.besu.plugin.services.tracer.BlockAwareOperationTracer;
 import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
 import org.hyperledger.besu.plugin.services.worldstate.StateRootCommitter;
@@ -136,8 +135,8 @@ public abstract class AbstractBlockProcessor implements BlockProcessor {
     if (blockImportTracerProvider == null) {
       // fetch from context once, and keep.
       blockImportTracerProvider =
-          Optional.ofNullable(protocolContext.getPluginServiceManager())
-              .flatMap(serviceManager -> serviceManager.getService(BlockImportTracerProvider.class))
+          Optional.ofNullable(protocolContext.getPluginProvidedServices())
+              .flatMap(services -> services.lookup(BlockImportTracerProvider.class))
               // if block import tracer provider is not specified by plugin, default to no tracing
               .orElse(
                   ignored -> {
@@ -561,7 +560,7 @@ public abstract class AbstractBlockProcessor implements BlockProcessor {
       // the kill switch cleared the interrupt it threw on, and the caller must still see it
       Thread.currentThread().interrupt();
       return new BlockProcessingResult(Optional.empty(), e);
-    } catch (final MerkleTrieException | StorageException e) {
+    } catch (final RuntimeException | Error e) {
       // the block may be processed again on this world state, without the transactions before
       resetWorldStateOnFailure(worldState);
       throw e;

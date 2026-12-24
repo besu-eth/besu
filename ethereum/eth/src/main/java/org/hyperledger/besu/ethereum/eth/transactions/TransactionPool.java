@@ -23,6 +23,7 @@ import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason
 import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason.EXCEEDS_MAX_TX_BYTES;
 import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason.INTERNAL_ERROR;
 import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason.TRANSACTION_ALREADY_KNOWN;
+import static org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason.TX_POOL_DISABLED;
 import static org.hyperledger.besu.ethereum.worldstate.WorldStateQueryParams.withBlockHeaderAndNoUpdateNodeHead;
 
 import org.hyperledger.besu.datatypes.Address;
@@ -46,6 +47,7 @@ import org.hyperledger.besu.ethereum.core.kzg.KZGProof;
 import org.hyperledger.besu.ethereum.eth.manager.EthContext;
 import org.hyperledger.besu.ethereum.eth.manager.EthPeer;
 import org.hyperledger.besu.ethereum.eth.manager.EthScheduler;
+import org.hyperledger.besu.ethereum.eth.transactions.TransactionEventNotifier.ListenerSubscription;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
 import org.hyperledger.besu.ethereum.mainnet.TransactionValidationParams;
@@ -60,6 +62,7 @@ import org.hyperledger.besu.ethereum.trie.MerkleTrieException;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.BonsaiWorldState;
 import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.plugin.data.AddedBlockContext.EventType;
+import org.hyperledger.besu.plugin.services.OrderingGroup;
 
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
@@ -124,6 +127,8 @@ public class TransactionPool implements BlockAddedObserver {
   private final TransactionPoolConfiguration configuration;
   private final AtomicBoolean isPoolEnabled = new AtomicBoolean(false);
   private final Object enableDisableLock = new Object();
+  // run once by startTransactionHandling(); set by the factory, which owns the message handlers
+  private final AtomicReference<Runnable> transactionHandlingStarter = new AtomicReference<>();
   private final TransactionEventNotifier eventNotifier;
   private volatile OptionalLong subscribeConnectId = OptionalLong.empty();
   private final SaveRestoreManager saveRestoreManager = new SaveRestoreManager();
@@ -241,7 +246,7 @@ public class TransactionPool implements BlockAddedObserver {
         .log();
 
     if (!addedTransactions.isEmpty()) {
-      transactionBroadcaster.onTransactionsAdded(addedTransactions);
+      transactionBroadcaster.onRemoteTransactionsAdded(addedTransactions);
     }
     return validationResults;
   }
@@ -269,6 +274,16 @@ public class TransactionPool implements BlockAddedObserver {
       final boolean isLocal,
       final boolean hasPriority,
       final byte score) {
+
+    if (!isEnabled()) {
+      // refuse before validating, so no plugin validator runs while the pool is disabled
+      LOG.atTrace()
+          .setMessage("Discard transaction {}, pool disabled")
+          .addArgument(baseTransaction::toTraceLog)
+          .log();
+      metrics.incrementRejected(isLocal, hasPriority, TX_POOL_DISABLED, "txpool");
+      return new AdditionOutcome(ValidationResult.invalid(TX_POOL_DISABLED), baseTransaction);
+    }
 
     if (pendingTransactions.containsTransaction(baseTransaction)) {
       LOG.atTrace()
@@ -388,13 +403,22 @@ public class TransactionPool implements BlockAddedObserver {
     return eventNotifier.subscribePendingTransactionAdded(listener);
   }
 
-  public long subscribePendingTransactionsAsync(final PendingTransactionAddedListener listener) {
+  public ListenerSubscription subscribePendingTransactionsAsync(
+      final PendingTransactionAddedListener listener) {
     return eventNotifier.subscribePendingTransactionAddedAsync(listener);
   }
 
-  public long subscribePendingTransactionsAsync(
+  public ListenerSubscription subscribePendingTransactionsAsync(
       final PendingTransactionAddedListener listener, final String listenerName) {
     return eventNotifier.subscribePendingTransactionAddedAsync(listener, listenerName);
+  }
+
+  public ListenerSubscription subscribePendingTransactionsAsync(
+      final PendingTransactionAddedListener listener,
+      final String listenerName,
+      final OrderingGroup orderingGroup) {
+    return eventNotifier.subscribePendingTransactionAddedAsync(
+        listener, listenerName, orderingGroup);
   }
 
   public void unsubscribePendingTransactions(final long id) {
@@ -405,13 +429,22 @@ public class TransactionPool implements BlockAddedObserver {
     return eventNotifier.subscribePendingTransactionDropped(listener);
   }
 
-  public long subscribeDroppedTransactionsAsync(final PendingTransactionDroppedListener listener) {
+  public ListenerSubscription subscribeDroppedTransactionsAsync(
+      final PendingTransactionDroppedListener listener) {
     return eventNotifier.subscribePendingTransactionDroppedAsync(listener);
   }
 
-  public long subscribeDroppedTransactionsAsync(
+  public ListenerSubscription subscribeDroppedTransactionsAsync(
       final PendingTransactionDroppedListener listener, final String listenerName) {
     return eventNotifier.subscribePendingTransactionDroppedAsync(listener, listenerName);
+  }
+
+  public ListenerSubscription subscribeDroppedTransactionsAsync(
+      final PendingTransactionDroppedListener listener,
+      final String listenerName,
+      final OrderingGroup orderingGroup) {
+    return eventNotifier.subscribePendingTransactionDroppedAsync(
+        listener, listenerName, orderingGroup);
   }
 
   public void unsubscribeDroppedTransactions(final long id) {
@@ -886,6 +919,24 @@ public class TransactionPool implements BlockAddedObserver {
 
     static ValidationResultAndAccount invalid(final TransactionInvalidReason reason) {
       return new ValidationResultAndAccount(ValidationResult.invalid(reason));
+    }
+  }
+
+  void setTransactionHandlingStarter(final Runnable transactionHandlingStarter) {
+    this.transactionHandlingStarter.set(transactionHandlingStarter);
+  }
+
+  /**
+   * Starts transaction handling: enables the pool and its message handlers when there is no initial
+   * sync to wait for, and from then on lets them follow the sync state. The node calls this once
+   * its plugins have started, so that a saved pool is restored through validators and permissioning
+   * that are in place; until then the pool stays disabled whatever the sync state reports. Only the
+   * first call has an effect.
+   */
+  public void startTransactionHandling() {
+    final Runnable starter = transactionHandlingStarter.getAndSet(null);
+    if (starter != null) {
+      starter.run();
     }
   }
 

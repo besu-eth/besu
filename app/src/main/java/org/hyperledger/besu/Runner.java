@@ -17,7 +17,6 @@ package org.hyperledger.besu;
 import static java.lang.Thread.sleep;
 
 import org.hyperledger.besu.cli.BesuCommand;
-import org.hyperledger.besu.cli.options.PluginsConfigurationOptions;
 import org.hyperledger.besu.controller.BesuController;
 import org.hyperledger.besu.crypto.KeyPairUtil;
 import org.hyperledger.besu.ethereum.api.graphql.GraphQLHttpService;
@@ -153,8 +152,14 @@ public class Runner implements AutoCloseable {
             besuController.getTransactionPool().getConfiguration().getPendingTxEvictionInterval());
   }
 
-  /** Start external services. */
+  /**
+   * Start external services. Called after the plugins have started; transaction handling is started
+   * first, so on a node with no initial sync to wait for a saved transaction pool is restored
+   * through validators and permissioning that are in place, and no submission from outside the node
+   * is refused as pool disabled.
+   */
   public void startExternalServices() {
+    besuController.getTransactionPool().startTransactionHandling();
     LOG.info("Starting external services ... ");
     metrics.ifPresent(service -> waitForServiceToStart("metrics", service.start()));
 
@@ -254,7 +259,7 @@ public class Runner implements AutoCloseable {
   }
 
   /**
-   * Stops the services, clears data, and resets data path for the next cycle.
+   * Stops the plugins and the services, clears data, and resets data path for the next cycle.
    *
    * @param besuCommand the Besu command instance to invoke its methods
    * @throws IOException if file operations fail
@@ -262,6 +267,8 @@ public class Runner implements AutoCloseable {
    */
   public void stopEphemery(final BesuCommand besuCommand) throws IOException, InterruptedException {
     if (besuController != null) {
+      // the plugins stop first, while the services they may use are still up, as on a shutdown
+      besuCommand.stopPluginsForRestart();
       stopServices();
       // the next cycle is a new chain, with a new chain id, that is registered when its controller
       // is built
@@ -281,7 +288,7 @@ public class Runner implements AutoCloseable {
    * @throws Exception if startup fails
    */
   public void startEphemery(final BesuCommand besuCommand) throws Exception {
-    ephemeryRestartPrepare(besuCommand);
+    besuCommand.reRegisterPlugins();
     besuCommand.initialProcess();
     var keypair = besuCommand.getKeyPair();
     if (keypair != null) {
@@ -290,15 +297,6 @@ public class Runner implements AutoCloseable {
     } else {
       LOG.info("Key is null");
     }
-  }
-
-  private void ephemeryRestartPrepare(final BesuCommand besuCommand) {
-    besuCommand.getBesuPluginContext().resetState();
-    besuCommand.getRocksDBPlugin().reset();
-    besuCommand
-        .getBesuPluginContext()
-        .initialize(PluginsConfigurationOptions.fromCommandLine(besuCommand.getCommandLine()));
-    besuCommand.getBesuPluginContext().registerPlugins();
   }
 
   /** Stop services but not shutdown */

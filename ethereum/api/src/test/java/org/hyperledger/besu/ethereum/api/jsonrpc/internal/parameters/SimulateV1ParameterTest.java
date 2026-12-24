@@ -50,6 +50,11 @@ public class SimulateV1ParameterTest {
   }
 
   @Test
+  public void shouldFailWhenBlockStateCallsAreEmpty() {
+    validateSimulateV1Parameter(List.of(), BlockStateCallError.EMPTY_BLOCK_STATE_CALLS);
+  }
+
+  @Test
   public void shouldFailWhenBlockNumbersAreNotAscending() {
     JsonBlockStateCallParameter blockStateCall1 = createBlockStateCallParameter(2L, 1000L, null);
     JsonBlockStateCallParameter blockStateCall2 = createBlockStateCallParameter(1L, 1012L, null);

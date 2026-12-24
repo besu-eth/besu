@@ -17,6 +17,7 @@ package org.hyperledger.besu.ethereum.eth.sync.snap2.chain;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hyperledger.besu.ethereum.eth.sync.snap2.chain.StorageFailures.diskFailure;
 import static org.hyperledger.besu.ethereum.eth.sync.snap2.chain.StorageFailures.notCommitted;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -25,6 +26,7 @@ import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import org.hyperledger.besu.datatypes.Hash;
@@ -32,6 +34,7 @@ import org.hyperledger.besu.ethereum.chain.MutableBlockchain;
 import org.hyperledger.besu.ethereum.core.Block;
 import org.hyperledger.besu.ethereum.core.BlockDataGenerator;
 import org.hyperledger.besu.ethereum.core.BlockDataGenerator.BlockOptions;
+import org.hyperledger.besu.ethereum.core.BlockHeaderTestFixture;
 import org.hyperledger.besu.ethereum.core.Difficulty;
 import org.hyperledger.besu.ethereum.core.InMemoryKeyValueStorageProvider;
 import org.hyperledger.besu.ethereum.core.ProtocolScheduleFixture;
@@ -43,6 +46,8 @@ import org.hyperledger.besu.ethereum.core.encoding.receipt.TransactionReceiptEnc
 import org.hyperledger.besu.ethereum.eth.EthProtocolVersion;
 import org.hyperledger.besu.ethereum.eth.manager.ChainState;
 import org.hyperledger.besu.ethereum.eth.manager.EthPeer;
+import org.hyperledger.besu.ethereum.eth.manager.PeerReputation;
+import org.hyperledger.besu.ethereum.eth.manager.peertask.task.GetSyncReceiptsFromPeerTask;
 import org.hyperledger.besu.ethereum.eth.messages.BlockBodiesMessage;
 import org.hyperledger.besu.ethereum.eth.messages.EthProtocolMessages;
 import org.hyperledger.besu.ethereum.eth.messages.GetBlockBodiesMessage;
@@ -55,6 +60,7 @@ import org.hyperledger.besu.ethereum.eth.sync.snap2.net.RequestSender;
 import org.hyperledger.besu.ethereum.eth.sync.snap2.net.SyncRequest;
 import org.hyperledger.besu.ethereum.eth.sync.snap2.net.SyncRequest.Protocol;
 import org.hyperledger.besu.ethereum.mainnet.BodyValidation;
+import org.hyperledger.besu.ethereum.p2p.rlpx.connections.PeerConnection;
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.MessageData;
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.RawMessage;
 import org.hyperledger.besu.ethereum.rlp.BytesValueRLPOutput;
@@ -76,10 +82,13 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.LongUnaryOperator;
+import java.util.stream.IntStream;
 
 import com.google.common.collect.ImmutableList;
 import org.apache.tuweni.bytes.Bytes;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class BodyBackfillTest {
 
@@ -95,6 +104,10 @@ class BodyBackfillTest {
   private final FakeSender sender = new FakeSender();
   private final List<Long> pauses = new ArrayList<>();
   private MutableBlockchain blockchain;
+  // the transactions, and so receipts, of every block of the chain
+  private int transactionsPerBlock = 3;
+  // the gas limit of every block of the chain, random if not set
+  private Optional<Long> blockGasLimit = Optional.empty();
 
   @Test
   void storesTheMissingBodiesAndReceiptsHighestFirst() {
@@ -565,7 +578,7 @@ class BodyBackfillTest {
   }
 
   @Test
-  void asksARangeAgainAfterAPageThatCompletesNothing() {
+  void asksACutBlockAgainFromItsFirstReceiptAfterAPageThatCompletesNothing() {
     blockchain = chain(51);
     sender.speakEth70(2);
     sender.stallNextPage = true;
@@ -573,7 +586,59 @@ class BodyBackfillTest {
 
     runToEnd(backfill);
 
-    assertThat(sender.askedRanges).containsExactly(46L, 46L);
+    // the peer that cut the block sent none of the rest: the block starts over, the range does not
+    assertThat(sender.askedRanges).containsExactly(46L);
+    assertThat(sender.receiptsAskedFrom).startsWith(0, 2, 0);
+    // the rest was asked once, of the peer that cut the block only; the restart of any peer
+    assertThat(sender.receiptsSentOnce).startsWith(false, true, false);
+    assertThat(sender.receiptsServableByAnotherPeer).startsWith(true, false, true);
+    // the restart leaves out the peer that failed to complete the block
+    assertThat(sender.receiptsExcluded).startsWith(Set.of(), Set.of(), Set.of(sender.peer));
+    assertThat(backfill.done()).isCompleted();
+    assertBodiesStored(46, HEAD);
+  }
+
+  @ParameterizedTest(name = "gas limit {0}")
+  @ValueSource(longs = {30_000_000L, 200_000_000L})
+  void blamesAPeerThatKeepsABlockCutAndAsksTheBlockAgainFromItsFirstReceipt(final long gasLimit) {
+    final int maxContinuations =
+        GetSyncReceiptsFromPeerTask.maxContinuations(
+            new BlockHeaderTestFixture().gasLimit(gasLimit).buildHeader());
+    transactionsPerBlock = maxContinuations + 2;
+    blockGasLimit = Optional.of(gasLimit);
+    blockchain = chain(51);
+    // one receipt a page, until the block is asked for again from its first receipt
+    sender.speakEth70(1);
+    sender.dripUntilRestart = true;
+    final BodyBackfill backfill = backfill(head -> 46);
+
+    runToEnd(backfill);
+
+    final List<Integer> expected = new ArrayList<>();
+    IntStream.rangeClosed(0, maxContinuations).forEach(expected::add);
+    expected.add(0);
+    assertThat(sender.receiptsAskedFrom).startsWith(expected.toArray(Integer[]::new));
+    verify(sender.peer).recordUselessResponse(any());
+    // the restart leaves out the peer that was blamed
+    assertThat(sender.receiptsExcluded.get(maxContinuations + 1)).containsExactly(sender.peer);
+    assertThat(backfill.done()).isCompleted();
+    assertBodiesStored(46, HEAD);
+  }
+
+  @Test
+  void asksACutBlockAgainFromItsFirstReceiptWhenThePeerThatCutItIsGone() {
+    blockchain = chain(51);
+    sender.speakEth70(2);
+    // gone once the block is cut, then back
+    when(sender.peer.isDisconnected()).thenReturn(true, false);
+    final BodyBackfill backfill = backfill(head -> 46);
+
+    runToEnd(backfill);
+
+    // no request waits for the peer that left: the block is asked for again from its start, of any
+    // peer
+    assertThat(sender.receiptsAskedFrom).startsWith(0, 0, 2);
+    assertThat(sender.receiptsExcluded).startsWith(Set.of(), Set.of(), Set.of());
     assertThat(backfill.done()).isCompleted();
     assertBodiesStored(46, HEAD);
   }
@@ -643,18 +708,19 @@ class BodyBackfillTest {
     Block parent = genesis;
     for (long number = 1; number <= HEAD; number++) {
       final List<Transaction> transactions =
-          List.of(gen.transaction(), gen.transaction(), gen.transaction());
+          IntStream.range(0, transactionsPerBlock).mapToObj(i -> gen.transaction()).toList();
       final List<TransactionReceipt> receipts =
           transactions.stream().map(transaction -> gen.receipt()).toList();
-      parent =
-          gen.block(
-              new BlockOptions()
-                  .setBlockNumber(number)
-                  .setParentHash(parent.getHash())
-                  .setDifficulty(Difficulty.ZERO)
-                  .hasOmmers(false)
-                  .addTransaction(transactions)
-                  .setReceiptsRoot(BodyValidation.receiptsRoot(receipts)));
+      final BlockOptions options =
+          new BlockOptions()
+              .setBlockNumber(number)
+              .setParentHash(parent.getHash())
+              .setDifficulty(Difficulty.ZERO)
+              .hasOmmers(false)
+              .addTransaction(transactions)
+              .setReceiptsRoot(BodyValidation.receiptsRoot(receipts));
+      blockGasLimit.ifPresent(options::setGasLimit);
+      parent = gen.block(options);
       blocks.add(parent);
       blocksByHash.put(parent.getHash(), parent);
       receiptsByHash.put(parent.getHash(), receipts);
@@ -706,6 +772,8 @@ class BodyBackfillTest {
     final EthPeer peer = mock(EthPeer.class);
     when(peer.getAgreedCapabilities()).thenReturn(Set.of(version.getCapability()));
     when(peer.chainState()).thenReturn(new ChainState());
+    when(peer.getReputation()).thenReturn(new PeerReputation());
+    when(peer.getConnection()).thenReturn(mock(PeerConnection.class));
     return peer;
   }
 
@@ -715,6 +783,18 @@ class BodyBackfillTest {
     private EthPeer peer = peer(version);
     // the first block of each range whose bodies were asked, in request order
     private final List<Long> askedRanges = new ArrayList<>();
+    // the receipt each eth/70 receipts request starts from, in request order
+    private final List<Integer> receiptsAskedFrom = new ArrayList<>();
+    // for each receipts request: sent once rather than with retries, and servable by another peer
+    private final List<Boolean> receiptsSentOnce = new ArrayList<>();
+    private final List<Boolean> receiptsServableByAnotherPeer = new ArrayList<>();
+    // for each receipts request: the peers it leaves out
+    private final List<Set<EthPeer>> receiptsExcluded = new ArrayList<>();
+    private boolean withRetries;
+    // the peers the request being retried leaves out
+    private Set<EthPeer> retryExcluded = Set.of();
+    // pages of the speakEth70 size only until a cut block is asked for again from its start
+    private boolean dripUntilRestart;
     private int requests;
     private boolean failNextBodies;
     // the receipts an eth/70 peer answers at most
@@ -749,8 +829,14 @@ class BodyBackfillTest {
       }
       // an empty or invalid answer fails the request, as with the scheduler
       try {
+        final MessageData message = request.message(peer);
+        if (message.getCode() == EthProtocolMessages.GET_RECEIPTS) {
+          receiptsSentOnce.add(!withRetries);
+          receiptsServableByAnotherPeer.add(request.canServe(peer(version)));
+          receiptsExcluded.add(retryExcluded);
+        }
         return CompletableFuture.completedFuture(
-            new Response<>(request.decode(answer(request.message(peer)), peer), peer));
+            new Response<>(request.decode(answer(message), peer), peer));
       } catch (final RuntimeException e) {
         return CompletableFuture.failedFuture(e);
       }
@@ -793,6 +879,14 @@ class BodyBackfillTest {
     // the receipts from the first one asked, cut after a page, as an eth/70 peer sends them
     private MessageData page(final MessageData message) {
       final GetPaginatedReceiptsMessage request = GetPaginatedReceiptsMessage.readFrom(message);
+      if (dripUntilRestart
+          && request.firstBlockReceiptIndex() == 0
+          && !receiptsAskedFrom.isEmpty()
+          && receiptsAskedFrom.getLast() > 0) {
+        dripUntilRestart = false;
+        pageSize = Integer.MAX_VALUE;
+      }
+      receiptsAskedFrom.add(request.firstBlockReceiptIndex());
       final List<Hash> hashes = ImmutableList.copyOf(request.blockHashes());
       beforeReceipts.accept(number(hashes.getFirst()));
       final boolean restOfCutBlock = request.firstBlockReceiptIndex() > 0;
@@ -845,7 +939,24 @@ class BodyBackfillTest {
     @Override
     public <T> CompletableFuture<Response<T>> submitWithRetries(
         final SyncRequest<T> request, final int attempts) {
-      return submit(request);
+      withRetries = true;
+      try {
+        return submit(request);
+      } finally {
+        withRetries = false;
+      }
+    }
+
+    // the only peer serves it, excluded or not, as the scheduler does once only those are left
+    @Override
+    public <T> CompletableFuture<Response<T>> submitWithRetries(
+        final SyncRequest<T> request, final Set<EthPeer> excluded) {
+      retryExcluded = Set.copyOf(excluded);
+      try {
+        return submitWithRetries(request);
+      } finally {
+        retryExcluded = Set.of();
+      }
     }
 
     @Override

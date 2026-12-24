@@ -23,6 +23,7 @@ import static org.hyperledger.besu.plugin.data.TransactionSelectionResult.PLUGIN
 import static org.hyperledger.besu.plugin.data.TransactionSelectionResult.SELECTED;
 import static org.hyperledger.besu.plugin.data.TransactionSelectionResult.SELECTED_ROLLBACK;
 import static org.hyperledger.besu.plugin.data.TransactionSelectionResult.SELECTION_CANCELLED;
+import static org.hyperledger.besu.plugin.data.TransactionSelectionResult.SENDER_WITH_PREVIOUS_TX_NOT_SELECTED;
 import static org.hyperledger.besu.plugin.data.TransactionSelectionResult.TX_EVALUATION_TOO_LONG;
 
 import org.hyperledger.besu.datatypes.Address;
@@ -135,6 +136,8 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
   private final TransactionSelectionResults transactionSelectionResults =
       new TransactionSelectionResults();
   private final List<AbstractTransactionSelector> transactionSelectors;
+  // only without plugin selector, since the fast path skips the not selected notifications
+  private final Optional<SkipSenderTransactionSelector> fastSkipSenderSelector;
   private final SelectorsStateManager selectorsStateManager;
   private final TransactionSelectionService transactionSelectionService;
   private final PluginTransactionSelector pluginTransactionSelector;
@@ -198,6 +201,13 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
     this.transactionSelectors =
         createTransactionSelectors(
             blockSelectionContext, selectorsStateManager, maybeBlockAccessListBuilder);
+    this.fastSkipSenderSelector =
+        pluginTransactionSelector == PluginTransactionSelector.ACCEPT_ALL
+            ? transactionSelectors.stream()
+                .filter(SkipSenderTransactionSelector.class::isInstance)
+                .map(SkipSenderTransactionSelector.class::cast)
+                .findFirst()
+            : Optional.empty();
     this.pluginTransactionSelector = pluginTransactionSelector;
     // Interruption is handled by the EvmKillSwitch polls inside the EVM loops, so no tracer is
     // needed for it: with no plugin tracer the selection runs the fast untraced loop. The
@@ -474,6 +484,18 @@ public class BlockTransactionSelector implements BlockTransactionSelectionServic
                           .log();
 
                       for (PendingTransaction candidateTx : candidateTransactions) {
+                        if (fastSkipSenderSelector.isPresent()
+                            && fastSkipSenderSelector
+                                .get()
+                                .isSkipped(candidateTx.getTransaction())) {
+                          // sender already skipped: record it without a full evaluation
+                          if (selectionReturned.get() || isCancelled.get() || isTimeout.get()) {
+                            break;
+                          }
+                          transactionSelectionResults.updateNotSelected(
+                              candidateTx.getTransaction(), SENDER_WITH_PREVIOUS_TX_NOT_SELECTED);
+                          continue;
+                        }
                         // the result is returned before the evaluation starts, since in case of a
                         // timeout or a cancellation the evaluation could still be running when
                         // the

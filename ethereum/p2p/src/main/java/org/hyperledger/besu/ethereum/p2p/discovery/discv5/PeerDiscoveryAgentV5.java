@@ -22,6 +22,8 @@ import org.hyperledger.besu.ethereum.p2p.discovery.DiscoveryPeerFactory;
 import org.hyperledger.besu.ethereum.p2p.discovery.HostEndpoint;
 import org.hyperledger.besu.ethereum.p2p.discovery.NodeRecordManager;
 import org.hyperledger.besu.ethereum.p2p.discovery.PeerDiscoveryAgent;
+import org.hyperledger.besu.ethereum.p2p.discovery.dns.EthereumNodeRecord;
+import org.hyperledger.besu.ethereum.p2p.peers.DefaultPeerId;
 import org.hyperledger.besu.ethereum.p2p.peers.Peer;
 import org.hyperledger.besu.ethereum.p2p.peers.PeerId;
 import org.hyperledger.besu.ethereum.p2p.permissions.PeerPermissions;
@@ -303,14 +305,21 @@ public final class PeerDiscoveryAgentV5 implements PeerDiscoveryAgent {
   /**
    * Checks whether a discovered peer is compatible with the local fork ID.
    *
+   * <p>With ENR fork ID filtering enabled (the default), a peer with no fork ID is rejected. A
+   * record without an {@code eth} entry is usually a consensus client's, whose TCP port is libp2p
+   * and not RLPx, so dialling it can only fail.
+   *
    * @param peer the discovered peer
-   * @return {@code true} if the peer is fork-compatible or does not advertise a fork ID, {@code
-   *     false} if it is incompatible or its advertised fork ID can't be decoded
+   * @return {@code true} if the peer is fork-compatible, or does not advertise a fork ID and ENR
+   *     fork ID filtering is disabled; {@code false} otherwise, including when its advertised fork
+   *     ID can't be decoded
    */
   @Override
   public boolean checkForkId(final DiscoveryPeer peer) {
     return !peer.hasMalformedForkId()
-        && peer.getForkId().map(forkIdManager::peerCheck).orElse(true);
+        && peer.getForkId()
+            .map(forkIdManager::peerCheck)
+            .orElse(!discoveryConfig.isFilterOnEnrForkIdEnabled());
   }
 
   /**
@@ -324,9 +333,16 @@ public final class PeerDiscoveryAgentV5 implements PeerDiscoveryAgent {
     if (system == null) {
       return Stream.empty();
     }
-    return system
-        .streamLiveNodes()
-        .map(nr -> DiscoveryPeerFactory.fromNodeRecord(nr, preferIpv6Outbound));
+    return system.streamLiveNodes().flatMap(nr -> toDiscoveryPeer(nr).stream());
+  }
+
+  /**
+   * Converts a live-table record to a peer, skipping one that cannot be converted (e.g. a record
+   * with no IP address, which DiscV5 keeps and reaches at its observed source address) so it cannot
+   * abort a whole walk of the table.
+   */
+  private Optional<DiscoveryPeer> toDiscoveryPeer(final NodeRecord nodeRecord) {
+    return DiscoveryPeerFactory.tryFromNodeRecord(nodeRecord, preferIpv6Outbound);
   }
 
   /**
@@ -338,7 +354,9 @@ public final class PeerDiscoveryAgentV5 implements PeerDiscoveryAgent {
   public void dropPeer(final PeerId peerId) {
     final MutableDiscoverySystem system = discoverySystem.get();
     if (system != null) {
-      system.deleteNodeRecord(peerId.getId());
+      // The discovery library keys its table by node ID, the Keccak-256 hash of the public key,
+      // not by the 64-byte public key that PeerId.getId() returns.
+      system.deleteNodeRecord(peerId.keccak256());
     }
   }
 
@@ -392,9 +410,8 @@ public final class PeerDiscoveryAgentV5 implements PeerDiscoveryAgent {
     if (system == null) {
       return Optional.empty();
     }
-    return system
-        .lookupNode(peerId.getId())
-        .map(nr -> DiscoveryPeerFactory.fromNodeRecord(nr, preferIpv6Outbound));
+    // Looked up by node ID (the Keccak-256 hash of the public key), as the library keys its table.
+    return system.lookupNode(peerId.keccak256()).flatMap(this::toDiscoveryPeer);
   }
 
   /**
@@ -533,9 +550,38 @@ public final class PeerDiscoveryAgentV5 implements PeerDiscoveryAgent {
                   LOG.warn("DiscV5 peer discovery failed", error);
                   return;
                 }
+                // Nothing reads this stage's future, so an exception escaping here would be lost
+                // without a trace; every failure below is logged and counted instead.
+                final List<DiscoveryPeer> candidates;
+                try {
+                  candidates = candidatePeers(nodeRecords).toList();
+                } catch (final RuntimeException e) {
+                  discoveryRoundOutcomeCounter.labels("dial_error").inc();
+                  LOG.warn("DiscV5 failed to select peers to dial after a discovery round", e);
+                  return;
+                }
+                // Each peer is dialed on its own, so one failing dial does not cost the rest.
+                int failedDials = 0;
+                RuntimeException lastDialError = null;
+                for (final DiscoveryPeer candidate : candidates) {
+                  try {
+                    rlpxAgent.connect(candidate, ConnectSource.DISCV5);
+                  } catch (final RuntimeException e) {
+                    failedDials++;
+                    lastDialError = e;
+                  }
+                }
+                if (failedDials > 0) {
+                  discoveryRoundOutcomeCounter.labels("dial_error").inc();
+                  LOG.warn(
+                      "DiscV5 failed to dial {} of {} peers found by a discovery round",
+                      failedDials,
+                      candidates.size(),
+                      lastDialError);
+                  return;
+                }
+                // Counted only once dialing has finished without a failure.
                 discoveryRoundOutcomeCounter.labels("success").inc();
-                candidatePeers(nodeRecords)
-                    .forEach(p -> rlpxAgent.connect(p, ConnectSource.DISCV5));
               } finally {
                 discoveryInProgress.set(false);
               }
@@ -573,8 +619,8 @@ public final class PeerDiscoveryAgentV5 implements PeerDiscoveryAgent {
         Stream.concat(newPeers.stream(), knownPeers)
             .distinct()
             // Defensive: exclude the local node record, in case it's ever included.
-            .filter(nr -> !nr.getNodeId().equals(localNodeId))
-            .map(nr -> DiscoveryPeerFactory.fromNodeRecord(nr, preferIpv6Outbound))
+            .filter(nr -> !isLocalNode(nr, localNodeId))
+            .flatMap(nr -> toDiscoveryPeer(nr).stream())
             // Use isListening() instead of isReadyForConnections() because
             // DiscoveryPeerV4.isReadyForConnections() requires DiscV4 bonding status,
             // which is never set for DiscV5-discovered peers.
@@ -587,6 +633,16 @@ public final class PeerDiscoveryAgentV5 implements PeerDiscoveryAgent {
       LOG.trace("Total unique peers eligible for connection: {}", candidates.size());
     }
     return candidates.stream();
+  }
+
+  // NodeRecord.getNodeId() decodes the record's key and throws if it is missing or malformed. Such
+  // a record is not the local node; it is dropped by the conversion that follows.
+  private static boolean isLocalNode(final NodeRecord nodeRecord, final Bytes localNodeId) {
+    try {
+      return nodeRecord.getNodeId().equals(localNodeId);
+    } catch (final RuntimeException e) {
+      return false;
+    }
   }
 
   /**
@@ -707,13 +763,54 @@ public final class PeerDiscoveryAgentV5 implements PeerDiscoveryAgent {
                         peers.stream()
                             .filter((peer) -> !isPeerPermitted(localNode, peer))
                             .forEach(this::dropPeer),
-                    () ->
-                        discoverySystem.get().getNodeRecordBuckets().stream()
+                    () -> {
+                      // Null before start() and after stop(); there is then no table to sweep.
+                      final MutableDiscoverySystem system = discoverySystem.get();
+                      if (system != null) {
+                        system.getNodeRecordBuckets().stream()
                             .flatMap(List::stream)
-                            .map(nr -> DiscoveryPeerFactory.fromNodeRecord(nr, preferIpv6Outbound))
-                            .filter((peer) -> !isPeerPermitted(localNode, peer))
-                            .forEach(this::dropPeer));
+                            .forEach(nr -> dropIfNotPermitted(system, localNode, nr));
+                      }
+                    });
               }));
+    }
+  }
+
+  /**
+   * Evicts a table record that is no longer permitted. Mirrors the peer-table admission filter in
+   * PeerDiscoveryAgentFactoryV5:
+   *
+   * <ul>
+   *   <li>a record that converts to a peer gets the full permissions check;
+   *   <li>a record with no IP address is checked by node ID only, so a denylisted node cannot stay
+   *       in the table just because it advertises no address;
+   *   <li>a record that has an address but still cannot be converted (e.g. an out-of-range port) is
+   *       evicted, since its address cannot be checked and admission would reject it.
+   * </ul>
+   */
+  private void dropIfNotPermitted(
+      final MutableDiscoverySystem system, final Peer localNode, final NodeRecord nodeRecord) {
+    final Optional<DiscoveryPeer> peer = toDiscoveryPeer(nodeRecord);
+    if (peer.isPresent()) {
+      if (!isPeerPermitted(localNode, peer.get())) {
+        dropPeer(peer.get());
+      }
+      return;
+    }
+    try {
+      if (EthereumNodeRecord.hasIpAddress(nodeRecord)) {
+        system.deleteNodeRecord(nodeRecord.getNodeId());
+        return;
+      }
+      final PeerId peerId = new DefaultPeerId(EthereumNodeRecord.uncompressedPublicKey(nodeRecord));
+      if (!peerPermissions.isPermitted(
+          localNode, peerId, PeerPermissions.Action.DISCOVERY_ALLOW_IN_PEER_TABLE)) {
+        dropPeer(peerId);
+      }
+    } catch (final RuntimeException e) {
+      // The key is missing or malformed, so there is no node ID to check or evict by. The library
+      // needs a node ID to hold a record, so this is not expected for a record in its table.
+      LOG.trace("DiscV5: Skipping node record with a missing or malformed key", e);
     }
   }
 }

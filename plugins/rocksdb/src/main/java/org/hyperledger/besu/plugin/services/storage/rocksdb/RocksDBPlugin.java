@@ -15,20 +15,19 @@
 package org.hyperledger.besu.plugin.services.storage.rocksdb;
 
 import org.hyperledger.besu.plugin.BesuPlugin;
-import org.hyperledger.besu.plugin.ServiceManager;
+import org.hyperledger.besu.plugin.RegistrationContext;
+import org.hyperledger.besu.plugin.StartContext;
 import org.hyperledger.besu.plugin.services.PicoCLIOptions;
 import org.hyperledger.besu.plugin.services.StorageService;
 import org.hyperledger.besu.plugin.services.storage.SegmentIdentifier;
 import org.hyperledger.besu.plugin.services.storage.rocksdb.configuration.RocksDBCLIOptions;
 import org.hyperledger.besu.plugin.services.storage.rocksdb.configuration.RocksDBFactoryConfiguration;
+import org.hyperledger.besu.plugin.storage.StorageConfiguration;
 
-import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
-import com.google.common.base.Supplier;
-import com.google.common.base.Suppliers;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -40,8 +39,6 @@ public class RocksDBPlugin implements BesuPlugin {
   private static final String NAME = "rocksdb";
 
   private final RocksDBCLIOptions options;
-  private final List<SegmentIdentifier> ignorableSegments = new ArrayList<>();
-  private @Nullable ServiceManager context;
   private @Nullable RocksDBKeyValueStorageFactory factory;
 
   /** Instantiates a newRocksDb plugin. */
@@ -49,145 +46,95 @@ public class RocksDBPlugin implements BesuPlugin {
     this.options = RocksDBCLIOptions.create();
   }
 
-  /**
-   * Add ignorable segment identifier.
-   *
-   * @param ignorable the ignorable
-   */
-  public void addIgnorableSegmentIdentifier(final SegmentIdentifier ignorable) {
-    ignorableSegments.add(ignorable);
+  @Override
+  public void defineOptions(final PicoCLIOptions cmdlineOptions) {
+    cmdlineOptions.addPicoCLIOptions(NAME, options);
   }
 
   @Override
-  public void register(final ServiceManager context) {
+  public void register(final RegistrationContext context) {
     LOG.debug("Registering plugin");
-    this.context = context;
-
-    final Optional<PicoCLIOptions> cmdlineOptions = context.getService(PicoCLIOptions.class);
-
-    if (cmdlineOptions.isEmpty()) {
-      throw new IllegalStateException(
-          "Expecting a PicoCLI options to register CLI options with, but none found.");
-    }
-
-    cmdlineOptions.get().addPicoCLIOptions(NAME, options);
-    createFactoriesAndRegisterWithStorageService();
-
+    options.getHighSpecMemoryWarning().ifPresent(LOG::warn);
+    createAndRegister(
+        context.getBesuService(StorageService.class),
+        context.getBesuService(StorageConfiguration.class).getIgnorableSegments());
     LOG.debug("Plugin registered.");
   }
 
   @Override
-  public void start() {
+  public void start(final StartContext context) {
     LOG.debug("Starting plugin.");
-    if (factory == null) {
-      if (LOG.isTraceEnabled()) {
-        LOG.trace("Applied configuration: {}", options.toString());
-      }
-      createFactoriesAndRegisterWithStorageService();
+    if (LOG.isTraceEnabled()) {
+      LOG.trace("Applied configuration: {}", options.toString());
     }
   }
 
   @Override
   public void stop() {
     LOG.debug("Stopping plugin.");
+    // Besu closes the storages it opened through the factory, after the plugins have stopped; the
+    // plugin only lets go of the factory, so that register() creates a fresh one on a restart
+    factory = null;
+  }
 
-    try {
-      if (factory != null) {
-        factory.close();
-        factory = null;
-      }
-    } catch (final IOException e) {
-      LOG.error("Failed to stop plugin: {}", e.getMessage(), e);
+  @Override
+  public List<String> configurationOverviewLines() {
+    final List<String> lines = new ArrayList<>();
+    final int maxOpenFiles = options.getResolvedMaxOpenFiles();
+    final Optional<RocksDBCLIOptions.MaxOpenFilesDerivation> derivation =
+        options.getMaxOpenFilesDerivation();
+    if (options.isMaxOpenFilesExplicitlySet()) {
+      lines.add("RocksDB max open files: " + maxOpenFiles + " (set)");
+    } else if (derivation.isPresent()) {
+      lines.add("RocksDB max open files: " + maxOpenFiles + " (derived)");
+      lines.add(
+          "  "
+              + normalizeSize(derivation.get().totalMemoryBytes())
+              + " memory - "
+              + normalizeSize(derivation.get().maxHeapBytes())
+              + " max heap - "
+              + normalizeSize(derivation.get().blockCacheBytes())
+              + " caches - "
+              + normalizeSize(derivation.get().reservedMemoryBytes())
+              + " reserve");
+    } else {
+      lines.add("RocksDB max open files: " + maxOpenFiles + " (default)");
     }
-  }
-
-  /** Resets the factory for Ephemery automatic restart. */
-  public void reset() {
-    if (factory != null) {
-      factory.reset();
+    if (options.isHighSpec()) {
+      lines.add("Experimental high spec configuration enabled");
     }
+    final RocksDBCLIOptions.BlobDBSettings blobDBSettings = options.getBlobDBSettings();
+    if (blobDBSettings.isBlockchainGarbageCollectionEnabled()) {
+      lines.add("Experimental BlobDB BLOCKCHAIN Garbage Collection enabled");
+    }
+    if (blobDBSettings.blobGarbageCollectionAgeCutoff().isPresent()
+        || blobDBSettings.blobGarbageCollectionForceThreshold().isPresent()) {
+      final StringBuilder blobDBString = new StringBuilder("Experimental BlobDB GC ");
+      blobDBSettings
+          .blobGarbageCollectionAgeCutoff()
+          .ifPresent(cutoff -> blobDBString.append("age cutoff: ").append(cutoff).append("; "));
+      blobDBSettings
+          .blobGarbageCollectionForceThreshold()
+          .ifPresent(threshold -> blobDBString.append("force threshold: ").append(threshold));
+      lines.add(blobDBString.toString());
+    }
+    return lines;
   }
 
-  /**
-   * Is high spec enabled.
-   *
-   * @return the boolean
-   */
-  public boolean isHighSpecEnabled() {
-    return options.isHighSpec();
+  private static String normalizeSize(final long size) {
+    return String.format("%.02f", (double) size / 1024 / 1024 / 1024) + " GB";
   }
 
-  /**
-   * Gets blob db settings.
-   *
-   * @return the blob db settings
-   */
-  public RocksDBCLIOptions.BlobDBSettings getBlobDBSettings() {
-    return options.getBlobDBSettings();
-  }
-
-  /**
-   * Returns the max open files value that will be used, either explicitly set or derived from the
-   * memory.
-   *
-   * @return the resolved max open files value
-   */
-  public int getResolvedMaxOpenFiles() {
-    return options.getResolvedMaxOpenFiles();
-  }
-
-  /**
-   * Returns whether max open files was explicitly set via CLI.
-   *
-   * @return true if max open files was set via CLI, false if derived from the memory
-   */
-  public boolean isMaxOpenFilesExplicitlySet() {
-    return options.isMaxOpenFilesExplicitlySet();
-  }
-
-  /**
-   * Returns the memory that max open files is derived from.
-   *
-   * @return the derivation, or empty if max open files is set via CLI or memory information is
-   *     unavailable
-   */
-  public Optional<RocksDBCLIOptions.MaxOpenFilesDerivation> getMaxOpenFilesDerivation() {
-    return options.getMaxOpenFilesDerivation();
-  }
-
-  /**
-   * Returns a warning if the high spec block caches are enabled with too little memory for them.
-   *
-   * @return the warning, or empty if there is nothing to warn about
-   */
-  public Optional<String> getHighSpecMemoryWarning() {
-    return options.getHighSpecMemoryWarning();
-  }
-
-  private void createAndRegister(final StorageService service) {
+  private void createAndRegister(
+      final StorageService service, final List<SegmentIdentifier> ignorableSegments) {
     final List<SegmentIdentifier> segments = service.getAllSegmentIdentifiers();
-
-    final Supplier<RocksDBFactoryConfiguration> configuration =
-        Suppliers.memoize(options::toDomainObject);
+    final RocksDBFactoryConfiguration configuration = options.toDomainObject();
     factory =
         new RocksDBKeyValueStorageFactory(
-            configuration,
+            () -> configuration,
             segments,
             ignorableSegments,
             RocksDBMetricsFactory.PUBLIC_ROCKS_DB_METRICS);
-
     service.registerKeyValueStorage(factory);
-  }
-
-  private void createFactoriesAndRegisterWithStorageService() {
-    final ServiceManager serviceManager = context;
-    if (serviceManager == null) {
-      throw new IllegalStateException("RocksDB plugin must be registered before it can be started");
-    }
-    serviceManager
-        .getService(StorageService.class)
-        .ifPresentOrElse(
-            this::createAndRegister,
-            () -> LOG.error("Failed to register KeyValueFactory due to missing StorageService."));
   }
 }

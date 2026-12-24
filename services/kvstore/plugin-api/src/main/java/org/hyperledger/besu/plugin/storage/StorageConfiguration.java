@@ -14,11 +14,14 @@
  */
 package org.hyperledger.besu.plugin.storage;
 
+import org.hyperledger.besu.plugin.RegistrationService;
+import org.hyperledger.besu.plugin.StartService;
 import org.hyperledger.besu.plugin.Unstable;
-import org.hyperledger.besu.plugin.services.BesuService;
 import org.hyperledger.besu.plugin.services.storage.DataStorageConfiguration;
+import org.hyperledger.besu.plugin.services.storage.SegmentIdentifier;
 
 import java.nio.file.Path;
+import java.util.List;
 
 /**
  * Storage configuration of the Besu node.
@@ -30,7 +33,7 @@ import java.nio.file.Path;
  * org.hyperledger.besu.plugin.CoreConfiguration}.
  */
 @Unstable
-public interface StorageConfiguration extends BesuService {
+public interface StorageConfiguration extends RegistrationService, StartService {
 
   /**
    * Location of the working directory of the storage in the file system running the client.
@@ -45,4 +48,15 @@ public interface StorageConfiguration extends BesuService {
    * @return Database storage configuration.
    */
   DataStorageConfiguration getDataStorageConfiguration();
+
+  /**
+   * Segments the node does not use in its current configuration, for example the chain pruner state
+   * while chain pruning is off. A storage factory need not create them, but keeps serving them
+   * where they already exist.
+   *
+   * @return the segments that may be absent from the database; empty by default
+   */
+  default List<SegmentIdentifier> getIgnorableSegments() {
+    return List.of();
+  }
 }
