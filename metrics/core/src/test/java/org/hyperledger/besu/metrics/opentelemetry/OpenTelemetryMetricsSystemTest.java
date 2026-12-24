@@ -17,11 +17,16 @@ package org.hyperledger.besu.metrics.opentelemetry;
 import static java.util.Collections.emptyList;
 import static java.util.Collections.singletonList;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.hyperledger.besu.metrics.BesuMetricCategory.DEFAULT_METRIC_CATEGORIES;
 import static org.hyperledger.besu.metrics.BesuMetricCategory.NETWORK;
 import static org.hyperledger.besu.metrics.BesuMetricCategory.PEERS;
 import static org.hyperledger.besu.metrics.BesuMetricCategory.RPC;
 import static org.hyperledger.besu.metrics.MetricsProtocol.OPENTELEMETRY;
+import static org.hyperledger.besu.metrics.StandardMetricCategory.JVM;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.when;
 
 import org.hyperledger.besu.metrics.BesuMetricCategory;
 import org.hyperledger.besu.metrics.MetricsSystemFactory;
@@ -35,9 +40,13 @@ import org.hyperledger.besu.plugin.services.metrics.LabelledMetric;
 import org.hyperledger.besu.plugin.services.metrics.LabelledSuppliedMetric;
 import org.hyperledger.besu.plugin.services.metrics.OperationTimer;
 
+import java.lang.management.ManagementFactory;
+import java.lang.management.MemoryMXBean;
+import java.lang.management.MemoryUsage;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -46,6 +55,7 @@ import io.opentelemetry.api.GlobalOpenTelemetry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
 
 public class OpenTelemetryMetricsSystemTest {
 
@@ -82,6 +92,30 @@ public class OpenTelemetryMetricsSystemTest {
   @AfterEach
   public void tearDown() {
     metricsSystem.shutdown();
+  }
+
+  @Test
+  public void shouldReportJvmMemoryByAreaAndType() {
+    final MemoryMXBean memoryBean = mock(MemoryMXBean.class);
+    when(memoryBean.getHeapMemoryUsage()).thenReturn(new MemoryUsage(0, 10, 20, 30));
+    when(memoryBean.getNonHeapMemoryUsage()).thenReturn(new MemoryUsage(0, 40, 50, -1));
+    try (MockedStatic<ManagementFactory> factory = mockStatic(ManagementFactory.class)) {
+      factory.when(ManagementFactory::getMemoryMXBean).thenReturn(memoryBean);
+      metricsSystem.initDefaults();
+    }
+
+    assertThat(
+            metricsSystem
+                .streamObservations(JVM)
+                .filter(o -> o.metricName().equals("jvm.memory.area")))
+        .extracting(o -> Set.copyOf(o.labels()), Observation::value)
+        .containsExactlyInAnyOrder(
+            tuple(Set.of("heap", "used"), 10L),
+            tuple(Set.of("heap", "committed"), 20L),
+            tuple(Set.of("heap", "max"), 30L),
+            tuple(Set.of("non_heap", "used"), 40L),
+            tuple(Set.of("non_heap", "committed"), 50L),
+            tuple(Set.of("non_heap", "max"), -1L));
   }
 
   @Test
