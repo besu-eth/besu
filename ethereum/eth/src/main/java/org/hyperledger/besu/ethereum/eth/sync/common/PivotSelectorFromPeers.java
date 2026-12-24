@@ -78,6 +78,8 @@ public class PivotSelectorFromPeers implements PivotBlockSelector {
     return ethContext
         .getEthPeers()
         .waitForPeer((peer) -> peer.estimatedChainHeight() >= estimatedPivotBlock)
+        // waitForPeer only re-checks on new connections, so without a timeout this can hang
+        // forever when the existing peers never match. Time out and let the caller retry.
         .orTimeout(5, TimeUnit.SECONDS)
         .handle((ignored, ignored2) -> null);
   }
