@@ -34,6 +34,7 @@ import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.StateOverride;
 import org.hyperledger.besu.datatypes.StateOverrideMap;
 import org.hyperledger.besu.datatypes.TransactionType;
+import org.hyperledger.besu.datatypes.VersionedHash;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.datatypes.parameters.UnsignedLongParameter;
 import org.hyperledger.besu.ethereum.GasLimitCalculator;
@@ -1017,6 +1018,85 @@ public class BlockSimulatorTest {
     assertThat(headerCaptor.getValue().getParentHash()).isNotEqualTo(baseHeader.getHash());
     assertThat(blobGasPriceCaptor.getValue().apply(protocolSpec, Optional.empty()))
         .isEqualTo(Wei.of(1501));
+  }
+
+  @Test
+  public void shouldComputeBlobBaseFeeWithoutValidation() {
+    CallParameter callParameter = mock(CallParameter.class);
+    when(callParameter.getGas()).thenReturn(OptionalLong.empty());
+
+    assertThat(blobGasPriceUsedWithoutValidation(callParameter)).isEqualTo(Wei.ONE);
+  }
+
+  @Test
+  public void shouldNotChargeUnpricedBlobCallWithoutValidation() {
+    CallParameter callParameter = mock(CallParameter.class);
+    when(callParameter.getGas()).thenReturn(OptionalLong.empty());
+    when(callParameter.getBlobVersionedHashes())
+        .thenReturn(Optional.of(List.of(VersionedHash.DEFAULT_VERSIONED_HASH)));
+
+    assertThat(blobGasPriceUsedWithoutValidation(callParameter)).isEqualTo(Wei.ZERO);
+  }
+
+  @Test
+  public void shouldPricePricedBlobCallWithoutValidation() {
+    CallParameter callParameter = mock(CallParameter.class);
+    when(callParameter.getGas()).thenReturn(OptionalLong.empty());
+    when(callParameter.getBlobVersionedHashes())
+        .thenReturn(Optional.of(List.of(VersionedHash.DEFAULT_VERSIONED_HASH)));
+    when(callParameter.getMaxFeePerBlobGas()).thenReturn(Optional.of(Wei.of(5000)));
+
+    assertThat(blobGasPriceUsedWithoutValidation(callParameter)).isEqualTo(Wei.ONE);
+  }
+
+  /**
+   * Simulates one call without validation, with a blob gas price of the excess blob gas plus 1, and
+   * returns the blob gas price the call runs with. The simulated block's excess blob gas is 0, from
+   * the gas limit calculator stubbed in setUp, so the computed price is 1.
+   */
+  private Wei blobGasPriceUsedWithoutValidation(final CallParameter callParameter) {
+    FeeMarket feeMarket = mock(FeeMarket.class);
+    when(feeMarket.implementsBlobFee()).thenReturn(true);
+    when(feeMarket.blobGasPricePerGas(any()))
+        .thenAnswer(invocation -> Wei.of(invocation.<BlobGas>getArgument(0).toLong() + 1));
+    when(protocolSpec.getFeeMarket()).thenReturn(feeMarket);
+    when(protocolSpec.getBlockRewardProcessor()).thenReturn(mock(BlockRewardProcessor.class));
+    when(mutableWorldState.updater()).thenReturn(updater);
+    when(mutableWorldState.frontierRootHash()).thenReturn(Hash.EMPTY_TRIE_HASH);
+
+    BlockHeader baseHeader = BlockHeaderBuilder.createDefault().buildBlockHeader();
+    BlockStateCall blockStateCall = new BlockStateCall(List.of(callParameter), null, null);
+
+    @SuppressWarnings("unchecked")
+    ArgumentCaptor<BiFunction<ProtocolSpec, Optional<BlockHeader>, Wei>> blobGasPriceCaptor =
+        ArgumentCaptor.forClass(BiFunction.class);
+    when(transactionSimulator.processWithWorldUpdater(
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            anyLong(),
+            any(),
+            blobGasPriceCaptor.capture(),
+            any(),
+            any(),
+            any()))
+        .thenReturn(Optional.empty());
+
+    BlockSimulationParameter parameter =
+        new BlockSimulationParameter.BlockSimulationParameterBuilder()
+            .blockStateCalls(List.of(blockStateCall))
+            .validation(false)
+            .build();
+
+    assertThrows(
+        BlockStateCallException.class,
+        () -> blockSimulator.process(baseHeader, parameter, mutableWorldState));
+
+    return blobGasPriceCaptor.getValue().apply(protocolSpec, Optional.empty());
   }
 
   @Test

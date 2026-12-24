@@ -34,6 +34,7 @@ import java.util.Optional;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
+import org.jspecify.annotations.Nullable;
 
 public class ExtensionNode<V> implements Node<V> {
 
@@ -41,13 +42,13 @@ public class ExtensionNode<V> implements Node<V> {
   private final Bytes path;
   private final Node<V> child;
   private final NodeFactory<V> nodeFactory;
-  private WeakReference<Bytes> rlp;
-  private SoftReference<Bytes32> hash;
+  private @Nullable WeakReference<Bytes> rlp;
+  private @Nullable SoftReference<Bytes32> hash;
   private boolean dirty = false;
   private boolean needHeal = false;
 
   public ExtensionNode(
-      final Bytes location,
+      final @Nullable Bytes location,
       final Bytes path,
       final Node<V> child,
       final NodeFactory<V> nodeFactory) {

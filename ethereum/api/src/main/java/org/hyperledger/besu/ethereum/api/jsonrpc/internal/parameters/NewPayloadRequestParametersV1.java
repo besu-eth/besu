@@ -14,15 +14,30 @@
  */
 package org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters;
 
+import java.util.Optional;
+
 public sealed class NewPayloadRequestParametersV1<EP extends ExecutionPayloadV1>
     permits NewPayloadRequestParametersV2 {
   private final EP payloadParameter;
+  private final Optional<String> transactionCountError;
 
-  public NewPayloadRequestParametersV1(final EP payloadParameter) {
+  public NewPayloadRequestParametersV1(
+      final EP payloadParameter, final Optional<String> transactionCountError) {
     this.payloadParameter = payloadParameter;
+    this.transactionCountError = transactionCountError;
   }
 
   public EP payloadParameter() {
     return payloadParameter;
+  }
+
+  /**
+   * Why the payload's transactions were left undecoded, if they were.
+   *
+   * @return the validation error for a payload with more transactions than its gas limit can pay
+   *     for, empty if its transactions were decoded
+   */
+  public Optional<String> transactionCountError() {
+    return transactionCountError;
   }
 }

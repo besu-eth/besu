@@ -15,16 +15,15 @@
 package org.hyperledger.besu.tests.acceptance.plugins;
 
 import org.hyperledger.besu.plugin.BesuPlugin;
-import org.hyperledger.besu.plugin.ServiceManager;
+import org.hyperledger.besu.plugin.RegistrationContext;
+import org.hyperledger.besu.plugin.StartContext;
 import org.hyperledger.besu.plugin.data.SyncStatus;
 import org.hyperledger.besu.plugin.services.Subscription;
-import org.hyperledger.besu.plugin.services.sync.SynchronizationService;
+import org.hyperledger.besu.plugin.services.sync.SyncEventService;
 import org.hyperledger.besu.plugin.services.sync.spi.InitialSyncCompletionListener;
 
 import java.io.File;
-import java.io.IOException;
-import java.nio.file.Files;
-import java.util.Collections;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -34,8 +33,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Subscribes to sync status and initial sync completion through {@link SynchronizationService}.
- * The completion subscription closes itself from inside its first callback, exercising
+ * Subscribes to sync status and initial sync completion through {@link SyncEventService}. The
+ * completion subscription closes itself from inside its first callback, exercising
  * unsubscribe-from-callback on the one family that had no remove method on BesuEvents.
  */
 @AutoService(BesuPlugin.class)
@@ -43,43 +42,40 @@ public class TestSynchronizationSubscriptionPlugin implements BesuPlugin {
   private static final Logger LOG =
       LoggerFactory.getLogger(TestSynchronizationSubscriptionPlugin.class);
 
-  private ServiceManager context;
   private Optional<Subscription> syncStatus = Optional.empty();
   private final AtomicReference<Subscription> initialSyncCompletion = new AtomicReference<>();
   private final AtomicInteger syncStatusCounter = new AtomicInteger();
   private File callbackDir;
 
   @Override
-  public void register(final ServiceManager context) {
-    this.context = context;
-    callbackDir = new File(System.getProperty("besu.plugins.dir", "plugins"));
+  public void register(final RegistrationContext context) {
+    callbackDir = PluginCallbackDir.resolve(context);
   }
 
   @Override
-  public void start() {
-    final Optional<SynchronizationService> service =
-        context.getService(SynchronizationService.class);
-    syncStatus = service.map(s -> s.subscribeSyncStatus(this::onSyncStatusChanged));
-    service.ifPresent(
-        s ->
-            initialSyncCompletion.set(
-                s.subscribeInitialSyncCompletion(
-                    new InitialSyncCompletionListener() {
-                      @Override
-                      public void onInitialSyncCompleted() {
-                        LOG.info("Initial sync completed via subscription");
-                        writeCallbackFile("initialSyncCompleted", "completed");
-                        final Subscription self = initialSyncCompletion.getAndSet(null);
-                        if (self != null) {
-                          self.close();
-                        }
-                      }
+  public void start(final StartContext context) {
+    // subscriptions are placed before the main loop starts the synchronizer, so the first
+    // events, such as initial sync completion on a full-sync node, are not missed
+    final SyncEventService service = context.getBesuService(SyncEventService.class);
+    syncStatus = Optional.of(service.subscribeSyncStatus(this::onSyncStatusChanged));
+    initialSyncCompletion.set(
+        service.subscribeInitialSyncCompletion(
+            new InitialSyncCompletionListener() {
+              @Override
+              public void onInitialSyncCompleted() {
+                LOG.info("Initial sync completed via subscription");
+                PluginCallbackDir.write(callbackDir, "initialSyncCompleted", List.of("completed"));
+                final Subscription self = initialSyncCompletion.getAndSet(null);
+                if (self != null) {
+                  self.close();
+                }
+              }
 
-                      @Override
-                      public void onInitialSyncRestart() {
-                        LOG.info("Initial sync restarted via subscription");
-                      }
-                    })));
+              @Override
+              public void onInitialSyncRestart() {
+                LOG.info("Initial sync restarted via subscription");
+              }
+            }));
     LOG.info("Subscribed to sync status: {}", syncStatus.isPresent());
   }
 
@@ -96,22 +92,9 @@ public class TestSynchronizationSubscriptionPlugin implements BesuPlugin {
   private void onSyncStatusChanged(final Optional<SyncStatus> status) {
     final int count = syncStatusCounter.incrementAndGet();
     LOG.info("Sync status changed via subscription (seen {}) - {}", count, status);
-    writeCallbackFile(
+    PluginCallbackDir.write(
+        callbackDir,
         "subscribedSync." + count,
-        status.map(s -> Long.toString(s.getCurrentBlock())).orElse("in-sync"));
-  }
-
-  private void writeCallbackFile(final String name, final String content) {
-    try {
-      final File callbackFile = new File(callbackDir, name);
-      if (!callbackFile.getParentFile().exists()) {
-        callbackFile.getParentFile().mkdirs();
-        callbackFile.getParentFile().deleteOnExit();
-      }
-      Files.write(callbackFile.toPath(), Collections.singletonList(content));
-      callbackFile.deleteOnExit();
-    } catch (final IOException ioe) {
-      throw new RuntimeException(ioe);
-    }
+        List.of(status.map(s -> Long.toString(s.getCurrentBlock())).orElse("in-sync")));
   }
 }

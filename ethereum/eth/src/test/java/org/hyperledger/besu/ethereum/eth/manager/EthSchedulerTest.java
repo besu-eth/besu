@@ -18,9 +18,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
+import org.hyperledger.besu.ethereum.eth.manager.bounded.BoundedQueue;
 import org.hyperledger.besu.evm.internal.EvmInterruptedException;
 import org.hyperledger.besu.evm.internal.EvmKillSwitch;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
@@ -36,6 +38,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Future;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -457,6 +460,213 @@ public class EthSchedulerTest {
       assertThat(exceptionThreadRef.get().getName()).doesNotEndWith("-789");
     } finally {
       realEthScheduler.stop();
+    }
+  }
+
+  @Test
+  public void scheduleTxWorkerTask_enforcesPerPeerInFlightCap() {
+    ethScheduler.disableAutoRun();
+    final EthPeer peer = mock(EthPeer.class);
+    final EthPeer otherPeer = mock(EthPeer.class);
+
+    for (int i = 0; i < DeterministicEthScheduler.MAX_IN_FLIGHT_TX_TASKS_PER_PEER; i++) {
+      assertThat(ethScheduler.scheduleTxWorkerTask(peer, () -> {})).isTrue();
+    }
+    assertThat(ethScheduler.scheduleTxWorkerTask(peer, () -> {})).isFalse();
+
+    // the cap is per peer: another peer still gets slots
+    assertThat(ethScheduler.scheduleTxWorkerTask(otherPeer, () -> {})).isTrue();
+  }
+
+  @Test
+  public void maxInFlightTxTasksPerPeer_boundsAFullFloodToHalfTheQueue() {
+    // 1,000 queue slots, 25 submitters -> 20 tasks each, 500 slots at full saturation
+    assertThat(EthScheduler.maxInFlightTxTasksPerPeer(1_000, 25)).isEqualTo(20);
+    // defaults: 25 admitted peers plus up to 50 not-yet-admitted ones that can already gossip
+    assertThat(EthScheduler.maxInFlightTxTasksPerPeer(1_000, 75)).isEqualTo(6);
+    // never rounds down to zero, however many peers share the queue
+    assertThat(EthScheduler.maxInFlightTxTasksPerPeer(1_000, 5_000)).isEqualTo(1);
+    assertThat(EthScheduler.maxInFlightTxTasksPerPeer(1_000, 0)).isPositive();
+  }
+
+  @Test
+  public void scheduleTxWorkerTask_honorsConfiguredPerPeerInFlightCap() {
+    final int customCap = 2;
+    final MockExecutorService txWorkerExecutor = new MockExecutorService();
+    txWorkerExecutor.setAutoRun(false);
+    final EthScheduler scheduler =
+        new EthScheduler(
+            new MockExecutorService(),
+            new MockScheduledExecutor(),
+            txWorkerExecutor,
+            new MockExecutorService(),
+            new MockExecutorService(),
+            new MockExecutorService(),
+            new MockExecutorService(),
+            customCap,
+            0,
+            Integer.MAX_VALUE);
+    final EthPeer peer = mock(EthPeer.class);
+
+    for (int i = 0; i < customCap; i++) {
+      assertThat(scheduler.scheduleTxWorkerTask(peer, () -> {})).isTrue();
+    }
+    assertThat(scheduler.scheduleTxWorkerTask(peer, () -> {})).isFalse();
+
+    txWorkerExecutor.runPendingFutures();
+    assertThat(scheduler.scheduleTxWorkerTask(peer, () -> {})).isTrue();
+  }
+
+  @Test
+  public void scheduleTxWorkerTask_refusesEveryPeerAtTheHardInFlightCeiling() {
+    final int cap = 2;
+    final int ceiling = 3;
+    final MockExecutorService txWorkerExecutor = new MockExecutorService();
+    txWorkerExecutor.setAutoRun(false);
+    final EthScheduler scheduler =
+        new EthScheduler(
+            new MockExecutorService(),
+            new MockScheduledExecutor(),
+            txWorkerExecutor,
+            new MockExecutorService(),
+            new MockExecutorService(),
+            new MockExecutorService(),
+            new MockExecutorService(),
+            cap,
+            0,
+            ceiling);
+    final EthPeer peer = mock(EthPeer.class);
+    final EthPeer otherPeer = mock(EthPeer.class);
+
+    assertThat(scheduler.scheduleTxWorkerTask(peer, () -> {})).isTrue();
+    assertThat(scheduler.scheduleTxWorkerTask(peer, () -> {})).isTrue();
+    assertThat(scheduler.scheduleTxWorkerTask(otherPeer, () -> {})).isTrue();
+    // the total is at the ceiling: even a peer below its cap is refused
+    assertThat(scheduler.scheduleTxWorkerTask(otherPeer, () -> {})).isFalse();
+
+    txWorkerExecutor.runPendingFutures();
+    assertThat(scheduler.scheduleTxWorkerTask(otherPeer, () -> {})).isTrue();
+  }
+
+  @Test
+  public void scheduleTxWorkerTask_absorbsBurstsUntilTotalInFlightReachesSoftThreshold() {
+    final int cap = 1;
+    final int threshold = 4;
+    final MockExecutorService txWorkerExecutor = new MockExecutorService();
+    txWorkerExecutor.setAutoRun(false);
+    final EthScheduler scheduler =
+        new EthScheduler(
+            new MockExecutorService(),
+            new MockScheduledExecutor(),
+            txWorkerExecutor,
+            new MockExecutorService(),
+            new MockExecutorService(),
+            new MockExecutorService(),
+            new MockExecutorService(),
+            cap,
+            threshold,
+            Integer.MAX_VALUE);
+    final EthPeer peer = mock(EthPeer.class);
+    final EthPeer otherPeer = mock(EthPeer.class);
+
+    // a single peer may burst past its cap while the total in flight is below the threshold
+    for (int i = 0; i < threshold; i++) {
+      assertThat(scheduler.scheduleTxWorkerTask(peer, () -> {})).isTrue();
+    }
+
+    // at the threshold the peer that built up the backlog is throttled first, while another
+    // peer still gets its cap
+    assertThat(scheduler.scheduleTxWorkerTask(peer, () -> {})).isFalse();
+    assertThat(scheduler.scheduleTxWorkerTask(otherPeer, () -> {})).isTrue();
+    assertThat(scheduler.scheduleTxWorkerTask(otherPeer, () -> {})).isFalse();
+
+    // draining the tasks resumes burst absorption
+    txWorkerExecutor.runPendingFutures();
+    assertThat(scheduler.scheduleTxWorkerTask(peer, () -> {})).isTrue();
+    assertThat(scheduler.scheduleTxWorkerTask(peer, () -> {})).isTrue();
+  }
+
+  @Test
+  public void scheduleTxWorkerTask_releasesSlotWhenTaskCompletes() {
+    ethScheduler.disableAutoRun();
+    final EthPeer peer = mock(EthPeer.class);
+
+    for (int i = 0; i < DeterministicEthScheduler.MAX_IN_FLIGHT_TX_TASKS_PER_PEER; i++) {
+      assertThat(ethScheduler.scheduleTxWorkerTask(peer, () -> {})).isTrue();
+    }
+    assertThat(ethScheduler.scheduleTxWorkerTask(peer, () -> {})).isFalse();
+
+    ethScheduler.runPendingFutures();
+
+    assertThat(ethScheduler.scheduleTxWorkerTask(peer, () -> {})).isTrue();
+  }
+
+  @Test
+  public void scheduleTxWorkerTask_releasesSlotWhenTaskThrows() {
+    ethScheduler.disableAutoRun();
+    final EthPeer peer = mock(EthPeer.class);
+
+    for (int i = 0; i < DeterministicEthScheduler.MAX_IN_FLIGHT_TX_TASKS_PER_PEER; i++) {
+      assertThat(
+              ethScheduler.scheduleTxWorkerTask(
+                  peer,
+                  () -> {
+                    throw new RuntimeException("whoops");
+                  }))
+          .isTrue();
+    }
+    assertThat(ethScheduler.scheduleTxWorkerTask(peer, () -> {})).isFalse();
+
+    ethScheduler.runPendingFutures();
+
+    assertThat(ethScheduler.scheduleTxWorkerTask(peer, () -> {})).isTrue();
+  }
+
+  @Test
+  public void scheduleTxWorkerTask_releasesSlotWhenTaskIsEvictedFromQueue() throws Exception {
+    // single worker thread blocked on a latch, so queued tasks only leave by eviction
+    final CountDownLatch blockWorker = new CountDownLatch(1);
+    final ThreadPoolExecutor txWorkerExecutor =
+        new ThreadPoolExecutor(
+            1, 1, 0L, TimeUnit.MILLISECONDS, new BoundedQueue(2, "test", new NoOpMetricsSystem()));
+    final EthScheduler scheduler =
+        new EthScheduler(
+            new MockExecutorService(),
+            new MockScheduledExecutor(),
+            txWorkerExecutor,
+            new MockExecutorService(),
+            new MockExecutorService(),
+            new MockExecutorService(),
+            new MockExecutorService(),
+            DeterministicEthScheduler.MAX_IN_FLIGHT_TX_TASKS_PER_PEER,
+            0,
+            Integer.MAX_VALUE);
+    try {
+      final EthPeer blockingPeer = mock(EthPeer.class);
+      final EthPeer peer = mock(EthPeer.class);
+      assertThat(
+              scheduler.scheduleTxWorkerTask(
+                  blockingPeer,
+                  () -> {
+                    try {
+                      blockWorker.await();
+                    } catch (final InterruptedException e) {
+                      Thread.currentThread().interrupt();
+                    }
+                  }))
+          .isTrue();
+      Awaitility.await()
+          .atMost(Duration.ofSeconds(5))
+          .until(() -> txWorkerExecutor.getActiveCount() == 1);
+
+      // each offer past the queue capacity of 2 evicts the oldest queued task, which must
+      // release its slot: scheduling keeps succeeding well past the per-peer cap
+      for (int i = 0; i < DeterministicEthScheduler.MAX_IN_FLIGHT_TX_TASKS_PER_PEER * 3; i++) {
+        assertThat(scheduler.scheduleTxWorkerTask(peer, () -> {})).isTrue();
+      }
+    } finally {
+      blockWorker.countDown();
+      txWorkerExecutor.shutdownNow();
     }
   }
 }
