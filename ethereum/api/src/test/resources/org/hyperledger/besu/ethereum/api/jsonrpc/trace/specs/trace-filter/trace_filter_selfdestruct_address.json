@@ -1,0 +1,40 @@
+{
+  "request": {
+    "jsonrpc": "2.0",
+    "method": "trace_filter",
+    "params": [
+      {
+        "fromBlock": "0x6",
+        "toBlock": "0x6",
+        "fromAddress": [
+          "0x0020000000000000000000000000000000000000"
+        ]
+      }
+    ],
+    "id": 415
+  },
+  "response": {
+    "jsonrpc": "2.0",
+    "result": [
+      {
+        "action": {
+          "address": "0x0020000000000000000000000000000000000000",
+          "balance": "0x300",
+          "refundAddress": "0x0000000000000999000000000000000000000000"
+        },
+        "blockHash": "0x629ceb823885ccfbf714ce7ba441a005bb8fa30ebc816686e62eebd9f5a57857",
+        "blockNumber": 6,
+        "result": null,
+        "subtraces": 0,
+        "traceAddress": [
+          0
+        ],
+        "transactionHash": "0x91eeabc671e2dd2b1c8ddebb46ba59e8cb3e7d189f80bcc868a9787728c6e59e",
+        "transactionPosition": 0,
+        "type": "suicide"
+      }
+    ],
+    "id": 415
+  },
+  "statusCode": 200
+}
