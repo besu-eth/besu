@@ -196,7 +196,6 @@ public class DebugTraceBlockStreamer {
         return Optional.empty();
       }
 
-      final boolean[] started = {false};
       final Optional<Boolean> traced =
           Tracer.processTracing(
               blockchainQueries,
@@ -204,7 +203,6 @@ public class DebugTraceBlockStreamer {
               traceableState -> {
                 try {
                   beforeFirstByte.run();
-                  started[0] = true;
                   writeByte('[');
                 } catch (final IOException e) {
                   throw new UncheckedIOException(e);
@@ -212,7 +210,7 @@ public class DebugTraceBlockStreamer {
                 return traceLoadedBlock(traceableState, mapper, isAlive);
               });
 
-      if (traced.isEmpty() && !started[0]) {
+      if (traced.isEmpty()) {
         return Optional.of(parentStateError());
       }
 
@@ -287,15 +285,11 @@ public class DebugTraceBlockStreamer {
     }
     final List<Object> results = new ArrayList<>();
     this.logIndexOffset = 0;
-    // getAndMapWorldState returns empty both when the parent state is missing and when the tracer
-    // throws. The flag keeps a trace that started from being reported as pruned history.
-    final boolean[] started = {false};
     final Optional<Boolean> traced =
         Tracer.processTracing(
             blockchainQueries,
             Optional.of(block.getHeader()),
             traceableState -> {
-              started[0] = true;
               final ProtocolSpec protocolSpec =
                   protocolSchedule.getByBlockHeader(block.getHeader());
               final MainnetTransactionProcessor transactionProcessor =
@@ -337,8 +331,7 @@ public class DebugTraceBlockStreamer {
               return Optional.of(Boolean.TRUE);
             });
     if (traced.isEmpty()) {
-      throw new UnavailableParentStateException(
-          started[0] ? RpcErrorType.INTERNAL_ERROR : parentStateError());
+      throw new UnavailableParentStateException(parentStateError());
     }
     return results;
   }
