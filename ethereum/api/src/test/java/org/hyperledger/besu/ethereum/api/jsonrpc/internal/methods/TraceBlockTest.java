@@ -15,6 +15,7 @@
 package org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.hyperledger.besu.ethereum.core.InMemoryKeyValueStorageProvider.createInMemoryWorldState;
 import static org.hyperledger.besu.ethereum.core.ProtocolScheduleFixture.getGenesisConfigOptions;
 import static org.mockito.ArgumentMatchers.any;
@@ -138,28 +139,15 @@ class TraceBlockTest {
   }
 
   @Test
-  void shouldReturnInternalErrorWhenTracingThrowsAndStateIsAvailable() {
-    // Parent state loads, then the trace_block pipeline fails. getAndMapWorldState swallows that
-    // RuntimeException and returns empty, so this must be an internal error rather than 4444.
+  void shouldPropagateFailureWhenTracingThrows() {
+    // Parent state loads, then the trace_block pipeline fails. The failure must reach the caller
+    // rather than be reported as missing state.
     final EthScheduler failingScheduler = mock(EthScheduler.class);
     when(failingScheduler.startPipeline(any()))
         .thenReturn(CompletableFuture.failedFuture(new RuntimeException("trace pipeline failed")));
     method = new TraceBlock(schedule, queries, new NoOpMetricsSystem(), failingScheduler);
-    final BlockHeader head =
-        new BlockHeaderTestFixture().number(10).stateRoot(Hash.ZERO).buildHeader();
-    when(blockchain.getChainHeadHeader()).thenReturn(head);
-    when(archive.isWorldStateAvailable(head.getStateRoot(), head.getHash())).thenReturn(true);
 
-    final JsonRpcResponse response = response("0x1");
-
-    assertThat(response)
-        .as("tracing threw while the parent state was available")
-        .isInstanceOf(JsonRpcErrorResponse.class);
-    final JsonRpcErrorResponse error = (JsonRpcErrorResponse) response;
-    assertThat(error.getErrorType().getCode())
-        .as("a trace failure must not be reported as pruned history")
-        .isEqualTo(RpcErrorType.INTERNAL_ERROR.getCode());
-    assertThat(error.getErrorType()).isEqualTo(RpcErrorType.INTERNAL_ERROR);
+    assertThatThrownBy(() -> response("0x1")).hasRootCauseMessage("trace pipeline failed");
   }
 
   @Test

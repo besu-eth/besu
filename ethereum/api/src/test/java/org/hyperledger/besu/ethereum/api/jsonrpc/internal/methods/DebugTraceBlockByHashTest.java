@@ -279,19 +279,11 @@ public class DebugTraceBlockByHashTest {
   }
 
   @Test
-  public void shouldReturnInternalErrorWhenTracingThrowsAndStateIsAvailable() {
+  public void shouldPropagateFailureWhenTracingThrows() {
     final DebugTraceBlockByHash method = methodWithArchive(archiveWhereTracingThrows());
 
-    final JsonRpcResponse response = method.response(requestForBlockHash(testBlock.getHash()));
-
-    assertThat(response)
-        .as("tracing threw while the parent state was available")
-        .isInstanceOf(JsonRpcErrorResponse.class);
-    final JsonRpcErrorResponse error = (JsonRpcErrorResponse) response;
-    assertThat(error.getErrorType().getCode())
-        .as("a trace failure must not be reported as pruned history")
-        .isEqualTo(RpcErrorType.INTERNAL_ERROR.getCode());
-    assertThat(error.getErrorType()).isEqualTo(RpcErrorType.INTERNAL_ERROR);
+    assertThatThrownBy(() -> method.response(requestForBlockHash(testBlock.getHash())))
+        .hasMessage("trace failed");
   }
 
   @Test
