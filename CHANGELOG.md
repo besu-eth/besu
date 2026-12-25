@@ -15,6 +15,7 @@
 - `--snapsync-synchronizer-pre-checkpoint-headers-only-enabled` option is removed; it was deprecated as a no-op since 26.8.1. [#12380](https://github.com/besu-eth/besu/pull/12380)
 
 ### Upcoming Breaking Changes
+- `eth_getLogs` and `eth_newFilter` will reject malformed log topics with `Invalid filter params` (`-32602`). Supply `0x` followed by exactly 64 hex digits per topic, including any leading zeros. Besu previously padded short topics with zeros and treated non-string values such as `5` as wildcards. Use `null` for a wildcard. [#12397](https://github.com/besu-eth/besu/issues/12397)
 - Plugin API
   - `PluginTransactionSelectorFactory.create(final SelectorsStateManager selectorsStateManager)` is deprecated for removal
   - `MiningService` is deprecated for removal and will be removed in a future release, with no replacement. It has no known usage
