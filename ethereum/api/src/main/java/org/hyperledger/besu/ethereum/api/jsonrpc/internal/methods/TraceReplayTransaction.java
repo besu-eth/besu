@@ -131,7 +131,7 @@ public class TraceReplayTransaction implements JsonRpcMethod {
         .orElseGet(() -> error(requestContext, RpcErrorType.PRUNED_HISTORY_UNAVAILABLE));
   }
 
-  // Answer failures here; the world state query would report them as missing state.
+  // Answer failures here, so that missing trie nodes are reported as pruned history.
   private JsonRpcResponse respond(
       final JsonRpcRequestContext requestContext,
       final TraceableState state,
