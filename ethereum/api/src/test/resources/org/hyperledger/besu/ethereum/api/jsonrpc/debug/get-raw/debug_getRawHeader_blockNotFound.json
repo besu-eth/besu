@@ -1,0 +1,17 @@
+{
+  "request": {
+    "id": 6,
+    "jsonrpc": "2.0",
+    "method": "debug_getRawHeader",
+    "params": ["0x999999"]
+  },
+  "response": {
+    "jsonrpc": "2.0",
+    "id": 6,
+    "error": {
+      "code": -32000,
+      "message": "Block not found"
+    }
+  },
+  "statusCode": 200
+}
