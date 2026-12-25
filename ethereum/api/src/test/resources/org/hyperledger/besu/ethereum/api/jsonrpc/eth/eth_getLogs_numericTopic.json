@@ -1,0 +1,19 @@
+{
+  "request": {
+    "id": 406,
+    "jsonrpc": "2.0",
+    "method": "eth_getLogs",
+    "params": [{
+      "topics": [5]
+    }]
+  },
+  "response": {
+    "jsonrpc": "2.0",
+    "id": 406,
+    "error": {
+      "code": -32602,
+      "message": "Invalid filter params"
+    }
+  },
+  "statusCode": 200
+}
