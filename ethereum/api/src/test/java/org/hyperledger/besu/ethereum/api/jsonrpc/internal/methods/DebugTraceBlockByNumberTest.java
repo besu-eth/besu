@@ -303,22 +303,13 @@ public class DebugTraceBlockByNumberTest {
   }
 
   @Test
-  public void shouldReturnInternalErrorWhenTracingThrowsAndStateIsAvailable() {
+  public void shouldPropagateFailureWhenTracingThrows() {
     final DebugTraceBlockByNumber method = methodWithArchive(archiveWhereTracingThrows());
     final JsonRpcRequestContext request =
         new JsonRpcRequestContext(
             new JsonRpcRequest("2.0", "debug_traceBlockByNumber", new Object[] {"0x1"}));
 
-    final JsonRpcResponse response = method.response(request);
-
-    assertThat(response)
-        .as("tracing threw while the parent state was available")
-        .isInstanceOf(JsonRpcErrorResponse.class);
-    final JsonRpcErrorResponse error = (JsonRpcErrorResponse) response;
-    assertThat(error.getErrorType().getCode())
-        .as("a trace failure must not be reported as pruned history")
-        .isEqualTo(RpcErrorType.INTERNAL_ERROR.getCode());
-    assertThat(error.getErrorType()).isEqualTo(RpcErrorType.INTERNAL_ERROR);
+    assertThatThrownBy(() -> method.response(request)).hasMessage("trace failed");
   }
 
   private DebugTraceBlockByNumber methodWithArchive(final WorldStateArchive archive) {

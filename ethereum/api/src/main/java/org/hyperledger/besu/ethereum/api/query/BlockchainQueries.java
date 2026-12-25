@@ -1079,7 +1079,7 @@ public class BlockchainQueries {
    * @param <U> return type of the operation on the MutableWorldState
    * @param blockHash the block hash
    * @param mapper Function which performs an operation on a MutableWorldState
-   * @return the world state at the block number
+   * @return the result of the mapper, or empty if the block or its world state is unavailable
    */
   public <U> Optional<U> getAndMapWorldState(
       final Hash blockHash, final Function<MutableWorldState, ? extends Optional<U>> mapper) {
@@ -1088,22 +1088,37 @@ public class BlockchainQueries {
         .getBlockHeader(blockHash)
         .flatMap(
             blockHeader -> {
-              try (var ws =
-                  worldStateArchive
-                      .getWorldState(withBlockHeaderAndNoUpdateNodeHead(blockHeader))
-                      .orElse(null)) {
-                if (ws != null) {
-                  return mapper.apply(ws);
-                }
-              } catch (Exception ex) {
-                LOG.error(
-                    "failed worldstate query for " + blockHash.getBytes().toShortHexString(), ex);
+              final Optional<MutableWorldState> maybeWorldState;
+              try {
+                maybeWorldState =
+                    worldStateArchive.getWorldState(
+                        withBlockHeaderAndNoUpdateNodeHead(blockHeader));
+              } catch (final RuntimeException e) {
+                LOG.atDebug()
+                    .setMessage("Cannot load worldstate for {}")
+                    .addArgument(blockHeader::toLogString)
+                    .setCause(e)
+                    .log();
+                return Optional.empty();
               }
-              LOG.atDebug()
-                  .setMessage("Failed to find worldstate for {}")
-                  .addArgument(blockHeader.toLogString())
-                  .log();
-              return Optional.empty();
+
+              if (maybeWorldState.isEmpty()) {
+                LOG.atDebug()
+                    .setMessage("Failed to find worldstate for {}")
+                    .addArgument(blockHeader::toLogString)
+                    .log();
+                return Optional.empty();
+              }
+
+              try (var ws = maybeWorldState.get()) {
+                return mapper.apply(ws);
+              } catch (final RuntimeException e) {
+                LOG.error(
+                    "failed worldstate query for {}", blockHash.getBytes().toShortHexString(), e);
+                throw e;
+              } catch (final Exception e) {
+                throw new IllegalStateException("Failed to close worldstate", e);
+              }
             });
   }
 

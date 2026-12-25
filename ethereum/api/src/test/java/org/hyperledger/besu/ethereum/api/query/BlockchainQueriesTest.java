@@ -16,9 +16,12 @@ package org.hyperledger.besu.ethereum.api.query;
 
 import static com.google.common.base.Preconditions.checkArgument;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.hyperledger.besu.ethereum.core.InMemoryKeyValueStorageProvider.createInMemoryBlockchain;
 import static org.hyperledger.besu.ethereum.core.InMemoryKeyValueStorageProvider.createInMemoryWorldStateArchive;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import org.hyperledger.besu.datatypes.Address;
@@ -41,6 +44,7 @@ import org.hyperledger.besu.ethereum.worldstate.WorldStateArchive;
 import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.worldstate.WorldState;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
+import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -280,6 +284,66 @@ public class BlockchainQueriesTest {
     // Get random non-existent account
     final Wei result = queries.accountBalance(gen.address(), 1L).get();
     assertThat(result).isEqualTo(Wei.ZERO);
+  }
+
+  @Test
+  public void getAndMapWorldStatePropagatesMapperFailureAndClosesWorldState() throws Exception {
+    final BlockchainWithData data = setupBlockchain(1);
+    final WorldStateArchive archive = mock(WorldStateArchive.class);
+    final MutableWorldState worldState = mock(MutableWorldState.class);
+    when(archive.getWorldState(any())).thenReturn(Optional.of(worldState));
+    final RuntimeException failure = new RuntimeException("mapper failed");
+
+    assertThatThrownBy(
+            () ->
+                queriesWithArchive(data, archive)
+                    .getAndMapWorldState(
+                        data.blockchain.getChainHeadHash(),
+                        ws -> {
+                          throw failure;
+                        }))
+        .isSameAs(failure);
+    verify(worldState).close();
+  }
+
+  @Test
+  public void getAndMapWorldStateIsEmptyWhenWorldStateCannotBeLoaded() {
+    final BlockchainWithData data = setupBlockchain(1);
+    final WorldStateArchive archive = mock(WorldStateArchive.class);
+    when(archive.getWorldState(any())).thenThrow(new RuntimeException("missing trie log"));
+
+    assertThat(mapWithMapperThatMustNotRun(data, archive)).isEmpty();
+    verify(archive).getWorldState(any());
+  }
+
+  @Test
+  public void getAndMapWorldStateIsEmptyWhenWorldStateIsMissing() {
+    final BlockchainWithData data = setupBlockchain(1);
+    final WorldStateArchive archive = mock(WorldStateArchive.class);
+    when(archive.getWorldState(any())).thenReturn(Optional.empty());
+
+    assertThat(mapWithMapperThatMustNotRun(data, archive)).isEmpty();
+    verify(archive).getWorldState(any());
+  }
+
+  private Optional<Object> mapWithMapperThatMustNotRun(
+      final BlockchainWithData data, final WorldStateArchive archive) {
+    return queriesWithArchive(data, archive)
+        .getAndMapWorldState(
+            data.blockchain.getChainHeadHash(),
+            ws -> {
+              throw new AssertionError("mapper must not run without a world state");
+            });
+  }
+
+  private BlockchainQueries queriesWithArchive(
+      final BlockchainWithData data, final WorldStateArchive archive) {
+    return new BlockchainQueries(
+        mock(ProtocolSchedule.class),
+        data.blockchain,
+        archive,
+        scheduler,
+        MiningConfiguration.newDefault());
   }
 
   @Test

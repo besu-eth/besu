@@ -183,6 +183,10 @@ public class DebugStorageRangeAt implements JsonRpcMethod {
       final int limit,
       final TraceableState worldState) {
     final Account account = worldState.get(accountAddress);
+
+    if (account == null) {
+      return emptyResponse(requestContext);
+    }
     final NavigableMap<Bytes32, AccountStorageEntry> entries =
         account.storageEntriesFrom(Bytes32.wrap(startKey.getBytes()), limit + 1);
 

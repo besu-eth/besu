@@ -17,9 +17,8 @@ package org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType;
 
 /**
- * Raised when in-memory trace accumulation produced no result. The carried error is either a
- * missing parent state, or {@link RpcErrorType#INTERNAL_ERROR} when tracing started and then
- * failed.
+ * Raised when the parent state for in-memory trace accumulation is unavailable. Carries the error
+ * to return.
  */
 final class UnavailableParentStateException extends RuntimeException {
   private final RpcErrorType errorType;

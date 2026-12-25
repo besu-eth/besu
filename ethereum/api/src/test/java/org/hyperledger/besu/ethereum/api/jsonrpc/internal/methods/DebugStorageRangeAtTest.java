@@ -207,6 +207,47 @@ public class DebugStorageRangeAtTest {
   }
 
   @Test
+  public void shouldReturnEmptyStorageWhenAccountDoesNotExist() {
+    final BlockWithMetadata<TransactionWithMetadata, Hash> blockWithMetadata =
+        new BlockWithMetadata<>(
+            blockHeader, Collections.emptyList(), Collections.emptyList(), Difficulty.ONE, 1);
+    when(blockchainQueries.blockByHash(blockHash)).thenReturn(Optional.of(blockWithMetadata));
+    when(blockchainQueries.transactionByBlockHashAndIndex(blockHash, TRANSACTION_INDEX))
+        .thenReturn(Optional.empty());
+    doAnswer(
+            invocation ->
+                invocation
+                    .<Function<MutableWorldState, Optional<? extends JsonRpcResponse>>>getArgument(
+                        1)
+                    .apply(worldState))
+        .when(blockchainQueries)
+        .getAndMapWorldState(any(), any());
+    when(worldState.get(accountAddress)).thenReturn(null);
+
+    final JsonRpcResponse response =
+        debugStorageRangeAt.response(
+            new JsonRpcRequestContext(
+                new JsonRpcRequest(
+                    "2.0",
+                    "debug_storageRangeAt",
+                    new Object[] {
+                      blockHash.toString(),
+                      TRANSACTION_INDEX,
+                      accountAddress,
+                      START_KEY_HASH.toString(),
+                      10
+                    })));
+
+    // the empty result must come from the account lookup, not from an unavailable state
+    verify(worldState).get(accountAddress);
+    assertThat(response).isInstanceOf(JsonRpcSuccessResponse.class);
+    final DebugStorageRangeAtResult result =
+        (DebugStorageRangeAtResult) ((JsonRpcSuccessResponse) response).getResult();
+    assertThat(result.getStorage()).isEmpty();
+    assertThat(result.getNextKey()).isNull();
+  }
+
+  @Test
   public void shouldResolveFinalizedToTheFinalizedBlock() {
     final JsonRpcRequestContext request =
         new JsonRpcRequestContext(

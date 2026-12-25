@@ -16,6 +16,7 @@ package org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
@@ -442,21 +443,15 @@ public class DebugTraceBlockTest {
   }
 
   @Test
-  public void shouldReturnInternalErrorWhenTracingThrowsAndStateIsAvailable() {
+  public void shouldPropagateFailureWhenTracingThrows() {
     final DebugTraceBlock method = traceBlockWhereTracingThrows();
     final Object[] params = new Object[] {testBlock.toRlp().toString()};
     final JsonRpcRequestContext request =
         new JsonRpcRequestContext(new JsonRpcRequest("2.0", "debug_traceBlock", params));
 
-    final JsonRpcResponse batch = method.response(request);
-    assertThat(batch)
-        .as("tracing threw while the parent state was available")
-        .isInstanceOf(JsonRpcErrorResponse.class);
-    final JsonRpcErrorResponse error = (JsonRpcErrorResponse) batch;
-    assertThat(error.getErrorType().getCode())
-        .as("a trace failure must not be reported as pruned history")
-        .isEqualTo(RpcErrorType.INTERNAL_ERROR.getCode());
-    assertThat(error.getErrorType()).isEqualTo(RpcErrorType.INTERNAL_ERROR);
+    assertThatThrownBy(() -> method.response(request)).hasMessage("trace failed");
+    assertThatThrownBy(() -> method.streamResponse(request, new ByteArrayOutputStream(), mapper))
+        .hasMessage("trace failed");
   }
 
   @Test
