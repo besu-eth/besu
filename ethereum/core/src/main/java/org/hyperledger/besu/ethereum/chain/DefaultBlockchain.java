@@ -1409,9 +1409,9 @@ public class DefaultBlockchain implements MutableBlockchain {
       final Block block = blockWithReceipts.getBlock();
       var reorgEvent = handleChainReorg(updater, blockWithReceipts, branches);
       updater.commit();
-      blockAddedObservers.forEach(o -> o.onBlockAdded(reorgEvent));
-
+      // before the observers run, as the transaction pool validates against the chain head
       updateCacheForNewCanonicalHead(block, calculateTotalDifficulty(block.getHeader()));
+      blockAddedObservers.forEach(o -> o.onBlockAdded(reorgEvent));
       return true;
     } catch (final NoSuchElementException e) {
       // Any Optional.get() calls in this block should be present, missing data means data

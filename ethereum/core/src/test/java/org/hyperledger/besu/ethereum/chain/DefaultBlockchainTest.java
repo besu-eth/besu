@@ -999,6 +999,25 @@ public class DefaultBlockchainTest {
   }
 
   @Test
+  public void rewindToBlockPublishesTheNewHeadBeforeNotifyingObservers() {
+    final BlockDataGenerator gen = new BlockDataGenerator();
+    final Block genesisBlock = gen.genesisBlock();
+    final DefaultBlockchain blockchain =
+        createMutableBlockchain(
+            new InMemoryKeyValueStorage(), new InMemoryKeyValueStorage(), genesisBlock);
+    final Block block = blockWithTwoTransactions(gen, genesisBlock);
+    final Block sibling = blockWithTwoTransactions(gen, genesisBlock);
+    blockchain.appendBlock(block, gen.receipts(block));
+    blockchain.storeBlock(sibling, gen.receipts(sibling), Optional.empty());
+    final AtomicReference<Hash> headSeenByObserver = new AtomicReference<>();
+    blockchain.observeBlockAdded(event -> headSeenByObserver.set(blockchain.getChainHeadHash()));
+
+    blockchain.rewindToBlock(sibling.getHash());
+
+    assertThat(headSeenByObserver.get()).isEqualTo(sibling.getHash());
+  }
+
+  @Test
   public void rewindChain() {
     final BlockDataGenerator gen = new BlockDataGenerator(2);
 
