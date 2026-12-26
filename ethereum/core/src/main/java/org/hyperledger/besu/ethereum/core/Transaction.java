@@ -818,7 +818,10 @@ public class Transaction
    * @return the effective gas price.
    */
   public final Wei getEffectiveGasPrice(final Optional<Wei> baseFeePerGas) {
-    return getEffectivePriorityFeePerGas(baseFeePerGas).addExact(baseFeePerGas.orElse(Wei.ZERO));
+    final Wei price =
+        getEffectivePriorityFeePerGas(baseFeePerGas).addExact(baseFeePerGas.orElse(Wei.ZERO));
+    // A simulation without validation can have a fee cap below the block base fee.
+    return UInt256s.min(price, maxFeePerGas.orElse(price));
   }
 
   public Optional<Bytes> getRawRlp() {

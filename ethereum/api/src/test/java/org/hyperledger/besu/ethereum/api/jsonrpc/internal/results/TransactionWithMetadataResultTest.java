@@ -53,6 +53,7 @@ public class TransactionWithMetadataResultTest {
 
     assertThat(zeroPriorityFeeTx.getMaxFeePerGas()).isEqualTo("0x1");
     assertThat(zeroPriorityFeeTx.getMaxPriorityFeePerGas()).isEqualTo("0x0");
+    assertThat(zeroPriorityFeeTx.getGasPrice()).isEqualTo("0x1");
   }
 
   @Test
