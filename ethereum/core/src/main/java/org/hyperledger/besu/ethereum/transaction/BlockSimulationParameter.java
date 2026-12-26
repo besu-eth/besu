@@ -151,16 +151,17 @@ public class BlockSimulationParameter {
   }
 
   private Optional<BlockStateCallError> validateTimestamps() {
-    long previousTimestamp = -1;
+    Optional<Long> previousTimestamp = Optional.empty();
     for (BlockStateCall call : blockStateCalls) {
-      Optional<Long> blockTimestampOverride = call.getBlockOverrides().getTimestamp();
-      if (blockTimestampOverride.isPresent()) {
-        long blockTimestamp = blockTimestampOverride.get();
-        if (blockTimestamp <= previousTimestamp) {
-          return Optional.of(TIMESTAMPS_NOT_ASCENDING);
-        }
-        previousTimestamp = blockTimestamp;
+      final Optional<Long> timestamp = call.getBlockOverrides().getTimestamp();
+      if (timestamp.isEmpty()) {
+        continue;
       }
+      if (previousTimestamp.isPresent()
+          && Long.compareUnsigned(timestamp.get(), previousTimestamp.get()) <= 0) {
+        return Optional.of(TIMESTAMPS_NOT_ASCENDING);
+      }
+      previousTimestamp = timestamp;
     }
     return Optional.empty();
   }

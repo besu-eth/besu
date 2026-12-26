@@ -86,11 +86,11 @@ public class BlockStateCalls {
               blockNumber, currentBlockNumber),
           BlockStateCallError.BLOCK_NUMBERS_NOT_ASCENDING);
     }
-    if (timestamp <= currentTimestamp) {
+    if (Long.compareUnsigned(timestamp, currentTimestamp) <= 0) {
       throw new BlockStateCallException(
           String.format(
               "Timestamp is invalid. Trying to add a call at timestamp %s, while current timestamp is %s.",
-              timestamp, currentTimestamp),
+              Long.toUnsignedString(timestamp), Long.toUnsignedString(currentTimestamp)),
           BlockStateCallError.TIMESTAMPS_NOT_ASCENDING);
     }
     blockStateCalls.add(blockStateCall);
