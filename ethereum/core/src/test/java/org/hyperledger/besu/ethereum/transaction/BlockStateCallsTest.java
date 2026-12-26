@@ -33,6 +33,8 @@ import java.util.List;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class BlockStateCallsTest {
   private static final long MAX_BLOCK_CALL_SIZE = 256;
@@ -101,6 +103,32 @@ class BlockStateCallsTest {
     assertEquals(
         expectedTimestamp,
         blockStateCalls.getLast().getBlockOverrides().getTimestamp().orElseThrow());
+  }
+
+  @Test
+  void shouldAllowGeneratedTimestampToCrossSignedBoundary() {
+    when(mockBlockHeader.getTimestamp()).thenReturn(Long.MAX_VALUE);
+
+    var calls =
+        BlockStateCalls.fillBlockStateCalls(
+            List.of(createBlockStateCall(2L, null)), mockBlockHeader);
+
+    assertThat(calls.getFirst().getBlockOverrides().getTimestamp()).contains(0x800000000000000bL);
+  }
+
+  @ParameterizedTest
+  @ValueSource(longs = {2L, 3L})
+  void shouldRejectTimestampOverflowForOmittedTimeOrGapBlock(final long blockNumber) {
+    when(mockBlockHeader.getTimestamp()).thenReturn(-1L);
+
+    var exception =
+        assertThrows(
+            BlockStateCallException.class,
+            () ->
+                BlockStateCalls.fillBlockStateCalls(
+                    List.of(createBlockStateCall(blockNumber, null)), mockBlockHeader));
+
+    assertThat(exception.getError()).isEqualTo(BlockStateCallError.TIMESTAMPS_NOT_ASCENDING);
   }
 
   /**
