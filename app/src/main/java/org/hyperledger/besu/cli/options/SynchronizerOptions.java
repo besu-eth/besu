@@ -201,9 +201,9 @@ public class SynchronizerOptions implements CLIOptions<SynchronizerConfiguration
       hidden = true,
       paramLabel = "<INTEGER>",
       description =
-          "Parallelism factor for header downloads relative to downloader parallelism (default: ${DEFAULT-VALUE})")
-  private int headerDownloadParallelismFactor =
-      SynchronizerConfiguration.DEFAULT_HEADER_DOWNLOAD_PARALLELISM_FACTOR;
+          "Parallelism factor for header downloads relative to downloader parallelism. Must be greater than 0 (default: ${DEFAULT-VALUE})")
+  private PositiveNumber headerDownloadParallelismFactor =
+      PositiveNumber.fromInt(SynchronizerConfiguration.DEFAULT_HEADER_DOWNLOAD_PARALLELISM_FACTOR);
 
   @CommandLine.Option(
       names = TRANSACTIONS_PARALLELISM_FLAG,
@@ -252,9 +252,9 @@ public class SynchronizerOptions implements CLIOptions<SynchronizerConfiguration
       hidden = true,
       paramLabel = "<INTEGER>",
       description =
-          "Number of concurrent requests per snap/1 world state download pipeline (default: ${DEFAULT-VALUE})")
-  private int worldStateRequestParallelism =
-      SynchronizerConfiguration.DEFAULT_WORLD_STATE_REQUEST_PARALLELISM;
+          "Number of concurrent requests per snap/1 world state download pipeline. Must be greater than 0 (default: ${DEFAULT-VALUE})")
+  private PositiveNumber worldStateRequestParallelism =
+      PositiveNumber.fromInt(SynchronizerConfiguration.DEFAULT_WORLD_STATE_REQUEST_PARALLELISM);
 
   @CommandLine.Option(
       names = WORLD_STATE_MAX_REQUESTS_WITHOUT_PROGRESS_FLAG,
@@ -535,14 +535,16 @@ public class SynchronizerOptions implements CLIOptions<SynchronizerConfiguration
     options.downloaderCheckpointRetries = config.getDownloaderCheckpointRetries();
     options.downloaderChainSegmentSize = config.getDownloaderChainSegmentSize();
     options.downloaderParallelism = config.getDownloaderParallelism();
-    options.headerDownloadParallelismFactor = config.getHeaderDownloadParallelismFactor();
+    options.headerDownloadParallelismFactor =
+        PositiveNumber.fromInt(config.getHeaderDownloadParallelismFactor());
     options.transactionsParallelism = config.getTransactionsParallelism();
     options.txWorkerQueueCapacity = config.getTxWorkerQueueCapacity();
     options.computationParallelism = config.getComputationParallelism();
     options.pivotDistance = config.getSyncPivotDistance();
     options.fastSyncFullValidationRate = config.getFastSyncFullValidationRate();
     options.worldStateHashCountPerRequest = config.getWorldStateHashCountPerRequest();
-    options.worldStateRequestParallelism = config.getWorldStateRequestParallelism();
+    options.worldStateRequestParallelism =
+        PositiveNumber.fromInt(config.getWorldStateRequestParallelism());
     options.worldStateMaxRequestsWithoutProgress = config.getWorldStateMaxRequestsWithoutProgress();
     options.worldStateMinMillisBeforeStalling = config.getWorldStateMinMillisBeforeStalling();
     options.worldStateTaskCacheSize = config.getWorldStateTaskCacheSize();
@@ -594,14 +596,14 @@ public class SynchronizerOptions implements CLIOptions<SynchronizerConfiguration
     builder.downloaderCheckpointRetries(downloaderCheckpointRetries);
     builder.downloaderChainSegmentSize(downloaderChainSegmentSize);
     builder.downloaderParallelism(downloaderParallelism);
-    builder.headerDownloadParallelismFactor(headerDownloadParallelismFactor);
+    builder.headerDownloadParallelismFactor(headerDownloadParallelismFactor.getValue());
     builder.transactionsParallelism(transactionsParallelism);
     builder.txWorkerQueueCapacity(txWorkerQueueCapacity);
     builder.computationParallelism(computationParallelism);
     builder.syncPivotDistance(pivotDistance);
     builder.fastSyncFullValidationRate(fastSyncFullValidationRate);
     builder.worldStateHashCountPerRequest(worldStateHashCountPerRequest);
-    builder.worldStateRequestParallelism(worldStateRequestParallelism);
+    builder.worldStateRequestParallelism(worldStateRequestParallelism.getValue());
     builder.worldStateMaxRequestsWithoutProgress(worldStateMaxRequestsWithoutProgress);
     builder.worldStateMinMillisBeforeStalling(worldStateMinMillisBeforeStalling);
     builder.worldStateTaskCacheSize(worldStateTaskCacheSize);
@@ -653,7 +655,7 @@ public class SynchronizerOptions implements CLIOptions<SynchronizerConfiguration
             DOWNLOADER_PARALLELISM_FLAG,
             OptionParser.format(downloaderParallelism),
             HEADER_DOWNLOAD_PARALLELISM_FACTOR_FLAG,
-            OptionParser.format(headerDownloadParallelismFactor),
+            OptionParser.format(headerDownloadParallelismFactor.getValue()),
             TRANSACTIONS_PARALLELISM_FLAG,
             OptionParser.format(transactionsParallelism),
             TX_WORKER_QUEUE_CAPACITY_FLAG,
@@ -665,7 +667,7 @@ public class SynchronizerOptions implements CLIOptions<SynchronizerConfiguration
             WORLD_STATE_HASH_COUNT_PER_REQUEST_FLAG,
             OptionParser.format(worldStateHashCountPerRequest),
             WORLD_STATE_REQUEST_PARALLELISM_FLAG,
-            OptionParser.format(worldStateRequestParallelism),
+            OptionParser.format(worldStateRequestParallelism.getValue()),
             WORLD_STATE_MAX_REQUESTS_WITHOUT_PROGRESS_FLAG,
             OptionParser.format(worldStateMaxRequestsWithoutProgress),
             WORLD_STATE_MIN_MILLIS_BEFORE_STALLING_FLAG,
