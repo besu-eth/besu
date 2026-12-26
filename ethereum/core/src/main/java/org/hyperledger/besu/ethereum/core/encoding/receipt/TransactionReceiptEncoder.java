@@ -58,13 +58,9 @@ public class TransactionReceiptEncoder {
       final List<TransactionReceipt> transactionReceipts,
       final TransactionReceiptEncodingConfiguration options) {
     return RLP.encode(
-        (rlpOutput) -> {
-          if (transactionReceipts.isEmpty()) {
-            rlpOutput.writeEmptyList();
-          } else {
-            transactionReceipts.forEach((tr) -> writeTo(tr, rlpOutput, options));
-          }
-        });
+        out ->
+            out.writeList(
+                transactionReceipts, (receipt, output) -> writeTo(receipt, output, options)));
   }
 
   public static void writeTo(

@@ -57,7 +57,6 @@ public class Era1BlockExporterTest {
   private @Mock Era1Accumulator era1Accumulator;
   private @Mock Era1BlockIndexConverter era1BlockIndexConverter;
   private @Mock BlockHeaderEncoder blockHeaderEncoder;
-  private @Mock BlockBodyEncoder blockBodyEncoder;
   private @Mock TransactionReceiptEncoder transactionReceiptEncoder;
 
   private Era1BlockExporter era1BlockExporter;
@@ -72,7 +71,7 @@ public class Era1BlockExporterTest {
             era1AccumulatorFactory,
             era1BlockIndexConverter,
             blockHeaderEncoder,
-            blockBodyEncoder,
+            new BlockBodyEncoder(),
             transactionReceiptEncoder);
   }
 
@@ -80,7 +79,8 @@ public class Era1BlockExporterTest {
   public void testExport() throws IOException {
     Mockito.when(era1AccumulatorFactory.getEra1Accumulator()).thenReturn(era1Accumulator);
     List<Runnable> blockVerifications = new ArrayList<>();
-    for (int i = 0; i < 10; i++) {
+    final int blockCount = 10;
+    for (int i = 0; i < blockCount; i++) {
       final int blockNumber = i;
       Block block = Mockito.mock(Block.class);
       Hash blockHash = Hash.wrap(Bytes32.random());
@@ -89,8 +89,7 @@ public class Era1BlockExporterTest {
       BlockHeader blockHeader = Mockito.mock(BlockHeader.class);
       Mockito.when(block.getHeader()).thenReturn(blockHeader);
 
-      BlockBody blockBody = Mockito.mock(BlockBody.class);
-      Mockito.when(block.getBody()).thenReturn(blockBody);
+      Mockito.when(block.getBody()).thenReturn(BlockBody.empty());
 
       TransactionReceipt transactionReceipt = Mockito.mock(TransactionReceipt.class);
       Mockito.when(block.getHash()).thenReturn(blockHash);
@@ -103,7 +102,6 @@ public class Era1BlockExporterTest {
 
       final Bytes encodedValue = Bytes.ofUnsignedLong(blockNumber);
       Mockito.when(blockHeaderEncoder.encode(blockHeader)).thenReturn(encodedValue);
-      Mockito.when(blockBodyEncoder.encode(blockBody)).thenReturn(encodedValue);
       Mockito.when(
               transactionReceiptEncoder.encode(
                   List.of(transactionReceipt), TransactionReceiptEncodingConfiguration.DEFAULT))
@@ -124,10 +122,6 @@ public class Era1BlockExporterTest {
               Mockito.verify(blockHeaderEncoder).encode(blockHeader);
               Mockito.verify(era1FileWriter)
                   .writeSection(Era1Type.COMPRESSED_EXECUTION_BLOCK_HEADER, encodedValue.toArray());
-
-              Mockito.verify(blockBodyEncoder).encode(blockBody);
-              Mockito.verify(era1FileWriter)
-                  .writeSection(Era1Type.COMPRESSED_EXECUTION_BLOCK_BODY, encodedValue.toArray());
 
               Mockito.verify(transactionReceiptEncoder)
                   .encode(
@@ -165,6 +159,10 @@ public class Era1BlockExporterTest {
     Mockito.verify(era1FileWriterFactory).era1FileWriter(fileArgumentCaptor.capture());
     Mockito.verify(era1FileWriter).writeSection(Era1Type.VERSION, new byte[] {});
     blockVerifications.forEach(Runnable::run);
+    // An empty pre-merge body is a list containing the transaction and ommer lists.
+    Mockito.verify(era1FileWriter, Mockito.times(blockCount))
+        .writeSection(
+            Era1Type.COMPRESSED_EXECUTION_BLOCK_BODY, Bytes.fromHexString("0xc2c0c0").toArray());
     Mockito.verify(era1FileWriter)
         .writeSection(Era1Type.ACCUMULATOR, accumulatorHash.getBytes().toArray());
     Mockito.verify(era1FileWriter).writeSection(Era1Type.BLOCK_INDEX, blockIndex);

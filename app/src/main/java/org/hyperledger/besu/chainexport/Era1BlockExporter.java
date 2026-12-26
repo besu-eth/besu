@@ -154,7 +154,7 @@ public class Era1BlockExporter {
               blockHeaderEncoder.encode(block.getHeader()).toArray());
           writer.writeSection(
               Era1Type.COMPRESSED_EXECUTION_BLOCK_BODY,
-              blockBodyEncoder.encode(block.getBody()).toArray());
+              blockBodyEncoder.encodeWrapped(block.getBody()).toArray());
           writer.writeSection(
               Era1Type.COMPRESSED_EXECUTION_BLOCK_RECEIPTS,
               transactionReceiptEncoder
