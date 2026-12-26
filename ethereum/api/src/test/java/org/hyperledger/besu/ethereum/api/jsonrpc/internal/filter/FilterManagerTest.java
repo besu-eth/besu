@@ -150,6 +150,55 @@ public class FilterManagerTest {
   }
 
   @Test
+  public void newBlockChanges_blockIsReportedOnceItBecomesHead() {
+    final String filterId = filterManager.installBlockFilter();
+    final Block block = childOf(currentBlock);
+
+    filterManager.recordBlockEvent(BlockAddedEvent.createForStoredOnly(block));
+    assertThat(filterManager.blockChanges(filterId)).isEmpty();
+
+    filterManager.recordBlockEvent(
+        BlockAddedEvent.createForHeadAdvancement(
+            block, Collections.emptyList(), Collections.emptyList()));
+    assertThat(filterManager.blockChanges(filterId)).containsExactly(block.getHash());
+  }
+
+  @Test
+  public void newBlockChanges_forkIsNotReported() {
+    final String filterId = filterManager.installBlockFilter();
+
+    filterManager.recordBlockEvent(BlockAddedEvent.createForFork(childOf(currentBlock)));
+
+    assertThat(filterManager.blockChanges(filterId)).isEmpty();
+  }
+
+  @Test
+  public void newBlockChanges_reorgReportsTheNewBranchOldestFirst() {
+    final String filterId = filterManager.installBlockFilter();
+    final Block first = childOf(currentBlock);
+    final Block second = childOf(first);
+    final Block third = childOf(second);
+    when(blockchain.getBlockHeader(currentBlock.getHash()))
+        .thenReturn(Optional.of(currentBlock.getHeader()));
+    when(blockchain.getBlockHeader(first.getHash())).thenReturn(Optional.of(first.getHeader()));
+    when(blockchain.getBlockHeader(second.getHash())).thenReturn(Optional.of(second.getHeader()));
+
+    filterManager.recordBlockEvent(reorgTo(third, currentBlock.getHash()));
+
+    assertThat(filterManager.blockChanges(filterId))
+        .containsExactly(first.getHash(), second.getHash(), third.getHash());
+  }
+
+  @Test
+  public void newBlockChanges_moveBackToAnAncestorReportsNoBlock() {
+    final String filterId = filterManager.installBlockFilter();
+
+    filterManager.recordBlockEvent(reorgTo(currentBlock, currentBlock.getHash()));
+
+    assertThat(filterManager.blockChanges(filterId)).isEmpty();
+  }
+
+  @Test
   public void installUninstallPendingTransactionFilter() {
     final String filterId = filterManager.installPendingTransactionFilter();
     verify(filterRepository).save(any(Filter.class));
@@ -292,12 +341,25 @@ public class FilterManagerTest {
         .hasMessageContaining("Requested range exceeds maximum range limit");
   }
 
+  private Block childOf(final Block parent) {
+    return blockGenerator.block(
+        new BlockDataGenerator.BlockOptions()
+            .setBlockNumber(parent.getHeader().getNumber() + 1)
+            .setParentHash(parent.getHash()));
+  }
+
+  private static BlockAddedEvent reorgTo(final Block newHead, final Hash commonAncestorHash) {
+    return BlockAddedEvent.createForChainReorg(
+        newHead,
+        Collections.emptyList(),
+        Collections.emptyList(),
+        Collections.emptyList(),
+        Collections.emptyList(),
+        commonAncestorHash);
+  }
+
   private Hash appendBlockToBlockchain() {
-    final long blockNumber = currentBlock.getHeader().getNumber() + 1;
-    final Hash parentHash = currentBlock.getHash();
-    final BlockDataGenerator.BlockOptions options =
-        new BlockDataGenerator.BlockOptions().setBlockNumber(blockNumber).setParentHash(parentHash);
-    currentBlock = blockGenerator.block(options);
+    currentBlock = childOf(currentBlock);
     filterManager.recordBlockEvent(
         BlockAddedEvent.createForHeadAdvancement(
             currentBlock, Collections.emptyList(), Collections.emptyList()));
