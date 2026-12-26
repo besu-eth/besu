@@ -31,7 +31,8 @@ public class DebugJsonRpcHttpBySpecTest extends AbstractJsonRpcHttpBySpecTest {
           "debug/batch-send-raw-transaction",
           "debug/trace-transaction",
           "debug/account-range",
-          "debug/storage-range"
+          "debug/storage-range",
+          "debug/get-raw"
         });
   }
 }

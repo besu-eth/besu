@@ -1,0 +1,17 @@
+{
+  "request": {
+    "id": 3,
+    "jsonrpc": "2.0",
+    "method": "debug_getRawBlock",
+    "params": ["0x999999"]
+  },
+  "response": {
+    "jsonrpc": "2.0",
+    "id": 3,
+    "error": {
+      "code": -32000,
+      "message": "Block not found"
+    }
+  },
+  "statusCode": 200
+}
