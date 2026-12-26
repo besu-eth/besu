@@ -23,12 +23,14 @@ import org.hyperledger.besu.evm.internal.Words;
 import org.hyperledger.besu.evm.operation.Operation.OperationResult;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 
 import org.apache.tuweni.bytes.Bytes32;
+import org.apache.tuweni.units.bigints.UInt256;
 
 /** The Access List Operation Tracer. */
 public class AccessListOperationTracer implements OperationTracer {
@@ -37,6 +39,8 @@ public class AccessListOperationTracer implements OperationTracer {
   private static final int EXTCODESIZE_OPCODE = 0x3B;
   private static final int EXTCODECOPY_OPCODE = 0x3C;
   private static final int EXTCODEHASH_OPCODE = 0x3F;
+  private static final int SLOAD_OPCODE = 0x54;
+  private static final int SSTORE_OPCODE = 0x55;
   private static final int SELFDESTRUCT_OPCODE = 0xFF;
   private static final int CALL_OPCODE = 0xF1;
   private static final int CALLCODE_OPCODE = 0xF2;
@@ -45,6 +49,8 @@ public class AccessListOperationTracer implements OperationTracer {
 
   private final Set<Address> excludedAddresses;
   private final Set<Address> touchedAddresses = new TreeSet<>();
+  // the EVM removes the slots of a reverted call from the warm slots
+  private final Set<AddressStorageSlotKey> accessedSlots = new HashSet<>();
 
   private UndoSet<AddressStorageSlotKey> warmedUpStorage;
 
@@ -69,6 +75,13 @@ public class AccessListOperationTracer implements OperationTracer {
           touch(Words.toAddress(frame.getStackItem(1)));
         }
       }
+      case SLOAD_OPCODE, SSTORE_OPCODE -> {
+        if (frame.stackSize() >= 1) {
+          accessedSlots.add(
+              new AddressStorageSlotKey(
+                  frame.getRecipientAddress(), UInt256.fromBytes(frame.getStackItem(0))));
+        }
+      }
       default -> {}
     }
   }
@@ -90,19 +103,19 @@ public class AccessListOperationTracer implements OperationTracer {
    * @return the access list
    */
   public List<AccessListEntry> getAccessList() {
-    final boolean hasWarmedUpStorage = warmedUpStorage != null && !warmedUpStorage.isEmpty();
-    if (!hasWarmedUpStorage && touchedAddresses.isEmpty()) {
+    final Set<AddressStorageSlotKey> slots = new HashSet<>(accessedSlots);
+    if (warmedUpStorage != null) {
+      slots.addAll(warmedUpStorage);
+    }
+    if (slots.isEmpty() && touchedAddresses.isEmpty()) {
       return List.of();
     }
     final TreeMap<Address, List<Bytes32>> storageKeysByAddress = new TreeMap<>();
-    if (hasWarmedUpStorage) {
-      warmedUpStorage.forEach(
-          transientStorageKey -> {
-            final Address address = transientStorageKey.address();
-            final Bytes32 slot = transientStorageKey.slot();
-            storageKeysByAddress.computeIfAbsent(address, _ -> new ArrayList<>()).add(slot);
-          });
-    }
+    slots.forEach(
+        storageKey ->
+            storageKeysByAddress
+                .computeIfAbsent(storageKey.address(), _ -> new ArrayList<>())
+                .add(storageKey.slot()));
     for (final Address address : touchedAddresses) {
       storageKeysByAddress.computeIfAbsent(address, _ -> new ArrayList<>());
     }

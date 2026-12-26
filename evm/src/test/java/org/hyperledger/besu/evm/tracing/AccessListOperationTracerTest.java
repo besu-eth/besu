@@ -21,6 +21,11 @@ import static org.mockito.Mockito.when;
 import org.hyperledger.besu.collections.undo.UndoSet;
 import org.hyperledger.besu.datatypes.AccessListEntry;
 import org.hyperledger.besu.datatypes.Address;
+import org.hyperledger.besu.datatypes.Wei;
+import org.hyperledger.besu.evm.EvmSpecVersion;
+import org.hyperledger.besu.evm.fluent.EVMExecutor;
+import org.hyperledger.besu.evm.fluent.EvmSpec;
+import org.hyperledger.besu.evm.fluent.SimpleWorld;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.internal.AddressStorageSlotKey;
 import org.hyperledger.besu.evm.operation.Operation;
@@ -30,6 +35,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
+import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -153,11 +159,50 @@ class AccessListOperationTracerTest {
     warmedUpStorage.add(new AddressStorageSlotKey(STORAGE_ADDRESS, slot));
     mockOperation(0x54, 1);
     when(frame.getStackItem(0)).thenReturn(slot);
+    when(frame.getRecipientAddress()).thenReturn(STORAGE_ADDRESS);
 
     tracer.tracePreExecution(frame);
     tracer.tracePostExecution(frame, mock(OperationResult.class));
 
     assertThat(tracer.getAccessList())
         .containsExactly(new AccessListEntry(STORAGE_ADDRESS, List.of(slot)));
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "0x5f54505f5ffd", // SLOAD(0), then REVERT
+        "0x5f5f555f5ffd" // SSTORE(0, 0), then REVERT
+      })
+  void slotAccessedInRevertedCallIsIncluded(final String code) {
+    final SimpleWorld world = new SimpleWorld();
+    world.createAccount(TARGET, 0, Wei.ZERO).setCode(Bytes.fromHexString(code));
+    final AccessListOperationTracer tracer = AccessListOperationTracer.create();
+
+    // CALL(TARGET), then STOP
+    execute("0x5f5f5f5f5f63deadbe025af100", world, tracer);
+
+    assertThat(tracer.getAccessList())
+        .containsExactly(new AccessListEntry(TARGET, List.of(Bytes32.ZERO)));
+  }
+
+  @Test
+  void slotAccessedInRevertedTransactionIsIncluded() {
+    final AccessListOperationTracer tracer = AccessListOperationTracer.create();
+
+    // SLOAD(0), then REVERT
+    execute("0x5f54505f5ffd", new SimpleWorld(), tracer);
+
+    assertThat(tracer.getAccessList())
+        .containsExactly(new AccessListEntry(STORAGE_ADDRESS, List.of(Bytes32.ZERO)));
+  }
+
+  private static void execute(
+      final String code, final SimpleWorld world, final AccessListOperationTracer tracer) {
+    new EVMExecutor(EvmSpec.evmSpec(EvmSpecVersion.OSAKA))
+        .worldUpdater(world.updater())
+        .gas(100_000)
+        .tracer(tracer)
+        .execute(Bytes.fromHexString(code), Bytes.EMPTY, Wei.ZERO, STORAGE_ADDRESS);
   }
 }
