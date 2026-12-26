@@ -24,6 +24,7 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType;
 import org.hyperledger.besu.ethereum.api.query.BlockchainQueries;
 import org.hyperledger.besu.ethereum.api.query.LogsQuery;
 import org.hyperledger.besu.ethereum.chain.BlockAddedEvent;
+import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.LogWithMetadata;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPool;
@@ -139,15 +140,17 @@ public class FilterManager extends AbstractVerticle {
   }
 
   public void recordBlockEvent(final BlockAddedEvent event) {
-    final Hash blockHash = event.getHeader().getHash();
     final Collection<BlockFilter> blockFilters =
         filterRepository.getFiltersOfType(BlockFilter.class);
-    blockFilters.forEach(
-        filter -> {
-          synchronized (filter) {
-            filter.addBlockHash(blockHash);
-          }
-        });
+    if (event.isNewCanonicalHead() && !blockFilters.isEmpty()) {
+      final List<Hash> blockHashes = newCanonicalBlockHashes(event);
+      blockFilters.forEach(
+          filter -> {
+            synchronized (filter) {
+              blockHashes.forEach(filter::addBlockHash);
+            }
+          });
+    }
 
     // a reorg's logs span many blocks, so the head's number and bloom can't filter them
     final boolean chainReorg = event.getEventType() == EventType.CHAIN_REORG;
@@ -178,6 +181,26 @@ public class FilterManager extends AbstractVerticle {
                     }));
     matchingLogsByFilter.forEach(
         (filter, matchingLogs) -> filter.addLogs(Collections.unmodifiableList(matchingLogs)));
+  }
+
+  /** The hashes of the blocks that the event adds to the canonical chain, oldest first. */
+  private List<Hash> newCanonicalBlockHashes(final BlockAddedEvent event) {
+    BlockHeader header = event.getHeader();
+    if (event.getEventType() == EventType.HEAD_ADVANCED) {
+      return List.of(header.getHash());
+    }
+
+    final List<Hash> blockHashes = new ArrayList<>();
+    while (!header.getHash().equals(event.getCommonAncestorHash())) {
+      blockHashes.add(header.getHash());
+      header =
+          blockchainQueries
+              .getBlockchain()
+              .getBlockHeader(header.getParentHash())
+              .orElseThrow(() -> new IllegalStateException("The block was on an orphaned chain."));
+    }
+    Collections.reverse(blockHashes);
+    return blockHashes;
   }
 
   private static boolean toBlockIncludes(final LogFilter filter, final long blockNumber) {
