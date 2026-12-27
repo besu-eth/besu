@@ -75,11 +75,11 @@ public class InnerNodeDiscoveryManager<V> extends StoredNodeFactory<V> {
     // Bonsai healing always supplies a location; Bytes.EMPTY is the root. Do not coerce null to
     // EMPTY or a missing location would be treated as the root path.
     final Bytes resolvedLocation = Objects.requireNonNull(location, "location");
-    if (isInRange(Bytes.concatenate(resolvedLocation, Bytes.of(0)), startKeyPath, endKeyPath)) {
+    if (isInRange(TrieBytes.concat(resolvedLocation, path), startKeyPath, endKeyPath)) {
       innerNodes.add(
           ImmutableInnerNode.builder()
               .location(resolvedLocation)
-              .path(Bytes.of(0, CompactEncoding.LEAF_TERMINATOR))
+              .path(TrieBytes.append(path, CompactEncoding.LEAF_TERMINATOR))
               .build());
     }
     return vNode;
