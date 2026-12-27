@@ -18,17 +18,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.hyperledger.besu.ethereum.eth.transactions.TransactionPoolConfiguration.Implementation.LAYERED;
 import static org.hyperledger.besu.ethereum.eth.transactions.TransactionPoolConfiguration.Implementation.LEGACY;
 import static org.hyperledger.besu.ethereum.eth.transactions.TransactionPoolConfiguration.Implementation.SEQUENCED;
-import static org.hyperledger.besu.plugin.services.storage.rocksdb.configuration.RocksDBCLIOptions.GIB;
 import static org.mockito.Mockito.mock;
 
 import org.hyperledger.besu.cli.config.InternalProfileName;
 import org.hyperledger.besu.ethereum.chain.ChainDataPruner.ChainPruningStrategy;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
-import org.hyperledger.besu.plugin.services.storage.rocksdb.configuration.RocksDBCLIOptions;
 
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -165,13 +166,36 @@ class ConfigurationOverviewBuilderTest {
   }
 
   @Test
-  void setHighSpecEnabled() {
-    final String highSpecNotEnabled = builder.build();
-    assertThat(highSpecNotEnabled).doesNotContain("Experimental high spec configuration enabled");
+  void setPluginConfigurationOverview() {
+    final String noPluginLines = builder.build();
+    assertThat(noPluginLines).doesNotContain("rocksdb:");
 
-    builder.setHighSpecEnabled();
-    final String highSpecEnabled = builder.build();
-    assertThat(highSpecEnabled).contains("Experimental high spec configuration enabled");
+    builder.setPluginConfigurationOverview(
+        Map.of(
+            "rocksdb",
+            List.of(
+                "RocksDB max open files: 4096 (set)",
+                "Experimental high spec configuration enabled")));
+    final String pluginLines = builder.build();
+    assertThat(pluginLines)
+        .contains("rocksdb:")
+        .contains("RocksDB max open files: 4096 (set)")
+        .contains("Experimental high spec configuration enabled");
+  }
+
+  @Test
+  void pluginConfigurationOverviewPrintsEachPluginUnderItsNameInOrder() {
+    final Map<String, List<String>> overview = new LinkedHashMap<>();
+    overview.put("first", List.of("one"));
+    overview.put("second", List.of("two", "three"));
+    builder.setPluginConfigurationOverview(overview);
+
+    final String built = builder.build();
+
+    assertThat(built.indexOf("first:")).isLessThan(built.indexOf("one"));
+    assertThat(built.indexOf("one")).isLessThan(built.indexOf("second:"));
+    assertThat(built.indexOf("second:")).isLessThan(built.indexOf("two"));
+    assertThat(built.indexOf("two")).isLessThan(built.indexOf("three"));
   }
 
   @Test
@@ -356,30 +380,5 @@ class ConfigurationOverviewBuilderTest {
         .contains("BAL pruning enabled (retained BALs: 50000)")
         .doesNotContain("blocks:")
         .doesNotContain(";");
-  }
-
-  @Test
-  void setRocksDbMaxOpenFilesDerived() {
-    builder.setRocksDbMaxOpenFiles(9200, false);
-    builder.setRocksDbMaxOpenFilesDerivation(
-        new RocksDBCLIOptions.MaxOpenFilesDerivation(32L * GIB, 8L * GIB, GIB / 2, 12L * GIB));
-    final String overview = builder.build();
-    assertThat(overview)
-        .contains("RocksDB max open files: 9200 (derived)")
-        .contains("  32.00 GB memory - 8.00 GB max heap - 0.50 GB caches - 12.00 GB reserve");
-  }
-
-  @Test
-  void setRocksDbMaxOpenFilesDefault() {
-    builder.setRocksDbMaxOpenFiles(1024, false);
-    final String overview = builder.build();
-    assertThat(overview).contains("RocksDB max open files: 1024 (default)");
-  }
-
-  @Test
-  void setRocksDbMaxOpenFilesSet() {
-    builder.setRocksDbMaxOpenFiles(2048, true);
-    final String overview = builder.build();
-    assertThat(overview).contains("RocksDB max open files: 2048 (set)");
   }
 }
