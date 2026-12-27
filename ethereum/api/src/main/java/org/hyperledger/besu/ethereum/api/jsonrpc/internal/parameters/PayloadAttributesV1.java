@@ -32,10 +32,7 @@ public sealed class PayloadAttributesV1 permits PayloadAttributesV2 {
       @JsonProperty("timestamp") final String timestamp,
       @JsonProperty("prevRandao") final String prevRandao,
       @JsonProperty("suggestedFeeRecipient") final String suggestedFeeRecipient) {
-    // uint64 QUANTITY: require a 0x-prefixed hex string. Without the prefix, Jackson turns a JSON
-    // number into a decimal digit string and UInt64.fromHexString would read those digits as hex
-    // (e.g. 1793629250 -> 0x1793629250). Larger-than-Long.MAX_VALUE values are carried as negative
-    // longs and compared unsigned, as the engine_newPayload payload fields are.
+    // Full uint64 range: values above Long.MAX_VALUE become negative longs, compared unsigned.
     this.timestamp = QuantityJson.parseUint64(timestamp);
     this.prevRandao = Bytes32.fromHexString(prevRandao);
     this.suggestedFeeRecipient = Address.fromHexString(suggestedFeeRecipient);

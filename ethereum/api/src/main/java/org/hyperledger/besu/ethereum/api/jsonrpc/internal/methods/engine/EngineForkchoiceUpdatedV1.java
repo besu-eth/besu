@@ -355,9 +355,6 @@ public sealed class EngineForkchoiceUpdatedV1<
           requestContext.getOptionalParameter(
               1, getPayloadAttributesClass(), FAIL_ON_UNKNOWN_BUT_NULL);
     } catch (JsonRpcParameter.JsonRpcParameterException e) {
-      // Spec: malformed payloadAttributes (including a non-QUANTITY timestamp) -> -38003, but only
-      // after forkchoiceState has been applied successfully. Defer the error so updateForkChoice
-      // still runs.
       deferredPayloadAttributesError = getInvalidPayloadAttributesError();
       logger()
           .debug(

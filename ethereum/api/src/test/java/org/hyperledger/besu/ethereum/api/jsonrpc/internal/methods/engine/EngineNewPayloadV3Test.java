@@ -285,6 +285,23 @@ public class EngineNewPayloadV3Test extends EngineNewPayloadV2Test {
   }
 
   @Test
+  public void shouldRejectExcessBlobGasQuantityWithLeadingZeros() {
+    final BlockHeader blockHeader =
+        setupPayloadV3(
+            getMinSupportedTimestamp(),
+            new BlockProcessingResult(Optional.of(new BlockProcessingOutputs(null, List.of()))),
+            BlobGas.ONE,
+            100L);
+    final Map<String, Object> payload =
+        mockEnginePayloadParam(blockHeader, emptyList(), BlobGas.ONE, 100L);
+    payload.put("excessBlobGas", "0x01");
+
+    final JsonRpcError jsonRpcError = fromErrorResp(resp(requestParams(payload)));
+    assertThat(jsonRpcError.getCode()).isEqualTo(INVALID_PARAMS.getCode());
+    verify(engineCallListener, times(1)).executionEngineCalled();
+  }
+
+  @Test
   public void shouldRejectTransactionsWithFullBlobs() {
     BlobGas excessBlobGas = BlobGas.ONE;
     Long blobGasUsed = 100L;
@@ -523,7 +540,7 @@ public class EngineNewPayloadV3Test extends EngineNewPayloadV2Test {
       param.remove("blobGasUsed");
     }
     if (excessBlobGas != null) {
-      param.put("excessBlobGas", excessBlobGas.toHexString());
+      param.put("excessBlobGas", excessBlobGas.toShortHexString());
     } else {
       param.remove("excessBlobGas");
     }
@@ -537,7 +554,7 @@ public class EngineNewPayloadV3Test extends EngineNewPayloadV2Test {
     payload.put(
         "blobGasUsed",
         Bytes.ofUnsignedLong(header.getBlobGasUsed().orElse(0L)).toQuantityHexString());
-    payload.put("excessBlobGas", header.getExcessBlobGas().orElse(BlobGas.ZERO).toHexString());
+    payload.put("excessBlobGas", header.getExcessBlobGas().orElse(BlobGas.ZERO).toShortHexString());
   }
 
   @Override

@@ -32,9 +32,9 @@ public final class QuantityJson {
   private static final UInt64 LONG_MAX_VALUE = UInt64.valueOf(Long.MAX_VALUE);
 
   /**
-   * Engine {@code uint64} QUANTITY: {@code 0x}-prefixed hex, no leading zeros except {@code 0x0}, at
-   * most 16 hex digits ({@code ^0x(0|[1-9a-fA-F][0-9a-fA-F]{0,15})$}). Hex digits may be upper or
-   * lower case. The OpenRPC base QUANTITY type is lower-case only; this pattern is intentionally
+   * Engine {@code uint64} QUANTITY: {@code 0x}-prefixed hex, no leading zeros except {@code 0x0},
+   * at most 16 hex digits ({@code ^0x(0|[1-9a-fA-F][0-9a-fA-F]{0,15})$}). Hex digits may be upper
+   * or lower case. The OpenRPC base QUANTITY type is lower-case only; this pattern is intentionally
    * more permissive on digit case for Engine inputs.
    */
   private static final Pattern UINT64_QUANTITY =
