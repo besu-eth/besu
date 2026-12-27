@@ -243,7 +243,7 @@ public class AmsterdamAcceptanceTestHelper {
     if (maybeTimeStamp.isPresent()) {
       forkChoiceRequest +=
           "    ,{"
-              + "      \"timestamp\": \""
+              + "      \"timestamp\": \"0x"
               + Long.toHexString(maybeTimeStamp.get())
               + "\","
               + "      \"prevRandao\": \"0x0000000000000000000000000000000000000000000000000000000000000000\","

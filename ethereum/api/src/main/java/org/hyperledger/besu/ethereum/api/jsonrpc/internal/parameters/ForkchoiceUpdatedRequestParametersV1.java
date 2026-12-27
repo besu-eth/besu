@@ -14,23 +14,39 @@
  */
 package org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters;
 
+import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType;
+
 import java.util.Optional;
 
 public sealed class ForkchoiceUpdatedRequestParametersV1<PA extends PayloadAttributesV1>
     permits ForkchoiceUpdatedRequestParametersV2 {
   private final ForkchoiceStateV1 forkchoiceState;
   private final PA payloadAttributes;
+  // Non-null when payloadAttributes were present but failed to decode (e.g. non-QUANTITY
+  // timestamp). The Engine API requires applying forkchoice before processing attributes, so this
+  // error is returned only after a successful forkchoice update.
+  private final RpcErrorType deferredPayloadAttributesError;
 
   public ForkchoiceUpdatedRequestParametersV1(
       final ForkchoiceStateV1 forkchoiceState, final Optional<PA> payloadAttributes) {
+    this(forkchoiceState, payloadAttributes, null);
+  }
+
+  public ForkchoiceUpdatedRequestParametersV1(
+      final ForkchoiceStateV1 forkchoiceState,
+      final Optional<PA> payloadAttributes,
+      final RpcErrorType deferredPayloadAttributesError) {
     this.forkchoiceState = forkchoiceState;
     this.payloadAttributes = payloadAttributes.orElse(null);
+    this.deferredPayloadAttributesError = deferredPayloadAttributesError;
   }
 
   public ForkchoiceUpdatedRequestParametersV1(
       final ForkchoiceUpdatedRequestParametersV1<? extends PA> requestParameters) {
     this.forkchoiceState = requestParameters.forkchoiceState();
     this.payloadAttributes = requestParameters.payloadAttributes().orElse(null);
+    this.deferredPayloadAttributesError =
+        requestParameters.deferredPayloadAttributesError().orElse(null);
   }
 
   public ForkchoiceStateV1 forkchoiceState() {
@@ -39,5 +55,9 @@ public sealed class ForkchoiceUpdatedRequestParametersV1<PA extends PayloadAttri
 
   public Optional<PA> payloadAttributes() {
     return Optional.ofNullable(payloadAttributes);
+  }
+
+  public Optional<RpcErrorType> deferredPayloadAttributesError() {
+    return Optional.ofNullable(deferredPayloadAttributesError);
   }
 }

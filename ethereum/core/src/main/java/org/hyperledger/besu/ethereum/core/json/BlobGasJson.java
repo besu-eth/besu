@@ -56,7 +56,8 @@ public final class BlobGasJson {
     @Override
     public BlobGas deserialize(final JsonParser jsonParser, final DeserializationContext context)
         throws IOException {
-      return BlobGas.fromHexString(jsonParser.getCodec().readValue(jsonParser, String.class));
+      return BlobGas.of(
+          QuantityJson.parseUint64Value(jsonParser.getCodec().readValue(jsonParser, String.class)));
     }
   }
 }

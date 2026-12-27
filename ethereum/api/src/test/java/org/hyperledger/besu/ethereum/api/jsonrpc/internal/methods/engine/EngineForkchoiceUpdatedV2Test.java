@@ -105,12 +105,14 @@ public class EngineForkchoiceUpdatedV2Test extends EngineForkchoiceUpdatedV1Test
 
   @Override
   protected Object validPayloadAttributesForBlock(final BlockHeader head) {
-    // if called with a timestamp before, Shanghai should behave like V1. The timestamp is a uint64
-    // carried in a long, so it must be compared unsigned.
+    // Before Shanghai the method still decodes PayloadAttributesV2, and withdrawals must be null.
+    // Returning PayloadAttributesV1 makes the request converter re-serialize the timestamp as a
+    // JSON number, which the QUANTITY parser rejects. The timestamp is a uint64 carried in a long,
+    // so it must be compared unsigned.
     if (Long.compareUnsigned(head.getTimestamp(), withdrawalsEnabledTimestamp) < 0) {
       when(protocolSpec.getWithdrawalsValidator())
           .thenReturn(new WithdrawalsValidator.ProhibitedWithdrawals());
-      return super.validPayloadAttributesForBlock(head);
+      return payloadAttributesWithNullWithdrawalsForBlock(head);
     }
     return validPayloadAttributesForBlockV2(head);
   }
@@ -125,11 +127,15 @@ public class EngineForkchoiceUpdatedV2Test extends EngineForkchoiceUpdatedV1Test
 
   @Override
   protected Object invalidTimestampPayloadAttributesForBlock(final BlockHeader head) {
+    // Payload timestamp equals the head timestamp, so it is not greater. Before Shanghai that
+    // timestamp is still pre-Shanghai and withdrawals must be null.
+    final boolean beforeShanghai =
+        Long.compareUnsigned(head.getTimestamp(), withdrawalsEnabledTimestamp) < 0;
     return new PayloadAttributesV2(
         Quantity.create(head.getTimestamp()),
         Bytes32.fromHexStringLenient("0xDEADBEEF").toHexString(),
         Address.ECREC.toString(),
-        emptyList());
+        beforeShanghai ? null : emptyList());
   }
 
   // ---- V2-specific tests ----

@@ -17,7 +17,11 @@ package org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods.engine;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hyperledger.besu.datatypes.HardforkId.MainnetHardforkId.AMSTERDAM;
 import static org.hyperledger.besu.datatypes.HardforkId.MainnetHardforkId.CANCUN;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
@@ -36,6 +40,8 @@ import org.hyperledger.besu.ethereum.eth.manager.EthPeers;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 
 import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
 
@@ -43,6 +49,8 @@ import org.apache.tuweni.bytes.Bytes32;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 @ExtendWith(MockitoExtension.class)
@@ -125,6 +133,36 @@ public class EngineForkchoiceUpdatedV3Test extends EngineForkchoiceUpdatedV2Test
   }
 
   // ---- V3-specific tests ----
+
+  @ParameterizedTest
+  @ValueSource(strings = {"number", "decimalString", "leadingZeros"})
+  public void shouldReturnInvalidPayloadAttributesForNonQuantityTimestamp(final String form) {
+    // Regression for #12026: a decimal timestamp must not be read as hex digits.
+    // Engine API: apply forkchoice first, then reject payloadAttributes with -38003 (do not build).
+    final BlockHeader mockHeader = setupValidForkchoiceUpdate();
+    final Object timestamp =
+        switch (form) {
+          case "number" -> 1793629250L;
+          case "decimalString" -> "1793629250";
+          case "leadingZeros" -> "0x0" + Long.toHexString(mockHeader.getTimestamp() + 1);
+          default -> throw new IllegalArgumentException(form);
+        };
+    final Map<String, Object> attrs = new LinkedHashMap<>();
+    attrs.put("timestamp", timestamp);
+    attrs.put("prevRandao", Bytes32.fromHexStringLenient("0xDEADBEEF").toHexString());
+    attrs.put("suggestedFeeRecipient", Address.ECREC.toString());
+    attrs.put("withdrawals", Collections.emptyList());
+    attrs.put("parentBeaconBlockRoot", Bytes32.ZERO.toHexString());
+
+    final JsonRpcResponse resp =
+        resp(
+            new ForkchoiceStateV1(mockHeader.getBlockHash(), Hash.ZERO, Hash.ZERO),
+            Optional.of(attrs));
+
+    assertInvalidForkchoiceState(resp, RpcErrorType.INVALID_PAYLOAD_ATTRIBUTES);
+    verify(mergeCoordinator, times(1)).updateForkChoice(any(), any(), any());
+    verify(mergeCoordinator, never()).preparePayload(any());
+  }
 
   @Test
   public void shouldReturnUnsupportedForkIfBlockTimestampIsBeforeSupportedForkWindow() {
