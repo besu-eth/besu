@@ -32,8 +32,11 @@ import java.util.Collections;
 import java.util.List;
 import java.util.stream.Stream;
 
+import com.google.common.collect.Collections2;
 import com.google.common.collect.ImmutableMap;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 
 public class DebugMetricsTest {
 
@@ -114,6 +117,27 @@ public class DebugMetricsTest {
                         ImmutableMap.of(
                             "value", 2.0,
                             "c", 3.0))))));
+  }
+
+  @ParameterizedTest
+  @MethodSource("nestedObservations")
+  void shouldPreserveNestedObservationsInAnyOrder(final List<Observation> observations) {
+    when(metricsSystem.streamObservations()).thenReturn(observations.stream());
+
+    final var b = ImmutableMap.of("value", 2.0, "c", 3.0);
+    final var a = ImmutableMap.of("value", 1.0, "b", b);
+    final var metric = ImmutableMap.of("value", 0.0, "a", a);
+    assertResponse(ImmutableMap.of(BLOCKCHAIN.getName(), ImmutableMap.of("nested_metric", metric)));
+  }
+
+  private static Stream<List<Observation>> nestedObservations() {
+    return Collections2.permutations(
+        List.of(
+            new Observation(BLOCKCHAIN, "nested_metric", 0.0, List.of()),
+            new Observation(BLOCKCHAIN, "nested_metric", 1.0, List.of("a")),
+            new Observation(BLOCKCHAIN, "nested_metric", 2.0, List.of("a", "b")),
+            new Observation(BLOCKCHAIN, "nested_metric", 3.0, List.of("a", "b", "c"))))
+        .stream();
   }
 
   private void assertResponse(final ImmutableMap<String, Object> expectedResponse) {
