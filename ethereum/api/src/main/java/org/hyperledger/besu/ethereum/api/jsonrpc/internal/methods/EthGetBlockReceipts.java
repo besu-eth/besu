@@ -20,6 +20,7 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.internal.JsonRpcRequestContext;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.exception.InvalidJsonRpcParameters;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.BlockParameterOrBlockHash;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.JsonRpcParameter.JsonRpcParameterException;
+import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcErrorResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.BlockReceiptsResult;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.TransactionReceiptResult;
@@ -30,8 +31,8 @@ import org.hyperledger.besu.ethereum.api.query.TransactionReceiptWithMetadata;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
 import org.hyperledger.besu.ethereum.mainnet.TransactionReceiptType;
 
-import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.stream.Collectors;
 
 import com.google.common.base.Suppliers;
@@ -69,19 +70,26 @@ public class EthGetBlockReceipts extends AbstractBlockParameterOrBlockHashMethod
 
   @Override
   protected Object resultByBlockHash(final JsonRpcRequestContext request, final Hash blockHash) {
-    return getBlockReceiptsResult(blockHash);
+    final BlockchainQueries queries = blockchainQueries.get();
+    final Optional<List<TransactionReceiptWithMetadata>> maybeReceipts =
+        queries.transactionReceiptsByBlockHash(blockHash, protocolSchedule);
+    if (maybeReceipts.isEmpty()) {
+      // A known header without its body or receipts means the block data was pruned or is missing
+      return queries.getBlockHeaderByHash(blockHash).isPresent()
+          ? new JsonRpcErrorResponse(
+              request.getRequest().getId(), RpcErrorType.PRUNED_HISTORY_UNAVAILABLE)
+          : null;
+    }
+    return getBlockReceiptsResult(maybeReceipts.get());
   }
 
   /*
-   * For a given block, get receipts of transactions in the block and if they exist, wrap in transaction receipts of the correct type
+   * Wraps the receipts of a block in transaction receipts of the correct type
    */
-  private BlockReceiptsResult getBlockReceiptsResult(final Hash blockHash) {
+  private BlockReceiptsResult getBlockReceiptsResult(
+      final List<TransactionReceiptWithMetadata> receipts) {
     final List<TransactionReceiptResult> receiptList =
-        blockchainQueries
-            .get()
-            .transactionReceiptsByBlockHash(blockHash, protocolSchedule)
-            .orElse(new ArrayList<TransactionReceiptWithMetadata>())
-            .stream()
+        receipts.stream()
             .map(
                 receipt ->
                     receipt.getReceipt().getTransactionReceiptType() == TransactionReceiptType.ROOT

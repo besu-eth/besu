@@ -16,7 +16,7 @@ package org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.hyperledger.besu.ethereum.core.InMemoryKeyValueStorageProvider.createInMemoryBlockchain;
+import static org.hyperledger.besu.ethereum.core.InMemoryKeyValueStorageProvider.createInMemoryVariablesStorage;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
@@ -25,21 +25,29 @@ import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.JsonRpcRequest;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.JsonRpcRequestContext;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.exception.InvalidJsonRpcParameters;
+import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcErrorResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcSuccessResponse;
+import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.BlockReceiptsResult;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.TransactionReceiptLogResult;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.TransactionReceiptResult;
 import org.hyperledger.besu.ethereum.api.query.BlockchainQueries;
 import org.hyperledger.besu.ethereum.api.query.TransactionReceiptWithMetadata;
+import org.hyperledger.besu.ethereum.chain.BlockchainStorage;
+import org.hyperledger.besu.ethereum.chain.DefaultBlockchain;
 import org.hyperledger.besu.ethereum.chain.MutableBlockchain;
 import org.hyperledger.besu.ethereum.core.Block;
 import org.hyperledger.besu.ethereum.core.BlockDataGenerator;
 import org.hyperledger.besu.ethereum.core.MiningConfiguration;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.TransactionReceipt;
+import org.hyperledger.besu.ethereum.mainnet.MainnetBlockHeaderFunctions;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
+import org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueStoragePrefixedKeyBlockchainStorage;
 import org.hyperledger.besu.ethereum.worldstate.WorldStateArchive;
+import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
+import org.hyperledger.besu.services.kvstore.InMemoryKeyValueStorage;
 
 import java.util.List;
 
@@ -61,6 +69,7 @@ public class EthGetBlockReceiptsTest {
 
   @Mock private BlockchainQueries blockchainQueries;
   @Mock private WorldStateArchive worldStateArchive;
+  private BlockchainStorage blockchainStorage;
   private MutableBlockchain blockchain;
   private static final BlockDataGenerator blockDataGenerator = new BlockDataGenerator();
   private EthGetBlockReceipts method;
@@ -69,7 +78,15 @@ public class EthGetBlockReceiptsTest {
 
   @BeforeEach
   public void setUp() {
-    blockchain = createInMemoryBlockchain(blockDataGenerator.genesisBlock());
+    blockchainStorage =
+        new KeyValueStoragePrefixedKeyBlockchainStorage(
+            new InMemoryKeyValueStorage(),
+            createInMemoryVariablesStorage(),
+            new MainnetBlockHeaderFunctions(),
+            false);
+    blockchain =
+        DefaultBlockchain.createMutable(
+            blockDataGenerator.genesisBlock(), blockchainStorage, new NoOpMetricsSystem(), 0);
 
     for (int i = 1; i < BLOCKCHAIN_LENGTH; i++) {
       final BlockDataGenerator.BlockOptions options =
@@ -244,6 +261,29 @@ public class EthGetBlockReceiptsTest {
         assertThat(logResult.isRemoved()).isTrue();
       }
     }
+  }
+
+  @Test
+  public void prunedHistoryUnavailableWhenBlockBodyAndReceiptsArePruned() {
+    final Hash blockHash = blockchain.getBlockHashByNumber(1).orElseThrow();
+    pruneBodyAndReceipts(blockHash);
+
+    final JsonRpcResponse expected =
+        new JsonRpcErrorResponse(null, RpcErrorType.PRUNED_HISTORY_UNAVAILABLE);
+    assertThat(method.response(requestWithParams("0x1")))
+        .usingRecursiveComparison()
+        .isEqualTo(expected);
+    assertThat(method.response(requestWithParams(blockHash.toString())))
+        .usingRecursiveComparison()
+        .isEqualTo(expected);
+  }
+
+  private void pruneBodyAndReceipts(final Hash blockHash) {
+    // Pre-merge history pruning keeps the header and removes the body and the receipts
+    final BlockchainStorage.Updater updater = blockchainStorage.updater();
+    updater.removeBlockBody(blockHash);
+    updater.removeTransactionReceipts(blockHash);
+    updater.commit();
   }
 
   private JsonRpcRequestContext requestWithParams(final Object... params) {

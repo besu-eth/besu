@@ -711,8 +711,12 @@ public class BlockchainQueries {
     final BlockHeader header = block.get().getHeader();
     final List<Transaction> transactions = block.get().getBody().getTransactions();
 
-    final List<TransactionReceipt> transactionReceipts =
-        blockchain.getTxReceipts(blockHash).orElseThrow();
+    final Optional<List<TransactionReceipt>> maybeTransactionReceipts =
+        blockchain.getTxReceipts(blockHash);
+    if (maybeTransactionReceipts.isEmpty()) {
+      return Optional.empty();
+    }
+    final List<TransactionReceipt> transactionReceipts = maybeTransactionReceipts.get();
 
     final boolean removed = !blockchain.blockIsOnCanonicalChain(blockHash);
     long cumulativeGasUsedUntilTx = 0;
@@ -879,6 +883,8 @@ public class BlockchainQueries {
    *     topics is non-empty, the topic at this index must match one of the values in the set.
    * @param isQueryAlive Whether the backend query should stay alive.
    * @return The set of logs matching the given constraints.
+   * @throws PrunedHistoryUnavailableException if a block in the range could match but its body or
+   *     receipts are not stored.
    */
   public List<LogWithMetadata> matchingLogs(
       final long fromBlockNumber,
@@ -909,6 +915,8 @@ public class BlockchainQueries {
                             query,
                             cacheFile,
                             isQueryAlive);
+                      } catch (final PrunedHistoryUnavailableException e) {
+                        throw e;
                       } catch (final Exception e) {
                         throw new RuntimeException(e);
                       }
@@ -923,6 +931,8 @@ public class BlockchainQueries {
         currentStep = nextStep;
       }
       return result;
+    } catch (final PrunedHistoryUnavailableException e) {
+      throw e;
     } catch (final Exception e) {
       throw new IllegalStateException("Error retrieving matching logs", e);
     }
@@ -991,7 +1001,7 @@ public class BlockchainQueries {
       if (blockHeader.isEmpty()) {
         return Collections.emptyList();
       }
-      // receipts and transactions should exist if the header exists, so throwing is ok.
+      // Both throw PrunedHistoryUnavailableException if the body or receipts are not stored
       final List<TransactionReceipt> receipts = getReceipts(blockHash, isQueryAlive);
       final List<Transaction> transactions = getTransactions(blockHash, isQueryAlive);
       final long number = blockHeader.get().getNumber();
@@ -1023,6 +1033,8 @@ public class BlockchainQueries {
           .flatMap(Collection::stream)
           .filter(query::matches)
           .collect(Collectors.toList());
+    } catch (final PrunedHistoryUnavailableException e) {
+      throw e;
     } catch (final Exception e) {
       throw new RuntimeException(e);
     }
@@ -1306,7 +1318,7 @@ public class BlockchainQueries {
             blockchain
                 .getBlockBody(blockHash)
                 .map((bb) -> bb.getTransactions())
-                .orElse(Collections.emptyList()),
+                .orElseThrow(() -> new PrunedHistoryUnavailableException(blockHash)),
         isQueryAlive);
   }
 
@@ -1314,7 +1326,10 @@ public class BlockchainQueries {
       final Hash blockHash, final Supplier<Boolean> isQueryAlive) throws Exception {
     return BackendQuery.runIfAlive(
         "matchingLogs - getTxReceipts",
-        () -> blockchain.getTxReceipts(blockHash).orElse(Collections.emptyList()),
+        () ->
+            blockchain
+                .getTxReceipts(blockHash)
+                .orElseThrow(() -> new PrunedHistoryUnavailableException(blockHash)),
         isQueryAlive);
   }
 

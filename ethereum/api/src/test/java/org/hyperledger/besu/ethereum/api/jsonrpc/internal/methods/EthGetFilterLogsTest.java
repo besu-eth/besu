@@ -32,6 +32,7 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcRespon
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcSuccessResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.LogsResult;
+import org.hyperledger.besu.ethereum.api.query.PrunedHistoryUnavailableException;
 import org.hyperledger.besu.ethereum.core.LogWithMetadata;
 
 import java.util.ArrayList;
@@ -118,6 +119,19 @@ public class EthGetFilterLogsTest {
     final JsonRpcResponse expectedResponse =
         new JsonRpcSuccessResponse(null, new LogsResult(logs()));
     when(filterManager.logs(eq("0x1"), any())).thenReturn(logs());
+
+    final JsonRpcResponse response = method.response(request);
+
+    assertThat(response).usingRecursiveComparison().isEqualTo(expectedResponse);
+  }
+
+  @Test
+  public void shouldReturnPrunedHistoryUnavailableWhenFilterRangeHasPrunedReceipts() {
+    final JsonRpcRequestContext request = requestWithFilterId("0x1");
+    final JsonRpcResponse expectedResponse =
+        new JsonRpcErrorResponse(null, RpcErrorType.PRUNED_HISTORY_UNAVAILABLE);
+    when(filterManager.logs(eq("0x1"), any()))
+        .thenThrow(new PrunedHistoryUnavailableException(Hash.ZERO));
 
     final JsonRpcResponse response = method.response(request);
 
