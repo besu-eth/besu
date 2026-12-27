@@ -38,6 +38,8 @@ import org.apache.tuweni.bytes.Bytes32;
 import org.apache.tuweni.units.bigints.UInt256;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 public class WorldStateRangeProofProviderTest {
 
@@ -324,6 +326,38 @@ public class WorldStateRangeProofProviderTest {
     assertThat(
             worldStateProofProvider.isValidRangeProof(
                 continuationKey, MAX_RANGE, rootHash, firstKeyProofs, continuation))
+        .isFalse();
+  }
+
+  @ParameterizedTest
+  @CsvSource({"0x50, 0x5710, 0x5720", "0x57, 0x57a1, 0x57a2"})
+  public void rangeProofValidationSkippedExtensionNode(
+      final String startPrefix, final String firstPrefix, final String secondPrefix) {
+    // The absent start key diverges at an extension with path 7 or 7a under branch child 5.
+    final Bytes32 startKey = Bytes32.rightPad(Bytes.fromHexString(startPrefix));
+    final Bytes32 firstKey = Bytes32.rightPad(Bytes.fromHexString(firstPrefix));
+    final Bytes32 secondKey = Bytes32.rightPad(Bytes.fromHexString(secondPrefix));
+    final Bytes32 lastKey = Bytes32.rightPad(Bytes.of(0x70));
+    final SimpleMerklePatriciaTrie<Bytes, Bytes> trie =
+        new SimpleMerklePatriciaTrie<>(Function.identity());
+    final TreeMap<Bytes32, Bytes> accounts = new TreeMap<>();
+    for (Bytes32 key : List.of(firstKey, secondKey, lastKey)) {
+      trie.put(key, key);
+      accounts.put(key, key);
+    }
+    final Bytes32 rootHash = trie.getRootHash();
+    final List<Bytes> proofs =
+        new ArrayList<>(trie.getValueWithProof(startKey).getProofRelatedNodes());
+    proofs.addAll(trie.getValueWithProof(lastKey).getProofRelatedNodes());
+
+    assertThat(
+            worldStateProofProvider.isValidRangeProof(
+                startKey, lastKey, rootHash, proofs, accounts))
+        .isTrue();
+    // The same boundary proofs must not validate a range missing both keys under the extension.
+    assertThat(
+            worldStateProofProvider.isValidRangeProof(
+                startKey, lastKey, rootHash, proofs, accounts.tailMap(lastKey)))
         .isFalse();
   }
 }
