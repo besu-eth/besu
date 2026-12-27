@@ -14,6 +14,8 @@
  */
 package org.hyperledger.besu.services;
 
+import static com.google.common.base.Preconditions.checkState;
+
 import org.hyperledger.besu.cli.options.JsonRpcHttpOptions;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.api.jsonrpc.JsonRpcConfiguration;
@@ -23,9 +25,11 @@ import org.hyperledger.besu.plugin.CoreConfiguration;
 import org.hyperledger.besu.plugin.rpc.RpcConfiguration;
 import org.hyperledger.besu.plugin.services.BesuConfiguration;
 import org.hyperledger.besu.plugin.services.storage.DataStorageFormat;
+import org.hyperledger.besu.plugin.services.storage.SegmentIdentifier;
 import org.hyperledger.besu.plugin.storage.StorageConfiguration;
 
 import java.nio.file.Path;
+import java.util.List;
 
 /** A concrete implementation of BesuConfiguration which is used in Besu plugin framework. */
 public class BesuConfigurationImpl
@@ -33,6 +37,7 @@ public class BesuConfigurationImpl
   private Path storagePath;
   private Path dataPath;
   private DataStorageConfiguration dataStorageConfiguration;
+  private List<SegmentIdentifier> ignorableSegments = List.of();
 
   // defaults
   private MiningConfiguration miningConfiguration;
@@ -62,6 +67,18 @@ public class BesuConfigurationImpl
   }
 
   /**
+   * Set the segments the node does not use in its configuration
+   *
+   * @param ignorableSegments the segments a storage factory need not create
+   * @return BesuConfigurationImpl instance
+   */
+  public BesuConfigurationImpl withIgnorableSegments(
+      final List<SegmentIdentifier> ignorableSegments) {
+    this.ignorableSegments = List.copyOf(ignorableSegments);
+    return this;
+  }
+
+  /**
    * Set the mining parameters
    *
    * @param miningConfiguration configured mining parameters
@@ -76,12 +93,16 @@ public class BesuConfigurationImpl
    * Set the RPC http options
    *
    * @param rpcHttpOptions configured rpc http options
+   * @param httpTimeoutSec the configured JSON-RPC HTTP request timeout, in seconds
    * @return BesuConfigurationImpl instance
    */
-  public BesuConfigurationImpl withJsonRpcHttpOptions(final JsonRpcHttpOptions rpcHttpOptions) {
+  public BesuConfigurationImpl withJsonRpcHttpOptions(
+      final JsonRpcHttpOptions rpcHttpOptions, final long httpTimeoutSec) {
+    // Runs before option validation: building the full JsonRpcConfiguration here would fail on an
+    // invalid TLS setup before validation reports it. The timeout is not part of this option group.
     this.rpcHttpHost = rpcHttpOptions.getRpcHttpHost();
     this.rpcHttpPort = rpcHttpOptions.getRpcHttpPort();
-    this.rpcHttpTimeoutSec = rpcHttpOptions.jsonRpcConfiguration().getHttpTimeoutSec();
+    this.rpcHttpTimeoutSec = httpTimeoutSec;
     return this;
   }
 
@@ -111,12 +132,20 @@ public class BesuConfigurationImpl
   }
 
   @Override
+  public List<SegmentIdentifier> getIgnorableSegments() {
+    return ignorableSegments;
+  }
+
+  @Override
   public DataStorageFormat getDatabaseFormat() {
     return dataStorageConfiguration.getDataStorageFormat();
   }
 
   @Override
   public Wei getMinGasPrice() {
+    checkState(
+        miningConfiguration != null,
+        "The mining parameters must be set before the min gas price is read");
     return miningConfiguration.getMinTransactionGasPrice();
   }
 

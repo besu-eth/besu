@@ -262,13 +262,13 @@ Xevm-jumpdest-cache-weight-kb=32000
 
 # plugins
 Xplugins-external-enabled=true
+plugins-dir="/plugins"
 plugins=["none"]
 plugin-continue-on-error=false
 plugins-verification-mode="none"
 
 # snapsync
 snapsync-synchronizer-transaction-indexing-enabled=true
-snapsync-synchronizer-pre-checkpoint-headers-only-enabled=true
 snapsync-synchronizer-skip-pre-checkpoint-headers-enabled=false
 
 # history expiry
