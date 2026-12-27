@@ -166,6 +166,16 @@ public class BaseFeePrioritizedTransactions extends AbstractPrioritizedTransacti
   }
 
   @Override
+  protected void releaseSenderBalance(final PendingTransaction pendingTransaction) {
+    senderBalanceChecker.replenish(pendingTransaction);
+  }
+
+  @Override
+  protected void clearSenderBalanceCache() {
+    senderBalanceChecker.clear();
+  }
+
+  @Override
   protected boolean promotionFilter(final PendingTransaction pendingTransaction) {
     // check if the tx is willing to pay at least the base fee
     if (nextBlockBaseFee

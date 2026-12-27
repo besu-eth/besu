@@ -74,6 +74,24 @@ public abstract class AbstractPrioritizedTransactions extends AbstractSequential
   public void reset() {
     super.reset();
     orderByFee.clear();
+    clearSenderBalanceCache();
+  }
+
+  /**
+   * Same-nonce replacement does not go through {@link #canAdd}, so the replaced transaction's
+   * charge is given back in {@link #internalReplaced}. If the replacement stays in this layer,
+   * refill any free slots now so a sender transaction that was waiting on balance is not left until
+   * the next block.
+   */
+  @Override
+  public TransactionAddedResult add(
+      final PendingTransaction pendingTransaction, final int gap, final AddReason addReason) {
+    final TransactionAddedResult addStatus = super.add(pendingTransaction, gap, addReason);
+    if (addStatus.isReplacement()
+        && pendingTransactions.containsKey(pendingTransaction.getHash())) {
+      promoteTransactions();
+    }
+    return addStatus;
   }
 
   @Override
@@ -103,6 +121,7 @@ public abstract class AbstractPrioritizedTransactions extends AbstractSequential
   @Override
   protected void internalReplaced(final PendingTransaction replacedTx) {
     orderByFee.remove(replacedTx);
+    releaseSenderBalance(replacedTx);
   }
 
   private boolean hasPriority(final PendingTransaction pendingTransaction) {
@@ -115,16 +134,15 @@ public abstract class AbstractPrioritizedTransactions extends AbstractSequential
       return false;
     }
 
-    // if it does not pass the promotion filter, then has not priority
-    if (!promotionFilter(pendingTransaction)) {
+    // Capacity is checked before the promotion filter. With the balance check enabled a passing
+    // filter charges the sender, and that charge must not happen for a transaction that then loses
+    // on fee and is not kept in this layer.
+    if (orderByFee.size() >= poolConfig.getMaxPrioritizedTransactions()
+        && compareByFee(pendingTransaction, orderByFee.first()) <= 0) {
       return false;
     }
 
-    // if there is space add it, otherwise check if it has more value than the last one
-    if (orderByFee.size() < poolConfig.getMaxPrioritizedTransactions()) {
-      return true;
-    }
-    return compareByFee(pendingTransaction, orderByFee.first()) > 0;
+    return promotionFilter(pendingTransaction);
   }
 
   @Override
@@ -145,7 +163,14 @@ public abstract class AbstractPrioritizedTransactions extends AbstractSequential
       final PendingTransaction removedTx,
       final LayeredRemovalReason removalReason) {
     orderByFee.remove(removedTx);
+    releaseSenderBalance(removedTx);
   }
+
+  /** Give back a prioritized transaction's sender-balance charge, if it was charged. */
+  protected void releaseSenderBalance(final PendingTransaction pendingTransaction) {}
+
+  /** Drop the per-block sender balance cache. */
+  protected void clearSenderBalanceCache() {}
 
   @Override
   protected void internalPenalize(final PendingTransaction penalizedTx) {
