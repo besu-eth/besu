@@ -27,6 +27,8 @@ import java.util.Map;
 
 public class DebugMetrics implements JsonRpcMethod {
 
+  private static final String VALUE_KEY = "value";
+
   private final ObservableMetricsSystem metricsSystem;
 
   public DebugMetrics(final ObservableMetricsSystem metricsSystem) {
@@ -52,7 +54,7 @@ public class DebugMetrics implements JsonRpcMethod {
     final Map<String, Object> categoryObservations =
         getNextMapLevel(observations, observation.category().getName());
     if (observation.labels().isEmpty()) {
-      categoryObservations.put(observation.metricName(), observation.value());
+      putValue(categoryObservations, observation.metricName(), observation.value());
     } else {
       addLabelledObservation(categoryObservations, observation);
     }
@@ -65,7 +67,15 @@ public class DebugMetrics implements JsonRpcMethod {
     for (int i = 0; i < labels.size() - 1; i++) {
       values = getNextMapLevel(values, labels.get(i));
     }
-    values.put(labels.get(labels.size() - 1), observation.value());
+    putValue(values, labels.getLast(), observation.value());
+  }
+
+  private void putValue(final Map<String, Object> values, final String name, final Object value) {
+    if (values.get(name) instanceof Map<?, ?>) {
+      getNextMapLevel(values, name).put(VALUE_KEY, value);
+    } else {
+      values.put(name, value);
+    }
   }
 
   @SuppressWarnings("unchecked")
@@ -87,7 +97,7 @@ public class DebugMetrics implements JsonRpcMethod {
                   // If the original value was not null, store it under the "value" key
                   // This handles cases where a metric value (e.g., Double) was previously stored
                   // directly
-                  newMap.put("value", v);
+                  newMap.put(VALUE_KEY, v);
                 }
                 return newMap;
               }
