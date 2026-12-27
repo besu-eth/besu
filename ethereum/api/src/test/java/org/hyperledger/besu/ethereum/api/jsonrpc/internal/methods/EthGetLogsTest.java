@@ -16,6 +16,7 @@ package org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
+import static org.hyperledger.besu.ethereum.core.InMemoryKeyValueStorageProvider.createInMemoryVariablesStorage;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
@@ -27,6 +28,8 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import org.hyperledger.besu.datatypes.Address;
+import org.hyperledger.besu.datatypes.Hash;
+import org.hyperledger.besu.datatypes.LogsBloomFilter;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.JsonRpcRequest;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.JsonRpcRequestContext;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.exception.InvalidJsonRpcParameters;
@@ -36,8 +39,21 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcErrorR
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcSuccessResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType;
+import org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.LogsResult;
 import org.hyperledger.besu.ethereum.api.query.BlockchainQueries;
+import org.hyperledger.besu.ethereum.chain.BlockchainStorage;
+import org.hyperledger.besu.ethereum.chain.DefaultBlockchain;
+import org.hyperledger.besu.ethereum.chain.MutableBlockchain;
+import org.hyperledger.besu.ethereum.core.Block;
+import org.hyperledger.besu.ethereum.core.BlockDataGenerator;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
+import org.hyperledger.besu.ethereum.core.MiningConfiguration;
+import org.hyperledger.besu.ethereum.mainnet.MainnetBlockHeaderFunctions;
+import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
+import org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueStoragePrefixedKeyBlockchainStorage;
+import org.hyperledger.besu.ethereum.worldstate.WorldStateArchive;
+import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
+import org.hyperledger.besu.services.kvstore.InMemoryKeyValueStorage;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -385,6 +401,105 @@ public class EthGetLogsTest {
     verify(blockchainQueries).matchingLogs(anyLong(), anyLong(), any(), any());
   }
 
+  @Test
+  public void shouldReturnPrunedHistoryUnavailableWhenRangeHasPrunedReceipts() {
+    final ChainWithPrunedBlock chain = chainWithPrunedBlock(new BlockDataGenerator().logsBloom());
+
+    final JsonRpcResponse response =
+        chain.method().response(buildRequest(0, BlockParameter.LATEST));
+
+    assertThat(response).isInstanceOf(JsonRpcErrorResponse.class);
+    assertThat(((JsonRpcErrorResponse) response).getErrorType())
+        .isEqualTo(RpcErrorType.PRUNED_HISTORY_UNAVAILABLE);
+  }
+
+  @Test
+  public void shouldReturnPrunedHistoryUnavailableWhenBlockHashHasPrunedReceipts() {
+    final ChainWithPrunedBlock chain = chainWithPrunedBlock(new BlockDataGenerator().logsBloom());
+    final FilterParameter filterParameter =
+        new FilterParameter(null, null, null, null, null, null, chain.prunedHash(), null, null);
+
+    final JsonRpcResponse response =
+        chain
+            .method()
+            .response(
+                new JsonRpcRequestContext(
+                    new JsonRpcRequest("2.0", "eth_getLogs", new Object[] {filterParameter})));
+
+    assertThat(response).isInstanceOf(JsonRpcErrorResponse.class);
+    assertThat(((JsonRpcErrorResponse) response).getErrorType())
+        .isEqualTo(RpcErrorType.PRUNED_HISTORY_UNAVAILABLE);
+  }
+
+  @Test
+  public void shouldReturnLogsWhenBloomExcludesPrunedBlock() {
+    // The header bloom proves the pruned block has no matching log, so the result is complete
+    final ChainWithPrunedBlock chain = chainWithPrunedBlock(LogsBloomFilter.empty());
+    final FilterParameter filterParameter =
+        new FilterParameter(
+            new BlockParameter(1),
+            new BlockParameter(1),
+            null,
+            null,
+            List.of(Address.fromHexString("0x01")),
+            null,
+            null,
+            null,
+            null);
+
+    final JsonRpcResponse response =
+        chain
+            .method()
+            .response(
+                new JsonRpcRequestContext(
+                    new JsonRpcRequest("2.0", "eth_getLogs", new Object[] {filterParameter})));
+
+    assertThat(response).isInstanceOf(JsonRpcSuccessResponse.class);
+    assertThat(((LogsResult) ((JsonRpcSuccessResponse) response).getResult()).getResults())
+        .isEmpty();
+  }
+
+  /** A chain of three blocks after genesis whose block 1 has a header but no body or receipts. */
+  private record ChainWithPrunedBlock(EthGetLogs method, Hash prunedHash) {}
+
+  private ChainWithPrunedBlock chainWithPrunedBlock(final LogsBloomFilter prunedBlockBloom) {
+    final BlockDataGenerator gen = new BlockDataGenerator();
+    final BlockchainStorage storage =
+        new KeyValueStoragePrefixedKeyBlockchainStorage(
+            new InMemoryKeyValueStorage(),
+            createInMemoryVariablesStorage(),
+            new MainnetBlockHeaderFunctions(),
+            false);
+    final MutableBlockchain blockchain =
+        DefaultBlockchain.createMutable(gen.genesisBlock(), storage, new NoOpMetricsSystem(), 0);
+    for (int i = 1; i <= 3; i++) {
+      final BlockDataGenerator.BlockOptions options =
+          new BlockDataGenerator.BlockOptions()
+              .setBlockNumber(i)
+              .setParentHash(blockchain.getBlockHashByNumber(i - 1).orElseThrow());
+      if (i == 1) {
+        options.setLogsBloom(prunedBlockBloom);
+      }
+      final Block block = gen.block(options);
+      blockchain.appendBlock(block, gen.receipts(block));
+    }
+
+    // Pre-merge history pruning keeps the header and removes the body and the receipts
+    final Hash prunedHash = blockchain.getBlockHashByNumber(1).orElseThrow();
+    final BlockchainStorage.Updater updater = storage.updater();
+    updater.removeBlockBody(prunedHash);
+    updater.removeTransactionReceipts(prunedHash);
+    updater.commit();
+
+    final BlockchainQueries queries =
+        new BlockchainQueries(
+            mock(ProtocolSchedule.class),
+            blockchain,
+            mock(WorldStateArchive.class),
+            MiningConfiguration.newDefault());
+    return new ChainWithPrunedBlock(new EthGetLogs(queries, 0, 0), prunedHash);
+  }
+
   private JsonRpcRequestContext buildRequestWithAddresses(final int addressCount) {
     final List<Address> addresses = new ArrayList<>();
     for (int i = 0; i < addressCount; i++) {
@@ -401,6 +516,13 @@ public class EthGetLogsTest {
             null,
             null,
             null);
+    return new JsonRpcRequestContext(
+        new JsonRpcRequest("2.0", "eth_getLogs", new Object[] {filterParameter}));
+  }
+
+  private JsonRpcRequestContext buildRequest(final long fromBlock, final BlockParameter toBlock) {
+    final FilterParameter filterParameter =
+        buildFilterParameter(new BlockParameter(fromBlock), toBlock);
     return new JsonRpcRequestContext(
         new JsonRpcRequest("2.0", "eth_getLogs", new Object[] {filterParameter}));
   }

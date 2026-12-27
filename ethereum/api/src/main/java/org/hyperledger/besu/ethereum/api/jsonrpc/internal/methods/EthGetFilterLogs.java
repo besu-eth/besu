@@ -24,6 +24,7 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcRespon
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcSuccessResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.LogsResult;
+import org.hyperledger.besu.ethereum.api.query.PrunedHistoryUnavailableException;
 import org.hyperledger.besu.ethereum.core.LogWithMetadata;
 
 import java.util.List;
@@ -53,7 +54,13 @@ public class EthGetFilterLogs implements JsonRpcMethod {
     }
 
     final Supplier<Boolean> isAlive = requestContext::isAlive;
-    final List<LogWithMetadata> logs = filterManager.logs(filterId, isAlive);
+    final List<LogWithMetadata> logs;
+    try {
+      logs = filterManager.logs(filterId, isAlive);
+    } catch (final PrunedHistoryUnavailableException e) {
+      return new JsonRpcErrorResponse(
+          requestContext.getRequest().getId(), RpcErrorType.PRUNED_HISTORY_UNAVAILABLE);
+    }
 
     if (logs != null) {
       return new JsonRpcSuccessResponse(requestContext.getRequest().getId(), new LogsResult(logs));

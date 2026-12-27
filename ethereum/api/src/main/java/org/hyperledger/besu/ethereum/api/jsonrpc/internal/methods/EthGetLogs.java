@@ -25,6 +25,7 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcSucces
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.LogsResult;
 import org.hyperledger.besu.ethereum.api.query.BlockchainQueries;
+import org.hyperledger.besu.ethereum.api.query.PrunedHistoryUnavailableException;
 import org.hyperledger.besu.ethereum.core.LogWithMetadata;
 
 import java.util.Collections;
@@ -56,6 +57,16 @@ public class EthGetLogs implements JsonRpcMethod {
 
   @Override
   public JsonRpcResponse response(final JsonRpcRequestContext requestContext) {
+    try {
+      return findLogs(requestContext);
+    } catch (final PrunedHistoryUnavailableException e) {
+      // A partial result is not allowed, so a block whose receipts are not stored fails the query
+      return new JsonRpcErrorResponse(
+          requestContext.getRequest().getId(), RpcErrorType.PRUNED_HISTORY_UNAVAILABLE);
+    }
+  }
+
+  private JsonRpcResponse findLogs(final JsonRpcRequestContext requestContext) {
     final FilterParameter filter;
     try {
       filter = requestContext.getRequiredParameter(0, FilterParameter.class);

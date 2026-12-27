@@ -14,6 +14,7 @@
  */
 package org.hyperledger.besu.ethereum.api.query;
 
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.hyperledger.besu.ethereum.api.query.cache.TransactionLogBloomCacher.BLOCKS_PER_BLOOM_CACHE;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -215,5 +216,13 @@ public class BlockchainQueriesLogCacheTest {
     verify(blockchain, times(12)).blockIsOnCanonicalChain(testHash);
 
     verifyNoMoreInteractions(blockchain);
+  }
+
+  @Test
+  public void cachedRangeWithPrunedReceiptsThrows() {
+    when(blockchain.getTxReceipts(testHash)).thenReturn(Optional.empty());
+
+    assertThatThrownBy(() -> blockchainQueries.matchingLogs(0, 2, logsQuery, () -> true))
+        .isInstanceOf(PrunedHistoryUnavailableException.class);
   }
 }
