@@ -15,16 +15,15 @@
 package org.hyperledger.besu.tests.acceptance.plugins;
 
 import org.hyperledger.besu.plugin.BesuPlugin;
-import org.hyperledger.besu.plugin.ServiceManager;
+import org.hyperledger.besu.plugin.RegistrationContext;
+import org.hyperledger.besu.plugin.StartContext;
 import org.hyperledger.besu.plugin.data.AddedBlockContext;
 import org.hyperledger.besu.plugin.data.BlockHeader;
 import org.hyperledger.besu.plugin.data.PropagatedBlockContext;
 import org.hyperledger.besu.plugin.services.BesuEvents;
 
 import java.io.File;
-import java.io.IOException;
-import java.nio.file.Files;
-import java.util.Collections;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -36,48 +35,35 @@ import org.slf4j.LoggerFactory;
 public class TestBesuEventsPlugin implements BesuPlugin {
   private static final Logger LOG = LoggerFactory.getLogger(TestBesuEventsPlugin.class);
 
-  private ServiceManager context;
+  private BesuEvents besuEvents;
 
-  private Optional<Long> propagationSubscriptionId;
-  private Optional<Long> addedSubscriptionId;
+  private Optional<Long> propagationSubscriptionId = Optional.empty();
+  private Optional<Long> addedSubscriptionId = Optional.empty();
   private final AtomicInteger propagatedBlockCounter = new AtomicInteger();
   private final AtomicInteger addedBlockCounter = new AtomicInteger();
   private File callbackDir;
 
   @Override
-  public void register(final ServiceManager context) {
-    this.context = context;
+  public void register(final RegistrationContext context) {
     LOG.info("Registered");
-    callbackDir = new File(System.getProperty("besu.plugins.dir", "plugins"));
+    callbackDir = PluginCallbackDir.resolve(context);
   }
 
   @Override
-  public void start() {
+  public void start(final StartContext context) {
+    besuEvents = context.getBesuService(BesuEvents.class);
     propagationSubscriptionId =
-        context
-            .getService(BesuEvents.class)
-            .map(events -> events.addBlockPropagatedListener(this::onBlockAnnounce));
+        Optional.of(besuEvents.addBlockPropagatedListener(this::onBlockAnnounce));
     LOG.info("Listening with propagation ID#" + propagationSubscriptionId);
-    addedSubscriptionId =
-        context
-            .getService(BesuEvents.class)
-            .map(events -> events.addBlockAddedListener(this::onBlockAdded));
+    addedSubscriptionId = Optional.of(besuEvents.addBlockAddedListener(this::onBlockAdded));
     LOG.info("Listening with added ID#" + addedSubscriptionId);
   }
 
   @Override
   public void stop() {
-    propagationSubscriptionId.ifPresent(
-        id ->
-            context
-                .getService(BesuEvents.class)
-                .ifPresent(besuEvents -> besuEvents.removeBlockPropagatedListener(id)));
+    propagationSubscriptionId.ifPresent(besuEvents::removeBlockPropagatedListener);
     LOG.info("No longer listening propagation with ID#" + propagationSubscriptionId);
-    addedSubscriptionId.ifPresent(
-        id ->
-            context
-                .getService(BesuEvents.class)
-                .ifPresent(besuEvents -> besuEvents.removeBlockAddedListener(id)));
+    addedSubscriptionId.ifPresent(besuEvents::removeBlockAddedListener);
     LOG.info("No longer listening added with ID#" + addedSubscriptionId);
   }
 
@@ -85,17 +71,7 @@ public class TestBesuEventsPlugin implements BesuPlugin {
     final BlockHeader header = propagatedBlockContext.getBlockHeader();
     final int blockCount = propagatedBlockCounter.incrementAndGet();
     LOG.info("I got a new block! (I've seen {}) - {}", blockCount, header);
-    try {
-      final File callbackFile = new File(callbackDir, "newBlock." + blockCount);
-      if (!callbackFile.getParentFile().exists()) {
-        callbackFile.getParentFile().mkdirs();
-        callbackFile.getParentFile().deleteOnExit();
-      }
-      Files.write(callbackFile.toPath(), Collections.singletonList(header.toString()));
-      callbackFile.deleteOnExit();
-    } catch (final IOException ioe) {
-      throw new RuntimeException(ioe);
-    }
+    PluginCallbackDir.write(callbackDir, "newBlock." + blockCount, List.of(header.toString()));
   }
 
   private void onBlockAdded(final AddedBlockContext addedBlockContext) {
@@ -106,18 +82,7 @@ public class TestBesuEventsPlugin implements BesuPlugin {
         blockCount,
         header,
         addedBlockContext.getEventType());
-    try {
-      final File callbackFile = new File(callbackDir, "addedBlock." + blockCount);
-      if (!callbackFile.getParentFile().exists()) {
-        callbackFile.getParentFile().mkdirs();
-        callbackFile.getParentFile().deleteOnExit();
-      }
-      Files.write(
-          callbackFile.toPath(),
-          Collections.singletonList(addedBlockContext.getEventType().name()));
-      callbackFile.deleteOnExit();
-    } catch (final IOException ioe) {
-      throw new RuntimeException(ioe);
-    }
+    PluginCallbackDir.write(
+        callbackDir, "addedBlock." + blockCount, List.of(addedBlockContext.getEventType().name()));
   }
 }

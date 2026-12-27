@@ -12,20 +12,21 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
-package org.hyperledger.besu.services.kvstore;
+package org.hyperledger.besu.services;
 
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
+/**
+ * A plugin lifecycle error that fails Besu startup regardless of {@code
+ * --plugin-continue-on-error}, because the plugin misused the lifecycle rather than failed at
+ * runtime. Recognised anywhere in the cause chain, so a plugin that wraps it cannot downgrade it.
+ */
+class UnrecoverablePluginException extends IllegalStateException {
 
-import org.junit.jupiter.api.Test;
-
-class InMemoryStoragePluginTest {
-
-  @Test
-  void shouldFailToStartBeforeRegistration() {
-    final InMemoryStoragePlugin plugin = new InMemoryStoragePlugin();
-
-    assertThatThrownBy(plugin::start)
-        .isInstanceOf(IllegalStateException.class)
-        .hasMessage("In-memory storage plugin must be registered before it can be started");
+  /**
+   * Creates the exception.
+   *
+   * @param message what the plugin did wrong and how to fix it
+   */
+  UnrecoverablePluginException(final String message) {
+    super(message);
   }
 }
