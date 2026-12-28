@@ -176,8 +176,13 @@ public class FilterManager extends AbstractVerticle {
                         matchingLogs.add(log);
                       }
                     }));
+    // hold the lock that logsChanges holds, so logs added between its copy and clear are not lost
     matchingLogsByFilter.forEach(
-        (filter, matchingLogs) -> filter.addLogs(Collections.unmodifiableList(matchingLogs)));
+        (filter, matchingLogs) -> {
+          synchronized (filter) {
+            filter.addLogs(Collections.unmodifiableList(matchingLogs));
+          }
+        });
   }
 
   private static boolean toBlockIncludes(final LogFilter filter, final long blockNumber) {
