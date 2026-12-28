@@ -23,6 +23,7 @@ import static org.hyperledger.besu.ethereum.api.ApiConfiguration.DEFAULT_MAX_FIL
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -193,6 +194,41 @@ public class FilterManagerLogFilterTest {
             newHead, emptyList(), emptyList(), emptyList(), logs, Hash.ZERO));
 
     assertThat(filterManager.logsChanges(filterId)).isEqualTo(List.of(logs.get(1), logs.get(2)));
+  }
+
+  @Test
+  public void shouldNotLoseLogsAddedWhileLogChangesAreRead() throws Exception {
+    final LogFilter filter =
+        spy(new LogFilter("foo", latest(), latest(), logsQuery(), DEFAULT_FILTER_TIMEOUT));
+    filterRepository.save(filter);
+    final Block newHead =
+        new Block(new BlockHeaderTestFixture().number(3).buildHeader(), BlockBody.empty());
+    final LogWithMetadata log = logAt(3, Address.fromHexString("0x01"), false);
+    final Thread blockImport =
+        new Thread(
+            () ->
+                filterManager.recordBlockEvent(
+                    BlockAddedEvent.createForChainReorg(
+                        newHead, emptyList(), emptyList(), emptyList(), List.of(log), Hash.ZERO)));
+    // import a block after eth_getFilterChanges has copied the logs and before it clears them
+    doAnswer(
+            invocation -> {
+              blockImport.start();
+              // the import either waits for the filter lock or adds its logs before the clear
+              while (blockImport.getState() != Thread.State.BLOCKED
+                  && blockImport.getState() != Thread.State.TERMINATED) {
+                Thread.onSpinWait();
+              }
+              return invocation.callRealMethod();
+            })
+        .doCallRealMethod()
+        .when(filter)
+        .clearLogs();
+
+    assertThat(filterManager.logsChanges("foo")).isEqualTo(emptyList());
+    blockImport.join();
+
+    assertThat(filterManager.logsChanges("foo")).isEqualTo(List.of(log));
   }
 
   private List<BlockAddedEvent> recordBlockEvents(final int numEvents) {
