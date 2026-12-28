@@ -19,10 +19,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.when;
 
+import org.hyperledger.besu.cli.options.LoggingFormat;
+import org.hyperledger.besu.cli.options.LoggingLevelOption;
 import org.hyperledger.besu.cli.util.TomlConfigurationDefaultProvider;
 import org.hyperledger.besu.datatypes.Wei;
 
 import java.io.BufferedWriter;
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -35,6 +38,8 @@ import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import picocli.CommandLine;
@@ -332,6 +337,49 @@ public class TomlConfigurationDefaultProviderTest {
             providerUnderTest.defaultValue(
                 OptionSpec.builder("onemore-valid-option").type(Integer.class).build()))
         .isEqualTo("789");
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"[logging]", "[node.logging]", "[\"node.dev\".logging]"})
+  public void tableHeadingsMustNotSetTheLogLevel(final String heading) {
+    final LoggingLevelOption options = LoggingLevelOption.create();
+    parseToml(options, heading + "\nlogging-format = \"ECS\"");
+
+    assertThat(options.getLogLevel()).isNull();
+    assertThat(options.getLoggingFormat()).isEqualTo(LoggingFormat.ECS);
+  }
+
+  @Test
+  public void optionCanHaveTheSameNameAsItsTable() {
+    final LoggingLevelOption options = LoggingLevelOption.create();
+    parseToml(options, "[logging]\nlogging = \"DEBUG\"");
+
+    assertThat(options.getLogLevel()).isEqualTo("DEBUG");
+  }
+
+  @Test
+  public void tableHeadingsMustNotSetNumericOptions() {
+    final OptionalOptions options = new OptionalOptions();
+    parseToml(options, "[node.an-unset-optional-int-option]\nan-optional-int-option = 6500");
+
+    assertThat(options.unsetOptionalInt).isEmpty();
+    assertThat(options.optionalInt).contains(6500);
+  }
+
+  @Test
+  public void topLevelOptionsTakePrecedenceOverTableEntries() {
+    final LoggingLevelOption options = LoggingLevelOption.create();
+    parseToml(options, "logging = \"DEBUG\"\n[node]\nlogging = \"WARN\"");
+
+    assertThat(options.getLogLevel()).isEqualTo("DEBUG");
+  }
+
+  private static void parseToml(final Object options, final String toml) {
+    final CommandLine commandLine = new CommandLine(options);
+    commandLine.setDefaultValueProvider(
+        TomlConfigurationDefaultProvider.fromInputStream(
+            commandLine, new ByteArrayInputStream(toml.getBytes(UTF_8))));
+    commandLine.parseArgs();
   }
 
   @Test

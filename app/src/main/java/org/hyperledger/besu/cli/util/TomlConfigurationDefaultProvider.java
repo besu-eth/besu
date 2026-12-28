@@ -26,9 +26,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.math.BigInteger;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -52,6 +50,7 @@ public class TomlConfigurationDefaultProvider implements IDefaultValueProvider {
   private final File configFile;
   private final InputStream configurationInputStream;
   private TomlParseResult result;
+  private Set<List<String>> keyPaths;
   private boolean isUnknownOptionsChecked;
 
   /**
@@ -109,19 +108,21 @@ public class TomlConfigurationDefaultProvider implements IDefaultValueProvider {
   }
 
   private String getConfigurationValue(final OptionSpec optionSpec) {
-    // NOTE: This temporary fix is necessary to make certain options be treated as a multi-value.
-    // This can be done automatically by picocli if the object implements Collection.
-    final boolean isArray = getKeyName(optionSpec).map(result::isArray).orElse(false);
-    final Class<?> type = valueType(optionSpec);
+    final Optional<List<String>> keyPath = getKeyPath(optionSpec);
+    if (keyPath.isEmpty()) {
+      return null;
+    }
 
+    final List<String> path = keyPath.get();
+    final Class<?> type = valueType(optionSpec);
     if (type.equals(Boolean.class) || type.equals(boolean.class)) {
-      return getBooleanEntryAsString(optionSpec);
-    } else if (optionSpec.isMultiValue() || isArray) {
-      return getListEntryAsString(optionSpec);
+      return result.getBoolean(path).toString();
+    } else if (optionSpec.isMultiValue() || result.isArray(path)) {
+      return decodeTomlArray(result.getArray(path).toList());
     } else if (isNumericType(type)) {
-      return getNumericEntryAsString(optionSpec);
-    } else { // else will be treated as String
-      return getEntryAsString(optionSpec);
+      return result.get(path).toString();
+    } else {
+      return result.getString(path);
     }
   }
 
@@ -155,70 +156,24 @@ public class TomlConfigurationDefaultProvider implements IDefaultValueProvider {
         || type.equals(Duration.class);
   }
 
-  private String getEntryAsString(final OptionSpec spec) {
-    // returns the string value of the config line corresponding to the option in toml file
-    // or null if not present in the config
-    return getKeyName(spec).map(result::getString).orElse(null);
-  }
+  private Optional<List<String>> getKeyPath(final OptionSpec spec) {
+    final List<String> names =
+        Arrays.stream(spec.names()).map(name -> name.replaceFirst("^-+", "")).toList();
 
-  private Optional<String> getKeyName(final OptionSpec spec) {
-    // If any of the names of the option are used as key in the toml results
-    // then returns the value of first one.
-    Optional<String> keyName =
-        Arrays.stream(spec.names())
-            // remove leading dashes on option name as we can have "--" or "-" options
-            .map(name -> name.replaceFirst("^-+", ""))
-            .filter(result::contains)
-            .findFirst();
-
-    if (keyName.isEmpty()) {
-      // If the base key name doesn't exist in the file it may be under a TOML table heading
-      // e.g. TxPool.tx-pool-max-size
-      keyName = getDottedKeyName(spec);
+    // Prefer a top-level value under any alias before looking under table headings.
+    for (final String name : names) {
+      final List<String> path = List.of(name);
+      if (keyPaths.contains(path)) {
+        return Optional.of(path);
+      }
     }
 
-    return keyName;
-  }
-
-  /*
-   For all spec names, look to see if any of the TOML keyPathSet entries contain
-   the name. A key path set might look like ["TxPool", "tx-max-pool-size"] where
-   "TxPool" is the TOML table heading (which we ignore) and "tx-max-pool-size" is
-   the name of the option being requested. For a request for "tx-max-pool-size" this
-   function will return "TxPool.tx-max-pool-size" which can then be used directly
-   as a query on the TOML result structure.
-  */
-  private Optional<String> getDottedKeyName(final OptionSpec spec) {
-    List<String> foundNames = new ArrayList<>();
-
-    Arrays.stream(spec.names())
-        .forEach(
-            nextSpecName -> {
-              String specName =
-                  result.keyPathSet().stream()
-                      .filter(option -> option.contains(nextSpecName.replaceFirst("^-+", "")))
-                      .findFirst()
-                      .orElse(new ArrayList<>())
-                      .stream()
-                      .collect(Collectors.joining("."));
-              if (specName.length() > 0) {
-                foundNames.add(specName);
-              }
-            });
-
-    return foundNames.stream().findFirst();
-  }
-
-  private String getListEntryAsString(final OptionSpec spec) {
-    // returns the string representation of the array value of the config line in CLI format
-    // corresponding to the option in toml file
-    // or null if not present in the config
-    return decodeTomlArray(
-        getKeyName(spec).map(result::getArray).map(tomlArray -> tomlArray.toList()).orElse(null));
+    return names.stream()
+        .flatMap(name -> keyPaths.stream().filter(path -> path.getLast().equals(name)))
+        .findFirst();
   }
 
   private String decodeTomlArray(final List<Object> tomlArrayElements) {
-    if (tomlArrayElements == null) return null;
     return tomlArrayElements.stream()
         .map(
             tomlObject -> {
@@ -231,21 +186,6 @@ public class TomlConfigurationDefaultProvider implements IDefaultValueProvider {
         .collect(Collectors.joining(","));
   }
 
-  private String getBooleanEntryAsString(final OptionSpec spec) {
-    // return the string representation of the boolean value corresponding to the option in toml
-    // file
-    // or null if not present in the config
-    return getKeyName(spec).map(result::getBoolean).map(Object::toString).orElse(null);
-  }
-
-  private String getNumericEntryAsString(final OptionSpec spec) {
-    // return the string representation of the numeric value corresponding to the option in toml
-    // file - this works for integer, double, and float
-    // or null if not present in the config
-
-    return getKeyName(spec).map(result::get).map(Object::toString).orElse(null);
-  }
-
   private void checkConfigurationValidity() {
     if (result == null || result.isEmpty()) {
       throw new ParameterException(
@@ -253,7 +193,7 @@ public class TomlConfigurationDefaultProvider implements IDefaultValueProvider {
     }
 
     if (!isUnknownOptionsChecked && !commandLine.isUnmatchedArgumentsAllowed()) {
-      checkUnknownOptions(result);
+      checkUnknownOptions();
       isUnknownOptionsChecked = true;
     }
   }
@@ -293,28 +233,15 @@ public class TomlConfigurationDefaultProvider implements IDefaultValueProvider {
     }
 
     this.result = result;
+    // Tuweni excludes table nodes and preserves quoted key components in these paths.
+    this.keyPaths = result.keyPathSet();
   }
 
-  private void checkUnknownOptions(final TomlParseResult result) {
+  private void checkUnknownOptions() {
     final CommandSpec commandSpec = commandLine.getCommandSpec();
-
-    // Besu ignores TOML table headings (e.g. [TxPool]) so we use keyPathSet() and take the
-    // last element in each one. For a TOML parameter that's not defined inside a table, the lists
-    // returned in keyPathSet() will contain a single entry - the config parameter itself. For a
-    // TOML
-    // entry that is in a table the list will contain N entries, the last one being the config
-    // parameter itself.
-    final Set<String> optionsWithoutTables = new HashSet<String>();
-    result.keyPathSet().stream()
-        .forEach(
-            strings -> {
-              optionsWithoutTables.add(strings.get(strings.size() - 1));
-            });
-
-    // Once we've stripped TOML table headings from the lists, we can check that the remaining
-    // options are valid
     final Set<String> unknownOptionsList =
-        optionsWithoutTables.stream()
+        keyPaths.stream()
+            .map(List::getLast)
             .filter(option -> !commandSpec.optionsMap().containsKey("--" + option))
             .collect(Collectors.toSet());
 
