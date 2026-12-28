@@ -76,7 +76,11 @@ public class EthNewFilter implements JsonRpcMethod {
           filter.getFromBlock().getBlockNumber(blockchainQueries).orElse(headBlockNumber);
       final long toBlockNumber =
           filter.getToBlock().getBlockNumber(blockchainQueries).orElse(headBlockNumber);
-      FilterParameter.validateBlockRange(fromBlockNumber, toBlockNumber, headBlockNumber);
+      // A filter waits for blocks to come, so its bounds may be above the head. Only a numbered
+      // toBlock can make the range inverted, as the tags move with the chain.
+      if (filter.getToBlock().getNumber().isPresent()) {
+        FilterParameter.validateBlockRange(fromBlockNumber, toBlockNumber, toBlockNumber);
+      }
       if (toBlockNumber - fromBlockNumber > maxLogRange) {
         return new JsonRpcErrorResponse(
             requestContext.getRequest().getId(), RpcErrorType.EXCEEDS_RPC_MAX_BLOCK_RANGE);

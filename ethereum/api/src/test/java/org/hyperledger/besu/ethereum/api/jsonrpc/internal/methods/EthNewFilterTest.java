@@ -17,6 +17,7 @@ package org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods;
 import static java.util.Collections.emptyList;
 import static java.util.Collections.singletonList;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.refEq;
@@ -28,6 +29,7 @@ import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.LogTopic;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.JsonRpcRequest;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.JsonRpcRequestContext;
+import org.hyperledger.besu.ethereum.api.jsonrpc.internal.exception.InvalidJsonRpcParameters;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.filter.FilterManager;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.BlockParameter;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.FilterParameter;
@@ -48,6 +50,8 @@ import java.util.stream.IntStream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -194,6 +198,47 @@ public class EthNewFilterTest {
     assertThat(response).usingRecursiveComparison().isEqualTo(expectedResponse);
   }
 
+  @ParameterizedTest
+  @CsvSource({"0xb, latest", "latest, 0x14", "0xb, 0x14", "0x5, 0x14"})
+  public void filterWithBoundsAboveHeadIsInstalled(final String fromBlock, final String toBlock) {
+    when(blockchainQueries.headBlockNumber()).thenReturn(10L);
+    when(filterManager.installLogFilter(any(), any(), any())).thenReturn("0x1");
+
+    final JsonRpcResponse response =
+        methodWithMaxLogRange(100).response(ethNewFilter(filterParamWithRange(fromBlock, toBlock)));
+
+    assertThat(response)
+        .usingRecursiveComparison()
+        .isEqualTo(new JsonRpcSuccessResponse(null, "0x1"));
+    verify(filterManager)
+        .installLogFilter(
+            eq(new BlockParameter(fromBlock)), eq(new BlockParameter(toBlock)), any());
+  }
+
+  @Test
+  public void filterWithRangeAboveHeadExceedingMaxLogRangeReturnsError() {
+    when(blockchainQueries.headBlockNumber()).thenReturn(10L);
+
+    final JsonRpcResponse response =
+        methodWithMaxLogRange(100).response(ethNewFilter(filterParamWithRange("0xb", "0x70")));
+
+    assertThat(response)
+        .usingRecursiveComparison()
+        .isEqualTo(new JsonRpcErrorResponse(null, RpcErrorType.EXCEEDS_RPC_MAX_BLOCK_RANGE));
+  }
+
+  @ParameterizedTest
+  @CsvSource({"0x5, 0x1", "0x14, 0xb", "latest, 0x5"})
+  public void filterWithFromBlockAfterToBlockIsRejected(
+      final String fromBlock, final String toBlock) {
+    when(blockchainQueries.headBlockNumber()).thenReturn(10L);
+    final JsonRpcRequestContext request = ethNewFilter(filterParamWithRange(fromBlock, toBlock));
+
+    assertThatThrownBy(() -> methodWithMaxLogRange(100).response(request))
+        .isInstanceOf(InvalidJsonRpcParameters.class)
+        .hasMessageContaining("is greater than toBlock");
+  }
+
   @Test
   public void filterWithAddressCountExceedingCapReturnsError() {
     final EthNewFilter methodWithCap = new EthNewFilter(filterManager, blockchainQueries, 0, 1000);
@@ -295,6 +340,23 @@ public class EthNewFilterTest {
     final JsonRpcResponse response = method.response(request);
 
     assertThat(response).usingRecursiveComparison().isEqualTo(expectedResponse);
+  }
+
+  private EthNewFilter methodWithMaxLogRange(final long maxLogRange) {
+    return new EthNewFilter(filterManager, blockchainQueries, maxLogRange, 0);
+  }
+
+  private FilterParameter filterParamWithRange(final String fromBlock, final String toBlock) {
+    return new FilterParameter(
+        new BlockParameter(fromBlock),
+        new BlockParameter(toBlock),
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null);
   }
 
   private List<List<LogTopic>> topics() {
