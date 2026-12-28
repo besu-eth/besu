@@ -158,7 +158,7 @@ public class FilterManager extends AbstractVerticle {
         .filter(
             filter ->
                 chainReorg
-                    || (toBlockIncludes(filter, blockNumber)
+                    || (rangeIncludes(filter, blockNumber)
                         && filter.getLogsQuery().couldMatch(blockBloom)))
         .forEach(filter -> matchingLogsByFilter.put(filter, new ArrayList<>()));
     if (matchingLogsByFilter.isEmpty()) {
@@ -171,7 +171,7 @@ public class FilterManager extends AbstractVerticle {
             log ->
                 matchingLogsByFilter.forEach(
                     (filter, matchingLogs) -> {
-                      if (toBlockIncludes(filter, log.getBlockNumber())
+                      if (rangeIncludes(filter, log.getBlockNumber())
                           && filter.getLogsQuery().matches(log)) {
                         matchingLogs.add(log);
                       }
@@ -180,9 +180,11 @@ public class FilterManager extends AbstractVerticle {
         (filter, matchingLogs) -> filter.addLogs(Collections.unmodifiableList(matchingLogs)));
   }
 
-  private static boolean toBlockIncludes(final LogFilter filter, final long blockNumber) {
+  private static boolean rangeIncludes(final LogFilter filter, final long blockNumber) {
+    final Optional<Long> maybeFromBlockNumber = filter.getFromBlock().getNumber();
     final Optional<Long> maybeToBlockNumber = filter.getToBlock().getNumber();
-    return maybeToBlockNumber.isEmpty() || maybeToBlockNumber.get() >= blockNumber;
+    return (maybeFromBlockNumber.isEmpty() || maybeFromBlockNumber.get() <= blockNumber)
+        && (maybeToBlockNumber.isEmpty() || maybeToBlockNumber.get() >= blockNumber);
   }
 
   @VisibleForTesting

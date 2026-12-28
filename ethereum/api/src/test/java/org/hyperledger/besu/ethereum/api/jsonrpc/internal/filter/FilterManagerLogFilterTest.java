@@ -129,6 +129,16 @@ public class FilterManagerLogFilterTest {
   }
 
   @Test
+  public void shouldReturnLogsOnlyFromTheFromBlockOfTheFilter() {
+    final String startsLater = filterManager.installLogFilter(blockNum(4), latest(), logsQuery());
+    final String startsNow = filterManager.installLogFilter(blockNum(3), latest(), logsQuery());
+    final List<LogWithMetadata> expectedLogs = recordBlockEvents(1).get(0).getLogsWithMetadata();
+
+    assertThat(filterManager.logsChanges(startsLater)).isEqualTo(emptyList());
+    assertThat(filterManager.logsChanges(startsNow)).isEqualTo(expectedLogs);
+  }
+
+  @Test
   public void shouldNotQueryOnNewBlock() {
     filterManager.installLogFilter(latest(), latest(), logsQuery());
     filterManager.installLogFilter(latest(), latest(), logsQuery());
@@ -193,6 +203,28 @@ public class FilterManagerLogFilterTest {
             newHead, emptyList(), emptyList(), emptyList(), logs, Hash.ZERO));
 
     assertThat(filterManager.logsChanges(filterId)).isEqualTo(List.of(logs.get(1), logs.get(2)));
+  }
+
+  @Test
+  public void shouldReturnReorgLogsOnlyFromTheFromBlockOfTheFilter() {
+    final Address address = Address.fromHexString("0x01");
+    final String filterId =
+        filterManager.installLogFilter(
+            blockNum(4), latest(), new LogsQuery(List.of(address), emptyList()));
+    final Block newHead =
+        new Block(new BlockHeaderTestFixture().number(4).buildHeader(), BlockBody.empty());
+    final List<LogWithMetadata> logs =
+        List.of(
+            logAt(4, address, true),
+            logAt(3, address, true),
+            logAt(3, address, false),
+            logAt(4, address, false));
+
+    filterManager.recordBlockEvent(
+        BlockAddedEvent.createForChainReorg(
+            newHead, emptyList(), emptyList(), emptyList(), logs, Hash.ZERO));
+
+    assertThat(filterManager.logsChanges(filterId)).isEqualTo(List.of(logs.get(0), logs.get(3)));
   }
 
   private List<BlockAddedEvent> recordBlockEvents(final int numEvents) {
