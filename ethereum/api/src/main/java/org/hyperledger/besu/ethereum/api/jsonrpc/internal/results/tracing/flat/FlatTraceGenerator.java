@@ -69,6 +69,15 @@ public class FlatTraceGenerator {
       final Block block,
       final AtomicInteger traceCounter,
       final Consumer<FlatTrace.Builder> consumer) {
+    return generateFromTransactionTrace(protocolSchedule, transactionTrace, block, consumer, false);
+  }
+
+  private static Stream<Trace> generateFromTransactionTrace(
+      final ProtocolSchedule protocolSchedule,
+      final TransactionTrace transactionTrace,
+      final Block block,
+      final Consumer<FlatTrace.Builder> consumer,
+      final boolean includeZeroValuePrecompiles) {
 
     final FlatTrace.Builder firstFlatTraceBuilder = FlatTrace.freshBuilder(transactionTrace);
 
@@ -151,7 +160,7 @@ public class FlatTraceGenerator {
       if (isCall) {
 
         if (traceFrame.isPrecompile()) {
-          handlePrecompile(traceFrame, tracesContexts, flatTraces);
+          handlePrecompile(traceFrame, tracesContexts, flatTraces, includeZeroValuePrecompiles);
           // Its halt/revert belongs to the child, including when its zero-value frame is omitted.
           continue;
         }
@@ -195,19 +204,21 @@ public class FlatTraceGenerator {
           && (traceFrame.getExceptionalHaltReason().isEmpty() || traceFrame.getDepth() == 0)) {
         currentContext =
             handleCreateOperation(
-                traceFrame,
-                nextTraceFrame,
-                flatTraces,
-                cumulativeGasCost,
-                tracesContexts,
-                smartContractAddress);
+                traceFrame, nextTraceFrame, flatTraces, cumulativeGasCost, tracesContexts);
       } else if ("REVERT".equals(opcodeString) && traceFrame.getExceptionalHaltReason().isEmpty()) {
-        currentContext = handleRevert(tracesContexts, currentContext);
+        currentContext =
+            handleRevert(tracesContexts, currentContext, traceFrame, includeZeroValuePrecompiles);
       }
 
       // A halted RETURN or REVERT, including a failed code deposit, ends only its own frame.
       if (traceFrame.getExceptionalHaltReason().isPresent()) {
-        currentContext = handleHalt(flatTraces, tracesContexts, currentContext, traceFrame);
+        currentContext =
+            handleHalt(
+                flatTraces,
+                tracesContexts,
+                currentContext,
+                traceFrame,
+                includeZeroValuePrecompiles);
       }
 
       if (currentContext == null) {
@@ -296,19 +307,27 @@ public class FlatTraceGenerator {
       final ProtocolSchedule protocolSchedule,
       final TransactionTrace transactionTrace,
       final Block block) {
+    return generateFromTransactionTraceAndBlock(protocolSchedule, transactionTrace, block, false);
+  }
+
+  public static Stream<Trace> generateFromTransactionTraceAndBlock(
+      final ProtocolSchedule protocolSchedule,
+      final TransactionTrace transactionTrace,
+      final Block block,
+      final boolean includeZeroValuePrecompiles) {
     return generateFromTransactionTrace(
         protocolSchedule,
         transactionTrace,
         block,
-        new AtomicInteger(),
-        builder ->
-            addAdditionalTransactionInformationToFlatTrace(builder, transactionTrace, block));
+        builder -> addAdditionalTransactionInformationToFlatTrace(builder, transactionTrace, block),
+        includeZeroValuePrecompiles);
   }
 
   private static void handlePrecompile(
       final TraceFrame frame,
       final Deque<FlatTrace.Context> contexts,
-      final List<FlatTrace.Builder> flatTraces) {
+      final List<FlatTrace.Builder> flatTraces,
+      final boolean includeZeroValuePrecompiles) {
     final Bytes[] stack = frame.getStack().orElseThrow();
     final Wei value =
         switch (frame.getOpcode()) {
@@ -317,10 +336,14 @@ public class FlatTraceGenerator {
           default -> Wei.ZERO;
         };
     // Parity omits only nested precompiles with zero transferred or apparent value.
-    if (value.isZero()) {
+    if (!includeZeroValuePrecompiles && value.isZero()) {
       return;
     }
 
+    final long precompileGasUsed =
+        (includeZeroValuePrecompiles && frame.getExceptionalHaltReason().isPresent())
+            ? frame.getGasAvailableForChildCall().orElseThrow()
+            : frame.getPrecompiledGasCost().orElseThrow();
     final FlatTrace.Builder child =
         FlatTrace.builder()
             .traceAddress(calculateTraceAddress(contexts))
@@ -334,7 +357,7 @@ public class FlatTraceGenerator {
                     .input(frame.getPrecompileInputData().orElseThrow().toHexString()))
             .resultBuilder(
                 Result.builder()
-                    .gasUsed("0x" + Long.toHexString(frame.getPrecompiledGasCost().orElseThrow()))
+                    .gasUsed("0x" + Long.toHexString(precompileGasUsed))
                     .output(frame.getPrecompileOutputData().orElse(Bytes.EMPTY).toHexString()))
             .error(frame.getExceptionalHaltReason().map(ExceptionalHaltReason::getDescription));
     // A precompile that halts can also record a revert reason (the altbn128 contracts do); the
@@ -378,7 +401,9 @@ public class FlatTraceGenerator {
             .gas(
                 "0x" + Long.toHexString(nextTraceFrame.map(TraceFrame::getGasRemaining).orElse(0L)))
             .callType(opcodeString.toLowerCase(Locale.US))
-            .value(Quantity.create(traceFrame.getValue()));
+            .value(
+                Quantity.create(
+                    nextTraceFrame.map(TraceFrame::getValue).orElse(traceFrame.getValue())));
 
     if (stack.length > 1) {
       subTraceActionBuilder.to(toAddress(stack[stack.length - 2]).toString());
@@ -453,6 +478,7 @@ public class FlatTraceGenerator {
       final List<FlatTrace.Builder> flatTraces) {
 
     final Action.Builder actionBuilder = currentContext.getBuilder().getActionBuilder();
+    actionBuilder.value(Quantity.create(traceFrame.getValue()));
     final long gasUsed =
         Long.decode(actionBuilder.getGas())
             - traceFrame.getGasRemaining()
@@ -519,8 +545,7 @@ public class FlatTraceGenerator {
       final Optional<TraceFrame> nextTraceFrame,
       final List<FlatTrace.Builder> flatTraces,
       final long cumulativeGasCost,
-      final Deque<FlatTrace.Context> tracesContexts,
-      final Optional<String> smartContractAddress) {
+      final Deque<FlatTrace.Context> tracesContexts) {
     final FlatTrace.Context lastContext = tracesContexts.peekLast();
 
     final String callingAddress = calculateCallingAddress(lastContext);
@@ -533,7 +558,7 @@ public class FlatTraceGenerator {
 
     final Action.Builder subTraceActionBuilder =
         Action.builder()
-            .from(smartContractAddress.orElse(callingAddress))
+            .from(callingAddress)
             .creationMethod(traceFrame.getOpcode().toLowerCase(Locale.US))
             .gas("0x" + Long.toHexString(computeGas(traceFrame, nextTraceFrame)))
             .value(Quantity.create(nextTraceFrame.map(TraceFrame::getValue).orElse(Wei.ZERO)));
@@ -567,7 +592,8 @@ public class FlatTraceGenerator {
       final List<FlatTrace.Builder> flatTraces,
       final Deque<FlatTrace.Context> tracesContexts,
       final FlatTrace.Context currentContext,
-      final TraceFrame traceFrame) {
+      final TraceFrame traceFrame,
+      final boolean includeZeroValuePrecompiles) {
     final FlatTrace.Builder traceFrameBuilder;
     if (currentContext == null) {
       traceFrameBuilder = flatTraces.get(flatTraces.size() - 1);
@@ -587,6 +613,16 @@ public class FlatTraceGenerator {
                     return exceptionalHaltReason.getDescription();
                   }
                 }));
+    if (includeZeroValuePrecompiles) {
+      final String frameGas = traceFrameBuilder.getActionBuilder().getGas();
+      if (frameGas != null) {
+        if (currentContext != null) {
+          currentContext.setGasUsed(Long.decode(frameGas));
+        } else {
+          traceFrameBuilder.getResultBuilder().gasUsed(frameGas);
+        }
+      }
+    }
     if (currentContext != null) {
       final Action.Builder actionBuilder = traceFrameBuilder.getActionBuilder();
       actionBuilder.value(Quantity.create(traceFrame.getValue()));
@@ -601,8 +637,22 @@ public class FlatTraceGenerator {
   }
 
   private static FlatTrace.Context handleRevert(
-      final Deque<FlatTrace.Context> tracesContexts, final FlatTrace.Context currentContext) {
+      final Deque<FlatTrace.Context> tracesContexts,
+      final FlatTrace.Context currentContext,
+      final TraceFrame traceFrame,
+      final boolean includeZeroValuePrecompiles) {
     currentContext.getBuilder().error(Optional.of("Reverted"));
+    if (includeZeroValuePrecompiles) {
+      currentContext.getBuilder().getActionBuilder().value(Quantity.create(traceFrame.getValue()));
+      traceFrame
+          .getRevertReason()
+          .ifPresent(r -> currentContext.getBuilder().revertReason(r.toHexString()));
+      final long startGas = Long.decode(currentContext.getBuilder().getActionBuilder().getGas());
+      final long revertGasUsed =
+          Math.max(
+              0L, startGas - traceFrame.getGasRemaining() + traceFrame.getGasCost().orElse(0L));
+      currentContext.setGasUsed(revertGasUsed);
+    }
     tracesContexts.removeLast();
     final FlatTrace.Context nextContext = tracesContexts.peekLast();
     if (nextContext != null) {
@@ -661,6 +711,7 @@ public class FlatTraceGenerator {
       }
     } else {
       final Action.Builder actionBuilder = currentContext.getBuilder().getActionBuilder();
+      actionBuilder.value(Quantity.create(traceFrame.getValue()));
       gasRemainingBeforeProcessed = Long.decode(actionBuilder.getGas());
       gasRemainingAfterProcessed = traceFrame.getGasRemaining();
     }
