@@ -69,6 +69,8 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods.EthSyncing;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods.EthUninstallFilter;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods.JsonRpcMethod;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.BlockResultFactory;
+import org.hyperledger.besu.ethereum.api.mip16.EthQueryMethod;
+import org.hyperledger.besu.ethereum.api.mip16.Mip16Service;
 import org.hyperledger.besu.ethereum.api.query.BlockchainQueries;
 import org.hyperledger.besu.ethereum.blockcreation.MiningCoordinator;
 import org.hyperledger.besu.ethereum.core.MiningConfiguration;
@@ -138,6 +140,8 @@ public class EthJsonRpcMethods extends ApiGroupJsonRpcMethods {
 
   @Override
   protected Map<String, JsonRpcMethod> create() {
+    final Mip16Service mip16 =
+        Mip16Service.shared(blockchainQueries, protocolSchedule, blockResult);
     final Map<String, JsonRpcMethod> map =
         mapOf(
             new EthAccounts(),
@@ -202,7 +206,14 @@ public class EthJsonRpcMethods extends ApiGroupJsonRpcMethods {
                 transactionSimulator,
                 miningConfiguration,
                 apiConfiguration),
-            new EthGetBlockAccessList(blockchainQueries));
+            new EthGetBlockAccessList(blockchainQueries),
+            new EthQueryMethod("eth_queryBlocks", (node, alive) -> mip16.queryBlocks(node, alive)),
+            new EthQueryMethod(
+                "eth_queryTransactions", (node, alive) -> mip16.queryTransactions(node, alive)),
+            new EthQueryMethod("eth_queryLogs", (node, alive) -> mip16.queryLogs(node, alive)),
+            new EthQueryMethod("eth_queryTraces", (node, alive) -> mip16.queryTraces(node, alive)),
+            new EthQueryMethod(
+                "eth_queryTransfers", (node, alive) -> mip16.queryTransfers(node, alive)));
     return map;
   }
 }

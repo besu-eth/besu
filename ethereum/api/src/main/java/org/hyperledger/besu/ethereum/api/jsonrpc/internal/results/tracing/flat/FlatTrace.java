@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonPropertyOrder;
 
@@ -183,6 +184,11 @@ public class FlatTrace implements Trace {
   @JsonInclude(NON_NULL)
   public AtomicReference<Result> getResult() {
     return (error.isPresent()) ? null : new AtomicReference<>(result);
+  }
+
+  @JsonIgnore
+  public Result getRawResult() {
+    return result;
   }
 
   public int getSubtraces() {
