@@ -2809,7 +2809,7 @@ final class Mip16Index {
           final List<HistSlice> kept = new ArrayList<>(cl.size());
           for (final HistSlice sl : cl) {
             final long bp = sl.boundsPacked();
-            if (bp < 0L) continue;
+            if (bp == -1L) continue;
             final int a = (int) (bp >>> 32);
             final int b = (int) bp;
             if (Integer.compareUnsigned(b, lo) >= 0 && Integer.compareUnsigned(a, hi) <= 0) {
@@ -2831,7 +2831,7 @@ final class Mip16Index {
           final List<HistSlice> kept = new ArrayList<>(cl.size());
           for (final HistSlice sl : cl) {
             final long bp = sl.boundsPacked();
-            if (bp < 0L) continue;
+            if (bp == -1L) continue;
             final int a = (int) (bp >>> 32);
             final int b = (int) bp;
             if (Integer.compareUnsigned(b, lo) >= 0 && Integer.compareUnsigned(a, hi) <= 0) {

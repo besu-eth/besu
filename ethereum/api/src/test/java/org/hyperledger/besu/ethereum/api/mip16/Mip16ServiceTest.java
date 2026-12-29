@@ -36,6 +36,7 @@ import org.hyperledger.besu.ethereum.core.Block;
 import org.hyperledger.besu.ethereum.core.BlockBody;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.BlockHeaderTestFixture;
+import org.hyperledger.besu.ethereum.core.Difficulty;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.TransactionReceipt;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
@@ -171,6 +172,7 @@ class Mip16ServiceTest {
     final Map<Hash, List<TransactionReceiptWithMetadata>> receiptsByHash = new HashMap<>();
     final Map<Hash, List<TransactionReceipt>> rawReceiptsByHash = new HashMap<>();
     final AtomicBoolean omitReceiptsAt3 = new AtomicBoolean(false);
+    final AtomicBoolean omitReceiptsAt4 = new AtomicBoolean(false);
     final AtomicBoolean transientRead = new AtomicBoolean(true);
     final AtomicBoolean worldStateAvailable = new AtomicBoolean(true);
     final AtomicBoolean reorgBlock5 = new AtomicBoolean(false);
@@ -229,6 +231,9 @@ class Mip16ServiceTest {
               if (omitReceiptsAt3.get() && bh.equals(headers.get(3L).getHash())) {
                 return Optional.empty();
               }
+              if (omitReceiptsAt4.get() && bh.equals(headers.get(4L).getHash())) {
+                return Optional.empty();
+              }
               return Optional.ofNullable(rawReceiptsByHash.get(bh));
             });
     when(queries.transactionReceiptsByBlockHash(any(), any()))
@@ -236,6 +241,9 @@ class Mip16ServiceTest {
             inv -> {
               final Hash bh = inv.getArgument(0);
               if (omitReceiptsAt3.get() && bh.equals(headers.get(3L).getHash())) {
+                return Optional.empty();
+              }
+              if (omitReceiptsAt4.get() && bh.equals(headers.get(4L).getHash())) {
                 return Optional.empty();
               }
               return Optional.ofNullable(receiptsByHash.get(bh));
@@ -248,7 +256,8 @@ class Mip16ServiceTest {
               final long n = inv.getArgument(0);
               final BlockHeader hdr = headers.get(n);
               if (hdr == null) return Optional.empty();
-              return Optional.of(new BlockWithMetadata<>(hdr, List.of(), List.of(), null, 0));
+              return Optional.of(
+                  new BlockWithMetadata<>(hdr, List.of(), List.of(), Difficulty.of(n * 100L), 0));
             });
 
     final Mip16Service svc = new Mip16Service(queries, schedule, factory, dir.toString(), false);
@@ -383,6 +392,58 @@ class Mip16ServiceTest {
                                   + miss
                                   + "\"}}")))
               .code);
+      worldStateAvailable.set(true);
+
+      // 6. Interior missing receipts (block 4 missing while endpoints 3 & 5 intact) -> -32001.
+      omitReceiptsAt4.set(true);
+      assertEquals(
+          -32001,
+          assertThrows(
+                  Mip16Service.Mip16Exception.class,
+                  () ->
+                      svc.queryLogs(
+                          MAPPER.readTree(
+                              "{\"fromBlock\":\"0x3\",\"toBlock\":\"0x5\",\"filter\":{\"address\":\""
+                                  + miss
+                                  + "\"}}")))
+              .code);
+      omitReceiptsAt4.set(false);
+
+      // 7. totalDifficulty is populated from BlockWithMetadata when requested.
+      final ObjectNode blkTd =
+          svc.queryBlocks(
+              MAPPER.readTree(
+                  "{\"fromBlock\":\"0x3\",\"toBlock\":\"0x3\",\"fields\":{\"blocks\":[\"number\",\"totalDifficulty\"]}}"));
+      assertEquals("0x12c", blkTd.get("data").get("blocks").get(0).get("totalDifficulty").asText());
+
+      // 8. Request cancellation: abort before first block -> -32005; abort after first block ->
+      //    block-aligned partial page.
+      assertEquals(
+          -32005,
+          assertThrows(
+                  Mip16Service.Mip16Exception.class,
+                  () ->
+                      svc.queryBlocks(
+                          MAPPER.readTree(
+                              "{\"fromBlock\":\"0x3\",\"toBlock\":\"0x5\",\"fields\":{\"blocks\":[\"number\"]}}"),
+                          () -> false))
+              .code);
+      final var aliveCalls = new java.util.concurrent.atomic.AtomicInteger(0);
+      final ObjectNode partialBlk =
+          svc.queryBlocks(
+              MAPPER.readTree(
+                  "{\"fromBlock\":\"0x3\",\"toBlock\":\"0x5\",\"fields\":{\"blocks\":[\"number\"]}}"),
+              () -> aliveCalls.incrementAndGet() <= 1);
+      assertEquals(1, partialBlk.get("data").get("blocks").size());
+      assertEquals("0x3", partialBlk.get("cursorBlock").get("number").asText());
+
+      // 9. getEarliestBlockNumber() == 1 on an unpruned node normalizes omitted/earliest to 0x0.
+      when(blockchain.getEarliestBlockNumber()).thenReturn(Optional.of(1L));
+      final ObjectNode blkGenesis =
+          svc.queryBlocks(
+              MAPPER.readTree("{\"toBlock\":\"0x0\",\"fields\":{\"blocks\":[\"number\"]}}"));
+      assertEquals("0x0", blkGenesis.get("fromBlock").get("number").asText());
+      when(blockchain.getEarliestBlockNumber()).thenReturn(Optional.of(3L));
     } finally {
       svc.engineForTest().close();
     }

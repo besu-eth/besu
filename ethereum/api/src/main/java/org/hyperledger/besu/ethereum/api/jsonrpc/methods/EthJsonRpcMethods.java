@@ -207,11 +207,13 @@ public class EthJsonRpcMethods extends ApiGroupJsonRpcMethods {
                 miningConfiguration,
                 apiConfiguration),
             new EthGetBlockAccessList(blockchainQueries),
-            new EthQueryMethod("eth_queryBlocks", mip16::queryBlocks),
-            new EthQueryMethod("eth_queryTransactions", mip16::queryTransactions),
-            new EthQueryMethod("eth_queryLogs", mip16::queryLogs),
-            new EthQueryMethod("eth_queryTraces", mip16::queryTraces),
-            new EthQueryMethod("eth_queryTransfers", mip16::queryTransfers));
+            new EthQueryMethod("eth_queryBlocks", (node, alive) -> mip16.queryBlocks(node, alive)),
+            new EthQueryMethod(
+                "eth_queryTransactions", (node, alive) -> mip16.queryTransactions(node, alive)),
+            new EthQueryMethod("eth_queryLogs", (node, alive) -> mip16.queryLogs(node, alive)),
+            new EthQueryMethod("eth_queryTraces", (node, alive) -> mip16.queryTraces(node, alive)),
+            new EthQueryMethod(
+                "eth_queryTransfers", (node, alive) -> mip16.queryTransfers(node, alive)));
     return map;
   }
 }

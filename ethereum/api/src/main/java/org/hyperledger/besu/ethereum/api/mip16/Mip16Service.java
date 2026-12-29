@@ -21,6 +21,7 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods.TraceBlock;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.processor.Tracer;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.processor.TransactionTrace;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.BlockResultFactory;
+import org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.Quantity;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.TransactionReceiptRootResult;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.TransactionReceiptStatusResult;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.tracing.flat.Action;
@@ -61,6 +62,7 @@ import java.util.WeakHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -78,6 +80,9 @@ public final class Mip16Service {
   private static final ObjectMapper MAPPER = new ObjectMapper();
   private static final HexFormat HEX = HexFormat.of();
   private static final int DEFAULT_MAX_OBJECTS = 10_000;
+  private static final long PAGE_SCAN_BUDGET_NANOS = TimeUnit.SECONDS.toNanos(10);
+  private static final long TRACE_SCAN_BUDGET_NANOS = TimeUnit.SECONDS.toNanos(30);
+  private static final int MAX_SCAN_BLOCKS_PER_PAGE = 50_000;
   private static final Map<BlockchainQueries, Mip16Service> BY_NODE =
       Collections.synchronizedMap(new WeakHashMap<>());
 
@@ -88,6 +93,7 @@ public final class Mip16Service {
   private final ScheduledExecutorService scheduler;
   private final Thread shutdownHook;
   private final Object syncLock = new Object();
+  private volatile boolean closing = false;
 
   /**
    * Returns the shared {@link Mip16Service} instance for the given node queries, creating one if
@@ -174,6 +180,7 @@ public final class Mip16Service {
   }
 
   private void shutdownEngine() {
+    closing = true;
     if (scheduler != null) {
       scheduler.shutdownNow();
     }
@@ -231,6 +238,17 @@ public final class Mip16Service {
     return new Mip16Exception(-32001, msg);
   }
 
+  private static Mip16Exception limitExceeded(final String msg) {
+    return new Mip16Exception(-32005, msg);
+  }
+
+  private static boolean budgetExhausted(
+      final BooleanSupplier isAlive, final long deadlineNanos, final int scanned) {
+    return !isAlive.getAsBoolean()
+        || scanned >= MAX_SCAN_BLOCKS_PER_PAGE
+        || System.nanoTime() >= deadlineNanos;
+  }
+
   Mip16Index.Engine engineForTest() {
     return engine;
   }
@@ -281,6 +299,9 @@ public final class Mip16Service {
             }
           }
           for (long n = nextNum; n <= headNum; n++) {
+            if (closing || Thread.currentThread().isInterrupted()) {
+              break;
+            }
             final Optional<Block> optBlk = queries.getBlockchain().getBlockByNumber(n);
             if (optBlk.isEmpty()) break;
             final Block blk = optBlk.get();
@@ -1005,7 +1026,10 @@ public final class Mip16Service {
 
   private BlockRef[] resolveRange(final ParsedReq req) {
     final long head = queries.headBlockNumber();
-    final long earliest = queries.getBlockchain().getEarliestBlockNumber().orElse(0L);
+    long earliest = queries.getBlockchain().getEarliestBlockNumber().orElse(0L);
+    if (earliest == 1L && queries.getBlockchain().getBlockHeader(0L).isPresent()) {
+      earliest = 0L;
+    }
     final long defFrom = req.desc ? head : earliest;
     final long defTo = req.desc ? earliest : head;
     final BlockRef fromRef = resolveBoundRef(req.fromRaw, defFrom, earliest, head);
@@ -1048,7 +1072,9 @@ public final class Mip16Service {
       final long hi,
       final boolean needBody,
       final boolean needReceipts,
-      final boolean needState) {
+      final boolean needState,
+      final BooleanSupplier isAlive,
+      final long deadlineNanos) {
     if (hi == 0L || (!needBody && !needReceipts && !needState)) return;
     final long probeLo = Math.max(lo, 1L);
     final long earliest = queries.getBlockchain().getEarliestBlockNumber().orElse(0L);
@@ -1058,6 +1084,15 @@ public final class Mip16Service {
     probeBlockAvailable(probeLo, needReceipts, needState);
     if (hi > probeLo) {
       probeBlockAvailable(hi, needReceipts, needState);
+    }
+    int checked = 0;
+    for (long bn = probeLo + 1L; bn < hi; bn++) {
+      if ((checked & 0xff) == 0
+          && (!isAlive.getAsBoolean() || System.nanoTime() >= deadlineNanos)) {
+        throw limitExceeded("query range availability check exceeded budget");
+      }
+      probeBlockAvailable(bn, needReceipts, needState);
+      checked++;
     }
   }
 
@@ -1104,6 +1139,9 @@ public final class Mip16Service {
             .orElseThrow(() -> unavail("block " + n + " unavailable"));
     recordBlockHash(touched, n, bwm.getHeader().getHash());
     final ObjectNode obj = MAPPER.valueToTree(blockResultFactory.transactionHash(bwm));
+    if (bwm.getTotalDifficulty() != null && !obj.has("totalDifficulty")) {
+      obj.put("totalDifficulty", Quantity.create(bwm.getTotalDifficulty()));
+    }
     obj.remove("transactions");
     obj.remove("uncles");
     obj.remove("withdrawals");
@@ -1259,6 +1297,17 @@ public final class Mip16Service {
    * @return JSON query response
    */
   public ObjectNode queryBlocks(final JsonNode raw) {
+    return queryBlocks(raw, () -> true);
+  }
+
+  /**
+   * Executes an {@code eth_queryBlocks} request with request cancellation awareness.
+   *
+   * @param raw JSON request payload
+   * @param isAlive request liveness check
+   * @return JSON query response
+   */
+  public ObjectNode queryBlocks(final JsonNode raw, final BooleanSupplier isAlive) {
     final ParsedReq req = parseRequest(raw, KIND_BLOCKS);
     final List<String> miners =
         req.filter.containsKey("miner") ? parseAddresses(req.filter.get("miner")) : null;
@@ -1267,27 +1316,36 @@ public final class Mip16Service {
     final long from = fromRef.number, to = toRef.number;
     final long lo = req.desc ? to : from;
     final long hi = req.desc ? from : to;
+    final long deadlineNanos = System.nanoTime() + PAGE_SCAN_BUDGET_NANOS;
     final Map<Long, Hash> touched = new HashMap<>();
     final Set<String> sel = req.fields.get("blocks");
     if (sel == null || sel.contains("size")) {
-      checkHistoryRange(lo, hi, true, false, false);
+      checkHistoryRange(lo, hi, true, false, false, isAlive, deadlineNanos);
     }
     final List<ObjectNode> items = new ArrayList<>();
     long cursor = to;
+    int scanned = 0;
     for (long cur = from; ; cur += req.desc ? -1 : 1) {
+      if (scanned == 0 && (!isAlive.getAsBoolean() || System.nanoTime() >= deadlineNanos)) {
+        throw limitExceeded("query exceeded budget before completing first block");
+      }
       final long bn = cur;
       final BlockHeader hdr =
           queries
               .getBlockchain()
               .getBlockHeader(bn)
               .orElseThrow(() -> unavail("header " + bn + " unavailable"));
-      recordBlockHash(touched, bn, hdr.getHash());
       if (miners == null
           || miners.contains(hdr.getCoinbase().toHexString().toLowerCase(Locale.ROOT))) {
         items.add(marshalBlock(bn, sel, touched));
       }
+      scanned++;
       cursor = bn;
-      if (items.size() >= req.limit || bn == to) break;
+      if (items.size() >= req.limit
+          || bn == to
+          || budgetExhausted(isAlive, deadlineNanos, scanned)) {
+        break;
+      }
     }
     return finishResponse(
         "blocks", items, req, fromRef, toRef, cursor, new TreeSet<>(), new TreeSet<>(), touched);
@@ -1300,6 +1358,17 @@ public final class Mip16Service {
    * @return JSON query response
    */
   public ObjectNode queryTransactions(final JsonNode raw) {
+    return queryTransactions(raw, () -> true);
+  }
+
+  /**
+   * Executes an {@code eth_queryTransactions} request with request cancellation awareness.
+   *
+   * @param raw JSON request payload
+   * @param isAlive request liveness check
+   * @return JSON query response
+   */
+  public ObjectNode queryTransactions(final JsonNode raw, final BooleanSupplier isAlive) {
     final ParsedReq req = parseRequest(raw, KIND_TRANSACTIONS);
     final List<String> froms =
         req.filter.containsKey("from") ? parseAddresses(req.filter.get("from")) : null;
@@ -1313,9 +1382,10 @@ public final class Mip16Service {
     final Map<Long, Hash> touched = new HashMap<>();
     final long lo = req.desc ? to : from;
     final long hi = req.desc ? from : to;
+    final long deadlineNanos = System.nanoTime() + PAGE_SCAN_BUDGET_NANOS;
     final Set<String> sel = req.fields.get("transactions");
     final boolean needRc = needsReceiptFields(req);
-    checkHistoryRange(lo, hi, true, needRc, false);
+    checkHistoryRange(lo, hi, true, needRc, false, isAlive, deadlineNanos);
 
     final List<byte[]> fromB = hexListToBytes(froms);
     final List<byte[]> toB = hexListToBytes(tos);
@@ -1326,6 +1396,7 @@ public final class Mip16Service {
     final List<ObjectNode> items = new ArrayList<>();
     final TreeSet<Long> refBlocks = new TreeSet<>();
     long cursor = to;
+    int scanned = 0;
 
     Mip16Index.Engine.CandidateBatch batch =
         queryCandidatesBatchPlanChecked(plan, lo, hi, req.desc, false, CANDIDATE_BATCH_BLOCKS);
@@ -1334,19 +1405,23 @@ public final class Mip16Service {
       long curHi = hi;
       while (true) {
         final List<Mip16Index.BlockTx> cands = batch.items();
+        boolean stopped = false;
         for (int i = 0; i < cands.size(); ) {
+          if (scanned == 0 && (!isAlive.getAsBoolean() || System.nanoTime() >= deadlineNanos)) {
+            throw limitExceeded("query exceeded budget before completing first block");
+          }
           final long bn = cands.get(i).blockNum();
           int j = i;
           while (j < cands.size() && cands.get(j).blockNum() == bn) j++;
           final BlockWithMetadata<TransactionWithMetadata, Hash> bwm =
               queries.blockByNumber(bn).orElseThrow(() -> unavail("block " + bn + " unavailable"));
-          recordBlockHash(touched, bn, bwm.getHeader().getHash());
           final ArrayNode txs =
               (ArrayNode)
                   ((ObjectNode) MAPPER.valueToTree(blockResultFactory.transactionComplete(bwm)))
                       .get("transactions");
           final List<TransactionReceiptWithMetadata> rcs =
               needRc ? requireReceipts(bn, bwm.getHeader().getHash(), txs.size()) : List.of();
+          boolean blockMatched = false;
           for (int k = i; k < j; k++) {
             final int ti = cands.get(k).txIndex();
             if (ti >= txs.size()) {
@@ -1357,15 +1432,27 @@ public final class Mip16Service {
             if (matchesTx(txObj, froms, tos, sels)) {
               items.add(marshalMergedTx(txObj, rc, sel));
               refBlocks.add(bn);
+              blockMatched = true;
             }
           }
+          if (blockMatched) {
+            recordBlockHash(touched, bn, bwm.getHeader().getHash());
+          }
+          scanned++;
           cursor = bn;
-          if (items.size() >= req.limit) break;
+          if (items.size() >= req.limit || budgetExhausted(isAlive, deadlineNanos, scanned)) {
+            stopped = true;
+            break;
+          }
           i = j;
         }
-        if (items.size() >= req.limit) break;
+        if (stopped) break;
         if (!batch.hasMore()) {
           cursor = to;
+          break;
+        }
+        if (!isAlive.getAsBoolean() || System.nanoTime() >= deadlineNanos) {
+          cursor = batch.lastBlock();
           break;
         }
         if (req.desc) curHi = batch.lastBlock() - 1L;
@@ -1379,10 +1466,12 @@ public final class Mip16Service {
       }
     } else {
       for (long cur = from; ; cur += req.desc ? -1 : 1) {
+        if (scanned == 0 && (!isAlive.getAsBoolean() || System.nanoTime() >= deadlineNanos)) {
+          throw limitExceeded("query exceeded budget before completing first block");
+        }
         final long bn = cur;
         final BlockWithMetadata<TransactionWithMetadata, Hash> bwm =
             queries.blockByNumber(bn).orElseThrow(() -> unavail("block " + bn + " unavailable"));
-        recordBlockHash(touched, bn, bwm.getHeader().getHash());
         if (!bwm.getTransactions().isEmpty()) {
           final ArrayNode txs =
               (ArrayNode)
@@ -1391,6 +1480,7 @@ public final class Mip16Service {
           final List<TransactionReceiptWithMetadata> rcs =
               needRc ? requireReceipts(bn, bwm.getHeader().getHash(), txs.size()) : List.of();
           final int n = txs.size();
+          boolean blockMatched = false;
           for (int k = 0; k < n; k++) {
             final int ti = req.desc ? (n - 1 - k) : k;
             final ObjectNode txObj = (ObjectNode) txs.get(ti);
@@ -1398,11 +1488,20 @@ public final class Mip16Service {
             if (matchesTx(txObj, froms, tos, sels)) {
               items.add(marshalMergedTx(txObj, rc, sel));
               refBlocks.add(cur);
+              blockMatched = true;
             }
           }
+          if (blockMatched) {
+            recordBlockHash(touched, bn, bwm.getHeader().getHash());
+          }
         }
+        scanned++;
         cursor = cur;
-        if (items.size() >= req.limit || cur == to) break;
+        if (items.size() >= req.limit
+            || cur == to
+            || budgetExhausted(isAlive, deadlineNanos, scanned)) {
+          break;
+        }
       }
     }
     return finishResponse(
@@ -1437,6 +1536,17 @@ public final class Mip16Service {
    * @return JSON query response
    */
   public ObjectNode queryLogs(final JsonNode raw) {
+    return queryLogs(raw, () -> true);
+  }
+
+  /**
+   * Executes an {@code eth_queryLogs} request with request cancellation awareness.
+   *
+   * @param raw JSON request payload
+   * @param isAlive request liveness check
+   * @return JSON query response
+   */
+  public ObjectNode queryLogs(final JsonNode raw, final BooleanSupplier isAlive) {
     final ParsedReq req = parseRequest(raw, KIND_LOGS);
     final List<String> addrs =
         req.filter.containsKey("address") ? parseAddresses(req.filter.get("address")) : null;
@@ -1448,8 +1558,9 @@ public final class Mip16Service {
     final Map<Long, Hash> touched = new HashMap<>();
     final long lo = req.desc ? to : from;
     final long hi = req.desc ? from : to;
+    final long deadlineNanos = System.nanoTime() + PAGE_SCAN_BUDGET_NANOS;
     final Set<String> sel = req.fields.get("logs");
-    checkHistoryRange(lo, hi, true, true, false);
+    checkHistoryRange(lo, hi, true, true, false, isAlive, deadlineNanos);
 
     final List<byte[]> addrB = hexListToBytes(addrs);
     final List<List<byte[]>> topicB = new ArrayList<>(topics.size());
@@ -1461,6 +1572,7 @@ public final class Mip16Service {
     final TreeSet<Long> refBlocks = new TreeSet<>();
     final TreeSet<Mip16Index.BlockTx> refTxs = new TreeSet<>();
     long cursor = to;
+    int scanned = 0;
 
     Mip16Index.Engine.CandidateBatch batch =
         queryCandidatesBatchPlanChecked(plan, lo, hi, req.desc, false, CANDIDATE_BATCH_BLOCKS);
@@ -1469,7 +1581,11 @@ public final class Mip16Service {
       long curHi = hi;
       while (true) {
         final List<Mip16Index.BlockTx> cands = batch.items();
+        boolean stopped = false;
         for (int i = 0; i < cands.size(); ) {
+          if (scanned == 0 && (!isAlive.getAsBoolean() || System.nanoTime() >= deadlineNanos)) {
+            throw limitExceeded("query exceeded budget before completing first block");
+          }
           final long bn = cands.get(i).blockNum();
           final Set<Integer> sub = new HashSet<>();
           while (i < cands.size() && cands.get(i).blockNum() == bn) {
@@ -1477,12 +1593,20 @@ public final class Mip16Service {
             i++;
           }
           scanBlockLogs(bn, sub, addrs, topics, req.desc, sel, items, refBlocks, refTxs, touched);
+          scanned++;
           cursor = bn;
-          if (items.size() >= req.limit) break;
+          if (items.size() >= req.limit || budgetExhausted(isAlive, deadlineNanos, scanned)) {
+            stopped = true;
+            break;
+          }
         }
-        if (items.size() >= req.limit) break;
+        if (stopped) break;
         if (!batch.hasMore()) {
           cursor = to;
+          break;
+        }
+        if (!isAlive.getAsBoolean() || System.nanoTime() >= deadlineNanos) {
+          cursor = batch.lastBlock();
           break;
         }
         if (req.desc) curHi = batch.lastBlock() - 1L;
@@ -1496,9 +1620,17 @@ public final class Mip16Service {
       }
     } else {
       for (long cur = from; ; cur += req.desc ? -1 : 1) {
+        if (scanned == 0 && (!isAlive.getAsBoolean() || System.nanoTime() >= deadlineNanos)) {
+          throw limitExceeded("query exceeded budget before completing first block");
+        }
         scanBlockLogs(cur, null, addrs, topics, req.desc, sel, items, refBlocks, refTxs, touched);
+        scanned++;
         cursor = cur;
-        if (items.size() >= req.limit || cur == to) break;
+        if (items.size() >= req.limit
+            || cur == to
+            || budgetExhausted(isAlive, deadlineNanos, scanned)) {
+          break;
+        }
       }
     }
     return finishResponse("logs", items, req, fromRef, toRef, cursor, refBlocks, refTxs, touched);
@@ -1603,7 +1735,18 @@ public final class Mip16Service {
    * @return JSON query response
    */
   public ObjectNode queryTraces(final JsonNode raw) {
-    return queryFrames(raw, KIND_TRACES, false);
+    return queryTraces(raw, () -> true);
+  }
+
+  /**
+   * Executes an {@code eth_queryTraces} request with request cancellation awareness.
+   *
+   * @param raw JSON request payload
+   * @param isAlive request liveness check
+   * @return JSON query response
+   */
+  public ObjectNode queryTraces(final JsonNode raw, final BooleanSupplier isAlive) {
+    return queryFrames(raw, KIND_TRACES, false, isAlive);
   }
 
   /**
@@ -1613,11 +1756,25 @@ public final class Mip16Service {
    * @return JSON query response
    */
   public ObjectNode queryTransfers(final JsonNode raw) {
-    return queryFrames(raw, KIND_TRANSFERS, true);
+    return queryTransfers(raw, () -> true);
+  }
+
+  /**
+   * Executes an {@code eth_queryTransfers} request with request cancellation awareness.
+   *
+   * @param raw JSON request payload
+   * @param isAlive request liveness check
+   * @return JSON query response
+   */
+  public ObjectNode queryTransfers(final JsonNode raw, final BooleanSupplier isAlive) {
+    return queryFrames(raw, KIND_TRANSFERS, true, isAlive);
   }
 
   private ObjectNode queryFrames(
-      final JsonNode raw, final QueryKind k, final boolean transfersOnly) {
+      final JsonNode raw,
+      final QueryKind k,
+      final boolean transfersOnly,
+      final BooleanSupplier isAlive) {
     final ParsedReq req = parseRequest(raw, k);
     final List<String> froms =
         req.filter.containsKey("from") ? parseAddresses(req.filter.get("from")) : null;
@@ -1637,8 +1794,9 @@ public final class Mip16Service {
     final Map<Long, Hash> touched = new HashMap<>();
     final long lo = req.desc ? to : from;
     final long hi = req.desc ? from : to;
+    final long deadlineNanos = System.nanoTime() + TRACE_SCAN_BUDGET_NANOS;
     final Set<String> sel = req.fields.get(k.primary);
-    checkHistoryRange(lo, hi, true, needsReceiptFields(req), true);
+    checkHistoryRange(lo, hi, true, needsReceiptFields(req), true, isAlive, deadlineNanos);
 
     final List<byte[]> fromB = hexListToBytes(froms);
     final List<byte[]> toB = hexListToBytes(tos);
@@ -1650,6 +1808,7 @@ public final class Mip16Service {
     final TreeSet<Long> refBlocks = new TreeSet<>();
     final TreeSet<Mip16Index.BlockTx> refTxs = new TreeSet<>();
     long cursor = to;
+    int scanned = 0;
 
     Mip16Index.Engine.CandidateBatch batch =
         queryCandidatesBatchPlanChecked(plan, lo, hi, req.desc, true, CANDIDATE_BATCH_BLOCKS);
@@ -1658,7 +1817,11 @@ public final class Mip16Service {
       long curHi = hi;
       while (true) {
         final List<Mip16Index.BlockTx> cands = batch.items();
+        boolean stopped = false;
         for (int i = 0; i < cands.size(); ) {
+          if (scanned == 0 && (!isAlive.getAsBoolean() || System.nanoTime() >= deadlineNanos)) {
+            throw limitExceeded("trace query exceeded budget before completing first block");
+          }
           final long bn = cands.get(i).blockNum();
           final Set<Integer> sub = new HashSet<>();
           while (i < cands.size() && cands.get(i).blockNum() == bn) {
@@ -1679,12 +1842,20 @@ public final class Mip16Service {
               refBlocks,
               refTxs,
               touched);
+          scanned++;
           cursor = bn;
-          if (items.size() >= req.limit) break;
+          if (items.size() >= req.limit || budgetExhausted(isAlive, deadlineNanos, scanned)) {
+            stopped = true;
+            break;
+          }
         }
-        if (items.size() >= req.limit) break;
+        if (stopped) break;
         if (!batch.hasMore()) {
           cursor = to;
+          break;
+        }
+        if (!isAlive.getAsBoolean() || System.nanoTime() >= deadlineNanos) {
+          cursor = batch.lastBlock();
           break;
         }
         if (req.desc) curHi = batch.lastBlock() - 1L;
@@ -1698,6 +1869,9 @@ public final class Mip16Service {
       }
     } else {
       for (long cur = from; ; cur += req.desc ? -1 : 1) {
+        if (scanned == 0 && (!isAlive.getAsBoolean() || System.nanoTime() >= deadlineNanos)) {
+          throw limitExceeded("trace query exceeded budget before completing first block");
+        }
         scanBlockFrames(
             cur,
             null,
@@ -1712,8 +1886,13 @@ public final class Mip16Service {
             refBlocks,
             refTxs,
             touched);
+        scanned++;
         cursor = cur;
-        if (items.size() >= req.limit || cur == to) break;
+        if (items.size() >= req.limit
+            || cur == to
+            || budgetExhausted(isAlive, deadlineNanos, scanned)) {
+          break;
+        }
       }
     }
     return finishResponse(

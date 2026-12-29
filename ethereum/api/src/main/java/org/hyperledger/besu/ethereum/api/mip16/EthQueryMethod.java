@@ -21,6 +21,8 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcErrorR
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcSuccessResponse;
 
+import java.util.function.BiFunction;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -31,7 +33,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 public final class EthQueryMethod implements JsonRpcMethod {
   private static final ObjectMapper MAPPER = new ObjectMapper();
   private final String name;
-  private final Function<JsonNode, ObjectNode> handler;
+  private final BiFunction<JsonNode, BooleanSupplier, ObjectNode> handler;
 
   /**
    * Creates a JSON-RPC method adapter for a MIP-16 query handler.
@@ -40,6 +42,17 @@ public final class EthQueryMethod implements JsonRpcMethod {
    * @param handler query execution handler
    */
   public EthQueryMethod(final String name, final Function<JsonNode, ObjectNode> handler) {
+    this(name, (node, isAlive) -> handler.apply(node));
+  }
+
+  /**
+   * Creates a JSON-RPC method adapter for a cancellation-aware MIP-16 query handler.
+   *
+   * @param name JSON-RPC method name
+   * @param handler query execution handler receiving request payload and liveness supplier
+   */
+  public EthQueryMethod(
+      final String name, final BiFunction<JsonNode, BooleanSupplier, ObjectNode> handler) {
     this.name = name;
     this.handler = handler;
   }
@@ -58,7 +71,8 @@ public final class EthQueryMethod implements JsonRpcMethod {
     }
     try {
       final JsonNode node = MAPPER.valueToTree(params[0]);
-      return new JsonRpcSuccessResponse(req.getRequest().getId(), handler.apply(node));
+      return new JsonRpcSuccessResponse(
+          req.getRequest().getId(), handler.apply(node, req::isAlive));
     } catch (Mip16Service.Mip16Exception e) {
       return new JsonRpcErrorResponse(
           req.getRequest().getId(), new JsonRpcError(e.code, e.getMessage(), null));
