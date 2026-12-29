@@ -315,6 +315,13 @@ public interface GenesisConfigOptions {
   OptionalLong getAmsterdamTime();
 
   /**
+   * Gets Heze time.
+   *
+   * @return the Heze time
+   */
+  OptionalLong getHezeTime();
+
+  /**
    * Gets Bogota time.
    *
    * @return the Bogota time
@@ -473,6 +480,26 @@ public interface GenesisConfigOptions {
    * @return the builder exit request contract address
    */
   default Optional<Address> getBuilderExitRequestContractAddress() {
+    return Optional.empty();
+  }
+
+  /**
+   * The EIP-8483 validator PQ registration request contract address. Defaults to the provisional
+   * address when not configured.
+   *
+   * @return the validator PQ registration request contract address
+   */
+  default Optional<Address> getPqValidatorRegistrationRequestContractAddress() {
+    return Optional.empty();
+  }
+
+  /**
+   * The EIP-8483 builder PQ registration request contract address. Defaults to the provisional
+   * address when not configured.
+   *
+   * @return the builder PQ registration request contract address
+   */
+  default Optional<Address> getPqBuilderRegistrationRequestContractAddress() {
     return Optional.empty();
   }
 

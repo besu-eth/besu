@@ -55,6 +55,7 @@ class MainnetEVMsOperationsV2Test {
           MainnetEVMs::prague,
           c -> MainnetEVMs.osaka(BigInteger.ONE, c),
           MainnetEVMs::amsterdam,
+          MainnetEVMs::heze,
           MainnetEVMs::bogota,
           MainnetEVMs::polis,
           MainnetEVMs::bangkok,

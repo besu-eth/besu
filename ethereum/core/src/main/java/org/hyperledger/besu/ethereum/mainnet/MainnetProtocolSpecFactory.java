@@ -339,6 +339,18 @@ public class MainnetProtocolSpecFactory {
         metricsSystem);
   }
 
+  public ProtocolSpecBuilder hezeDefinition() {
+    return MainnetProtocolSpecs.hezeDefinition(
+        chainId,
+        isRevertReasonEnabled,
+        genesisConfigOptions,
+        evmConfiguration,
+        miningConfiguration,
+        isParallelTxProcessingEnabled,
+        balConfiguration,
+        metricsSystem);
+  }
+
   public ProtocolSpecBuilder bogotaDefinition() {
     return MainnetProtocolSpecs.bogotaDefinition(
         chainId,

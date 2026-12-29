@@ -32,6 +32,7 @@ import static org.hyperledger.besu.datatypes.HardforkId.MainnetHardforkId.EXPERI
 import static org.hyperledger.besu.datatypes.HardforkId.MainnetHardforkId.FRONTIER;
 import static org.hyperledger.besu.datatypes.HardforkId.MainnetHardforkId.FUTURE_EIPS;
 import static org.hyperledger.besu.datatypes.HardforkId.MainnetHardforkId.GRAY_GLACIER;
+import static org.hyperledger.besu.datatypes.HardforkId.MainnetHardforkId.HEZE;
 import static org.hyperledger.besu.datatypes.HardforkId.MainnetHardforkId.HOMESTEAD;
 import static org.hyperledger.besu.datatypes.HardforkId.MainnetHardforkId.ISTANBUL;
 import static org.hyperledger.besu.datatypes.HardforkId.MainnetHardforkId.LONDON;
@@ -44,6 +45,7 @@ import static org.hyperledger.besu.datatypes.HardforkId.MainnetHardforkId.SHANGH
 import static org.hyperledger.besu.datatypes.HardforkId.MainnetHardforkId.SPURIOUS_DRAGON;
 import static org.hyperledger.besu.datatypes.HardforkId.MainnetHardforkId.TANGERINE_WHISTLE;
 import static org.hyperledger.besu.ethereum.mainnet.requests.MainnetRequestsProcessor.amsterdamRequestsProcessors;
+import static org.hyperledger.besu.ethereum.mainnet.requests.MainnetRequestsProcessor.hezeRequestsProcessors;
 import static org.hyperledger.besu.ethereum.mainnet.requests.MainnetRequestsProcessor.pragueRequestsProcessors;
 
 import org.hyperledger.besu.config.BlobSchedule;
@@ -88,6 +90,7 @@ import org.hyperledger.besu.evm.gascalculator.ByzantiumGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.CancunGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.ConstantinopleGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.FrontierGasCalculator;
+import org.hyperledger.besu.evm.gascalculator.HezeGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.HomesteadGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.IstanbulGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.LondonGasCalculator;
@@ -1308,7 +1311,7 @@ public abstract class MainnetProtocolSpecs {
         BPO5);
   }
 
-  static ProtocolSpecBuilder bogotaDefinition(
+  static ProtocolSpecBuilder hezeDefinition(
       final ChainId chainId,
       final boolean enableRevertReason,
       final GenesisConfigOptions genesisConfigOptions,
@@ -1318,6 +1321,67 @@ public abstract class MainnetProtocolSpecs {
       final BalConfiguration balConfiguration,
       final MetricsSystem metricsSystem) {
     return bpo5Definition(
+            chainId,
+            enableRevertReason,
+            genesisConfigOptions,
+            evmConfiguration,
+            miningConfiguration,
+            isParallelTxProcessingEnabled,
+            balConfiguration,
+            metricsSystem)
+        // EIP-8483: block access list allowance for system call items
+        .gasCalculator(HezeGasCalculator::new)
+        .evmBuilder(
+            (gasCalculator, __) ->
+                MainnetEVMs.heze(gasCalculator, evmChainId(chainId), evmConfiguration))
+        // EIP-8483: PQ registration requests
+        .requestProcessorCoordinator(hezeRequestProcessorCoordinator(genesisConfigOptions))
+        .hardforkId(HEZE);
+  }
+
+  /**
+   * The Heze request processors, or the no-op coordinator that Prague and Amsterdam leave on PoA
+   * chains without system contract addresses.
+   */
+  private static RequestProcessorCoordinator hezeRequestProcessorCoordinator(
+      final GenesisConfigOptions genesisConfigOptions) {
+    if (isPoAConsensus(genesisConfigOptions) && !hasSystemContractAddresses(genesisConfigOptions)) {
+      return RequestProcessorCoordinator.noOp();
+    }
+    if (isPoAConsensus(genesisConfigOptions)
+        && RequestContractAddresses.usesDefaultPqRegistrationAddresses(genesisConfigOptions)) {
+      // As for the EIP-8282 builder contracts in Amsterdam: a PoA chain that opted in to system
+      // calls must have the contracts deployed, and a missing deployment would otherwise only
+      // surface as invalid blocks once Heze activates. The defaults are provisional, so a
+      // deployment from an older sys-asm init code sits at a different address.
+      LOG.warn(
+          "Heze on a PoA chain without pqValidatorRegistrationRequestContractAddress and/or "
+              + "pqBuilderRegistrationRequestContractAddress in the genesis: using the provisional "
+              + "EIP-8483 defaults {} (validator PQ registration) and {} (builder PQ "
+              + "registration), which change whenever the sys-asm init code does. Every Heze "
+              + "block is invalid unless contracts are deployed at these addresses before the "
+              + "fork, for example in the genesis alloc.",
+          RequestContractAddresses.DEFAULT_PQ_VALIDATOR_REGISTRATION_REQUEST_CONTRACT_ADDRESS,
+          RequestContractAddresses.DEFAULT_PQ_BUILDER_REGISTRATION_REQUEST_CONTRACT_ADDRESS);
+    }
+    try {
+      return hezeRequestsProcessors(RequestContractAddresses.fromGenesis(genesisConfigOptions));
+    } catch (NoSuchElementException nsee) {
+      LOG.warn("Heze definitions require depositContractAddress in genesis");
+      throw nsee;
+    }
+  }
+
+  static ProtocolSpecBuilder bogotaDefinition(
+      final ChainId chainId,
+      final boolean enableRevertReason,
+      final GenesisConfigOptions genesisConfigOptions,
+      final EvmConfiguration evmConfiguration,
+      final MiningConfiguration miningConfiguration,
+      final boolean isParallelTxProcessingEnabled,
+      final BalConfiguration balConfiguration,
+      final MetricsSystem metricsSystem) {
+    return hezeDefinition(
             chainId,
             enableRevertReason,
             genesisConfigOptions,

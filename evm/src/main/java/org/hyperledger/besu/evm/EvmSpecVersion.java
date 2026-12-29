@@ -74,6 +74,8 @@ public enum EvmSpecVersion {
       MainnetHardforkId.AMSTERDAM,
       Limits.MAX_CODE_SIZE_AMSTERDAM,
       Limits.MAX_INITCODE_SIZE_AMSTERDAM),
+  /** Heze evm spec version. */
+  HEZE(MainnetHardforkId.HEZE, Limits.MAX_CODE_SIZE_AMSTERDAM, Limits.MAX_INITCODE_SIZE_AMSTERDAM),
   /** Bogota evm spec version. */
   BOGOTA(
       MainnetHardforkId.BOGOTA, Limits.MAX_CODE_SIZE_AMSTERDAM, Limits.MAX_INITCODE_SIZE_AMSTERDAM),

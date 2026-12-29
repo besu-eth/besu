@@ -249,6 +249,75 @@ public class MainnetProtocolSpecsTest {
     assertThat(pragueRequestContractConfigs()).isEmpty();
   }
 
+  @Test
+  public void hezeDefinitionAddsThePqRegistrationRequestPredeploys() {
+    when(genesisConfigOptions.getDepositContractAddress()).thenReturn(Optional.of(Address.ZERO));
+
+    assertThat(hezeRequestContractConfigs())
+        .containsOnlyKeys(
+            "WITHDRAWAL_REQUEST_PREDEPLOY_ADDRESS",
+            "CONSOLIDATION_REQUEST_PREDEPLOY_ADDRESS",
+            "DEPOSIT_CONTRACT_ADDRESS",
+            "BUILDER_DEPOSIT_CONTRACT_ADDRESS",
+            "BUILDER_EXIT_CONTRACT_ADDRESS",
+            "VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS",
+            "BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS")
+        .containsEntry(
+            "VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS",
+            RequestContractAddresses.DEFAULT_PQ_VALIDATOR_REGISTRATION_REQUEST_CONTRACT_ADDRESS
+                .toHexString())
+        .containsEntry(
+            "BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS",
+            RequestContractAddresses.DEFAULT_PQ_BUILDER_REGISTRATION_REQUEST_CONTRACT_ADDRESS
+                .toHexString());
+  }
+
+  @Test
+  public void hezeDefinitionUsesTheConfiguredPqRegistrationRequestPredeploys() {
+    final Address validatorContract =
+        Address.fromHexString("0x8483000000000000000000000000000000000001");
+    final Address builderContract =
+        Address.fromHexString("0x8483000000000000000000000000000000000002");
+    when(genesisConfigOptions.getDepositContractAddress()).thenReturn(Optional.of(Address.ZERO));
+    when(genesisConfigOptions.getPqValidatorRegistrationRequestContractAddress())
+        .thenReturn(Optional.of(validatorContract));
+    when(genesisConfigOptions.getPqBuilderRegistrationRequestContractAddress())
+        .thenReturn(Optional.of(builderContract));
+
+    assertThat(hezeRequestContractConfigs())
+        .containsEntry(
+            "VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS", validatorContract.toHexString())
+        .containsEntry(
+            "BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS", builderContract.toHexString());
+  }
+
+  @Test
+  public void hezeDefinitionShouldSkipRequestProcessorsForPoAWithOnlyDepositContractAddress() {
+    when(genesisConfigOptions.isQbft()).thenReturn(true);
+    when(genesisConfigOptions.getQbftConfigOptions())
+        .thenReturn(new JsonQbftConfigOptions(JsonNodeFactory.instance.objectNode()));
+    when(genesisConfigOptions.getDepositContractAddress()).thenReturn(Optional.of(Address.ZERO));
+
+    assertThat(hezeRequestContractConfigs()).isEmpty();
+  }
+
+  private Map<String, String> hezeRequestContractConfigs() {
+    return MainnetProtocolSpecs.hezeDefinition(
+            chainId,
+            enableRevertReason,
+            genesisConfigOptions,
+            evmConfiguration,
+            MiningConfiguration.newDefault(),
+            isParallelTxProcessingEnabled,
+            balConfiguration,
+            metricsSystem)
+        .badBlocksManager(badBlockManager)
+        .build(protocolSchedule)
+        .getRequestProcessorCoordinator()
+        .orElseThrow()
+        .getContractConfigs();
+  }
+
   private Map<String, String> pragueRequestContractConfigs() {
     return MainnetProtocolSpecs.pragueDefinition(
             chainId,

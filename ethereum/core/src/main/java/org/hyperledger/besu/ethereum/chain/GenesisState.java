@@ -348,6 +348,14 @@ public final class GenesisState {
     if (amsterdamTimestamp.isPresent()) {
       return genesis.getTimestamp() >= amsterdamTimestamp.getAsLong();
     }
+    return isHezeAtGenesis(genesis);
+  }
+
+  private static boolean isHezeAtGenesis(final GenesisConfig genesis) {
+    final OptionalLong hezeTimestamp = genesis.getConfigOptions().getHezeTime();
+    if (hezeTimestamp.isPresent()) {
+      return genesis.getTimestamp() >= hezeTimestamp.getAsLong();
+    }
     return isBogotaAtGenesis(genesis);
   }
 

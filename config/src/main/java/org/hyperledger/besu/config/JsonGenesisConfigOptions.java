@@ -62,6 +62,10 @@ public class JsonGenesisConfigOptions implements GenesisConfigOptions {
       "builderdepositrequestcontractaddress";
   private static final String BUILDER_EXIT_REQUEST_CONTRACT_ADDRESS_KEY =
       "builderexitrequestcontractaddress";
+  private static final String PQ_VALIDATOR_REGISTRATION_REQUEST_CONTRACT_ADDRESS_KEY =
+      "pqvalidatorregistrationrequestcontractaddress";
+  private static final String PQ_BUILDER_REGISTRATION_REQUEST_CONTRACT_ADDRESS_KEY =
+      "pqbuilderregistrationrequestcontractaddress";
 
   private final ObjectNode configRoot;
   private final Map<String, String> configOverrides = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
@@ -368,6 +372,11 @@ public class JsonGenesisConfigOptions implements GenesisConfigOptions {
   }
 
   @Override
+  public OptionalLong getHezeTime() {
+    return getOptionalLong("hezetime");
+  }
+
+  @Override
   public OptionalLong getBogotaTime() {
     return getOptionalLong("bogotatime");
   }
@@ -465,6 +474,18 @@ public class JsonGenesisConfigOptions implements GenesisConfigOptions {
   }
 
   @Override
+  public Optional<Address> getPqValidatorRegistrationRequestContractAddress() {
+    return JsonUtil.getString(configRoot, PQ_VALIDATOR_REGISTRATION_REQUEST_CONTRACT_ADDRESS_KEY)
+        .map(Address::fromHexString);
+  }
+
+  @Override
+  public Optional<Address> getPqBuilderRegistrationRequestContractAddress() {
+    return JsonUtil.getString(configRoot, PQ_BUILDER_REGISTRATION_REQUEST_CONTRACT_ADDRESS_KEY)
+        .map(Address::fromHexString);
+  }
+
+  @Override
   public Map<String, Object> asMap() {
     final ImmutableMap.Builder<String, Object> builder = ImmutableMap.builder();
     getChainId().ifPresent(chainId -> builder.put("chainId", chainId));
@@ -494,6 +515,7 @@ public class JsonGenesisConfigOptions implements GenesisConfigOptions {
     getBpo4Time().ifPresent(l -> builder.put("bpo4Time", l));
     getBpo5Time().ifPresent(l -> builder.put("bpo5Time", l));
     getAmsterdamTime().ifPresent(l -> builder.put("amsterdamTime", l));
+    getHezeTime().ifPresent(l -> builder.put("hezeTime", l));
     getBogotaTime().ifPresent(l -> builder.put("bogotaTime", l));
     getTerminalBlockNumber().ifPresent(l -> builder.put("terminalBlockNumber", l));
     getTerminalBlockHash()
@@ -513,6 +535,10 @@ public class JsonGenesisConfigOptions implements GenesisConfigOptions {
         .ifPresent(l -> builder.put("builderDepositRequestContractAddress", l));
     getBuilderExitRequestContractAddress()
         .ifPresent(l -> builder.put("builderExitRequestContractAddress", l));
+    getPqValidatorRegistrationRequestContractAddress()
+        .ifPresent(l -> builder.put("pqValidatorRegistrationRequestContractAddress", l));
+    getPqBuilderRegistrationRequestContractAddress()
+        .ifPresent(l -> builder.put("pqBuilderRegistrationRequestContractAddress", l));
 
     if (isClique()) {
       builder.put("clique", getCliqueConfigOptions().asMap());
@@ -640,6 +666,7 @@ public class JsonGenesisConfigOptions implements GenesisConfigOptions {
             getBpo4Time(),
             getBpo5Time(),
             getAmsterdamTime(),
+            getHezeTime(),
             getBogotaTime(),
             getFutureEipsTime(),
             getExperimentalEipsTime());

@@ -191,6 +191,10 @@ class MainnetGenesisFileModule extends GenesisFileModule {
             createSchedule(
                 new StubGenesisConfigOptions().bpo5Time(0).baseFeePerGas(0x0a).chainId(chainId))),
         Map.entry(
+            "heze",
+            createSchedule(
+                new StubGenesisConfigOptions().hezeTime(0).baseFeePerGas(0x0a).chainId(chainId))),
+        Map.entry(
             "bogota",
             createSchedule(
                 new StubGenesisConfigOptions().bogotaTime(0).baseFeePerGas(0x0a).chainId(chainId))),

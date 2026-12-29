@@ -42,6 +42,12 @@ public class RequestContractAddressesTest {
         .isEqualTo(RequestContractAddresses.DEFAULT_WITHDRAWAL_REQUEST_CONTRACT_ADDRESS);
     assertThat(addresses.getConsolidationRequestContractAddress())
         .isEqualTo(RequestContractAddresses.DEFAULT_CONSOLIDATION_REQUEST_CONTRACT_ADDRESS);
+    assertThat(addresses.getPqValidatorRegistrationRequestContractAddress())
+        .isEqualTo(
+            RequestContractAddresses.DEFAULT_PQ_VALIDATOR_REGISTRATION_REQUEST_CONTRACT_ADDRESS);
+    assertThat(addresses.getPqBuilderRegistrationRequestContractAddress())
+        .isEqualTo(
+            RequestContractAddresses.DEFAULT_PQ_BUILDER_REGISTRATION_REQUEST_CONTRACT_ADDRESS);
     assertThat(addresses.getDepositContractAddress())
         .isEqualTo(Address.fromHexString("0x00000000219ab540356cBB839Cbe05303d7705Fa"));
   }
@@ -53,7 +59,9 @@ public class RequestContractAddressesTest {
         {"config": {
           "depositContractAddress": "0x0000000000000000000000000000000000000001",
           "withdrawalRequestContractAddress": "0x0000000000000000000000000000000000000002",
-          "consolidationRequestContractAddress": "0x0000000000000000000000000000000000000003"
+          "consolidationRequestContractAddress": "0x0000000000000000000000000000000000000003",
+          "pqValidatorRegistrationRequestContractAddress": "0x0000000000000000000000000000000000000006",
+          "pqBuilderRegistrationRequestContractAddress": "0x0000000000000000000000000000000000000007"
         }}
         """;
 
@@ -64,6 +72,10 @@ public class RequestContractAddressesTest {
         .isEqualTo(Address.fromHexString("0x0000000000000000000000000000000000000002"));
     assertThat(addresses.getConsolidationRequestContractAddress())
         .isEqualTo(Address.fromHexString("0x0000000000000000000000000000000000000003"));
+    assertThat(addresses.getPqValidatorRegistrationRequestContractAddress())
+        .isEqualTo(Address.fromHexString("0x0000000000000000000000000000000000000006"));
+    assertThat(addresses.getPqBuilderRegistrationRequestContractAddress())
+        .isEqualTo(Address.fromHexString("0x0000000000000000000000000000000000000007"));
   }
 
   @Test
@@ -119,5 +131,46 @@ public class RequestContractAddressesTest {
         .isEqualTo(Address.fromHexString("0x0000000000000000000000000000000000000004"));
     assertThat(addresses.getBuilderExitRequestContractAddress())
         .isEqualTo(Address.fromHexString("0x0000000000000000000000000000000000000005"));
+  }
+
+  @Test
+  public void reportsDefaultPqRegistrationAddressesWhenEitherIsAbsent() {
+    final String none = "{\"config\": {}}";
+    final String validatorOnly =
+        """
+        {"config": {
+          "pqValidatorRegistrationRequestContractAddress": "0x8483000000000000000000000000000000000001"
+        }}
+        """;
+    final String builderOnly =
+        """
+        {"config": {
+          "pqBuilderRegistrationRequestContractAddress": "0x8483000000000000000000000000000000000002"
+        }}
+        """;
+
+    for (final String json : new String[] {none, validatorOnly, builderOnly}) {
+      assertThat(
+              RequestContractAddresses.usesDefaultPqRegistrationAddresses(
+                  GenesisConfig.fromConfig(json).getConfigOptions()))
+          .as(json)
+          .isTrue();
+    }
+  }
+
+  @Test
+  public void doesNotReportDefaultsWhenBothPqRegistrationAddressesAreConfigured() {
+    final String json =
+        """
+        {"config": {
+          "pqValidatorRegistrationRequestContractAddress": "0x8483000000000000000000000000000000000001",
+          "pqBuilderRegistrationRequestContractAddress": "0x8483000000000000000000000000000000000002"
+        }}
+        """;
+
+    assertThat(
+            RequestContractAddresses.usesDefaultPqRegistrationAddresses(
+                GenesisConfig.fromConfig(json).getConfigOptions()))
+        .isFalse();
   }
 }

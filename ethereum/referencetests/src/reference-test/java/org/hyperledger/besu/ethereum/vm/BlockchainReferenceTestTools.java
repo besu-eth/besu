@@ -84,7 +84,7 @@ public class BlockchainReferenceTestTools {
                         "test.ethereum.blockchain.eips",
                         "FrontierToHomesteadAt5,HomesteadToEIP150At5,HomesteadToDaoAt5,EIP158ToByzantiumAt5,CancunToPragueAtTime15k,BPO2ToAmsterdamAtTime15k,"
                                 + "Frontier,Homestead,EIP150,EIP158,Byzantium,Constantinople,ConstantinopleFix,Istanbul,Berlin,"
-                                + "London,Merge,Paris,Shanghai,Cancun,Prague,Osaka,Amsterdam,Bogota,Polis,Bangkok");
+                                + "London,Merge,Paris,Shanghai,Cancun,Prague,Osaka,Amsterdam,Heze,Bogota,Polis,Bangkok");
         NETWORKS_TO_RUN = Arrays.asList(networks.split(","));
         PROTOCOL_SCHEDULES = ReferenceTestProtocolSchedules.create();
     }
@@ -111,7 +111,7 @@ public class BlockchainReferenceTestTools {
         // chain head.
         // Perfectly valid test pre-merge.
         params.ignore(
-                "UncleFromSideChain_(Merge|Paris|Shanghai|Cancun|Prague|Osaka|Amsterdam|Bogota|Polis|Bangkok)");
+                "UncleFromSideChain_(Merge|Paris|Shanghai|Cancun|Prague|Osaka|Amsterdam|Heze|Bogota|Polis|Bangkok)");
 
         // These are for the older reference tests but EIP-2537 is covered by eip2537_bls_12_381_precompiles in the execution-spec-tests
         params.ignore("/stEIP2537/");

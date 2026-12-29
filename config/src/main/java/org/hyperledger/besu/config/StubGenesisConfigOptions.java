@@ -56,6 +56,7 @@ public class StubGenesisConfigOptions implements GenesisConfigOptions, Cloneable
   private OptionalLong bpo4Time = OptionalLong.empty();
   private OptionalLong bpo5Time = OptionalLong.empty();
   private OptionalLong amsterdamTime = OptionalLong.empty();
+  private OptionalLong hezeTime = OptionalLong.empty();
   private OptionalLong bogotaTime = OptionalLong.empty();
 
   private OptionalLong futureEipsTime = OptionalLong.empty();
@@ -288,6 +289,11 @@ public class StubGenesisConfigOptions implements GenesisConfigOptions, Cloneable
   }
 
   @Override
+  public OptionalLong getHezeTime() {
+    return hezeTime;
+  }
+
+  @Override
   public OptionalLong getBogotaTime() {
     return bogotaTime;
   }
@@ -367,6 +373,7 @@ public class StubGenesisConfigOptions implements GenesisConfigOptions, Cloneable
     getBpo4Time().ifPresent(l -> builder.put("bpo4Time", l));
     getBpo5Time().ifPresent(l -> builder.put("bpo5Time", l));
     getAmsterdamTime().ifPresent(l -> builder.put("amsterdamTime", l));
+    getHezeTime().ifPresent(l -> builder.put("hezeTime", l));
     getBogotaTime().ifPresent(l -> builder.put("bogotaTime", l));
     getFutureEipsTime().ifPresent(l -> builder.put("futureEipsTime", l));
     getExperimentalEipsTime().ifPresent(l -> builder.put("experimentalEipsTime", l));
@@ -714,6 +721,17 @@ public class StubGenesisConfigOptions implements GenesisConfigOptions, Cloneable
    */
   public StubGenesisConfigOptions amsterdamTime(final long timestamp) {
     amsterdamTime = OptionalLong.of(timestamp);
+    return this;
+  }
+
+  /**
+   * Heze time.
+   *
+   * @param timestamp the timestamp
+   * @return the stub genesis config options
+   */
+  public StubGenesisConfigOptions hezeTime(final long timestamp) {
+    hezeTime = OptionalLong.of(timestamp);
     return this;
   }
 
