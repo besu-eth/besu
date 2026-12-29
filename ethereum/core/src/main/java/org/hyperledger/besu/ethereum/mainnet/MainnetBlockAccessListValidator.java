@@ -20,6 +20,7 @@ import org.hyperledger.besu.datatypes.StorageSlotKey;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.ProcessableBlockHeader;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
+import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 
 import java.util.HashSet;
 import java.util.Optional;
@@ -70,11 +71,13 @@ public class MainnetBlockAccessListValidator implements BlockAccessListValidator
       final long itemCount,
       final ProcessableBlockHeader blockHeader,
       final ProtocolSpec protocolSpecForItemCost) {
-    final long itemCost = protocolSpecForItemCost.getGasCalculator().getBlockAccessListItemCost();
+    final GasCalculator gasCalculator = protocolSpecForItemCost.getGasCalculator();
+    final long itemCost = gasCalculator.getBlockAccessListItemCost();
     if (itemCost <= 0) {
       return BlockAccessListItemSizeCheck.withinBudget();
     }
-    final long maxItems = blockHeader.getGasLimit() / itemCost;
+    final long maxItems =
+        blockHeader.getGasLimit() / itemCost + gasCalculator.getBlockAccessListSystemItems();
     if (itemCount <= maxItems) {
       return BlockAccessListItemSizeCheck.withinBudget();
     }

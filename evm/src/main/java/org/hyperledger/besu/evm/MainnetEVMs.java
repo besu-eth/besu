@@ -1191,6 +1191,79 @@ public class MainnetEVMs {
   }
 
   /**
+   * Heze evm.
+   *
+   * @param evmConfiguration the evm configuration
+   * @return the evm
+   */
+  public static EVM heze(final EvmConfiguration evmConfiguration) {
+    return heze(DEV_NET_CHAIN_ID, evmConfiguration);
+  }
+
+  /**
+   * Heze evm.
+   *
+   * @param chainId the chain id
+   * @param evmConfiguration the evm configuration
+   * @return the evm
+   */
+  public static EVM heze(final BigInteger chainId, final EvmConfiguration evmConfiguration) {
+    return heze(new PragueGasCalculator(), chainId, evmConfiguration);
+  }
+
+  /**
+   * Heze evm.
+   *
+   * @param gasCalculator the gas calculator
+   * @param chainId the chain id
+   * @param evmConfiguration the evm configuration
+   * @return the evm
+   */
+  public static EVM heze(
+      final GasCalculator gasCalculator,
+      final BigInteger chainId,
+      final EvmConfiguration evmConfiguration) {
+    return new EVM(
+        evmConfiguration.enableEvmV2()
+            ? MainnetOperationsV2.heze(gasCalculator, chainId)
+            : hezeOperations(gasCalculator, chainId, evmConfiguration),
+        gasCalculator,
+        evmConfiguration,
+        EvmSpecVersion.HEZE);
+  }
+
+  /**
+   * Heze operation registry.
+   *
+   * @param gasCalculator the gas calculator
+   * @param chainId the chain id
+   * @return the operation registry
+   */
+  private static OperationRegistry hezeOperations(
+      final GasCalculator gasCalculator,
+      final BigInteger chainId,
+      final EvmConfiguration evmConfiguration) {
+    OperationRegistry operationRegistry = new OperationRegistry();
+    registerHezeOperations(operationRegistry, gasCalculator, chainId, evmConfiguration);
+    return operationRegistry;
+  }
+
+  /**
+   * Register heze operations.
+   *
+   * @param registry the registry
+   * @param gasCalculator the gas calculator
+   * @param chainID the chain id
+   */
+  private static void registerHezeOperations(
+      final OperationRegistry registry,
+      final GasCalculator gasCalculator,
+      final BigInteger chainID,
+      final EvmConfiguration evmConfiguration) {
+    registerAmsterdamOperations(registry, gasCalculator, chainID, evmConfiguration);
+  }
+
+  /**
    * Bogota evm.
    *
    * @param evmConfiguration the evm configuration
@@ -1260,7 +1333,7 @@ public class MainnetEVMs {
       final GasCalculator gasCalculator,
       final BigInteger chainID,
       final EvmConfiguration evmConfiguration) {
-    registerAmsterdamOperations(registry, gasCalculator, chainID, evmConfiguration);
+    registerHezeOperations(registry, gasCalculator, chainID, evmConfiguration);
   }
 
   /**

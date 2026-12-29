@@ -145,6 +145,8 @@ public class MilestoneDefinitions {
         createTimestampMilestone(
             MainnetHardforkId.BPO5, config.getBpo5Time(), specFactory::bpo5Definition),
         createTimestampMilestone(
+            MainnetHardforkId.HEZE, config.getHezeTime(), specFactory::hezeDefinition),
+        createTimestampMilestone(
             MainnetHardforkId.BOGOTA, config.getBogotaTime(), specFactory::bogotaDefinition),
         createTimestampMilestone(
             MainnetHardforkId.FUTURE_EIPS,

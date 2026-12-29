@@ -55,6 +55,8 @@ public class AbstractScheduledApiTest extends TrustedSetupClassLoaderExtension {
       new ScheduledProtocolSpec.Hardfork("Osaka", 60);
   protected final ScheduledProtocolSpec.Hardfork amsterdamHardfork =
       new ScheduledProtocolSpec.Hardfork("Amsterdam", 70);
+  protected final ScheduledProtocolSpec.Hardfork hezeHardfork =
+      new ScheduledProtocolSpec.Hardfork("Heze", 75);
   protected final ScheduledProtocolSpec.Hardfork bogotaHardfork =
       new ScheduledProtocolSpec.Hardfork("Bogota", 80);
   protected final ScheduledProtocolSpec.Hardfork experimentalHardfork =

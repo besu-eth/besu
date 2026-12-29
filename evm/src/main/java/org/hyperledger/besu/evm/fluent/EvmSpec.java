@@ -123,6 +123,7 @@ public final class EvmSpec {
       case PRAGUE -> prague(chainId, evmConfiguration);
       case OSAKA -> osaka(chainId, evmConfiguration);
       case AMSTERDAM -> amsterdam(chainId, evmConfiguration);
+      case HEZE -> heze(chainId, evmConfiguration);
       case BOGOTA -> bogota(chainId, evmConfiguration);
       case POLIS -> polis(chainId, evmConfiguration);
       case BANGKOK -> bangkok(chainId, evmConfiguration);
@@ -486,6 +487,20 @@ public final class EvmSpec {
   public static EvmSpec amsterdam(
       final BigInteger chainId, final EvmConfiguration evmConfiguration) {
     final EvmSpec evmSpec = new EvmSpec(MainnetEVMs.amsterdam(chainId, evmConfiguration));
+    evmSpec.precompileContractRegistry =
+        MainnetPrecompiledContracts.prague(evmSpec.evm.getGasCalculator());
+    return evmSpec;
+  }
+
+  /**
+   * Instantiate Heze evm spec.
+   *
+   * @param chainId the chain ID
+   * @param evmConfiguration the evm configuration
+   * @return the evm spec
+   */
+  public static EvmSpec heze(final BigInteger chainId, final EvmConfiguration evmConfiguration) {
+    final EvmSpec evmSpec = new EvmSpec(MainnetEVMs.heze(chainId, evmConfiguration));
     evmSpec.precompileContractRegistry =
         MainnetPrecompiledContracts.prague(evmSpec.evm.getGasCalculator());
     return evmSpec;

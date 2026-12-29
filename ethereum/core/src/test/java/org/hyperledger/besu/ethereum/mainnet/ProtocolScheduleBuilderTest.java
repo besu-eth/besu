@@ -29,6 +29,7 @@ import static org.hyperledger.besu.datatypes.HardforkId.MainnetHardforkId.CANCUN
 import static org.hyperledger.besu.datatypes.HardforkId.MainnetHardforkId.DAO_RECOVERY_INIT;
 import static org.hyperledger.besu.datatypes.HardforkId.MainnetHardforkId.DAO_RECOVERY_TRANSITION;
 import static org.hyperledger.besu.datatypes.HardforkId.MainnetHardforkId.FRONTIER;
+import static org.hyperledger.besu.datatypes.HardforkId.MainnetHardforkId.HEZE;
 import static org.hyperledger.besu.datatypes.HardforkId.MainnetHardforkId.HOMESTEAD;
 import static org.hyperledger.besu.datatypes.HardforkId.MainnetHardforkId.LONDON;
 import static org.hyperledger.besu.datatypes.HardforkId.MainnetHardforkId.OSAKA;
@@ -122,7 +123,8 @@ class ProtocolScheduleBuilderTest {
     when(configOptions.getBpo3Time()).thenReturn(OptionalLong.of(PRE_SHANGHAI_TIMESTAMP + 15));
     when(configOptions.getBpo4Time()).thenReturn(OptionalLong.of(PRE_SHANGHAI_TIMESTAMP + 17));
     when(configOptions.getBpo5Time()).thenReturn(OptionalLong.of(PRE_SHANGHAI_TIMESTAMP + 19));
-    when(configOptions.getBogotaTime()).thenReturn(OptionalLong.of(PRE_SHANGHAI_TIMESTAMP + 21));
+    when(configOptions.getHezeTime()).thenReturn(OptionalLong.of(PRE_SHANGHAI_TIMESTAMP + 21));
+    when(configOptions.getBogotaTime()).thenReturn(OptionalLong.of(PRE_SHANGHAI_TIMESTAMP + 23));
     when(configOptions.getDepositContractAddress()).thenReturn(Optional.of(Address.ZERO));
     when(configOptions.getConsolidationRequestContractAddress())
         .thenReturn(Optional.of(Address.ZERO));
@@ -210,6 +212,11 @@ class ProtocolScheduleBuilderTest {
             protocolSchedule
                 .getByBlockHeader(blockHeader(63, PRE_SHANGHAI_TIMESTAMP + 21))
                 .getHardforkId())
+        .isEqualTo(HEZE);
+    assertThat(
+            protocolSchedule
+                .getByBlockHeader(blockHeader(64, PRE_SHANGHAI_TIMESTAMP + 23))
+                .getHardforkId())
         .isEqualTo(BOGOTA);
   }
 
@@ -219,7 +226,8 @@ class ProtocolScheduleBuilderTest {
     final long BPO3_TIME = AMSTERDAM_TIME + 1L;
     final long BPO4_TIME = BPO3_TIME + 1L;
     final long BPO5_TIME = BPO4_TIME + 1L;
-    final long BOGOTA_TIME = BPO5_TIME + 1L;
+    final long HEZE_TIME = BPO5_TIME + 1L;
+    final long BOGOTA_TIME = HEZE_TIME + 1L;
 
     when(configOptions.getHomesteadBlockNumber()).thenReturn(OptionalLong.of(0));
     when(configOptions.getByzantiumBlockNumber()).thenReturn(OptionalLong.of(0));
@@ -238,6 +246,7 @@ class ProtocolScheduleBuilderTest {
     when(configOptions.getBpo3Time()).thenReturn(OptionalLong.of(BPO3_TIME));
     when(configOptions.getBpo4Time()).thenReturn(OptionalLong.of(BPO4_TIME));
     when(configOptions.getBpo5Time()).thenReturn(OptionalLong.of(BPO5_TIME));
+    when(configOptions.getHezeTime()).thenReturn(OptionalLong.of(HEZE_TIME));
     when(configOptions.getBogotaTime()).thenReturn(OptionalLong.of(BOGOTA_TIME));
     when(configOptions.getDepositContractAddress()).thenReturn(Optional.of(Address.ZERO));
     when(configOptions.getConsolidationRequestContractAddress())
@@ -292,6 +301,10 @@ class ProtocolScheduleBuilderTest {
     final Optional<Long> maybeBpo5MileStone = protocolSchedule.milestoneFor(BPO5);
     assertThat(maybeBpo5MileStone).isPresent();
     assertThat(maybeBpo5MileStone.get()).isEqualTo(BPO5_TIME);
+
+    final Optional<Long> maybeHezeMileStone = protocolSchedule.milestoneFor(HEZE);
+    assertThat(maybeHezeMileStone).isPresent();
+    assertThat(maybeHezeMileStone.get()).isEqualTo(HEZE_TIME);
 
     final Optional<Long> maybeBogotaMileStone = protocolSchedule.milestoneFor(BOGOTA);
     assertThat(maybeBogotaMileStone).isPresent();

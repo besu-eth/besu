@@ -193,6 +193,20 @@ public final class MainnetOperationsV2 {
   }
 
   /**
+   * Builds heze's EVM v2 operations.
+   *
+   * @param gasCalculator the gas calculator
+   * @param chainId the chain id
+   * @return the operations
+   */
+  public static OperationRegistry heze(
+      final GasCalculator gasCalculator, final BigInteger chainId) {
+    final OperationRegistry registry = new OperationRegistry();
+    registerHezeOperations(registry, gasCalculator, chainId);
+    return registry;
+  }
+
+  /**
    * Builds bogota's EVM v2 operations.
    *
    * @param gasCalculator the gas calculator
@@ -553,6 +567,20 @@ public final class MainnetOperationsV2 {
   }
 
   /**
+   * Register heze's EVM v2 operations.
+   *
+   * @param registry the registry
+   * @param gasCalculator the gas calculator
+   * @param chainId the chain id
+   */
+  private static void registerHezeOperations(
+      final OperationRegistry registry,
+      final GasCalculator gasCalculator,
+      final BigInteger chainId) {
+    registerAmsterdamOperations(registry, gasCalculator, chainId);
+  }
+
+  /**
    * Register bogota's EVM v2 operations.
    *
    * @param registry the registry
@@ -563,7 +591,7 @@ public final class MainnetOperationsV2 {
       final OperationRegistry registry,
       final GasCalculator gasCalculator,
       final BigInteger chainId) {
-    registerAmsterdamOperations(registry, gasCalculator, chainId);
+    registerHezeOperations(registry, gasCalculator, chainId);
   }
 
   /**

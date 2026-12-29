@@ -368,6 +368,30 @@ public class ReferenceTestProtocolSchedules {
                             .bpo3Time(15000),
                         evmConfiguration)),
                 Map.entry(
+                    "Heze",
+                    createSchedule(
+                        genesisStub
+                            .clone()
+                            .pragueTime(0)
+                            .osakaTime(0)
+                            .bpo1Time(0)
+                            .bpo2Time(0)
+                            .amsterdamTime(0)
+                            .hezeTime(0),
+                        evmConfiguration)),
+                Map.entry(
+                    "AmsterdamToHezeAtTime15k",
+                    createSchedule(
+                        genesisStub
+                            .clone()
+                            .pragueTime(0)
+                            .osakaTime(0)
+                            .bpo1Time(0)
+                            .bpo2Time(0)
+                            .amsterdamTime(0)
+                            .hezeTime(15000),
+                        evmConfiguration)),
+                Map.entry(
                     "Bogota",
                     createSchedule(
                         genesisStub

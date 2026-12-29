@@ -243,6 +243,12 @@ class GenesisConfigOptionsTest {
   }
 
   @Test
+  void shouldGetHezeTime() {
+    final GenesisConfigOptions config = fromConfigOptions(singletonMap("hezeTime", 1670470144));
+    assertThat(config.getHezeTime()).hasValue(1670470144);
+  }
+
+  @Test
   void shouldGetBogotaTime() {
     final GenesisConfigOptions config = fromConfigOptions(singletonMap("bogotaTime", 1670470144));
     assertThat(config.getBogotaTime()).hasValue(1670470144);
@@ -288,6 +294,7 @@ class GenesisConfigOptionsTest {
     assertThat(config.getBpo4Time()).isEmpty();
     assertThat(config.getBpo5Time()).isEmpty();
     assertThat(config.getAmsterdamTime()).isEmpty();
+    assertThat(config.getHezeTime()).isEmpty();
     assertThat(config.getBogotaTime()).isEmpty();
     assertThat(config.getFutureEipsTime()).isEmpty();
     assertThat(config.getExperimentalEipsTime()).isEmpty();
@@ -370,6 +377,13 @@ class GenesisConfigOptionsTest {
     final GenesisConfigOptions config = fromConfigOptions(Map.of("fixedbasefee", true));
 
     assertThat(config.asMap()).containsOnlyKeys("fixedBaseFee").containsValue(true);
+  }
+
+  @Test
+  void asMapIncludesHezeTime() {
+    final GenesisConfigOptions config = fromConfigOptions(Map.of("hezeTime", 1670470145));
+
+    assertThat(config.asMap()).containsOnlyKeys("hezeTime").containsValue(1670470145L);
   }
 
   @Test

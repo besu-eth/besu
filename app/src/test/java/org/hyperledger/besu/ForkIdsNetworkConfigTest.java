@@ -71,8 +71,9 @@ public class ForkIdsNetworkConfigTest {
               new ForkId(Bytes.ofUnsignedInt(0xe2ae4999L), 1761017184L),
               new ForkId(Bytes.ofUnsignedInt(0x56078a1eL), 1761607008L),
               new ForkId(Bytes.ofUnsignedInt(0x268956b6L), 1791294816L),
-              new ForkId(Bytes.ofUnsignedInt(0x6c1d9423L), 0L),
-              new ForkId(Bytes.ofUnsignedInt(0x6c1d9423L), 0L))
+              new ForkId(Bytes.ofUnsignedInt(0x6c1d9423L), 1800403200L),
+              new ForkId(Bytes.ofUnsignedInt(0xb84983f1L), 0L),
+              new ForkId(Bytes.ofUnsignedInt(0xb84983f1L), 0L))
         },
         new Object[] {
           NetworkDefinition.HOODI,
@@ -82,8 +83,9 @@ public class ForkIdsNetworkConfigTest {
               new ForkId(Bytes.ofUnsignedInt(0xe7e0e7ffL), 1762365720L),
               new ForkId(Bytes.ofUnsignedInt(0x3893353eL), 1762955544L),
               new ForkId(Bytes.ofUnsignedInt(0x23aa1351L), 1797361944L),
-              new ForkId(Bytes.ofUnsignedInt(0x3ae0b2e6L), 0L),
-              new ForkId(Bytes.ofUnsignedInt(0x3ae0b2e6L), 0L))
+              new ForkId(Bytes.ofUnsignedInt(0x3ae0b2e6L), 1800403200L),
+              new ForkId(Bytes.ofUnsignedInt(0x383df6a8L), 0L),
+              new ForkId(Bytes.ofUnsignedInt(0x383df6a8L), 0L))
         },
         new Object[] {
           NetworkDefinition.MAINNET,

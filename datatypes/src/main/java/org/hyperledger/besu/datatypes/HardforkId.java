@@ -95,6 +95,8 @@ public interface HardforkId {
     BPO4(false, "BPO4"),
     /** BPO5 fork. */
     BPO5(false, "BPO5"),
+    /** Heze fork. */
+    HEZE(false, "Heze"),
     /** Bogota fork. */
     BOGOTA(false, "Bogota"),
     /** Polis fork. (from the greek form of an earlier incarnation of the city of Istanbul. */
