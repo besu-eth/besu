@@ -56,27 +56,20 @@ public abstract class ExecutionEngineJsonRpcMethod implements JsonRpcMethod {
       ProtocolContext protocolContext,
       Vertx vertx,
       EngineCallListener engineCallListener,
-      // Nullable for engine_exchangeTransitionConfigurationV1 that is constructed
-      // even when
-      // no merge-compatible mining coordinator is present, and it never reads this
-      // field.
+      // Nullable for engine_exchangeTransitionConfigurationV1 that is constructed even when
+      // no merge-compatible mining coordinator is present, and it never reads this field.
       @Nullable MergeMiningCoordinator mergeCoordinator,
       EthPeers ethPeers,
       MetricsSystem metricsSystem,
       TransactionPool transactionPool,
-      int maxRequestBlocks) {
-  }
+      int maxRequestBlocks) {}
 
   private static final Logger LOG = LoggerFactory.getLogger(ExecutionEngineJsonRpcMethod.class);
   public static final long ENGINE_API_LOGGING_THRESHOLD = 60000L;
-  // Shared engine consensus API Vertx instance. Only read by
-  // OrderedExecutionJsonRpcMethod
-  // (engine_forkchoiceUpdated / engine_newPayload), which uses it to run each
-  // series on a
-  // single-threaded executor of its own rather than spinning up a Vertx instance
-  // just for ordering;
-  // every other engine method computes its response directly on the calling
-  // thread.
+  // Shared engine consensus API Vertx instance. Only read by OrderedExecutionJsonRpcMethod
+  // (engine_forkchoiceUpdated / engine_newPayload), which uses it to run each series on a
+  // single-threaded executor of its own rather than spinning up a Vertx instance just for ordering;
+  // every other engine method computes its response directly on the calling thread.
   protected final Vertx syncVertx;
   protected final Optional<MergeContext> mergeContextOptional;
   protected final Supplier<MergeContext> mergeContext;
@@ -102,12 +95,14 @@ public abstract class ExecutionEngineJsonRpcMethod implements JsonRpcMethod {
     this.engineCallListener = constructorArguments.engineCallListener;
     this.minSupportedFork = minSupportedFork;
     this.firstUnsupportedFork = firstUnsupportedFork;
-    this.minForkTimestamp = minSupportedFork != null
-        ? protocolSchedule.milestoneFor(minSupportedFork)
-        : Optional.empty();
-    this.maxForkTimestamp = firstUnsupportedFork != null
-        ? protocolSchedule.milestoneFor(firstUnsupportedFork)
-        : Optional.empty();
+    this.minForkTimestamp =
+        minSupportedFork != null
+            ? protocolSchedule.milestoneFor(minSupportedFork)
+            : Optional.empty();
+    this.maxForkTimestamp =
+        firstUnsupportedFork != null
+            ? protocolSchedule.milestoneFor(firstUnsupportedFork)
+            : Optional.empty();
   }
 
   @Override
@@ -116,17 +111,12 @@ public abstract class ExecutionEngineJsonRpcMethod implements JsonRpcMethod {
   }
 
   /**
-   * Runs {@link #syncResponse}, converting any {@link Throwable} it throws into a
-   * {@link
+   * Runs {@link #syncResponse}, converting any {@link Throwable} it throws into a {@link
    * JsonRpcErrorResponse} instead of letting it propagate.
    *
-   * <p>
-   * {@link #response} calls this directly; {@link OrderedExecutionJsonRpcMethod}
-   * overrides
-   * {@link #response} to instead run this on a single-threaded executor of the
-   * method's series, for
-   * methods processed serially in arrival order
-   * ({@code engine_forkchoiceUpdated}, {@code
+   * <p>{@link #response} calls this directly; {@link OrderedExecutionJsonRpcMethod} overrides
+   * {@link #response} to instead run this on a single-threaded executor of the method's series, for
+   * methods processed serially in arrival order ({@code engine_forkchoiceUpdated}, {@code
    * engine_newPayload}).
    */
   protected final JsonRpcResponse computeResponseSafely(final JsonRpcRequestContext request) {
@@ -169,24 +159,17 @@ public abstract class ExecutionEngineJsonRpcMethod implements JsonRpcMethod {
   /**
    * Returns the SLF4J logger for this engine method.
    *
-   * <p>
-   * The default implementation returns a logger bound to
-   * {@link ExecutionEngineJsonRpcMethod},
-   * which is correct for most subclasses whose logic lives entirely in their own
-   * class. Subclasses
+   * <p>The default implementation returns a logger bound to {@link ExecutionEngineJsonRpcMethod},
+   * which is correct for most subclasses whose logic lives entirely in their own class. Subclasses
    * that share implementation code across a version hierarchy (such as the {@code
-   * engine_forkchoiceUpdated} V1–V4 sealed hierarchy, where all logic lives in V1
-   * but instances may
-   * be V2/V3/V4) should override this method so that log lines name the actual
-   * running version:
+   * engine_forkchoiceUpdated} V1–V4 sealed hierarchy, where all logic lives in V1 but instances may
+   * be V2/V3/V4) should override this method so that log lines name the actual running version:
    *
    * <pre>{@code
    * private static final Logger LOG = LoggerFactory.getLogger(EngineForkchoiceUpdatedV3.class);
    *
    * @Override
-   * protected Logger logger() {
-   *   return LOG;
-   * }
+   * protected Logger logger() { return LOG; }
    * }</pre>
    */
   protected Logger logger() {

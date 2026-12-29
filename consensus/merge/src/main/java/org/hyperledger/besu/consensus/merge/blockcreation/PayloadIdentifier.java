@@ -59,12 +59,9 @@ public class PayloadIdentifier implements Quantity {
   public static PayloadIdentifier forPayloadParams(
       final MergeMiningCoordinator.PreparePayloadArgs preparePayloadArgs) {
 
-    // normally timestamp and parentHash should be enough to uniquely identify a
-    // payload
-    // but in special cases, reorgs, CL configuration changes (feeRecipient), or
-    // other edge case
-    // reasons CL may change other params, so for extra safety we include all the
-    // fields in
+    // normally timestamp and parentHash should be enough to uniquely identify a payload
+    // but in special cases, reorgs, CL configuration changes (feeRecipient), or other edge case
+    // reasons CL may change other params, so for extra safety we include all the fields in
     // the payload generation process
 
     final long parentBeaconBlockRootPart =
@@ -73,8 +70,7 @@ public class PayloadIdentifier implements Quantity {
             .map(b32 -> (long) b32.hashCode())
             .orElse(Long.MAX_VALUE);
 
-    // for withdrawals the order in the list is not important so we sum all the
-    // hashCode
+    // for withdrawals the order in the list is not important so we sum all the hashCode
     final long withdrawalPart =
         preparePayloadArgs
             .withdrawals()
@@ -85,8 +81,7 @@ public class PayloadIdentifier implements Quantity {
 
     final long targetGasLimitPart = preparePayloadArgs.targetGasLimit().orElse(-1L);
 
-    // absent or empty defaults to 0 so that payload ids for pre-FOCIL payloads are
-    // not affected
+    // absent or empty defaults to 0 so that payload ids for pre-FOCIL payloads are not affected
     final long inclusionListTxsPart =
         preparePayloadArgs
             .inclusionListTransactions()
@@ -94,8 +89,7 @@ public class PayloadIdentifier implements Quantity {
             .map(inclusionList -> inclusionList.getChecksum().getLong(0))
             .orElse(0L);
 
-    // we finally spread all the values over 64bit, rotating only values where the
-    // shift could lose
+    // we finally spread all the values over 64bit, rotating only values where the shift could lose
     // bits
     return new PayloadIdentifier(
         preparePayloadArgs.timestamp()
