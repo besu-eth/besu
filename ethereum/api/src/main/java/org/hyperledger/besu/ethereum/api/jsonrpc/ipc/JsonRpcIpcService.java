@@ -166,7 +166,7 @@ public class JsonRpcIpcService {
                     Optional.empty(),
                     null,
                     null,
-                    closedSocket::get,
+                    () -> !closedSocket.get(),
                     jsonRpcRequest,
                     req -> {
                       if (subscriptionManager.isPresent()) {
@@ -223,7 +223,7 @@ public class JsonRpcIpcService {
                           Optional.empty(),
                           null,
                           null,
-                          closedSocket::get,
+                          () -> !closedSocket.get(),
                           jsonRequest,
                           req -> req.mapTo(JsonRpcRequest.class)));
                 }
