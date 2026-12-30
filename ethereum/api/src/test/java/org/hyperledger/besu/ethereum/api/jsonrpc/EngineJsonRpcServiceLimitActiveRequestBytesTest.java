@@ -22,8 +22,10 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.authentication.EngineAuthServic
 import org.hyperledger.besu.ethereum.api.jsonrpc.health.HealthService;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.JsonRpcRequestContext;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods.JsonRpcMethod;
+import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcErrorResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcSuccessResponse;
+import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType;
 import org.hyperledger.besu.ethereum.api.jsonrpc.websocket.methods.WebSocketMethodsFactory;
 import org.hyperledger.besu.ethereum.api.jsonrpc.websocket.subscription.SubscriptionManager;
 import org.hyperledger.besu.ethereum.eth.manager.EthScheduler;
@@ -47,6 +49,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import io.vertx.core.Vertx;
+import io.vertx.core.json.JsonObject;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -57,6 +60,37 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 public class EngineJsonRpcServiceLimitActiveRequestBytesTest {
+
+  @Test
+  public void engineErrorResponsesUseHttp200ForMethodErrors() throws Exception {
+    for (String method : List.of("test_invalidParams", "test_unknownPayload")) {
+      final var body = """
+      {
+        "jsonrpc":"2.0",
+        "id":17,
+        "method":"%s",
+        "params":[]
+      }
+      """.formatted(method);
+      final var request =
+          new Request.Builder()
+              .post(RequestBody.create(body, MediaType.parse("application/json")))
+              .url(baseUrl)
+              .build();
+      try (final Response response = new OkHttpClient().newCall(request).execute()) {
+        assertThat(response.code()).isEqualTo(200);
+        final var json = new JsonObject(response.body().string());
+        assertThat(json.getInteger("id")).isEqualTo(17);
+        final var error = json.getJsonObject("error");
+        assertThat(error.getInteger("code"))
+            .isEqualTo(
+                method.equals("test_invalidParams")
+                    ? RpcErrorType.INVALID_PAYLOAD_ID_PARAMS.getCode()
+                    : RpcErrorType.UNKNOWN_PAYLOAD.getCode());
+        assertThat(error.getValue("data")).isNull();
+      }
+    }
+  }
 
   private static final long MAX_ACTIVE_REQUEST_BYTES = 4096;
   private static final String PROBE_BODY =
@@ -367,6 +401,11 @@ public class EngineJsonRpcServiceLimitActiveRequestBytesTest {
                 new SubscriptionManager(new NoOpMetricsSystem()), new HashMap<>(), 0)
             .methods();
     methods.put(BLOCKED_METHOD_NAME, blockedMethod());
+    methods.put(
+        "test_invalidParams",
+        errorMethod("test_invalidParams", RpcErrorType.INVALID_PAYLOAD_ID_PARAMS));
+    methods.put(
+        "test_unknownPayload", errorMethod("test_unknownPayload", RpcErrorType.UNKNOWN_PAYLOAD));
 
     final Path dataDir = Files.createTempDirectory("engine-limit-active-request-bytes");
     final EngineJsonRpcService service =
@@ -403,6 +442,20 @@ public class EngineJsonRpcServiceLimitActiveRequestBytesTest {
           Thread.currentThread().interrupt();
         }
         return new JsonRpcSuccessResponse(request.getRequest().getId(), "done");
+      }
+    };
+  }
+
+  private JsonRpcMethod errorMethod(final String name, final RpcErrorType errorType) {
+    return new JsonRpcMethod() {
+      @Override
+      public String getName() {
+        return name;
+      }
+
+      @Override
+      public JsonRpcResponse response(final JsonRpcRequestContext request) {
+        return new JsonRpcErrorResponse(request.getRequest().getId(), errorType);
       }
     };
   }

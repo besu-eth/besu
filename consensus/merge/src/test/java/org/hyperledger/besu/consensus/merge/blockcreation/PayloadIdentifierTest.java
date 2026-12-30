@@ -16,6 +16,7 @@ package org.hyperledger.besu.consensus.merge.blockcreation;
 
 import static java.util.Collections.emptyList;
 import static org.assertj.core.api.AssertionsForClassTypes.assertThat;
+import static org.assertj.core.api.AssertionsForClassTypes.assertThatThrownBy;
 
 import org.hyperledger.besu.crypto.KeyPair;
 import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
@@ -28,6 +29,7 @@ import org.hyperledger.besu.ethereum.core.TransactionTestFixture;
 import org.hyperledger.besu.ethereum.core.Withdrawal;
 import org.hyperledger.besu.ethereum.mainnet.inclusionlist.InclusionListTransactions;
 
+import java.math.BigInteger;
 import java.util.List;
 import java.util.Set;
 
@@ -46,15 +48,47 @@ public class PayloadIdentifierTest {
 
   @Test
   public void serializesToEvenHexRepresentation() {
+    for (String id :
+        List.of(
+            "0x0000000000000000",
+            "0x0000000000000001",
+            "0x7fffffffffffffff",
+            "0x8000000000000000",
+            "0xffffffffffffffff")) {
+      final var parsed = new PayloadIdentifier(id);
+      assertThat(parsed.getAsBigInteger()).isEqualTo(new BigInteger(id.substring(2), 16));
+      assertThat(parsed.toHexString()).isEqualTo(id);
+      assertThat(parsed.serialize()).isEqualTo(id);
+      assertThat(new PayloadIdentifier(parsed.serialize())).isEqualTo(parsed);
+    }
+    assertThat(new PayloadIdentifier("0xABCDEF0123456789"))
+        .isEqualTo(new PayloadIdentifier("0xabcdef0123456789"));
+  }
 
-    List.of("0x150dd", "0xdeadbeef", Long.valueOf(Long.MAX_VALUE).toString(), "0").stream()
-        .forEach(
-            id -> {
-              PayloadIdentifier idTest = new PayloadIdentifier(id);
-              assertThat(idTest.toHexString().length() % 2).isEqualTo(0);
-              assertThat(idTest.toShortHexString().length() % 2).isEqualTo(0);
-              assertThat(idTest.serialize().length() % 2).isEqualTo(0);
-            });
+  @Test
+  public void rejectsNonCanonicalPayloadIdentifiers() {
+    for (String id :
+        List.of(
+            "0x",
+            "0x1",
+            "0x01",
+            "0x123456789abcdef",
+            "0x123456789abcdef01",
+            "0x" + "f".repeat(64),
+            "1",
+            "-0x1",
+            "+0x1",
+            "0X0000000000000001",
+            "0x000000000000000g",
+            "0x0000000000000001 ",
+            " 0x0000000000000001",
+            "0x000000000000000１")) {
+      assertThatThrownBy(() -> new PayloadIdentifier(id))
+          .as(id)
+          .isInstanceOf(IllegalArgumentException.class);
+    }
+    assertThatThrownBy(() -> new PayloadIdentifier((String) null))
+        .isInstanceOf(IllegalArgumentException.class);
   }
 
   @Test

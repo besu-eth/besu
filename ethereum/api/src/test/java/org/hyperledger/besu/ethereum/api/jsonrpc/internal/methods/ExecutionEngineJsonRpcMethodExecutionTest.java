@@ -20,10 +20,13 @@ import org.hyperledger.besu.consensus.merge.blockcreation.MergeMiningCoordinator
 import org.hyperledger.besu.ethereum.ProtocolContext;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.JsonRpcRequest;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.JsonRpcRequestContext;
+import org.hyperledger.besu.ethereum.api.jsonrpc.internal.exception.InvalidJsonRpcParameters;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods.OrderedExecutionJsonRpcMethod.EngineOrderPrecedence;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods.engine.EngineCallListener;
+import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcErrorResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcSuccessResponse;
+import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType;
 import org.hyperledger.besu.ethereum.eth.manager.EthPeers;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPool;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
@@ -67,6 +70,26 @@ public class ExecutionEngineJsonRpcMethodExecutionTest {
   @Mock private EthPeers ethPeers;
 
   @Mock private TransactionPool transactionPool;
+
+  @Test
+  public void invalidParameterExceptionPreservesItsRpcError() {
+    final var method =
+        new UnorderedStubEngineMethod(
+            protocolSchedule,
+            protocolContext,
+            engineCallListener,
+            ethPeers,
+            transactionPool,
+            req -> {
+              throw new InvalidJsonRpcParameters(
+                  "Invalid payload ID", RpcErrorType.INVALID_PAYLOAD_ID_PARAMS);
+            });
+
+    final var response = (JsonRpcErrorResponse) call(method);
+    assertThat(response.getError().getCode())
+        .isEqualTo(RpcErrorType.INVALID_PAYLOAD_ID_PARAMS.getCode());
+    assertThat(response.getError().getData()).isNull();
+  }
 
   private final ExecutorService callers = Executors.newCachedThreadPool();
 
