@@ -64,14 +64,16 @@ public class EngineJsonRpcServiceLimitActiveRequestBytesTest {
   @Test
   public void engineErrorResponsesUseHttp200ForMethodErrors() throws Exception {
     for (String method : List.of("test_invalidParams", "test_unknownPayload")) {
-      final var body = """
+      final var body =
+          """
       {
         "jsonrpc":"2.0",
         "id":17,
         "method":"%s",
         "params":[]
       }
-      """.formatted(method);
+      """
+              .formatted(method);
       final var request =
           new Request.Builder()
               .post(RequestBody.create(body, MediaType.parse("application/json")))

@@ -129,11 +129,7 @@ public abstract class ExecutionEngineJsonRpcMethod implements JsonRpcMethod {
       return syncResponse(request);
     } catch (final InvalidJsonRpcParameters ex) {
       if (logger().isDebugEnabled()) {
-        logger()
-            .atDebug()
-            .setMessage(ex.getMessage())
-            .setCause(ex)
-            .log();
+        logger().atDebug().setMessage(ex.getMessage()).setCause(ex).log();
       }
       return new JsonRpcErrorResponse(request.getRequest().getId(), ex.getRpcErrorType());
     } catch (final Throwable t) {
