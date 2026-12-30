@@ -19,6 +19,7 @@ import org.hyperledger.besu.consensus.merge.blockcreation.MergeMiningCoordinator
 import org.hyperledger.besu.datatypes.HardforkId;
 import org.hyperledger.besu.ethereum.ProtocolContext;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.JsonRpcRequestContext;
+import org.hyperledger.besu.ethereum.api.jsonrpc.internal.exception.InvalidJsonRpcParameters;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods.engine.EngineCallListener;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods.engine.ForkSupportHelper;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcErrorResponse;
@@ -126,6 +127,11 @@ public abstract class ExecutionEngineJsonRpcMethod implements JsonRpcMethod {
             request.getRequest().getParams());
     try {
       return syncResponse(request);
+    } catch (final InvalidJsonRpcParameters ex) {
+      if (logger().isDebugEnabled()) {
+        logger().atDebug().setMessage(ex.getMessage()).setCause(ex).log();
+      }
+      return new JsonRpcErrorResponse(request.getRequest().getId(), ex.getRpcErrorType());
     } catch (final Throwable t) {
       if (logger().isDebugEnabled()) {
         logger()

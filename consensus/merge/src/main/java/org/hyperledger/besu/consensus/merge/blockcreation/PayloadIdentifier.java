@@ -34,7 +34,10 @@ public class PayloadIdentifier implements Quantity {
    */
   @JsonCreator
   public PayloadIdentifier(final String payloadId) {
-    this(Long.decode(payloadId));
+    if (payloadId == null || !payloadId.matches("0x[0-9a-fA-F]{16}")) {
+      throw new IllegalArgumentException("Payload ID must be 8 bytes of hexadecimal data");
+    }
+    this.val = UInt64.fromHexString(payloadId);
   }
 
   /**
@@ -129,7 +132,7 @@ public class PayloadIdentifier implements Quantity {
    */
   @JsonValue
   public String serialize() {
-    return toShortHexString();
+    return toHexString();
   }
 
   @Override

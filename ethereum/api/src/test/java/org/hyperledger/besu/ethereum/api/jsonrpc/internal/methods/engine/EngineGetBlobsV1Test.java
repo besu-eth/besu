@@ -329,6 +329,22 @@ public class EngineGetBlobsV1Test extends AbstractScheduledApiTest {
                 new Object[] {versionedHashes})));
   }
 
+  @Test
+  public void shouldReturnInvalidParamsForMalformedVersionedHashes() {
+    for (Object[] params :
+        List.of(
+            new Object[] {"0xzz"},
+            new Object[0],
+            new Object[] {null},
+            new Object[] {List.of("0xzz")})) {
+      final var response =
+          method.response(
+              new JsonRpcRequestContext(new JsonRpcRequest("2.0", method.getName(), params)));
+      assertThat(fromErrorResp(response).getCode())
+          .isEqualTo(RpcErrorType.INVALID_VERSIONED_HASHES_PARAMS.getCode());
+    }
+  }
+
   @SuppressWarnings({"unchecked", "rawtypes"})
   private List<BlobAndProofV1> fromSuccessResp(final JsonRpcResponse resp) {
     assertThat(resp.getType()).isEqualTo(RpcResponseType.SUCCESS);

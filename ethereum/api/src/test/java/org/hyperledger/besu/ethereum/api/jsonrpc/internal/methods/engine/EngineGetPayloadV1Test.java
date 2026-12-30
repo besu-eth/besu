@@ -22,6 +22,7 @@ import static org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErr
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -43,6 +44,7 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcError;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcErrorResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcSuccessResponse;
+import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.EngineGetPayloadResultV1;
 import org.hyperledger.besu.ethereum.blockcreation.BlockCreationTiming;
 import org.hyperledger.besu.ethereum.core.Block;
@@ -230,6 +232,52 @@ public class EngineGetPayloadV1Test extends AbstractScheduledApiTest {
                     .build()));
     assertThat(resp).isInstanceOf(JsonRpcErrorResponse.class);
     verify(engineCallListener, times(1)).executionEngineCalled();
+  }
+
+  @Test
+  public void shouldReturnUnknownPayloadForUnsignedPayloadIds() {
+    for (String id :
+        List.of(
+            "0x0000000000000001",
+            "0x7fffffffffffffff",
+            "0x8000000000000000",
+            "0xffffffffffffffff")) {
+      final var error = fromErrorResp(rawResponse(new Object[] {id}));
+      assertThat(error.getCode()).isEqualTo(RpcErrorType.UNKNOWN_PAYLOAD.getCode());
+      verify(mergeContext).retrievePayloadById(new PayloadIdentifier(id));
+    }
+  }
+
+  @Test
+  public void shouldRejectMalformedPayloadIdsBeforeLookup() {
+    for (Object invalid :
+        List.of(
+            "0xzz",
+            "0x" + "f".repeat(64),
+            "0x01",
+            "1",
+            "-0x1",
+            "0X0000000000000001",
+            "0x123456789abcdef",
+            "0x123456789abcdef01",
+            "0x0000000000000001 ",
+            Boolean.TRUE)) {
+      final var error = fromErrorResp(rawResponse(new Object[] {invalid}));
+      assertThat(error.getCode()).isEqualTo(RpcErrorType.INVALID_PAYLOAD_ID_PARAMS.getCode());
+      assertThat(error.getData()).isNull();
+    }
+    for (Object[] params :
+        List.of(new Object[0], new Object[] {null}, new Object[] {"0x" + "f".repeat(64), 1})) {
+      assertThat(fromErrorResp(rawResponse(params)).getCode())
+          .isEqualTo(RpcErrorType.INVALID_PAYLOAD_ID_PARAMS.getCode());
+    }
+    verify(mergeContext, never()).retrievePayloadById(any());
+    verify(mergeMiningCoordinator, never()).finalizeProposalById(any());
+  }
+
+  private JsonRpcResponse rawResponse(final Object[] params) {
+    return method.response(
+        new JsonRpcRequestContext(new JsonRpcRequest("2.0", getMethodName(), params)));
   }
 
   protected String getMethodName() {
