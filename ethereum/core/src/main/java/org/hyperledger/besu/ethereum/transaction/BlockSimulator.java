@@ -78,7 +78,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.function.BiFunction;
 import java.util.function.Supplier;
-import java.util.function.ToLongBiFunction;
 
 import com.google.common.annotations.VisibleForTesting;
 import org.apache.tuweni.bytes.Bytes;
@@ -132,18 +131,26 @@ public class BlockSimulator {
   }
 
   private long timestampStepSeconds(
-      final BlockHeader baseHeader, final long number, final long parentTimestamp) {
-    final long period = blockPeriodSeconds(baseHeader, number, parentTimestamp);
+      final BlockHeader baseHeader,
+      final long number,
+      final long parentTimestamp,
+      final Difficulty parentDifficulty) {
+    final long period = blockPeriodSeconds(baseHeader, number, parentTimestamp, parentDifficulty);
     // Like the BFT timer, retain the longer period when crossing a timestamp transition.
-    return Math.max(period, blockPeriodSeconds(baseHeader, number, parentTimestamp + period));
+    return Math.max(
+        period, blockPeriodSeconds(baseHeader, number, parentTimestamp + period, parentDifficulty));
   }
 
   private long blockPeriodSeconds(
-      final BlockHeader baseHeader, final long number, final long timestamp) {
+      final BlockHeader baseHeader,
+      final long number,
+      final long timestamp,
+      final Difficulty parentDifficulty) {
     final BlockHeader lookupHeader =
         BlockHeaderBuilder.fromHeader(baseHeader)
             .number(number)
             .timestamp(timestamp)
+            .difficulty(parentDifficulty)
             .blockHeaderFunctions(new MainnetBlockHeaderFunctions())
             .buildBlockHeader();
     // Preserve the existing 12-second simulation step when no configured period exists.
@@ -183,7 +190,7 @@ public class BlockSimulator {
         header,
         blockSimulationParameter,
         operationTracer,
-        (number, timestamp) -> DEFAULT_TIMESTAMP_STEP_SECONDS);
+        (number, timestamp, difficulty) -> DEFAULT_TIMESTAMP_STEP_SECONDS);
   }
 
   /**
@@ -202,14 +209,15 @@ public class BlockSimulator {
         header,
         blockSimulationParameter,
         operationTracer,
-        (number, timestamp) -> timestampStepSeconds(header, number, timestamp));
+        (number, timestamp, difficulty) ->
+            timestampStepSeconds(header, number, timestamp, difficulty));
   }
 
   private List<BlockSimulationResult> process(
       final BlockHeader header,
       final BlockSimulationParameter blockSimulationParameter,
       final OperationTracer operationTracer,
-      final ToLongBiFunction<Long, Long> timestampStep) {
+      final TimestampStep timestampStep) {
     try (final MutableWorldState ws = getWorldState(header)) {
       return process(header, blockSimulationParameter, ws, operationTracer, timestampStep);
     } catch (IllegalArgumentException | BlockStateCallException e) {
@@ -253,7 +261,7 @@ public class BlockSimulator {
         simulationParameter,
         worldState,
         operationTracer,
-        (number, timestamp) -> DEFAULT_TIMESTAMP_STEP_SECONDS);
+        (number, timestamp, difficulty) -> DEFAULT_TIMESTAMP_STEP_SECONDS);
   }
 
   private List<BlockSimulationResult> process(
@@ -261,7 +269,7 @@ public class BlockSimulator {
       final BlockSimulationParameter simulationParameter,
       final MutableWorldState worldState,
       final OperationTracer operationTracer,
-      final ToLongBiFunction<Long, Long> timestampStep) {
+      final TimestampStep timestampStep) {
     int countStateCalls = simulationParameter.getBlockStateCalls().size();
     List<BlockSimulationResult> results = new ArrayList<>(countStateCalls);
 

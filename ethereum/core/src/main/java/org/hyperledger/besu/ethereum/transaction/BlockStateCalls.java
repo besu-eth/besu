@@ -15,13 +15,13 @@
 package org.hyperledger.besu.ethereum.transaction;
 
 import org.hyperledger.besu.ethereum.core.BlockHeader;
+import org.hyperledger.besu.ethereum.core.Difficulty;
 import org.hyperledger.besu.ethereum.transaction.exceptions.BlockStateCallError;
 import org.hyperledger.besu.ethereum.transaction.exceptions.BlockStateCallException;
 import org.hyperledger.besu.plugin.data.BlockOverrides;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.function.ToLongBiFunction;
 
 /**
  * A class that manages a chain of BlockStateCalls. It fills gaps between blocks and sets the
@@ -36,24 +36,29 @@ public class BlockStateCalls {
    *
    * @param blockStateCalls the list of BlockStateCalls to normalize
    * @param header the initial block header
-   * @param timestampStepSeconds takes the number of the block being added and the preceding block's
-   *     timestamp, and returns the step in seconds
+   * @param timestampStepSeconds takes the candidate number, preceding timestamp, and preceding
+   *     effective difficulty, and returns the step in seconds
    * @return a normalized list of BlockStateCalls
    */
   public static List<BlockStateCall> fillBlockStateCalls(
       final List<? extends BlockStateCall> blockStateCalls,
       final BlockHeader header,
-      final ToLongBiFunction<Long, Long> timestampStepSeconds) {
+      final TimestampStep timestampStepSeconds) {
     checkBlockNumbersWithinLimit(blockStateCalls, header);
     List<BlockStateCall> filledCalls = new ArrayList<>();
     long currentBlock = header.getNumber();
     long currentTimestamp = header.getTimestamp();
+    Difficulty currentDifficulty = header.getDifficulty();
     for (BlockStateCall blockStateCall : blockStateCalls) {
       long nextBlockNumber =
           blockStateCall.getBlockOverrides().getBlockNumber().orElse(currentBlock + 1);
       List<BlockStateCall> intermediateBlocks =
           generateIntermediateBlocks(
-              nextBlockNumber, currentBlock, currentTimestamp, timestampStepSeconds);
+              nextBlockNumber,
+              currentBlock,
+              currentTimestamp,
+              currentDifficulty,
+              timestampStepSeconds);
       // Add intermediate blocks
       for (BlockStateCall intermediateBlock : intermediateBlocks) {
         add(filledCalls, intermediateBlock, currentBlock, currentTimestamp);
@@ -69,12 +74,19 @@ public class BlockStateCalls {
             .getBlockOverrides()
             .setTimestamp(
                 currentTimestamp
-                    + timestampStepSeconds.applyAsLong(currentBlock + 1, currentTimestamp));
+                    + timestampStepSeconds.seconds(
+                        currentBlock + 1, currentTimestamp, currentDifficulty));
       }
       // Add the current block
       add(filledCalls, blockStateCall, currentBlock, currentTimestamp);
       currentBlock = blockStateCall.getBlockOverrides().getBlockNumber().orElseThrow();
       currentTimestamp = blockStateCall.getBlockOverrides().getTimestamp().orElseThrow();
+      currentDifficulty =
+          blockStateCall
+              .getBlockOverrides()
+              .getDifficulty()
+              .map(Difficulty::of)
+              .orElse(currentDifficulty);
     }
     return filledCalls;
   }
@@ -107,16 +119,19 @@ public class BlockStateCalls {
       final long targetBlockNumber,
       final long startBlockNumber,
       final long startTimestamp,
-      final ToLongBiFunction<Long, Long> timestampStepSeconds) {
+      final Difficulty startDifficulty,
+      final TimestampStep timestampStepSeconds) {
     List<BlockStateCall> intermediateBlocks = new ArrayList<>();
     long currentTimestamp = startTimestamp;
+    Difficulty currentDifficulty = startDifficulty;
     // counts up to the target rather than subtracting from it, which could overflow: a target
     // below the start generates nothing, and the ascending check rejects it
     for (long nextBlockNumber = startBlockNumber + 1;
         nextBlockNumber < targetBlockNumber;
         nextBlockNumber++) {
       long nextTimestamp =
-          currentTimestamp + timestampStepSeconds.applyAsLong(nextBlockNumber, currentTimestamp);
+          currentTimestamp
+              + timestampStepSeconds.seconds(nextBlockNumber, currentTimestamp, currentDifficulty);
       var nextBlockOverrides =
           BlockOverrides.builder().blockNumber(nextBlockNumber).timestamp(nextTimestamp).build();
       intermediateBlocks.add(new BlockStateCall(nextBlockOverrides));
