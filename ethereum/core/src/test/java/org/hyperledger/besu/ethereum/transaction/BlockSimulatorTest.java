@@ -310,7 +310,7 @@ public class BlockSimulatorTest {
   }
 
   @Test
-  public void shouldKeepFixedTimingForPluginSimulationAfterDifficultyOverride() {
+  public void shouldKeepFixedTimingForPluginSimulationAfterDifficultyOverride() throws Exception {
     final ProtocolSpec proofOfWorkSpec = mock(ProtocolSpec.class, delegatesTo(protocolSpec));
     final ProtocolSpec proofOfStakeSpec = mock(ProtocolSpec.class, delegatesTo(protocolSpec));
     doReturn(Optional.empty()).when(proofOfWorkSpec).getConfiguredBlockPeriod();
@@ -330,8 +330,6 @@ public class BlockSimulatorTest {
               final BlockHeader lookupHeader = invocation.getArgument(0);
               return lookupHeader.getDifficulty().isZero() ? proofOfStakeSpec : proofOfWorkSpec;
             });
-    when(worldStateArchive.getWorldState(withBlockHeaderAndNoUpdateNodeHead(baseHeader)))
-        .thenReturn(Optional.of(InMemoryKeyValueStorageProvider.createInMemoryWorldState()));
     final var parameter =
         new BlockSimulationParameter(
             List.of(
@@ -342,11 +340,15 @@ public class BlockSimulatorTest {
             false,
             false);
 
-    final var results = blockSimulator.process(baseHeader, parameter, OperationTracer.NO_TRACING);
+    try (final MutableWorldState worldState =
+        InMemoryKeyValueStorageProvider.createInMemoryWorldState()) {
+      final var results =
+          blockSimulator.process(baseHeader, parameter, worldState, OperationTracer.NO_TRACING);
 
-    assertThat(results)
-        .extracting(result -> result.getBlock().getHeader().getTimestamp())
-        .containsExactly(112L, 124L);
+      assertThat(results)
+          .extracting(result -> result.getBlock().getHeader().getTimestamp())
+          .containsExactly(112L, 124L);
+    }
   }
 
   @Test
