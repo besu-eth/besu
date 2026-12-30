@@ -2424,9 +2424,28 @@ public class BesuCommand implements DefaultCommandValues, Runnable {
           engineConfig.getMaxActiveRequestBytes(),
           engineConfig.getMaxRequestContentLength());
     }
+    // jsonRpcHttpOptions.jsonRpcConfiguration() copies the main HTTP port's auth, CORS,
+    // no-auth method list and JWT algorithm. Engine JWT is independent of
+    // --rpc-http-authentication-*, so clear those before applying engine-specific auth (otherwise
+    // a public-key PEM is treated as an HMAC secret, --engine-jwt-disabled cannot turn auth off
+    // while HTTP auth is enabled, --rpc-http-api-methods-no-auth would exempt methods from the
+    // engine JWT, and an HTTP RS256/ES256 algorithm would stick on the Engine config). See #12282.
+    engineConfig.setAuthenticationEnabled(false);
+    engineConfig.setAuthenticationPublicKeyFile(null);
+    engineConfig.setAuthenticationCredentialsFile(null);
+    engineConfig.setCorsAllowedDomains(Collections.emptyList());
+    engineConfig.setNoAuthRpcApis(Collections.emptyList());
+    engineConfig.setAuthenticationAlgorithm(JwtAlgorithm.HS256);
+    if (engineRPCConfig.isEngineAuthDisabled()
+        && jsonRpcConfiguration != null
+        && jsonRpcConfiguration.isAuthenticationEnabled()) {
+      logger.warn(
+          "--engine-jwt-disabled leaves the Engine API unauthenticated while"
+              + " --rpc-http-authentication-enabled is set. Remove --engine-jwt-disabled unless"
+              + " the Engine port is intentionally open without a JWT.");
+    }
     if (!engineRPCConfig.isEngineAuthDisabled()) {
       engineConfig.setAuthenticationEnabled(true);
-      engineConfig.setAuthenticationAlgorithm(JwtAlgorithm.HS256);
       if (Objects.nonNull(engineRPCConfig.engineJwtKeyFile())
           && java.nio.file.Files.exists(engineRPCConfig.engineJwtKeyFile())) {
         engineConfig.setAuthenticationPublicKeyFile(engineRPCConfig.engineJwtKeyFile().toFile());
