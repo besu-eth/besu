@@ -15,7 +15,8 @@
 package org.hyperledger.besu.services.kvstore;
 
 import org.hyperledger.besu.plugin.BesuPlugin;
-import org.hyperledger.besu.plugin.ServiceManager;
+import org.hyperledger.besu.plugin.RegistrationContext;
+import org.hyperledger.besu.plugin.StartContext;
 import org.hyperledger.besu.plugin.services.BesuConfiguration;
 import org.hyperledger.besu.plugin.services.MetricsSystem;
 import org.hyperledger.besu.plugin.services.StorageService;
@@ -37,38 +38,31 @@ import org.slf4j.LoggerFactory;
 public class InMemoryStoragePlugin implements BesuPlugin {
 
   private static final Logger LOG = LoggerFactory.getLogger(InMemoryStoragePlugin.class);
-  private @Nullable ServiceManager context;
   private @Nullable InMemoryKeyValueStorageFactory factory;
 
   /** Default constructor */
   public InMemoryStoragePlugin() {}
 
   @Override
-  public void register(final ServiceManager context) {
+  public void register(final RegistrationContext context) {
     LOG.debug("Registering plugin");
-    this.context = context;
 
-    createFactoriesAndRegisterWithStorageService();
+    createAndRegister(context.getBesuService(StorageService.class));
 
     LOG.debug("Plugin registered.");
   }
 
   @Override
-  public void start() {
+  public void start(final StartContext context) {
     LOG.debug("Starting plugin.");
-    if (factory == null) {
-      createFactoriesAndRegisterWithStorageService();
-    }
   }
 
   @Override
   public void stop() {
     LOG.debug("Stopping plugin.");
-
-    if (factory != null) {
-      factory.close();
-      factory = null;
-    }
+    // Besu closes the storages it opened through the factory, after the plugins have stopped; the
+    // plugin only lets go of the factory, so that register() creates a fresh one on a restart
+    factory = null;
   }
 
   private void createAndRegister(final StorageService service) {
@@ -76,19 +70,6 @@ public class InMemoryStoragePlugin implements BesuPlugin {
     factory = new InMemoryKeyValueStorageFactory("memory");
 
     service.registerKeyValueStorage(factory);
-  }
-
-  private void createFactoriesAndRegisterWithStorageService() {
-    final ServiceManager serviceManager = context;
-    if (serviceManager == null) {
-      throw new IllegalStateException(
-          "In-memory storage plugin must be registered before it can be started");
-    }
-    serviceManager
-        .getService(StorageService.class)
-        .ifPresentOrElse(
-            this::createAndRegister,
-            () -> LOG.error("Failed to register KeyValueFactory due to missing StorageService."));
   }
 
   /** The Memory key value storage factory. */

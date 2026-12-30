@@ -24,7 +24,8 @@ import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.core.TransactionTestFixture;
 import org.hyperledger.besu.ethereum.eth.transactions.PendingTransaction;
 import org.hyperledger.besu.plugin.BesuPlugin;
-import org.hyperledger.besu.plugin.ServiceManager;
+import org.hyperledger.besu.plugin.RegistrationContext;
+import org.hyperledger.besu.plugin.StartContext;
 import org.hyperledger.besu.plugin.data.ProcessableBlockHeader;
 import org.hyperledger.besu.plugin.data.TransactionProcessingResult;
 import org.hyperledger.besu.plugin.data.TransactionSelectionResult;
@@ -38,9 +39,7 @@ import org.hyperledger.besu.plugin.services.txselection.TransactionEvaluationCon
 import org.hyperledger.besu.tests.acceptance.dsl.account.Accounts;
 
 import java.io.File;
-import java.io.IOException;
 import java.math.BigInteger;
-import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -62,7 +61,6 @@ public class TestBundlePlugin implements BesuPlugin {
           SIGNATURE_ALGORITHM.createPrivateKey(
               Bytes32.fromHexString(Accounts.GENESIS_ACCOUNT_THREE_PRIVATE_KEY)));
 
-  private ServiceManager serviceManager;
   private File callbackDir;
 
   @CommandLine.Option(names = "--plugin-bundle-test-enabled")
@@ -75,19 +73,17 @@ public class TestBundlePlugin implements BesuPlugin {
   int failingNonce = -1;
 
   @Override
-  public void register(final ServiceManager serviceManager) {
-    this.serviceManager = serviceManager;
-    serviceManager.getService(PicoCLIOptions.class).orElseThrow().addPicoCLIOptions("bundle", this);
+  public void defineOptions(final PicoCLIOptions options) {
+    options.addPicoCLIOptions("bundle", this);
   }
 
   @Override
-  public void beforeExternalServices() {
+  public void register(final RegistrationContext context) {
     if (enabled) {
-      callbackDir = new File(System.getProperty("besu.plugins.dir", "plugins"));
+      callbackDir = PluginCallbackDir.resolve(context);
 
-      serviceManager
-          .getService(TransactionSelectionService.class)
-          .orElseThrow()
+      context
+          .getBesuService(TransactionSelectionService.class)
           .registerPluginTransactionSelectorFactory(
               new PluginTransactionSelectorFactory() {
                 @Override
@@ -186,25 +182,12 @@ public class TestBundlePlugin implements BesuPlugin {
   }
 
   @Override
-  public void start() {}
+  public void start(final StartContext context) {}
 
   @Override
   public void stop() {}
 
   private void writeEvents() {
-    try {
-      final File callbackFile = new File(callbackDir, "bundle.events");
-      if (!callbackFile.getParentFile().exists()) {
-        callbackFile.getParentFile().mkdirs();
-        callbackFile.getParentFile().deleteOnExit();
-      }
-
-      final var content = String.join("\n", events);
-
-      Files.writeString(callbackFile.toPath(), content);
-      callbackFile.deleteOnExit();
-    } catch (final IOException ioe) {
-      throw new RuntimeException(ioe);
-    }
+    PluginCallbackDir.write(callbackDir, "bundle.events", String.join("\n", events));
   }
 }
