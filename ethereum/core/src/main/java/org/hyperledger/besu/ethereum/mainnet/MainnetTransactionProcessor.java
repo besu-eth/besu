@@ -486,6 +486,13 @@ public class MainnetTransactionProcessor {
               createTargetAlreadyAlive,
               delegationAccesses);
 
+      // EIP-7702 adds the existing-authority refund to the transaction refund counter before
+      // execution. Put it on the frame so struct-log tracers see it, and do so before the undo
+      // mark so a revert or halt of the initial frame keeps it.
+      if (codeDelegationRefund != 0L) {
+        initialFrame.incrementGasRefund(codeDelegationRefund);
+      }
+
       // Transaction-level state-gas charges persist regardless of the execution outcome, so put
       // them out of reach of a rollback.
       initialFrame.advanceUndoMark();
@@ -575,7 +582,7 @@ public class MainnetTransactionProcessor {
       final long refundedGas =
           executionGasLimitExceeded
               ? 0L
-              : gasCalculator.calculateGasRefund(transaction, initialFrame, codeDelegationRefund);
+              : gasCalculator.calculateGasRefund(transaction, initialFrame, 0L);
       final Wei refundedWei = transactionGasPrice.multiply(refundedGas);
       final Wei balancePriorToRefund = sender.getBalance();
       sender.incrementBalance(refundedWei);
