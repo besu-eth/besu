@@ -41,6 +41,7 @@ import org.hyperledger.besu.ethereum.mainnet.WithdrawalsValidator;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -380,8 +381,7 @@ public class QbftProtocolScheduleBuilderTest {
   public void postParisKeepsQbftBlockPeriodAsSlotDuration() {
     // Regression for #12191: Paris overwrites slot duration with the PoS slot (default 12s).
     // eth_estimateGas pending headers advance by getSlotDuration(), so QBFT must restore
-    // blockperiodseconds on the adapted post-Paris specs. eth_simulateV1 still uses a fixed
-    // PoS slot and is out of scope for this change.
+    // blockperiodseconds on the adapted post-Paris specs for pending-block simulations.
     final ObjectNode genesisConfigNode = JsonUtil.createEmptyObjectNode();
     genesisConfigNode.put("shanghaitime", 0);
 
@@ -398,11 +398,15 @@ public class QbftProtocolScheduleBuilderTest {
             List.of(new ForkSpec<>(0, periodTwo), new ForkSpec<>(10, periodFive)));
 
     assertThat(schedule.getByBlockNumberOrTimestamp(1, 0).getSlotDuration()).hasSeconds(2);
+    assertThat(schedule.getByBlockNumberOrTimestamp(1, 0).getConfiguredBlockPeriod())
+        .contains(Duration.ofSeconds(2));
     // With shanghaiTime:0, BFT fork milestones are stored as timestamp milestones. Looking up
     // milestone 10 therefore needs timestamp >= 10 (a wall-clock chain timestamp such as
     // 1_700_000_000 already matches that fork). This checks the adapted period on that fork,
     // not that block-number transitions keep working after Shanghai.
     assertThat(schedule.getByBlockNumberOrTimestamp(10, 10).getSlotDuration()).hasSeconds(5);
+    assertThat(schedule.getByBlockNumberOrTimestamp(10, 10).getConfiguredBlockPeriod())
+        .contains(Duration.ofSeconds(5));
     assertThat(schedule.getByBlockNumberOrTimestamp(1, 1_700_000_000L).getSlotDuration())
         .hasSeconds(5);
   }

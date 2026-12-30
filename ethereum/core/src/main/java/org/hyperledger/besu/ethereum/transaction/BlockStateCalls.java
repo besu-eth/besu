@@ -15,6 +15,7 @@
 package org.hyperledger.besu.ethereum.transaction;
 
 import org.hyperledger.besu.ethereum.core.BlockHeader;
+import org.hyperledger.besu.ethereum.core.Difficulty;
 import org.hyperledger.besu.ethereum.transaction.exceptions.BlockStateCallError;
 import org.hyperledger.besu.ethereum.transaction.exceptions.BlockStateCallException;
 import org.hyperledger.besu.plugin.data.BlockOverrides;
@@ -29,28 +30,35 @@ import java.util.List;
 public class BlockStateCalls {
   private static final long MAX_BLOCK_CALL_SIZE = 256;
 
-  /** Standard Ethereum slot duration used for eth_simulateV1 timestamp auto-increment. */
-  private static final long SLOT_DURATION_SECONDS = 12;
-
   /**
    * Normalizes a list of BlockStateCalls by filling gaps and setting the correct block number and
    * timestamp.
    *
    * @param blockStateCalls the list of BlockStateCalls to normalize
    * @param header the initial block header
+   * @param timestampStepSeconds takes the candidate number, preceding timestamp, and preceding
+   *     effective difficulty, and returns the step in seconds
    * @return a normalized list of BlockStateCalls
    */
   public static List<BlockStateCall> fillBlockStateCalls(
-      final List<? extends BlockStateCall> blockStateCalls, final BlockHeader header) {
+      final List<? extends BlockStateCall> blockStateCalls,
+      final BlockHeader header,
+      final TimestampStep timestampStepSeconds) {
     checkBlockNumbersWithinLimit(blockStateCalls, header);
     List<BlockStateCall> filledCalls = new ArrayList<>();
     long currentBlock = header.getNumber();
     long currentTimestamp = header.getTimestamp();
+    Difficulty currentDifficulty = header.getDifficulty();
     for (BlockStateCall blockStateCall : blockStateCalls) {
       long nextBlockNumber =
           blockStateCall.getBlockOverrides().getBlockNumber().orElse(currentBlock + 1);
       List<BlockStateCall> intermediateBlocks =
-          generateIntermediateBlocks(nextBlockNumber, currentBlock, currentTimestamp);
+          generateIntermediateBlocks(
+              nextBlockNumber,
+              currentBlock,
+              currentTimestamp,
+              currentDifficulty,
+              timestampStepSeconds);
       // Add intermediate blocks
       for (BlockStateCall intermediateBlock : intermediateBlocks) {
         add(filledCalls, intermediateBlock, currentBlock, currentTimestamp);
@@ -62,12 +70,23 @@ public class BlockStateCalls {
         blockStateCall.getBlockOverrides().setBlockNumber(currentBlock + 1);
       }
       if (blockStateCall.getBlockOverrides().getTimestamp().isEmpty()) {
-        blockStateCall.getBlockOverrides().setTimestamp(currentTimestamp + SLOT_DURATION_SECONDS);
+        blockStateCall
+            .getBlockOverrides()
+            .setTimestamp(
+                currentTimestamp
+                    + timestampStepSeconds.seconds(
+                        currentBlock + 1, currentTimestamp, currentDifficulty));
       }
       // Add the current block
       add(filledCalls, blockStateCall, currentBlock, currentTimestamp);
       currentBlock = blockStateCall.getBlockOverrides().getBlockNumber().orElseThrow();
       currentTimestamp = blockStateCall.getBlockOverrides().getTimestamp().orElseThrow();
+      currentDifficulty =
+          blockStateCall
+              .getBlockOverrides()
+              .getDifficulty()
+              .map(Difficulty::of)
+              .orElse(currentDifficulty);
     }
     return filledCalls;
   }
@@ -97,18 +116,26 @@ public class BlockStateCalls {
   }
 
   private static List<BlockStateCall> generateIntermediateBlocks(
-      final long targetBlockNumber, final long startBlockNumber, final long startTimestamp) {
+      final long targetBlockNumber,
+      final long startBlockNumber,
+      final long startTimestamp,
+      final Difficulty startDifficulty,
+      final TimestampStep timestampStepSeconds) {
     List<BlockStateCall> intermediateBlocks = new ArrayList<>();
+    long currentTimestamp = startTimestamp;
+    Difficulty currentDifficulty = startDifficulty;
     // counts up to the target rather than subtracting from it, which could overflow: a target
     // below the start generates nothing, and the ascending check rejects it
     for (long nextBlockNumber = startBlockNumber + 1;
         nextBlockNumber < targetBlockNumber;
         nextBlockNumber++) {
       long nextTimestamp =
-          startTimestamp + SLOT_DURATION_SECONDS * (nextBlockNumber - startBlockNumber);
+          currentTimestamp
+              + timestampStepSeconds.seconds(nextBlockNumber, currentTimestamp, currentDifficulty);
       var nextBlockOverrides =
           BlockOverrides.builder().blockNumber(nextBlockNumber).timestamp(nextTimestamp).build();
       intermediateBlocks.add(new BlockStateCall(nextBlockOverrides));
+      currentTimestamp = nextTimestamp;
     }
     return intermediateBlocks;
   }

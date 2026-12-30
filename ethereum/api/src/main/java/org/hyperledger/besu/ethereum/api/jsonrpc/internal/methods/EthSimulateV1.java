@@ -152,7 +152,8 @@ public class EthSimulateV1 extends AbstractBlockParameterOrBlockHashMethod {
             : OperationTracer.NO_TRACING;
 
     final List<BlockSimulationResult> simulationResults =
-        blockSimulator.process(header, simulateV1Parameter, blockImportTracer);
+        blockSimulator.processWithConfiguredBlockPeriod(
+            header, simulateV1Parameter, blockImportTracer);
 
     return simulationResults.stream()
         .map(

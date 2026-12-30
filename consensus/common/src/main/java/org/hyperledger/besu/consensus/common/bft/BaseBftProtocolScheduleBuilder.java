@@ -168,7 +168,7 @@ public abstract class BaseBftProtocolScheduleBuilder {
         .isPoS(false)
         // Same for slot duration: Paris overwrites the genesis block period with the PoS slot
         // (default 12s). eth_estimateGas pending headers advance by getSlotDuration().toSeconds(),
-        // so keep the BFT block period here. eth_simulateV1 still uses a fixed PoS slot elsewhere.
+        // so keep the configured BFT block period here for pending headers and block simulation.
         // Block production itself still reads blockperiodseconds / xblockperiodmilliseconds
         // from BftConfigOptions (BlockTimer), not from ProtocolSpec.slotDuration.
         .slotDuration(blockPeriodDuration(configOptions))

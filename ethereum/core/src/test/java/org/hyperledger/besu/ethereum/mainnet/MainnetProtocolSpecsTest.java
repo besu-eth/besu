@@ -45,6 +45,7 @@ import org.hyperledger.besu.evm.fluent.SimpleAccount;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
@@ -288,6 +289,7 @@ public class MainnetProtocolSpecsTest {
             .build(protocolSchedule);
 
     assertThat(protocolSpec.getSlotDuration()).hasSeconds(2);
+    assertThat(protocolSpec.getConfiguredBlockPeriod()).contains(Duration.ofSeconds(2));
   }
 
   @Test
@@ -309,6 +311,7 @@ public class MainnetProtocolSpecsTest {
             .build(protocolSchedule);
 
     assertThat(protocolSpec.getSlotDuration()).hasSeconds(1);
+    assertThat(protocolSpec.getConfiguredBlockPeriod()).contains(Duration.ofSeconds(1));
   }
 
   @Test
@@ -330,6 +333,7 @@ public class MainnetProtocolSpecsTest {
             .build(protocolSchedule);
 
     assertThat(protocolSpec.getSlotDuration()).hasSeconds(1);
+    assertThat(protocolSpec.getConfiguredBlockPeriod()).contains(Duration.ofSeconds(1));
   }
 
   @Test
@@ -345,6 +349,7 @@ public class MainnetProtocolSpecsTest {
             .build(protocolSchedule);
 
     assertThat(protocolSpec.getSlotDuration()).hasSeconds(13);
+    assertThat(protocolSpec.getConfiguredBlockPeriod()).isEmpty();
   }
 
   @Test
@@ -365,6 +370,7 @@ public class MainnetProtocolSpecsTest {
 
     assertThat(protocolSpec.getSlotDuration())
         .hasSeconds(miningConfiguration.getUnstable().getPosSlotDuration());
+    assertThat(protocolSpec.getConfiguredBlockPeriod()).contains(protocolSpec.getSlotDuration());
   }
 
   @Test
@@ -388,6 +394,7 @@ public class MainnetProtocolSpecsTest {
 
     assertThat(protocolSpec.getSlotDuration())
         .hasSeconds(miningConfiguration.getUnstable().getPosSlotDuration());
+    assertThat(protocolSpec.getConfiguredBlockPeriod()).contains(protocolSpec.getSlotDuration());
   }
 
   @Test

@@ -286,7 +286,7 @@ public class SyncBlockBodyTest {
         null,
         true,
         false,
-        Duration.ofSeconds(12),
+        Optional.of(Duration.ofSeconds(12)),
         true,
         Optional.empty(),
         Optional.empty(),

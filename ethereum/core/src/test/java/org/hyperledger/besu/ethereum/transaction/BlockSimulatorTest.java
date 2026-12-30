@@ -19,8 +19,10 @@ import static org.hyperledger.besu.ethereum.worldstate.WorldStateQueryParams.wit
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -41,6 +43,7 @@ import org.hyperledger.besu.ethereum.GasLimitCalculator;
 import org.hyperledger.besu.ethereum.chain.Blockchain;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.BlockHeaderBuilder;
+import org.hyperledger.besu.ethereum.core.ChainId;
 import org.hyperledger.besu.ethereum.core.Difficulty;
 import org.hyperledger.besu.ethereum.core.InMemoryKeyValueStorageProvider;
 import org.hyperledger.besu.ethereum.core.MiningConfiguration;
@@ -51,6 +54,7 @@ import org.hyperledger.besu.ethereum.mainnet.AbstractBlockProcessor;
 import org.hyperledger.besu.ethereum.mainnet.BlockGasAccountingStrategy;
 import org.hyperledger.besu.ethereum.mainnet.BlockRewardProcessor;
 import org.hyperledger.besu.ethereum.mainnet.BodyValidation;
+import org.hyperledger.besu.ethereum.mainnet.DefaultProtocolSchedule;
 import org.hyperledger.besu.ethereum.mainnet.MainnetBlockHeaderFunctions;
 import org.hyperledger.besu.ethereum.mainnet.MainnetBlockRewardProcessor;
 import org.hyperledger.besu.ethereum.mainnet.MainnetTransactionProcessor;
@@ -145,13 +149,206 @@ public class BlockSimulatorTest {
     when(protocolSpec.getGasLimitCalculator()).thenReturn(gasLimitCalculator);
     when(protocolSpec.getFeeMarket()).thenReturn(mock(FeeMarket.class));
     when(protocolSpec.getPreExecutionProcessor()).thenReturn(mock(PreExecutionProcessor.class));
-    when(protocolSpec.getSlotDuration()).thenReturn(Duration.ofSeconds(12));
     when(protocolSpec.getBlockGasAccountingStrategy())
         .thenReturn(BlockGasAccountingStrategy.FRONTIER);
     GasCalculator gasCalculator = mock(GasCalculator.class);
     when(gasCalculator.stateGasCostCalculator()).thenReturn(StateGasCostCalculator.NONE);
     when(protocolSpec.getGasCalculator()).thenReturn(gasCalculator);
     when(gasLimitCalculator.computeExcessBlobGas(anyLong(), anyLong(), anyLong())).thenReturn(0L);
+  }
+
+  @Test
+  public void shouldUseConfiguredThirteenSecondPeriod() {
+    when(protocolSpec.getConfiguredBlockPeriod()).thenReturn(Optional.of(Duration.ofSeconds(13)));
+    when(protocolSpec.getBlockRewardProcessor()).thenReturn(mock(BlockRewardProcessor.class));
+    when(worldStateArchive.getWorldState(withBlockHeaderAndNoUpdateNodeHead(blockHeader)))
+        .thenReturn(Optional.of(InMemoryKeyValueStorageProvider.createInMemoryWorldState()));
+    final var results =
+        blockSimulator.processWithConfiguredBlockPeriod(
+            blockHeader,
+            createSimulationParameter(new BlockStateCall(List.of(), null, null)),
+            OperationTracer.NO_TRACING);
+    assertThat(results.getFirst().getBlock().getHeader().getTimestamp()).isEqualTo(13);
+  }
+
+  @Test
+  public void shouldHonorExplicitTimestampWithScheduledPeriod() {
+    when(protocolSpec.getConfiguredBlockPeriod()).thenReturn(Optional.of(Duration.ofSeconds(6)));
+    when(protocolSpec.getBlockRewardProcessor()).thenReturn(mock(BlockRewardProcessor.class));
+    final var parameter =
+        new BlockSimulationParameter(
+            List.of(
+                new BlockStateCall(
+                    List.of(), BlockOverrides.builder().timestamp(50L).build(), null),
+                new BlockStateCall(List.of(), null, null)),
+            false,
+            false,
+            false);
+    when(worldStateArchive.getWorldState(withBlockHeaderAndNoUpdateNodeHead(blockHeader)))
+        .thenReturn(Optional.of(InMemoryKeyValueStorageProvider.createInMemoryWorldState()));
+    final var results =
+        blockSimulator.processWithConfiguredBlockPeriod(
+            blockHeader, parameter, OperationTracer.NO_TRACING);
+    assertThat(results)
+        .extracting(result -> result.getBlock().getHeader().getTimestamp())
+        .containsExactly(50L, 56L);
+  }
+
+  @Test
+  public void shouldUseLongerPeriodAtTimestampTransition() {
+    final ProtocolSpec longerPeriod = mock(ProtocolSpec.class, delegatesTo(protocolSpec));
+    doReturn(Optional.of(Duration.ofSeconds(5))).when(longerPeriod).getConfiguredBlockPeriod();
+    when(protocolSpec.getConfiguredBlockPeriod()).thenReturn(Optional.of(Duration.ofSeconds(2)));
+    when(protocolSpec.getBlockRewardProcessor()).thenReturn(mock(BlockRewardProcessor.class));
+    when(protocolSpec.getHardforkId())
+        .thenReturn(org.hyperledger.besu.datatypes.HardforkId.MainnetHardforkId.FRONTIER);
+    final var transitionSchedule = new DefaultProtocolSchedule(ChainId.of(1));
+    transitionSchedule.putBlockNumberMilestone(0, protocolSpec);
+    transitionSchedule.putTimestampMilestone(2, longerPeriod);
+    final BlockSimulator simulator =
+        new BlockSimulator(
+            worldStateArchive,
+            transitionSchedule,
+            transactionSimulator,
+            miningConfiguration,
+            blockchain,
+            0);
+    final BlockStateCall call = new BlockStateCall(List.of(), null, null);
+    when(worldStateArchive.getWorldState(withBlockHeaderAndNoUpdateNodeHead(blockHeader)))
+        .thenReturn(Optional.of(InMemoryKeyValueStorageProvider.createInMemoryWorldState()));
+    final var results =
+        simulator.processWithConfiguredBlockPeriod(
+            blockHeader, createSimulationParameter(call), OperationTracer.NO_TRACING);
+    assertThat(results.getFirst().getBlock().getHeader().getTimestamp()).isEqualTo(5);
+  }
+
+  @Test
+  public void shouldUsePreviousSimulatedDifficultyForConfiguredTimestamps() {
+    final ProtocolSpec proofOfWorkSpec = mock(ProtocolSpec.class, delegatesTo(protocolSpec));
+    final ProtocolSpec proofOfStakeSpec = mock(ProtocolSpec.class, delegatesTo(protocolSpec));
+    doReturn(Optional.empty()).when(proofOfWorkSpec).getConfiguredBlockPeriod();
+    doReturn(Optional.of(Duration.ofSeconds(6))).when(proofOfStakeSpec).getConfiguredBlockPeriod();
+    doReturn(true).when(proofOfStakeSpec).isPoS();
+    when(protocolSpec.getBlockRewardProcessor()).thenReturn(mock(BlockRewardProcessor.class));
+    final BlockHeader baseHeader =
+        BlockHeaderBuilder.createDefault()
+            .number(10L)
+            .timestamp(100L)
+            .difficulty(Difficulty.of(1))
+            .blockHeaderFunctions(new MainnetBlockHeaderFunctions())
+            .buildBlockHeader();
+    when(protocolSchedule.getByBlockHeader(any()))
+        .thenAnswer(
+            invocation -> {
+              final BlockHeader lookupHeader = invocation.getArgument(0);
+              return lookupHeader.getDifficulty().isZero() ? proofOfStakeSpec : proofOfWorkSpec;
+            });
+    when(worldStateArchive.getWorldState(withBlockHeaderAndNoUpdateNodeHead(baseHeader)))
+        .thenReturn(Optional.of(InMemoryKeyValueStorageProvider.createInMemoryWorldState()));
+    final var parameter =
+        new BlockSimulationParameter(
+            List.of(
+                new BlockStateCall(
+                    List.of(), BlockOverrides.builder().difficulty(BigInteger.ZERO).build(), null),
+                new BlockStateCall(List.of(), null, null)),
+            false,
+            false,
+            false);
+
+    final var results =
+        blockSimulator.processWithConfiguredBlockPeriod(
+            baseHeader, parameter, OperationTracer.NO_TRACING);
+
+    assertThat(results)
+        .extracting(result -> result.getBlock().getHeader().getTimestamp())
+        .containsExactly(112L, 118L);
+    assertThat(results.getLast().getBlock().getHeader().getDifficulty()).isEqualTo(Difficulty.ZERO);
+  }
+
+  @Test
+  public void shouldKeepPowTimingForGapsBeforeDifficultyOverride() {
+    final ProtocolSpec proofOfWorkSpec = mock(ProtocolSpec.class, delegatesTo(protocolSpec));
+    final ProtocolSpec proofOfStakeSpec = mock(ProtocolSpec.class, delegatesTo(protocolSpec));
+    doReturn(Optional.empty()).when(proofOfWorkSpec).getConfiguredBlockPeriod();
+    doReturn(Optional.of(Duration.ofSeconds(6))).when(proofOfStakeSpec).getConfiguredBlockPeriod();
+    doReturn(true).when(proofOfStakeSpec).isPoS();
+    when(protocolSpec.getBlockRewardProcessor()).thenReturn(mock(BlockRewardProcessor.class));
+    final BlockHeader baseHeader =
+        BlockHeaderBuilder.createDefault()
+            .number(10L)
+            .timestamp(100L)
+            .difficulty(Difficulty.of(1))
+            .blockHeaderFunctions(new MainnetBlockHeaderFunctions())
+            .buildBlockHeader();
+    when(protocolSchedule.getByBlockHeader(any()))
+        .thenAnswer(
+            invocation -> {
+              final BlockHeader lookupHeader = invocation.getArgument(0);
+              return lookupHeader.getDifficulty().isZero() ? proofOfStakeSpec : proofOfWorkSpec;
+            });
+    when(worldStateArchive.getWorldState(withBlockHeaderAndNoUpdateNodeHead(baseHeader)))
+        .thenReturn(Optional.of(InMemoryKeyValueStorageProvider.createInMemoryWorldState()));
+    final var parameter =
+        new BlockSimulationParameter(
+            List.of(
+                new BlockStateCall(
+                    List.of(),
+                    BlockOverrides.builder().blockNumber(13L).difficulty(BigInteger.ZERO).build(),
+                    null),
+                new BlockStateCall(List.of(), null, null)),
+            false,
+            false,
+            false);
+
+    final var results =
+        blockSimulator.processWithConfiguredBlockPeriod(
+            baseHeader, parameter, OperationTracer.NO_TRACING);
+
+    assertThat(results)
+        .extracting(result -> result.getBlock().getHeader().getTimestamp())
+        .containsExactly(112L, 124L, 136L, 142L);
+  }
+
+  @Test
+  public void shouldKeepFixedTimingForPluginSimulationAfterDifficultyOverride() throws Exception {
+    final ProtocolSpec proofOfWorkSpec = mock(ProtocolSpec.class, delegatesTo(protocolSpec));
+    final ProtocolSpec proofOfStakeSpec = mock(ProtocolSpec.class, delegatesTo(protocolSpec));
+    doReturn(Optional.empty()).when(proofOfWorkSpec).getConfiguredBlockPeriod();
+    doReturn(Optional.of(Duration.ofSeconds(6))).when(proofOfStakeSpec).getConfiguredBlockPeriod();
+    doReturn(true).when(proofOfStakeSpec).isPoS();
+    when(protocolSpec.getBlockRewardProcessor()).thenReturn(mock(BlockRewardProcessor.class));
+    final BlockHeader baseHeader =
+        BlockHeaderBuilder.createDefault()
+            .number(10L)
+            .timestamp(100L)
+            .difficulty(Difficulty.of(1))
+            .blockHeaderFunctions(new MainnetBlockHeaderFunctions())
+            .buildBlockHeader();
+    when(protocolSchedule.getByBlockHeader(any()))
+        .thenAnswer(
+            invocation -> {
+              final BlockHeader lookupHeader = invocation.getArgument(0);
+              return lookupHeader.getDifficulty().isZero() ? proofOfStakeSpec : proofOfWorkSpec;
+            });
+    final var parameter =
+        new BlockSimulationParameter(
+            List.of(
+                new BlockStateCall(
+                    List.of(), BlockOverrides.builder().difficulty(BigInteger.ZERO).build(), null),
+                new BlockStateCall(List.of(), null, null)),
+            false,
+            false,
+            false);
+
+    try (final MutableWorldState worldState =
+        InMemoryKeyValueStorageProvider.createInMemoryWorldState()) {
+      final var results =
+          blockSimulator.process(baseHeader, parameter, worldState, OperationTracer.NO_TRACING);
+
+      assertThat(results)
+          .extracting(result -> result.getBlock().getHeader().getTimestamp())
+          .containsExactly(112L, 124L);
+    }
   }
 
   @Test
