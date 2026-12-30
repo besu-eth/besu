@@ -37,10 +37,12 @@ import org.hyperledger.besu.ethereum.core.Block;
 import org.hyperledger.besu.ethereum.core.BlockDataGenerator;
 import org.hyperledger.besu.ethereum.core.BlockDataGenerator.BlockOptions;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
+import org.hyperledger.besu.ethereum.core.BlockHeaderBuilder;
 import org.hyperledger.besu.ethereum.core.BlockWithReceipts;
 import org.hyperledger.besu.ethereum.core.InMemoryKeyValueStorageProvider;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.TransactionReceipt;
+import org.hyperledger.besu.ethereum.mainnet.MainnetBlockHeaderFunctions;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -186,6 +188,35 @@ public class LogsSubscriptionServiceTest {
     final LogResult updatedLog = logResults.get(2);
     assertLogResultMatches(
         updatedLog, newBlockWithLog.getBlock(), newBlockWithLog.getReceipts(), 0, 0, 0, false);
+  }
+
+  @Test
+  public void sameTransactionAtSameHeightEmitsRemovalBeforeReplacement() {
+    final BlockWithReceipts original = generateBlock(2, 2, 2);
+    final Block block = original.getBlock();
+    final List<TransactionReceipt> receipts = original.getReceipts();
+    final Log targetLog = receipts.get(1).getLogsList().get(1);
+    final LogsSubscription subscription = createSubscription(targetLog.getLogger());
+    registerSubscriptions(subscription);
+    blockchain.appendBlock(block, receipts);
+
+    // A heavier sibling wins in one step. The transaction and both log indices stay the same.
+    final BlockHeader siblingHeader =
+        BlockHeaderBuilder.fromHeader(block.getHeader())
+            .difficulty(block.getHeader().getDifficulty().add(1L))
+            .blockHeaderFunctions(new MainnetBlockHeaderFunctions())
+            .buildBlockHeader();
+    final Block sibling = new Block(siblingHeader, block.getBody());
+    blockchain.appendBlock(sibling, receipts);
+    assertThat(blockchain.getChainHeadHash()).isEqualTo(sibling.getHash());
+
+    final ArgumentCaptor<LogResult> captor = ArgumentCaptor.forClass(LogResult.class);
+    verify(subscriptionManager, times(3))
+        .sendMessage(eq(subscription.getSubscriptionId()), captor.capture());
+    final List<LogResult> logs = captor.getAllValues();
+    assertLogResultMatches(logs.get(0), block, receipts, 1, 1, 3, false);
+    assertLogResultMatches(logs.get(1), block, receipts, 1, 1, 3, true);
+    assertLogResultMatches(logs.get(2), sibling, receipts, 1, 1, 3, false);
   }
 
   @Test
