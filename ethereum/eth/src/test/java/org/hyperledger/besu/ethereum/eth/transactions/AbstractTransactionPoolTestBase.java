@@ -282,6 +282,9 @@ public abstract class AbstractTransactionPoolTestBase extends TrustedSetupClassL
       final Consumer<ImmutableTransactionPoolConfiguration.Builder> configConsumer) {
     final ImmutableTransactionPoolConfiguration.Builder configBuilder =
         ImmutableTransactionPoolConfiguration.builder();
+    // fixture transactions use the block gas limit, so lift the default RPC fee cap, which now
+    // limits gas limit times price; fee cap tests set their own
+    configBuilder.txFeeCap(Wei.MAX_WEI);
     configConsumer.accept(configBuilder);
     final TransactionPoolConfiguration poolConfig = configBuilder.build();
 
