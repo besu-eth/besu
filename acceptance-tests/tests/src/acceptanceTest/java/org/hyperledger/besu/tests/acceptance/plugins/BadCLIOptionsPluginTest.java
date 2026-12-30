@@ -24,7 +24,6 @@ import java.util.Collections;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
@@ -50,7 +49,9 @@ public class BadCLIOptionsPluginTest extends AcceptanceTestBase {
   @Test
   @DisabledOnOs(OS.MAC)
   public void shouldNotRegister() {
-    final Path registrationFile = node.homeDirectory().resolve("plugins/badCLIOptions.init");
+    // depend on the good PicoCLIOptions plugin to tell us when registration is over
+    final Path registrationFile =
+        node.homeDirectory().resolve("plugins/pluginLifecycle.registered");
     waitForFile(registrationFile);
     assertThat(node.homeDirectory().resolve("plugins/badCliOptions.register")).doesNotExist();
   }
@@ -66,7 +67,6 @@ public class BadCLIOptionsPluginTest extends AcceptanceTestBase {
   }
 
   @Test
-  @Disabled("No way to do a graceful shutdown of Besu at the moment.")
   public void shouldNotStop() {
     cluster.stopNode(node);
     waitForFile(node.homeDirectory().resolve("plugins/pluginLifecycle.stopped"));

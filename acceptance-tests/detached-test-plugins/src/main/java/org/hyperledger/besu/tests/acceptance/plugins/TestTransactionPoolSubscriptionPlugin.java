@@ -16,11 +16,12 @@ package org.hyperledger.besu.tests.acceptance.plugins;
 
 import org.hyperledger.besu.datatypes.Transaction;
 import org.hyperledger.besu.plugin.BesuPlugin;
-import org.hyperledger.besu.plugin.ServiceManager;
+import org.hyperledger.besu.plugin.RegistrationContext;
+import org.hyperledger.besu.plugin.StartContext;
 import org.hyperledger.besu.plugin.services.AsyncSubscription;
 import org.hyperledger.besu.plugin.services.PicoCLIOptions;
 import org.hyperledger.besu.plugin.services.Subscription;
-import org.hyperledger.besu.plugin.services.transactionpool.TransactionPoolService;
+import org.hyperledger.besu.plugin.services.transactionpool.TxPoolEventService;
 
 import java.io.File;
 import java.io.IOException;
@@ -28,9 +29,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
-import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -40,7 +39,7 @@ import org.slf4j.LoggerFactory;
 import picocli.CommandLine;
 
 /**
- * Subscribes to transaction events through {@link TransactionPoolService}.
+ * Subscribes to transaction events through {@link TxPoolEventService}.
  *
  * <p>The transaction added listener writes a {@code subscribedTx.<n>} file for each added
  * transaction.
@@ -64,32 +63,29 @@ public class TestTransactionPoolSubscriptionPlugin implements BesuPlugin {
   @CommandLine.Option(names = "--plugin-tx-pool-subscription-test-ordering-group-enabled")
   boolean orderingGroupEnabled = false;
 
-  private ServiceManager context;
   private final List<Subscription> subscriptions = new ArrayList<>();
   private final AtomicInteger transactionCounter = new AtomicInteger();
   private volatile boolean stopped;
   private File callbackDir;
 
   @Override
-  public void register(final ServiceManager context) {
-    this.context = context;
-    context
-        .getService(PicoCLIOptions.class)
-        .orElseThrow()
-        .addPicoCLIOptions("tx-pool-subscription", this);
-    callbackDir = new File(System.getProperty("besu.plugins.dir", "plugins"));
+  public void defineOptions(final PicoCLIOptions options) {
+    options.addPicoCLIOptions("tx-pool-subscription", this);
   }
 
   @Override
-  public void start() {
-    stopped = false;
-    final Optional<TransactionPoolService> service =
-        context.getService(TransactionPoolService.class);
-    service.ifPresent(this::subscribe);
-    LOG.info("Subscribed to transaction added: {}", service.isPresent());
+  public void register(final RegistrationContext context) {
+    callbackDir = PluginCallbackDir.resolve(context);
   }
 
-  private void subscribe(final TransactionPoolService service) {
+  @Override
+  public void start(final StartContext context) {
+    stopped = false;
+    subscribe(context.getBesuService(TxPoolEventService.class));
+    LOG.info("Subscribed to transaction added");
+  }
+
+  private void subscribe(final TxPoolEventService service) {
     final AsyncSubscription transactionAdded =
         service.subscribeTransactionAdded(this::onTransactionAdded);
     subscriptions.add(transactionAdded);
@@ -123,8 +119,8 @@ public class TestTransactionPoolSubscriptionPlugin implements BesuPlugin {
   private void onTransactionAdded(final Transaction transaction) {
     final int count = transactionCounter.incrementAndGet();
     LOG.info("Transaction added via subscription (seen {}) - {}", count, transaction.getHash());
-    writeCallbackFile(
-        "subscribedTx." + count, Collections.singletonList(transaction.getHash().toHexString()));
+    PluginCallbackDir.write(
+        callbackDir, "subscribedTx." + count, List.of(transaction.getHash().toHexString()));
   }
 
   private void onOrderedTransactionAdded(final Transaction transaction) {
@@ -165,11 +161,7 @@ public class TestTransactionPoolSubscriptionPlugin implements BesuPlugin {
   }
 
   private void writeCallbackFile(final String name, final List<String> lines) {
-    try {
-      Files.write(ensureCallbackFile(name).toPath(), lines);
-    } catch (final IOException ioe) {
-      throw new RuntimeException(ioe);
-    }
+    PluginCallbackDir.write(callbackDir, name, lines);
   }
 
   private File ensureCallbackFile(final String name) {
