@@ -266,6 +266,90 @@ public class BlockSimulatorTest {
   }
 
   @Test
+  public void shouldKeepPowTimingForGapsBeforeDifficultyOverride() {
+    final ProtocolSpec proofOfWorkSpec = mock(ProtocolSpec.class, delegatesTo(protocolSpec));
+    final ProtocolSpec proofOfStakeSpec = mock(ProtocolSpec.class, delegatesTo(protocolSpec));
+    doReturn(Optional.empty()).when(proofOfWorkSpec).getConfiguredBlockPeriod();
+    doReturn(Optional.of(Duration.ofSeconds(6))).when(proofOfStakeSpec).getConfiguredBlockPeriod();
+    doReturn(true).when(proofOfStakeSpec).isPoS();
+    when(protocolSpec.getBlockRewardProcessor()).thenReturn(mock(BlockRewardProcessor.class));
+    final BlockHeader baseHeader =
+        BlockHeaderBuilder.createDefault()
+            .number(10L)
+            .timestamp(100L)
+            .difficulty(Difficulty.of(1))
+            .blockHeaderFunctions(new MainnetBlockHeaderFunctions())
+            .buildBlockHeader();
+    when(protocolSchedule.getByBlockHeader(any()))
+        .thenAnswer(
+            invocation -> {
+              final BlockHeader lookupHeader = invocation.getArgument(0);
+              return lookupHeader.getDifficulty().isZero() ? proofOfStakeSpec : proofOfWorkSpec;
+            });
+    when(worldStateArchive.getWorldState(withBlockHeaderAndNoUpdateNodeHead(baseHeader)))
+        .thenReturn(Optional.of(InMemoryKeyValueStorageProvider.createInMemoryWorldState()));
+    final var parameter =
+        new BlockSimulationParameter(
+            List.of(
+                new BlockStateCall(
+                    List.of(),
+                    BlockOverrides.builder().blockNumber(13L).difficulty(BigInteger.ZERO).build(),
+                    null),
+                new BlockStateCall(List.of(), null, null)),
+            false,
+            false,
+            false);
+
+    final var results =
+        blockSimulator.processWithConfiguredBlockPeriod(
+            baseHeader, parameter, OperationTracer.NO_TRACING);
+
+    assertThat(results)
+        .extracting(result -> result.getBlock().getHeader().getTimestamp())
+        .containsExactly(112L, 124L, 136L, 142L);
+  }
+
+  @Test
+  public void shouldKeepFixedTimingForPluginSimulationAfterDifficultyOverride() {
+    final ProtocolSpec proofOfWorkSpec = mock(ProtocolSpec.class, delegatesTo(protocolSpec));
+    final ProtocolSpec proofOfStakeSpec = mock(ProtocolSpec.class, delegatesTo(protocolSpec));
+    doReturn(Optional.empty()).when(proofOfWorkSpec).getConfiguredBlockPeriod();
+    doReturn(Optional.of(Duration.ofSeconds(6))).when(proofOfStakeSpec).getConfiguredBlockPeriod();
+    doReturn(true).when(proofOfStakeSpec).isPoS();
+    when(protocolSpec.getBlockRewardProcessor()).thenReturn(mock(BlockRewardProcessor.class));
+    final BlockHeader baseHeader =
+        BlockHeaderBuilder.createDefault()
+            .number(10L)
+            .timestamp(100L)
+            .difficulty(Difficulty.of(1))
+            .blockHeaderFunctions(new MainnetBlockHeaderFunctions())
+            .buildBlockHeader();
+    when(protocolSchedule.getByBlockHeader(any()))
+        .thenAnswer(
+            invocation -> {
+              final BlockHeader lookupHeader = invocation.getArgument(0);
+              return lookupHeader.getDifficulty().isZero() ? proofOfStakeSpec : proofOfWorkSpec;
+            });
+    when(worldStateArchive.getWorldState(withBlockHeaderAndNoUpdateNodeHead(baseHeader)))
+        .thenReturn(Optional.of(InMemoryKeyValueStorageProvider.createInMemoryWorldState()));
+    final var parameter =
+        new BlockSimulationParameter(
+            List.of(
+                new BlockStateCall(
+                    List.of(), BlockOverrides.builder().difficulty(BigInteger.ZERO).build(), null),
+                new BlockStateCall(List.of(), null, null)),
+            false,
+            false,
+            false);
+
+    final var results = blockSimulator.process(baseHeader, parameter, OperationTracer.NO_TRACING);
+
+    assertThat(results)
+        .extracting(result -> result.getBlock().getHeader().getTimestamp())
+        .containsExactly(112L, 124L);
+  }
+
+  @Test
   public void simulationIncludesRewardInBlockAccessListHash() {
     final MutableWorldState worldState = InMemoryKeyValueStorageProvider.createInMemoryWorldState();
     final Wei reward = Wei.fromEth(2);
