@@ -64,8 +64,8 @@ public interface TransactionValidationParams {
 
   // eth_simulateV1 strict: enforces economic rules (balance, nonce, base fee) against the
   // caller's literal values, and the EIP-8037 cap on the intrinsic and calldata floor cost, but
-  // does NOT enforce the transaction gas limit caps (EIP-7825, EIP-8037). Those caps govern
-  // mempool/block-building for real transactions and are not applicable to simulation.
+  // does NOT enforce the transaction gas limit caps (EIP-7825, EIP-8037) in the validator.
+  // BlockSimulator applies the EIP-7825 cap itself from Osaka until Amsterdam.
   TransactionValidationParams blockSimulatorStrictParams =
       ImmutableTransactionValidationParams.of(
           false, false, false, false, false, true, true, true, false, false, false, false);
