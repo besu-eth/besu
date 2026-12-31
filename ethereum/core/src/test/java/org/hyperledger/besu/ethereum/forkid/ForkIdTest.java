@@ -439,6 +439,41 @@ public class ForkIdTest {
             empty(),
             empty(),
             wantPeerCheck("0x5cddc0e1", 0L, false)),
+        // Head is after Petersburg and Istanbul is still scheduled. A Byzantium peer that does
+        // not announce Petersburg missed a fork and must be rejected (EIP-2124 rule 2).
+        Arguments.of(
+            "check13PetersburgWithLaterForkScheduledRemoteAnnouncingByzantiumUnawareOfPetersburg",
+            Network.network(
+                GenesisHash.MAINNET,
+                asList(1150000L, 1920000L, 2463000L, 2675000L, 4370000L, 7280000L, 9069000L),
+                emptyList()),
+            7987396L,
+            0L,
+            empty(),
+            empty(),
+            wantPeerCheck("0xa00bc324", 0L, false)),
+        Arguments.of(
+            "check14PetersburgWithLaterForkScheduledRemoteAnnouncingByzantiumWrongNext",
+            Network.network(
+                GenesisHash.MAINNET,
+                asList(1150000L, 1920000L, 2463000L, 2675000L, 4370000L, 7280000L, 9069000L),
+                emptyList()),
+            7987396L,
+            0L,
+            empty(),
+            empty(),
+            wantPeerCheck("0xa00bc324", 7279999L, false)),
+        Arguments.of(
+            "check15PetersburgWithLaterForkScheduledRemoteAnnouncingByzantiumAwareOfPetersburg",
+            Network.network(
+                GenesisHash.MAINNET,
+                asList(1150000L, 1920000L, 2463000L, 2675000L, 4370000L, 7280000L, 9069000L),
+                emptyList()),
+            7987396L,
+            0L,
+            empty(),
+            empty(),
+            wantPeerCheck("0xa00bc324", 7280000L, true)),
         // Timestamp based peer check cases adapted from EIP-6122 test cases
         Arguments.of(
             "withdrawalsCheck1ShanghaiWithRemoteAnnouncingTheSame",
@@ -580,6 +615,27 @@ public class ForkIdTest {
                             Bytes.fromHexString(peerCheckCase.forkIdHash),
                             peerCheckCase.forkIdNext)))
                 .isEqualTo(peerCheckCase.want));
+  }
+
+  @Test
+  public void peerOnPastForkMustAnnounceTheForkThatFollowedItWhenALaterTimestampForkIsScheduled() {
+    // Shanghai is active and a later timestamp fork is scheduled, matching mainnet with Amsterdam
+    // still ahead. A peer stuck on the merge fork must announce Shanghai as FORK_NEXT.
+    final List<Long> timestamps = List.of(1668000000L, 2000000000L);
+    final ForkIdManager forkIdManager =
+        new ForkIdManager(
+            mockBlockchain(GenesisHash.MAINNET, 20_000_000L, 1668000001L),
+            ForkIdTestUtil.Forks.MAINNET_WITH_SHANGHAI_BLOCKS,
+            timestamps);
+    final List<ForkId> forkIds = forkIdManager.getAllForkIds();
+    final ForkId mergeForkId =
+        forkIds.stream()
+            .filter(forkId -> forkId.getNext() == 1668000000L)
+            .findFirst()
+            .orElseThrow();
+    assertThat(forkIdManager.peerCheck(new ForkId(mergeForkId.getHash(), 1668000000L))).isTrue();
+    assertThat(forkIdManager.peerCheck(new ForkId(mergeForkId.getHash(), 0L))).isFalse();
+    assertThat(forkIdManager.peerCheck(new ForkId(mergeForkId.getHash(), 1667999999L))).isFalse();
   }
 
   @Test

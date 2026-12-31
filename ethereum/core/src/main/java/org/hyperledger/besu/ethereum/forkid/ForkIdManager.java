@@ -144,6 +144,19 @@ public class ForkIdManager {
       return false;
     }
 
+    // EIP-2124 rule 2: a peer whose checksum is a past local fork is accepted only when its
+    // FORK_NEXT matches the locally following fork. The later short-circuit that accepts any
+    // known hash while the head is before the last scheduled fork would otherwise skip this.
+    final ForkId localForkId = getForkIdForChainHead();
+    for (final ForkId known : allForkIds) {
+      if (known.getHash().equals(localForkId.getHash())) {
+        break;
+      }
+      if (known.getHash().equals(forkId.getHash())) {
+        return known.getNext() == forkId.getNext();
+      }
+    }
+
     final BlockHeader header = chainHeadSupplier.get();
     final long forkValue =
         blockNumberForks.contains(forkNext) ? header.getNumber() : header.getTimestamp();
