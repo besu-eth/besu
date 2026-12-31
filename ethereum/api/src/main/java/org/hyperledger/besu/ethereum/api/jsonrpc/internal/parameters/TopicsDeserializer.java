@@ -26,6 +26,7 @@ import com.fasterxml.jackson.databind.DeserializationContext;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.deser.std.StdDeserializer;
 import com.google.common.collect.Lists;
+import org.jspecify.annotations.Nullable;
 
 public class TopicsDeserializer extends StdDeserializer<List<List<LogTopic>>> {
   public TopicsDeserializer() {
@@ -43,29 +44,31 @@ public class TopicsDeserializer extends StdDeserializer<List<List<LogTopic>>> {
     final List<List<LogTopic>> topics = Lists.newArrayList();
 
     if (!topicsNode.isArray()) {
-      topics.add(singletonList(LogTopic.fromHexString(topicsNode.textValue())));
+      topics.add(singletonList(parseTopic(topicsNode)));
     } else {
       for (JsonNode child : topicsNode) {
         if (child.isArray()) {
           final List<LogTopic> childItems = Lists.newArrayList();
           for (JsonNode subChild : child) {
-            if (subChild.isNull()) {
-              childItems.add(null);
-            } else {
-              childItems.add(LogTopic.fromHexString(subChild.textValue()));
-            }
+            childItems.add(parseTopic(subChild));
           }
           topics.add(childItems);
         } else {
-          if (child.isNull()) {
-            topics.add(singletonList(null));
-          } else {
-            topics.add(singletonList(LogTopic.fromHexString(child.textValue())));
-          }
+          topics.add(singletonList(parseTopic(child)));
         }
       }
     }
 
     return topics;
+  }
+
+  private static @Nullable LogTopic parseTopic(final JsonNode node) {
+    if (node.isNull()) {
+      return null;
+    }
+    if (!node.isTextual()) {
+      throw new IllegalArgumentException("Expected a log topic string or null");
+    }
+    return LogTopic.fromHexStringStrict(node.textValue());
   }
 }

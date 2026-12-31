@@ -41,6 +41,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.collect.Lists;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 public class FilterParameterTest {
@@ -359,6 +360,40 @@ public class FilterParameterTest {
     final FilterParameter filterParameter = readJsonAsFilterParameter("{\"topics\":[[]]}");
 
     assertThat(filterParameter.getTopics()).containsExactly(emptyList());
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "5",
+        "\"0x01\"",
+        "[\"0x\"]",
+        "[5]",
+        "[true]",
+        "[{}]",
+        "[[5]]",
+        "[[\"0x01\"]]",
+        "[[[null]]]"
+      })
+  public void malformedTopicsShouldBeRejected(final String topics) {
+    assertThatThrownBy(() -> readJsonAsFilterParameter("{\"topics\":" + topics + "}"))
+        .isInstanceOf(JsonMappingException.class);
+  }
+
+  @ParameterizedTest
+  @MethodSource("malformedTopicStrings")
+  public void malformedTopicStringShouldBeRejected(final String topic) {
+    assertThatThrownBy(() -> readJsonAsFilterParameter("{\"topics\":[\"" + topic + "\"]}"))
+        .isInstanceOf(JsonMappingException.class);
+  }
+
+  private static List<String> malformedTopicStrings() {
+    return List.of(
+        "0x" + "ab".repeat(31),
+        "0x" + "ab".repeat(33),
+        "0x" + "a".repeat(63),
+        "0x" + "g".repeat(64),
+        "ab".repeat(32));
   }
 
   @Test
