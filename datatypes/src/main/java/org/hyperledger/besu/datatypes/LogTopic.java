@@ -14,6 +14,8 @@
  */
 package org.hyperledger.besu.datatypes;
 
+import static com.google.common.base.Preconditions.checkArgument;
+
 import org.hyperledger.besu.ethereum.rlp.RLPInput;
 import org.hyperledger.besu.ethereum.rlp.RLPOutput;
 
@@ -22,6 +24,8 @@ import org.jspecify.annotations.Nullable;
 
 /** The Log topic. */
 public class LogTopic extends BytesHolder {
+
+  private static final int TOPIC_HEX_LENGTH = 2 + 2 * Bytes32.SIZE;
 
   /**
    * Instantiates a new Log topic.
@@ -70,6 +74,20 @@ public class LogTopic extends BytesHolder {
    */
   public static @Nullable LogTopic fromHexString(final String str) {
     return str == null ? null : LogTopic.create(Bytes32.fromHexString(str));
+  }
+
+  /**
+   * Parses a log topic without padding.
+   *
+   * @param str {@code 0x} followed by exactly 64 hexadecimal digits
+   * @return the parsed log topic
+   * @throws IllegalArgumentException if the input is null or does not match this format
+   */
+  public static LogTopic fromHexStringStrict(final String str) {
+    checkArgument(
+        str != null && str.length() == TOPIC_HEX_LENGTH && str.startsWith("0x"),
+        "Expected a 0x-prefixed 32-byte log topic");
+    return LogTopic.create(Bytes32.fromHexString(str));
   }
 
   /**

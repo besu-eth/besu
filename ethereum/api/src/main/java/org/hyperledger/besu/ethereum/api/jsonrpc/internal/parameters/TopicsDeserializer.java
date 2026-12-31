@@ -26,12 +26,9 @@ import com.fasterxml.jackson.databind.DeserializationContext;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.deser.std.StdDeserializer;
 import com.google.common.collect.Lists;
-import org.apache.tuweni.bytes.Bytes32;
 import org.jspecify.annotations.Nullable;
 
 public class TopicsDeserializer extends StdDeserializer<List<List<LogTopic>>> {
-  private static final int TOPIC_HEX_LENGTH = 2 + 2 * Bytes32.SIZE;
-
   public TopicsDeserializer() {
     this(null);
   }
@@ -69,10 +66,9 @@ public class TopicsDeserializer extends StdDeserializer<List<List<LogTopic>>> {
     if (node.isNull()) {
       return null;
     }
-    final String value = node.textValue();
-    if (value == null || value.length() != TOPIC_HEX_LENGTH || !value.startsWith("0x")) {
-      throw new IllegalArgumentException("Expected a 0x-prefixed 32-byte log topic or null");
+    if (!node.isTextual()) {
+      throw new IllegalArgumentException("Expected a log topic string or null");
     }
-    return LogTopic.fromHexString(value);
+    return LogTopic.fromHexStringStrict(node.textValue());
   }
 }
