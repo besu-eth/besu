@@ -42,7 +42,7 @@ public abstract class ApiConfiguration {
   public static final long DEFAULT_UPPER_BOUND_GAS_AND_PRIORITY_FEE_COEFFICIENT = Long.MAX_VALUE;
 
   /** The default gas cap used for transaction simulation */
-  public static final long DEFAULT_GAS_CAP = 100_000_000L;
+  public static final long DEFAULT_GAS_CAP = 200_000_000L;
 
   /** The default maximum number of concurrently active JSON-RPC filters. */
   public static final int DEFAULT_MAX_FILTER_COUNT = 1000;
@@ -130,7 +130,7 @@ public abstract class ApiConfiguration {
   }
 
   /**
-   * Returns the gas cap. Default value is 50M.
+   * Returns the gas cap. Default value is 200M.
    *
    * @return the gas cap
    */

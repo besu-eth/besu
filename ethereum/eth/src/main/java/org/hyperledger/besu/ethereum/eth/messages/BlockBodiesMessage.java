@@ -23,6 +23,7 @@ import org.hyperledger.besu.ethereum.p2p.rlpx.wire.AbstractMessageData;
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.MessageData;
 import org.hyperledger.besu.ethereum.rlp.BytesValueRLPInput;
 import org.hyperledger.besu.ethereum.rlp.BytesValueRLPOutput;
+import org.hyperledger.besu.ethereum.rlp.RLPException;
 
 import java.util.List;
 
@@ -68,15 +69,56 @@ public final class BlockBodiesMessage extends AbstractMessageData {
     return EthProtocolMessages.BLOCK_BODIES;
   }
 
+  /**
+   * Decodes the bodies of this message without bounding how many it may hold. Only for messages
+   * that were not received from a peer.
+   *
+   * @param protocolSchedule the protocol schedule
+   * @return the block bodies
+   */
   public List<BlockBody> bodies(final ProtocolSchedule protocolSchedule) {
+    return bodies(protocolSchedule, Integer.MAX_VALUE);
+  }
+
+  /**
+   * Decodes the bodies of this message, rejecting it before materialising any body when it holds
+   * more than {@code maxBodies} bodies.
+   *
+   * @param protocolSchedule the protocol schedule
+   * @param maxBodies the number of bodies that were requested
+   * @return the block bodies
+   * @throws RLPException if the message is malformed or holds more than {@code maxBodies} bodies
+   */
+  public List<BlockBody> bodies(final ProtocolSchedule protocolSchedule, final int maxBodies) {
     final BlockHeaderFunctions blockHeaderFunctions =
         ScheduleBasedBlockHeaderFunctions.create(protocolSchedule);
     return new BytesValueRLPInput(data, false)
-        .readList(rlp -> BlockBody.readWrappedBodyFrom(rlp, blockHeaderFunctions, true));
+        .readList(rlp -> BlockBody.readWrappedBodyFrom(rlp, blockHeaderFunctions, true), maxBodies);
   }
 
+  /**
+   * Decodes the bodies of this message without bounding how many it may hold. Only for messages
+   * that were not received from a peer.
+   *
+   * @param protocolSchedule the protocol schedule
+   * @return the block bodies
+   */
   public List<SyncBlockBody> syncBodies(final ProtocolSchedule protocolSchedule) {
+    return syncBodies(protocolSchedule, Integer.MAX_VALUE);
+  }
+
+  /**
+   * Decodes the bodies of this message, rejecting it before materialising any body when it holds
+   * more than {@code maxBodies} bodies.
+   *
+   * @param protocolSchedule the protocol schedule
+   * @param maxBodies the number of bodies that were requested
+   * @return the block bodies
+   * @throws RLPException if the message is malformed or holds more than {@code maxBodies} bodies
+   */
+  public List<SyncBlockBody> syncBodies(
+      final ProtocolSchedule protocolSchedule, final int maxBodies) {
     return new BytesValueRLPInput(data, false)
-        .readList(rlp -> SyncBlockBody.readWrappedBodyFrom(rlp, true, protocolSchedule));
+        .readList(rlp -> SyncBlockBody.readWrappedBodyFrom(rlp, true, protocolSchedule), maxBodies);
   }
 }

@@ -36,6 +36,8 @@ import org.hyperledger.besu.ethereum.eth.sync.SynchronizerConfiguration;
 import org.hyperledger.besu.ethereum.eth.sync.snapsync.SnapSyncController;
 import org.hyperledger.besu.ethereum.eth.sync.state.SyncState;
 import org.hyperledger.besu.ethereum.storage.StorageProvider;
+import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiWorldStateKeyValueStorage;
+import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.flat.BonsaiFlatDbStrategy;
 import org.hyperledger.besu.ethereum.worldstate.WorldStateStorageCoordinator;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 import org.hyperledger.besu.plugin.services.storage.DataStorageFormat;
@@ -52,6 +54,8 @@ import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 class Snap2SyncFactoryTest {
 
@@ -63,6 +67,12 @@ class Snap2SyncFactoryTest {
           .syncMinimumPeerCount(3)
           .downloaderHeadersRequestSize(100)
           .build();
+  private static final SynchronizerConfiguration SNAP =
+      SynchronizerConfiguration.builder()
+          .syncMode(SyncMode.SNAP)
+          .syncMinimumPeerCount(3)
+          .downloaderHeadersRequestSize(100)
+          .build();
 
   @TempDir Path dataDirectory;
 
@@ -70,10 +80,15 @@ class Snap2SyncFactoryTest {
   private final MutableBlockchain blockchain = mock(MutableBlockchain.class);
   private final WorldStateStorageCoordinator worldState = mock(WorldStateStorageCoordinator.class);
   private final StorageProvider storageProvider = mock(StorageProvider.class);
+  private final BonsaiFlatDbStrategy bonsaiFlatDb = mock(BonsaiFlatDbStrategy.class);
 
   @BeforeEach
   void aNewNode() {
     head(GENESIS);
+    final BonsaiWorldStateKeyValueStorage bonsai = mock(BonsaiWorldStateKeyValueStorage.class);
+    when(worldState.getStrategy(BonsaiWorldStateKeyValueStorage.class)).thenReturn(bonsai);
+    when(bonsai.getFlatDbStrategy()).thenReturn(bonsaiFlatDb);
+    when(bonsaiFlatDb.isCodeByCodeHash()).thenReturn(true);
   }
 
   @Test
@@ -142,21 +157,25 @@ class Snap2SyncFactoryTest {
   }
 
   @Test
-  void keepsAnotherSyncMode() {
-    final SynchronizerConfiguration snap =
-        SynchronizerConfiguration.builder().syncMode(SyncMode.SNAP).build();
+  void keepsFull() {
+    final SynchronizerConfiguration full =
+        SynchronizerConfiguration.builder().syncMode(SyncMode.FULL).build();
 
-    assertThat(Snap2SyncFactory.snap2OrSnap(snap, Optional.empty(), at(0), dataDirectory))
-        .isSameAs(snap);
+    assertThat(snap2OrSnap(full, DataStorageFormat.BONSAI, 1_000L, 10_000)).isSameAs(full);
   }
 
   @Test
   void syncsWithSnapWhenNoForkAddsBlockAccessLists() {
     final SynchronizerConfiguration resolved =
-        Snap2SyncFactory.snap2OrSnap(SNAP2, Optional.empty(), at(100), dataDirectory);
+        snap2OrSnap(SNAP2, DataStorageFormat.BONSAI, Optional.empty(), 100);
 
     assertThat(resolved.getSyncMode()).isEqualTo(SyncMode.SNAP);
     assertThat(resolved).usingRecursiveComparison().ignoringFields("syncMode").isEqualTo(SNAP2);
+  }
+
+  @Test
+  void keepsSnapWhenNoForkAddsBlockAccessLists() {
+    assertThat(snap2OrSnap(SNAP, DataStorageFormat.BONSAI, Optional.empty(), 100)).isSameAs(SNAP);
   }
 
   @Test
@@ -167,6 +186,40 @@ class Snap2SyncFactoryTest {
   @Test
   void keepsSnap2FromTheFork() {
     assertThat(snap2OrSnap(1_000L, 1_000)).isSameAs(SNAP2);
+  }
+
+  @Test
+  void keepsSnap2FromTheForkOnForest() {
+    assertThat(snap2OrSnap(SNAP2, DataStorageFormat.FOREST, 1_000L, 1_000)).isSameAs(SNAP2);
+  }
+
+  @Test
+  void keepsSnapBeforeTheFork() {
+    assertThat(snap2OrSnap(SNAP, DataStorageFormat.BONSAI, 1_000L, 999)).isSameAs(SNAP);
+  }
+
+  @Test
+  void syncsWithSnap2FromTheForkWhenAskedForSnapOnBonsai() {
+    final SynchronizerConfiguration resolved =
+        snap2OrSnap(SNAP, DataStorageFormat.BONSAI, 1_000L, 1_000);
+
+    assertThat(resolved.getSyncMode()).isEqualTo(SyncMode.SNAP2);
+    assertThat(resolved).usingRecursiveComparison().ignoringFields("syncMode").isEqualTo(SNAP);
+  }
+
+  @ParameterizedTest
+  @EnumSource(
+      value = DataStorageFormat.class,
+      names = {"FOREST", "X_BONSAI_ARCHIVE"})
+  void keepsSnapAfterTheForkOffBonsai(final DataStorageFormat format) {
+    assertThat(snap2OrSnap(SNAP, format, 1_000L, 10_000)).isSameAs(SNAP);
+  }
+
+  @Test
+  void keepsSnapAfterTheForkWhenBonsaiStoresCodeByAccount() {
+    when(bonsaiFlatDb.isCodeByCodeHash()).thenReturn(false);
+
+    assertThat(snap2OrSnap(SNAP, DataStorageFormat.BONSAI, 1_000L, 10_000)).isSameAs(SNAP);
   }
 
   @Test
@@ -181,6 +234,7 @@ class Snap2SyncFactoryTest {
             .resolve("chain-sync-state.rlp"));
 
     assertThat(snap2OrSnap(1_000L, 10_000).getSyncMode()).isEqualTo(SyncMode.SNAP);
+    assertThat(snap2OrSnap(SNAP, DataStorageFormat.BONSAI, 1_000L, 10_000)).isSameAs(SNAP);
   }
 
   @Test
@@ -210,7 +264,24 @@ class Snap2SyncFactoryTest {
   }
 
   private SynchronizerConfiguration snap2OrSnap(final long forkTime, final long now) {
-    return Snap2SyncFactory.snap2OrSnap(SNAP2, Optional.of(forkTime), at(now), dataDirectory);
+    return snap2OrSnap(SNAP2, DataStorageFormat.BONSAI, forkTime, now);
+  }
+
+  private SynchronizerConfiguration snap2OrSnap(
+      final SynchronizerConfiguration syncConfig,
+      final DataStorageFormat format,
+      final long forkTime,
+      final long now) {
+    return snap2OrSnap(syncConfig, format, Optional.of(forkTime), now);
+  }
+
+  private SynchronizerConfiguration snap2OrSnap(
+      final SynchronizerConfiguration syncConfig,
+      final DataStorageFormat format,
+      final Optional<Long> forkTime,
+      final long now) {
+    when(worldState.getDataStorageFormat()).thenReturn(format);
+    return Snap2SyncFactory.snap2OrSnap(syncConfig, worldState, forkTime, at(now), dataDirectory);
   }
 
   private static Clock at(final long epochSecond) {

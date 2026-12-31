@@ -21,10 +21,12 @@ import org.hyperledger.besu.ethereum.trie.NullNode;
 import org.hyperledger.besu.ethereum.trie.StoredNode;
 import org.hyperledger.besu.ethereum.trie.TrieBytes;
 
+import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Function;
 
 import org.apache.tuweni.bytes.Bytes;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Ascending-key Patricia {@link PutVisitor} that collapses finished subtrees to {@link StoredNode}
@@ -42,7 +44,7 @@ import org.apache.tuweni.bytes.Bytes;
 public final class AscendingCollapsePutVisitor extends PutVisitor<Bytes> {
 
   private final Optional<Function<Bytes, Node<Bytes>>> prebuilt;
-  private final Bytes finished;
+  private final @Nullable Bytes finished;
   private final NodeUpdater sink;
 
   /**
@@ -54,7 +56,7 @@ public final class AscendingCollapsePutVisitor extends PutVisitor<Bytes> {
   public AscendingCollapsePutVisitor(
       final NodeFactory<Bytes> nodeFactory,
       final Bytes value,
-      final Bytes finished,
+      final @Nullable Bytes finished,
       final NodeUpdater sink) {
     this(nodeFactory, value, Optional.empty(), finished, sink);
   }
@@ -67,7 +69,7 @@ public final class AscendingCollapsePutVisitor extends PutVisitor<Bytes> {
       final NodeFactory<Bytes> nodeFactory,
       final Bytes firstValue,
       final Optional<Function<Bytes, Node<Bytes>>> prebuilt,
-      final Bytes finished,
+      final @Nullable Bytes finished,
       final NodeUpdater sink) {
     super(nodeFactory, firstValue);
     this.prebuilt = prebuilt;
@@ -103,7 +105,7 @@ public final class AscendingCollapsePutVisitor extends PutVisitor<Bytes> {
   @Override
   protected Node<Bytes> mapAttachedSibling(final Node<Bytes> sibling) {
     // a split finishes the subtree of the previous key, attached beside the new key
-    return collapse(nodeFactory, sink, sibling, finished);
+    return collapse(nodeFactory, sink, sibling, Objects.requireNonNull(finished, "finished"));
   }
 
   @Override

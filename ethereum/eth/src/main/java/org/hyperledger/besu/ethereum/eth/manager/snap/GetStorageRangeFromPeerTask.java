@@ -117,6 +117,7 @@ public class GetStorageRangeFromPeerTask
       return Optional.empty();
     }
 
-    return Optional.of(StorageRangeMessage.readFrom(message).slotsData(true));
+    // a peer serves at most one storage range per requested account
+    return Optional.of(StorageRangeMessage.readFrom(message).slotsData(true, accountHashes.size()));
   }
 }

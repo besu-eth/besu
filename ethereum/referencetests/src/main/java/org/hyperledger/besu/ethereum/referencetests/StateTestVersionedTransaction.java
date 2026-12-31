@@ -26,6 +26,7 @@ import org.hyperledger.besu.ethereum.core.Transaction;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Function;
 
@@ -78,11 +79,11 @@ public class StateTestVersionedTransaction {
 
   @Nullable private final KeyPair keys;
 
-  private final List<Long> gasLimits;
-  private final List<Wei> values;
-  private final List<Bytes> payloads;
+  @Nullable private final List<@Nullable Long> gasLimits;
+  @Nullable private final List<@Nullable Wei> values;
+  @Nullable private final List<@Nullable Bytes> payloads;
   private final Optional<List<List<AccessListEntry>>> maybeAccessLists;
-  private final Wei maxFeePerBlobGas;
+  @Nullable private final Wei maxFeePerBlobGas;
   // String instead of VersionedHash because reference tests intentionally use bad hashes.
   private final List<String> blobVersionedHashes;
 
@@ -205,12 +206,13 @@ public class StateTestVersionedTransaction {
     return true;
   }
 
-  private static <T> List<T> parseArray(final String[] array, final Function<String, T> parseFct) {
+  private static <T> @Nullable List<@Nullable T> parseArray(
+      @Nullable final String[] array, final Function<String, T> parseFct) {
     if (array == null) {
       return null;
     }
 
-    final List<T> res = new ArrayList<>(array.length);
+    final List<@Nullable T> res = new ArrayList<>(array.length);
     for (final String str : array) {
       try {
         res.add(parseFct.apply(str));
@@ -235,13 +237,13 @@ public class StateTestVersionedTransaction {
     return keys != null && !outOfBoundsScalar;
   }
 
-  public Transaction get(final GeneralStateTestCaseSpec.Indexes indexes) {
+  public @Nullable Transaction get(final GeneralStateTestCaseSpec.Indexes indexes) {
     if (keys == null || outOfBoundsScalar) {
       return null;
     }
-    Long gasLimit = gasLimits.get(indexes.gas);
-    Wei value = values.get(indexes.value);
-    Bytes data = payloads.get(indexes.data);
+    Long gasLimit = Objects.requireNonNull(gasLimits).get(indexes.gas);
+    Wei value = Objects.requireNonNull(values).get(indexes.value);
+    Bytes data = Objects.requireNonNull(payloads).get(indexes.data);
     if (value == null || gasLimit == null) {
       // this means one of the params is an out-of-bounds value. Don't generate the transaction.
       return null;

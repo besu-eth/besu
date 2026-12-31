@@ -44,8 +44,9 @@ public interface BlockTransactionSelectionService {
    * Commit the changes applied by all the evaluated pending transactions since the previous commit.
    * The state of every {@link PluginTransactionSelector} is committed as part of this call.
    *
-   * @return false only if a timeout occurred during the selection of the pending transaction,
-   *     meaning that the pending transaction is not included in the current block
+   * @return false if it is too late to include the pending transaction in the current block: a
+   *     timeout occurred during its selection, or the selection was cancelled or timed out and has
+   *     already handed its results to the block creator
    */
   boolean commit();
 

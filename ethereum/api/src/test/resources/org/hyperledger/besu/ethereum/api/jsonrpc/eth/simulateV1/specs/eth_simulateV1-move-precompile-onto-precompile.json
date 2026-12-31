@@ -1,0 +1,88 @@
+{
+  "comment": "SHA-256 (0x02) is moved onto the identity precompile (0x04). With input abc, 0x04 must return the SHA-256 digest and 0x02 must return empty data.",
+  "request": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "eth_simulateV1",
+    "params": [
+      {
+        "blockStateCalls": [
+          {
+            "stateOverrides": {
+              "0x0000000000000000000000000000000000000002": {
+                "movePrecompileToAddress": "0x0000000000000000000000000000000000000004"
+              }
+            },
+            "calls": [
+              {
+                "from": "0xc000000000000000000000000000000000000000",
+                "to": "0x0000000000000000000000000000000000000004",
+                "input": "0x616263"
+              },
+              {
+                "from": "0xc000000000000000000000000000000000000000",
+                "to": "0x0000000000000000000000000000000000000002",
+                "input": "0x616263"
+              }
+            ]
+          }
+        ]
+      },
+      "latest"
+    ]
+  },
+  "response": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "result": [
+      {
+        "baseFeePerGas": "0x0",
+        "blobGasUsed": "0x0",
+        "calls": [
+          {
+            "gasUsed": "0x5280",
+            "logs": [],
+            "maxUsedGas": "0x5280",
+            "returnData": "0xba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            "status": "0x1"
+          },
+          {
+            "gasUsed": "0x5280",
+            "logs": [],
+            "maxUsedGas": "0x5280",
+            "returnData": "0x",
+            "status": "0x1"
+          }
+        ],
+        "difficulty": "0x0",
+        "excessBlobGas": "0x0",
+        "extraData": "0x",
+        "gasLimit": "0x47e7c40",
+        "gasUsed": "0xa500",
+        "hash": "0x548011d67d1f134e1d5b108859ade3d220b13c1880ddd8c709ef81caa125d8df",
+        "logsBloom": "0x00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        "miner": "0x0000000000000000000000000000000000000000",
+        "mixHash": "0x0000000000000000000000000000000000000000000000000000000000000000",
+        "nonce": "0x0000000000000000",
+        "number": "0x2e",
+        "parentBeaconBlockRoot": "0x0000000000000000000000000000000000000000000000000000000000000000",
+        "parentHash": "0xaf51811799f22260e5b4e1f95504dae760505f102dcb2e9ca7d897d8a40124a1",
+        "receiptsRoot": "0xfe08d8e84f26cce8af2a40a1398eda07ddfd9f240d684f15fb48f70c62192770",
+        "requestsHash": "0xe3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "sha3Uncles": "0x1dcc4de8dec75d7aab85b567b6ccd41ad312451b948a7413f0a142fd40d49347",
+        "size": "0x2c7",
+        "stateRoot": "0x9f80b515d0f686f69accf69ac0fac98cbfeb52083618aed080bbb0d451d13d9a",
+        "timestamp": "0x1ce",
+        "transactions": [
+          "0xf3075b97ae56f1f8974a8449b44e4e86097edbc27f564ef1973239a653ad0d6e",
+          "0x6324119e499050d0d656ed397f5dfbed022e14ca4885701aed11c32aaf2f8ca0"
+        ],
+        "transactionsRoot": "0x7fd92417d77708e6b3eed44527ffc04b7356327c0c08e703eecd06cb90cff454",
+        "uncles": [],
+        "withdrawals": [],
+        "withdrawalsRoot": "0x56e81f171bcc55a6ff8345e692c0f86e5b48e01b996cadc001622fb5e363b421"
+      }
+    ]
+  },
+  "statusCode": 200
+}

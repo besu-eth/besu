@@ -181,6 +181,15 @@ public class RLPTest {
   }
 
   @Test
+  public void testValidateRejectsValueEndingAfterItsList() {
+    // [[0x0102]] where the inner list declares 2 bytes but its value takes 3.
+    Bytes invalidRlp = Bytes.fromHexString("c4c2820102");
+    assertThatThrownBy(() -> RLP.validate(invalidRlp))
+        .isInstanceOf(RLPException.class)
+        .hasMessageContaining("too large for enclosing list");
+  }
+
+  @Test
   public void listHeaderSize_emptyList() {
     // 0xc0 = empty list, header is 1 byte
     assertThat(RLP.listHeaderSize(Bytes.fromHexString("0xC0"))).isEqualTo(1);

@@ -50,6 +50,7 @@ import static org.mockito.quality.Strictness.LENIENT;
 
 import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
 import org.hyperledger.besu.datatypes.Address;
+import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.GasLimitCalculator;
@@ -70,7 +71,10 @@ import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 import org.hyperledger.besu.evm.gascalculator.AmsterdamGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.CancunGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.OsakaGasCalculator;
+import org.hyperledger.besu.plugin.services.OrderingGroup;
 import org.hyperledger.besu.plugin.services.TransactionPoolValidatorService;
+import org.hyperledger.besu.plugin.services.txvalidator.PluginTransactionPoolValidator;
+import org.hyperledger.besu.plugin.services.txvalidator.PluginTransactionPoolValidatorFactory;
 import org.hyperledger.besu.testutil.DeterministicEthScheduler;
 import org.hyperledger.besu.testutil.MockExecutorService;
 import org.hyperledger.besu.util.number.Percentage;
@@ -333,6 +337,71 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
     assertTransactionPending(transaction1);
   }
 
+  @ParameterizedTest
+  @ValueSource(ints = {60, 70})
+  public void shouldRemoveTransactionsConfirmedBelowTheNewHeadOfAReorg(final int forkLength) {
+    givenTransactionIsValid(transaction0);
+    givenTransactionIsValid(transaction1);
+
+    addAndAssertRemoteTransactionsValid(transaction0);
+    addAndAssertRemoteTransactionsValid(transaction1);
+
+    final BlockHeader commonParent = getHeaderForCurrentChainHead();
+    appendBlock(Difficulty.of(1000), commonParent);
+
+    // the fork confirms both transactions in its first block, then grows past the old head
+    Block forkBlock = appendBlock(Difficulty.ONE, commonParent, transaction0, transaction1);
+    for (int i = 1; i < forkLength - 1; i++) {
+      forkBlock = appendBlock(Difficulty.ONE, forkBlock.getHeader());
+    }
+    final Block forkHead =
+        createBlock(
+            Difficulty.of(2000),
+            forkBlock.getHeader(),
+            stateRootWithSenderNonce(transaction0.getSender(), 2));
+    blockchain.appendBlock(forkHead, emptyList());
+    verifyChainHeadIs(forkHead);
+
+    assertTransactionNotPending(transaction0);
+    assertTransactionNotPending(transaction1);
+  }
+
+  @Test
+  public void shouldRemoveTransactionsConfirmedByAForkChoiceFarAheadOfTheChainHead() {
+    givenTransactionIsValid(transaction0);
+    givenTransactionIsValid(transaction1);
+
+    addAndAssertRemoteTransactionsValid(transaction0);
+    addAndAssertRemoteTransactionsValid(transaction1);
+
+    // blocks stored without moving the chain head, the first one confirms both transactions
+    Block block =
+        createBlock(
+            Difficulty.ONE,
+            getHeaderForCurrentChainHead(),
+            Hash.EMPTY_TRIE_HASH,
+            transaction0,
+            transaction1);
+    blockchain.storeBlock(block, receiptsOf(block));
+    for (int i = 1; i < 69; i++) {
+      block = createBlock(Difficulty.ONE, block.getHeader(), Hash.EMPTY_TRIE_HASH);
+      blockchain.storeBlock(block, emptyList());
+    }
+    final Block head =
+        createBlock(
+            Difficulty.ONE,
+            block.getHeader(),
+            stateRootWithSenderNonce(transaction0.getSender(), 2));
+    blockchain.storeBlock(head, emptyList());
+
+    // a fork choice to a block that is not a child of the chain head moves it with a rewind
+    assertThat(blockchain.rewindToBlock(head.getHash())).isTrue();
+    verifyChainHeadIs(head);
+
+    assertTransactionNotPending(transaction0);
+    assertTransactionNotPending(transaction1);
+  }
+
   @Test
   @EnabledIf("isBaseFeeMarket")
   public void shouldRejectBlobTxAboveMaxBlobsPerTransactionOption() {
@@ -561,8 +630,10 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
 
     final PendingTransactionDroppedListener droppedListener =
         mock(PendingTransactionDroppedListener.class);
-    transactionPool.subscribePendingTransactionsAsync(listener);
-    transactionPool.subscribeDroppedTransactionsAsync(droppedListener);
+    // the events of different listeners are delivered in order only within an ordering group
+    final OrderingGroup orderingGroup =
+        transactionPool.subscribePendingTransactionsAsync(listener).orderingGroup();
+    transactionPool.subscribeDroppedTransactionsAsync(droppedListener, "dropped", orderingGroup);
 
     final MockExecutorService servicesExecutor =
         ((DeterministicEthScheduler) ethScheduler).mockServiceExecutor();
@@ -593,8 +664,8 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
 
     final PendingTransactionDroppedListener droppedListener =
         mock(PendingTransactionDroppedListener.class);
-    final long addedId = transactionPool.subscribePendingTransactionsAsync(listener);
-    final long droppedId = transactionPool.subscribeDroppedTransactionsAsync(droppedListener);
+    final long addedId = transactionPool.subscribePendingTransactionsAsync(listener).id();
+    final long droppedId = transactionPool.subscribeDroppedTransactionsAsync(droppedListener).id();
 
     addAndAssertRemoteTransactionsValid(transaction0a);
     addAndAssertRemoteTransactionsValid(transaction0b);
@@ -668,11 +739,13 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
     // the pool subscribes the broadcaster as dropped listener, it must survive unsubscribing
     // listeners subscribed later
     transactionPool.unsubscribeDroppedTransactions(
-        transactionPool.subscribeDroppedTransactionsAsync(
-            mock(PendingTransactionDroppedListener.class)));
+        transactionPool
+            .subscribeDroppedTransactionsAsync(mock(PendingTransactionDroppedListener.class))
+            .id());
     transactionPool.unsubscribeDroppedTransactions(
-        transactionPool.subscribeDroppedTransactionsAsync(
-            mock(PendingTransactionDroppedListener.class)));
+        transactionPool
+            .subscribeDroppedTransactionsAsync(mock(PendingTransactionDroppedListener.class))
+            .id());
 
     addAndAssertRemoteTransactionsValid(transaction0a);
     addAndAssertRemoteTransactionsValid(transaction0b);
@@ -1139,6 +1212,38 @@ public abstract class AbstractTransactionPoolTest extends AbstractTransactionPoo
     givenTransactionIsValid(transaction0);
 
     addAndAssertRemoteTransactionInvalid(transaction0);
+  }
+
+  @Test
+  public void pluginValidatorIsNotConsultedWhileThePoolIsDisabled() {
+    final AtomicInteger pluginValidatorCalls = new AtomicInteger();
+    final TransactionPoolValidatorService transactionPoolValidatorService =
+        new TransactionPoolValidatorService() {
+          @Override
+          public PluginTransactionPoolValidator createTransactionValidator() {
+            return (transaction, isLocal, hasPriority) -> {
+              pluginValidatorCalls.incrementAndGet();
+              return Optional.empty();
+            };
+          }
+
+          @Override
+          public void registerPluginTransactionValidatorFactory(
+              final PluginTransactionPoolValidatorFactory pluginTransactionPoolValidatorFactory) {}
+        };
+    this.transactionPool =
+        createTransactionPool(
+            b -> b.transactionPoolValidatorService(transactionPoolValidatorService));
+    givenTransactionIsValid(transaction0);
+    transactionPool.setDisabled();
+
+    final var localResult = transactionPool.addTransactionViaApi(transaction0);
+    final var remoteResults = transactionPool.addRemoteTransactions(List.of(transaction0));
+
+    assertThat(localResult.getInvalidReason()).isEqualTo(TransactionInvalidReason.TX_POOL_DISABLED);
+    assertThat(remoteResults.get(transaction0.getHash()).getInvalidReason())
+        .isEqualTo(TransactionInvalidReason.TX_POOL_DISABLED);
+    assertThat(pluginValidatorCalls).hasValue(0);
   }
 
   @ParameterizedTest

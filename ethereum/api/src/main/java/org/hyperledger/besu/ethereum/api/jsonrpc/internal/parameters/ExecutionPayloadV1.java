@@ -27,8 +27,11 @@ import java.util.List;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonPropertyOrder;
 import com.fasterxml.jackson.annotation.JsonSetter;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import com.fasterxml.jackson.databind.annotation.JsonSerialize;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
 
@@ -64,6 +67,7 @@ public sealed class ExecutionPayloadV1 permits ExecutionPayloadV2 {
   private Hash receiptsRoot;
   private LogsBloomFilter logsBloom;
   private List<Transaction> transactions;
+  private JsonNode rawTransactions;
 
   public ExecutionPayloadV1() {}
 
@@ -161,9 +165,51 @@ public sealed class ExecutionPayloadV1 permits ExecutionPayloadV2 {
     this.prevRandao = prevRandao;
   }
 
+  /**
+   * Keeps the transactions as received; {@link #decodeTransactions()} decodes them. This lets a
+   * caller check how many there are before paying to decode them.
+   *
+   * @param rawTransactions the JSON value of the transactions field
+   */
   @JsonSetter("transactions")
-  public void setTransactions(final List<Transaction> transactions) {
-    this.transactions = transactions;
+  public void setRawTransactions(final JsonNode rawTransactions) {
+    this.rawTransactions = rawTransactions;
+  }
+
+  /**
+   * Returns how many transactions the payload carries, without decoding them.
+   *
+   * @return the number of transactions, or 0 if the transactions field is absent or not an array
+   */
+  public int countTransactions() {
+    if (rawTransactions != null) {
+      return rawTransactions.isArray() ? rawTransactions.size() : 0;
+    }
+    return transactions == null ? 0 : transactions.size();
+  }
+
+  /**
+   * Decodes the transactions kept by {@link #setRawTransactions(JsonNode)}, after which {@link
+   * #getTransactions()} returns them.
+   *
+   * <p>The decoding goes through the same Jackson deserializers that would have decoded the field
+   * while the payload was parsed, so a failure surfaces as the same {@link
+   * com.fasterxml.jackson.databind.JsonMappingException}, with a path that starts at the {@code
+   * transactions} field.
+   *
+   * @throws IllegalArgumentException if the transactions cannot be decoded
+   */
+  public void decodeTransactions() {
+    if (rawTransactions == null) {
+      return;
+    }
+    final ObjectNode field = JsonNodeFactory.instance.objectNode();
+    field.set("transactions", rawTransactions);
+    transactions =
+        JsonRpcParameter.Configuration.FAIL_ON_UNKNOWN_BUT_EMPTY.mapper.convertValue(
+                field, DecodedTransactions.class)
+            .transactions;
+    rawTransactions = null;
   }
 
   public Hash getBlockHash() {
@@ -224,5 +270,14 @@ public sealed class ExecutionPayloadV1 permits ExecutionPayloadV2 {
 
   public List<Transaction> getTransactions() {
     return transactions;
+  }
+
+  private static final class DecodedTransactions {
+    private List<Transaction> transactions;
+
+    @JsonSetter("transactions")
+    public void setTransactions(final List<Transaction> transactions) {
+      this.transactions = transactions;
+    }
   }
 }

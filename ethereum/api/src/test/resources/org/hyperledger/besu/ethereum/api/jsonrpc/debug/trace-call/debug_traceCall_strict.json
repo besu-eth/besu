@@ -21,9 +21,8 @@
     "jsonrpc":"2.0",
     "id":1,
     "error":{
-      "code":-32603,
-      "message":"Internal error",
-      "data":"transaction up-front gas cost 0xeefff2ee exceeds transaction sender account balance 0x0 for sender 0x000000000000000000000000000000000000dead"
+      "code":-32004,
+      "message":"Upfront gas cost exceeds account balance (transaction up-front gas cost 0xeefff2ee exceeds transaction sender account balance 0x0 for sender 0x000000000000000000000000000000000000dead)"
     }
   },
   "statusCode": 200

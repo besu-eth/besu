@@ -38,6 +38,7 @@ class NewPooledTransactionHashesMessageHandler implements EthMessages.MessageCal
 
   private final NewPooledTransactionHashesMessageProcessor transactionsMessageProcessor;
   private final EthScheduler scheduler;
+  private final TransactionPoolMetrics metrics;
   private final Duration txMsgKeepAlive;
   private final int maxNewPooledTransactionHashesMessageSize;
   private final AtomicBoolean isEnabled = new AtomicBoolean(false);
@@ -45,12 +46,15 @@ class NewPooledTransactionHashesMessageHandler implements EthMessages.MessageCal
   public NewPooledTransactionHashesMessageHandler(
       final EthScheduler scheduler,
       final NewPooledTransactionHashesMessageProcessor transactionsMessageProcessor,
+      final TransactionPoolMetrics metrics,
       final int txMsgKeepAliveSeconds,
       final int maxNewPooledTransactionHashesMessageSize) {
     this.scheduler = scheduler;
     this.transactionsMessageProcessor = transactionsMessageProcessor;
+    this.metrics = metrics;
     this.txMsgKeepAlive = Duration.ofSeconds(txMsgKeepAliveSeconds);
     this.maxNewPooledTransactionHashesMessageSize = maxNewPooledTransactionHashesMessageSize;
+    metrics.initDroppedMessagesCounter(NewPooledTransactionHashesMessageProcessor.METRIC_LABEL);
   }
 
   @Override
@@ -69,28 +73,36 @@ class NewPooledTransactionHashesMessageHandler implements EthMessages.MessageCal
         return;
       }
       final Instant startedAt = now();
-      scheduler.scheduleTxWorkerTask(
-          () -> {
-            if (message.getPeer().isDisconnected()) {
-              return;
-            }
-            final NewPooledTransactionHashesMessage transactionsMessage;
-            try {
-              transactionsMessage =
-                  NewPooledTransactionHashesMessage.readFrom(rawMessage, capability);
-            } catch (final Exception e) {
-              LOG.debug(
-                  "Malformed pooled transaction hashes message received (BREACH_OF_PROTOCOL), disconnecting: {}",
-                  message.getPeer(),
-                  e);
-              message
-                  .getPeer()
-                  .disconnect(DisconnectReason.BREACH_OF_PROTOCOL_MALFORMED_MESSAGE_RECEIVED);
-              return;
-            }
-            transactionsMessageProcessor.processNewPooledTransactionHashesMessage(
-                message.getPeer(), transactionsMessage, startedAt, txMsgKeepAlive);
-          });
+      final boolean scheduled =
+          scheduler.scheduleTxWorkerTask(
+              message.getPeer(),
+              () -> {
+                if (message.getPeer().isDisconnected()) {
+                  return;
+                }
+                final NewPooledTransactionHashesMessage transactionsMessage;
+                try {
+                  transactionsMessage =
+                      NewPooledTransactionHashesMessage.readFrom(rawMessage, capability);
+                } catch (final Exception e) {
+                  LOG.debug(
+                      "Malformed pooled transaction hashes message received (BREACH_OF_PROTOCOL), disconnecting: {}",
+                      message.getPeer(),
+                      e);
+                  message
+                      .getPeer()
+                      .disconnect(DisconnectReason.BREACH_OF_PROTOCOL_MALFORMED_MESSAGE_RECEIVED);
+                  return;
+                }
+                transactionsMessageProcessor.processNewPooledTransactionHashesMessage(
+                    message.getPeer(), transactionsMessage, startedAt, txMsgKeepAlive);
+              });
+      if (!scheduled) {
+        metrics.incrementDroppedMessages(NewPooledTransactionHashesMessageProcessor.METRIC_LABEL);
+        LOG.debug(
+            "Dropped pooled transaction hashes message from {}: the peer is at its in-flight task limit or the tx worker queue is saturated",
+            message.getPeer());
+      }
     }
   }
 

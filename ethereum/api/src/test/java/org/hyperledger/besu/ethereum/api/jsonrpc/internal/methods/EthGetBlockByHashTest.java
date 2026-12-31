@@ -22,6 +22,7 @@ import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.JsonRpcRequest;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.JsonRpcRequestContext;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.exception.InvalidJsonRpcParameters;
+import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.BlockResultFactory;
 import org.hyperledger.besu.ethereum.api.query.BlockchainQueries;
 
@@ -86,6 +87,18 @@ public class EthGetBlockByHashTest {
     assertThatThrownBy(() -> method.response(requestWithParams(ZERO_HASH, "maybe")))
         .isInstanceOf(InvalidJsonRpcParameters.class)
         .hasMessage("Invalid return complete transaction parameter (index 1)");
+    verifyNoMoreInteractions(blockchainQueries);
+  }
+
+  @Test
+  public void exceptionWhenBoolParamIsEmptyString() {
+    // Jackson coerces "" to a null Boolean; that used to end in a NullPointerException and an
+    // internal error instead of an invalid-params error.
+    assertThatThrownBy(() -> method.response(requestWithParams(ZERO_HASH, "")))
+        .isInstanceOf(InvalidJsonRpcParameters.class)
+        .hasMessage("Invalid return complete transaction parameter (index 1)")
+        .hasFieldOrPropertyWithValue(
+            "rpcErrorType", RpcErrorType.INVALID_RETURN_COMPLETE_TRANSACTION_PARAMS);
     verifyNoMoreInteractions(blockchainQueries);
   }
 

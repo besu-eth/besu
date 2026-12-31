@@ -23,12 +23,16 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import org.hyperledger.besu.ethereum.eth.sync.SyncMode;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
+import org.hyperledger.besu.plugin.services.storage.DataStorageFormat;
 
 import java.util.Optional;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 class BesuControllerBuilderTest {
 
@@ -67,5 +71,47 @@ class BesuControllerBuilderTest {
     when(protocolSchedule.milestoneFor(FUTURE_EIPS)).thenReturn(Optional.of(0L));
 
     assertThat(BesuControllerBuilder.amsterdamOrLaterMilestone(protocolSchedule)).contains(0L);
+  }
+
+  @ParameterizedTest
+  @EnumSource(
+      value = SyncMode.class,
+      names = {"FULL", "SNAP"})
+  void startsSnap2AdvertiserOnBonsaiWithTheSnapServer(final SyncMode syncMode) {
+    assertThat(
+            BesuControllerBuilder.startsSnap2Advertiser(syncMode, true, DataStorageFormat.BONSAI))
+        .isTrue();
+  }
+
+  @Test
+  void startsSnap2AdvertiserOnAnArchive() {
+    assertThat(
+            BesuControllerBuilder.startsSnap2Advertiser(
+                SyncMode.FULL, true, DataStorageFormat.X_BONSAI_ARCHIVE))
+        .isTrue();
+  }
+
+  @Test
+  void doesNotStartSnap2AdvertiserOnSnap2() {
+    assertThat(
+            BesuControllerBuilder.startsSnap2Advertiser(
+                SyncMode.SNAP2, true, DataStorageFormat.BONSAI))
+        .isFalse();
+  }
+
+  @Test
+  void doesNotStartSnap2AdvertiserWithoutTheSnapServer() {
+    assertThat(
+            BesuControllerBuilder.startsSnap2Advertiser(
+                SyncMode.FULL, false, DataStorageFormat.BONSAI))
+        .isFalse();
+  }
+
+  @Test
+  void doesNotStartSnap2AdvertiserOnForest() {
+    assertThat(
+            BesuControllerBuilder.startsSnap2Advertiser(
+                SyncMode.FULL, true, DataStorageFormat.FOREST))
+        .isFalse();
   }
 }

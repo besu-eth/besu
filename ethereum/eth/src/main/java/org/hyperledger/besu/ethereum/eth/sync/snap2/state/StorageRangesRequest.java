@@ -138,11 +138,9 @@ final class StorageRangesRequest implements SyncRequest<StorageRangesRequest.Res
 
   @Override
   public Result decode(final MessageData response, final EthPeer peer) {
-    final SnapMessages.StorageRanges ranges = SnapMessages.storageRanges(response);
+    // a peer serves at most one storage range per requested account
+    final SnapMessages.StorageRanges ranges = SnapMessages.storageRanges(response, tasks.size());
     final int served = ranges.slotHashes().size();
-    if (served > tasks.size()) {
-      throw new InvalidResponseException("more storage ranges than requested", true);
-    }
     if (served == 0) {
       if (ranges.proof().isEmpty()) {
         throw new EmptyResponseException("no storage for root " + pivot.root());

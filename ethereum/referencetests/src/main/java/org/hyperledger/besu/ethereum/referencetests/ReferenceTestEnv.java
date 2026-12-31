@@ -44,6 +44,7 @@ import com.google.common.base.Strings;
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
 import org.apache.tuweni.units.bigints.UInt64;
+import org.jspecify.annotations.Nullable;
 
 /** A memory holder for testing. */
 public class ReferenceTestEnv extends BlockHeader {
@@ -81,7 +82,7 @@ public class ReferenceTestEnv extends BlockHeader {
 
   private final String parentBlobGasUsed;
 
-  private final Bytes32 beaconRoot;
+  @Nullable private final Bytes32 beaconRoot;
 
   private final boolean isStateTest;
 

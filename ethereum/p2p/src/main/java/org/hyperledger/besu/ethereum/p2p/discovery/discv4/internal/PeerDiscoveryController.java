@@ -21,6 +21,7 @@ import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static java.util.concurrent.TimeUnit.SECONDS;
 
 import org.hyperledger.besu.cryptoservices.NodeKey;
+import org.hyperledger.besu.ethereum.p2p.config.DiscoveryConfiguration;
 import org.hyperledger.besu.ethereum.p2p.discovery.discv4.Endpoint;
 import org.hyperledger.besu.ethereum.p2p.discovery.discv4.internal.packet.DaggerPacketPackage;
 import org.hyperledger.besu.ethereum.p2p.discovery.discv4.internal.packet.Packet;
@@ -50,6 +51,7 @@ import org.hyperledger.besu.plugin.services.MetricsSystem;
 import org.hyperledger.besu.plugin.services.metrics.Counter;
 import org.hyperledger.besu.plugin.services.metrics.LabelledMetric;
 
+import java.net.InetAddress;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -160,6 +162,7 @@ public class PeerDiscoveryController {
   private final LabelledMetric<Counter> interactionRetryCounter;
   private final boolean filterOnEnrForkId;
   private final RlpxAgent rlpxAgent;
+  private final DiscoveryConfiguration discoveryConfiguration;
 
   private RetryDelayFunction retryDelayFunction = RetryDelayFunction.linear(1.5, 2000, 60000);
 
@@ -210,7 +213,8 @@ public class PeerDiscoveryController {
       final NeighborsPacketDataFactory neighborsPacketDataFactory,
       final EnrRequestPacketDataFactory enrRequestPacketDataFactory,
       final EnrResponsePacketDataFactory enrResponsePacketDataFactory,
-      final Optional<Endpoint> localPeerV6Endpoint) {
+      final Optional<Endpoint> localPeerV6Endpoint,
+      final DiscoveryConfiguration discoveryConfiguration) {
     this.timerUtil = timerUtil;
     this.nodeKey = nodeKey;
     this.localPeer = localPeer;
@@ -226,6 +230,7 @@ public class PeerDiscoveryController {
     this.discoveryProtocolLogger = new DiscoveryProtocolLogger(metricsSystem);
     this.peerPermissions = new PeerDiscoveryPermissions(localPeer, peerPermissions);
     this.rlpxAgent = rlpxAgent;
+    this.discoveryConfiguration = discoveryConfiguration;
     this.includeBootnodesOnPeerRefresh = includeBootnodesOnPeerRefresh;
 
     this.packetFactory = packetFactory;
@@ -415,7 +420,7 @@ public class PeerDiscoveryController {
             .ifPresent(
                 interaction ->
                     recursivePeerRefreshState.onNeighboursReceived(
-                        peer, getPeersFromNeighborsPacket(packet)));
+                        peer, getPeersFromNeighborsPacket(packet, peer)));
         break;
       case FIND_NEIGHBORS:
         if (PeerDiscoveryStatus.BONDED.equals(peer.getStatus())
@@ -458,7 +463,8 @@ public class PeerDiscoveryController {
         .ifPresent(p -> respondToENRRequest(p, packet.getHash(), peer));
   }
 
-  private List<DiscoveryPeerV4> getPeersFromNeighborsPacket(final Packet packet) {
+  private List<DiscoveryPeerV4> getPeersFromNeighborsPacket(
+      final Packet packet, final DiscoveryPeerV4 sender) {
     final Optional<NeighborsPacketData> maybeNeighborsData =
         packet.getPacketData(NeighborsPacketData.class);
     if (maybeNeighborsData.isEmpty()) {
@@ -466,9 +472,28 @@ public class PeerDiscoveryController {
     }
     final NeighborsPacketData neighborsData = maybeNeighborsData.get();
 
+    final InetAddress learnedFrom = sender.getEnodeURL().getIp();
     return neighborsData.getNodes().stream()
         .map(p -> peerTable.get(p).orElse(p))
+        // The peer that sent them bounds the addresses it may introduce: one on the public
+        // internet cannot hand us a neighbor on 127.0.0.1 or 10.0.0.0/8
+        .filter(p -> isNeighborAddressAllowed(p, learnedFrom))
         .collect(Collectors.toList());
+  }
+
+  private boolean isNeighborAddressAllowed(
+      final DiscoveryPeerV4 peer, final InetAddress learnedFrom) {
+    final boolean allowed =
+        discoveryConfiguration.isDiscoveredPeerAddressAllowed(
+            peer.getEnodeURL().getIp(), learnedFrom);
+    if (!allowed && LOG.isTraceEnabled()) {
+      LOG.trace(
+          "Ignoring neighbor {}: its address {} is not allowed from {}",
+          peer.getLoggableId(),
+          peer.getEnodeURL().getIpAsString(),
+          learnedFrom.getHostAddress());
+    }
+    return allowed;
   }
 
   private void checkBeforeAddingToPeerTable(final DiscoveryPeerV4 peer) {
@@ -988,6 +1013,7 @@ public class PeerDiscoveryController {
         CacheBuilder.newBuilder().maximumSize(50).expireAfterWrite(10, SECONDS).build();
     private RlpxAgent rlpxAgent;
     private Optional<Endpoint> localPeerV6Endpoint = Optional.empty();
+    private DiscoveryConfiguration discoveryConfiguration = DiscoveryConfiguration.create();
 
     // set defaults for all PacketPackage classes, allowing calling code to override if needed
     private final PacketPackage packetPackage = DaggerPacketPackage.create();
@@ -1033,7 +1059,8 @@ public class PeerDiscoveryController {
           neighborsPacketDataFactory,
           enrRequestPacketDataFactory,
           enrResponsePacketDataFactory,
-          localPeerV6Endpoint);
+          localPeerV6Endpoint,
+          discoveryConfiguration);
     }
 
     private void validate() {
@@ -1064,6 +1091,12 @@ public class PeerDiscoveryController {
 
     public Builder localPeerV6Endpoint(final Optional<Endpoint> endpoint) {
       this.localPeerV6Endpoint = endpoint;
+      return this;
+    }
+
+    public Builder discoveryConfiguration(final DiscoveryConfiguration discoveryConfiguration) {
+      checkNotNull(discoveryConfiguration);
+      this.discoveryConfiguration = discoveryConfiguration;
       return this;
     }
 

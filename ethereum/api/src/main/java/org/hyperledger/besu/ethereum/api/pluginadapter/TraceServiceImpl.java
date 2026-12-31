@@ -252,6 +252,14 @@ public class TraceServiceImpl implements TraceService {
         protocolSpec
             .getPreExecutionProcessor()
             .createBlockHashLookup(blockchain, block.getHeader());
+    final Wei blobGasPrice =
+        protocolSpec
+            .getFeeMarket()
+            .blobGasPricePerGas(
+                blockchain
+                    .getBlockHeader(block.getHeader().getParentHash())
+                    .map(parent -> calculateExcessBlobGasForParent(protocolSpec, parent))
+                    .orElse(BlobGas.ZERO));
     final BlockProcessingContext blockProcessingContext =
         new BlockProcessingContext(
             block.getHeader(),
@@ -259,7 +267,9 @@ public class TraceServiceImpl implements TraceService {
             protocolSpec,
             blockHashLookup,
             tracer,
-            Optional.empty());
+            Optional.empty(),
+            protocolSpec.getMiningBeneficiaryCalculator().calculateBeneficiary(block.getHeader()),
+            blobGasPrice);
     protocolSpec.getPreExecutionProcessor().process(blockProcessingContext, Optional.empty());
   }
 }

@@ -42,8 +42,10 @@ import org.hyperledger.besu.ethereum.p2p.rlpx.connections.PeerConnection;
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.Capability;
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.MessageData;
 import org.hyperledger.besu.ethereum.rlp.BytesValueRLPInput;
+import org.hyperledger.besu.ethereum.rlp.RLPException;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
@@ -132,6 +134,20 @@ public class GetBodiesFromPeerTaskTest {
   }
 
   @Test
+  public void rejectsResponseWithMoreBodiesThanRequested() {
+    GetBodiesFromPeerTask task =
+        new GetBodiesFromPeerTask(List.of(mockBlockHeader(1)), protocolSchedule);
+    final byte[] emptyBodies = new byte[1_000];
+    Arrays.fill(emptyBodies, (byte) 0xc0);
+    final MessageData bodiesMessage =
+        BlockBodiesMessage.createUnsafe(
+            Bytes.concatenate(Bytes.fromHexString("0xf903e8"), Bytes.wrap(emptyBodies)));
+
+    Assertions.assertThrows(
+        RLPException.class, () -> task.processResponse(bodiesMessage, Set.of()));
+  }
+
+  @Test
   public void testParseResponse() throws InvalidPeerTaskResponseException {
     final BlockHeader nonEmptyBlockHeaderMock =
         getNonEmptyBlockHeaderMock(BodyValidation.transactionsRoot(TRANSACTION_LIST).toString());
@@ -145,6 +161,31 @@ public class GetBodiesFromPeerTaskTest {
 
     assertThat(result.size()).isEqualTo(1);
     assertThat(result.getFirst().getBody().getTransactions()).isEqualTo(TRANSACTION_LIST);
+  }
+
+  @Test
+  public void retryAfterFailedAttemptReturnsOnlyTheRetryBlocks()
+      throws InvalidPeerTaskResponseException {
+    final BlockHeader txHeader =
+        getNonEmptyBlockHeaderMock(BodyValidation.transactionsRoot(TRANSACTION_LIST).toString());
+    final BlockHeader emptyHeader =
+        getNonEmptyBlockHeaderMock(
+            BodyValidation.transactionsRoot(Collections.emptyList()).toString());
+    final GetBodiesFromPeerTask task =
+        new GetBodiesFromPeerTask(List.of(txHeader, emptyHeader), protocolSchedule);
+
+    // first body matches, second does not, so the attempt fails after a partial match
+    final BlockBodiesMessage mismatching =
+        BlockBodiesMessage.create(List.of(BLOCK_BODY, BLOCK_BODY));
+    Assertions.assertThrows(
+        InvalidPeerTaskResponseException.class, () -> task.processResponse(mismatching, Set.of()));
+
+    final BlockBody emptyBody =
+        new BlockBody(Collections.emptyList(), Collections.emptyList(), Optional.empty());
+    final BlockBodiesMessage valid = BlockBodiesMessage.create(List.of(BLOCK_BODY, emptyBody));
+    final List<Block> result = task.processResponse(valid, Set.of());
+
+    assertThat(result.size()).isEqualTo(2);
   }
 
   @Test

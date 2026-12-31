@@ -38,8 +38,13 @@ public class BoundedQueue extends LinkedBlockingDeque<Runnable> {
   @Override
   public boolean offer(final Runnable task) {
     while (!super.offer(task)) {
-      remove();
-      totalEvictedTaskCounter.inc();
+      final Runnable evictedTask = poll();
+      if (evictedTask != null) {
+        totalEvictedTaskCounter.inc();
+        if (evictedTask instanceof EvictableTask evictable) {
+          evictable.onEvicted();
+        }
+      }
     }
     return true;
   }

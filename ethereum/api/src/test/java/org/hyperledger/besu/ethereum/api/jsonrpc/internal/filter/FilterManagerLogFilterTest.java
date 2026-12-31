@@ -38,7 +38,9 @@ import org.hyperledger.besu.ethereum.api.query.LogsQuery;
 import org.hyperledger.besu.ethereum.chain.BlockAddedEvent;
 import org.hyperledger.besu.ethereum.chain.Blockchain;
 import org.hyperledger.besu.ethereum.core.Block;
+import org.hyperledger.besu.ethereum.core.BlockBody;
 import org.hyperledger.besu.ethereum.core.BlockDataGenerator;
+import org.hyperledger.besu.ethereum.core.BlockHeaderTestFixture;
 import org.hyperledger.besu.ethereum.core.LogWithMetadata;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPool;
 
@@ -153,6 +155,46 @@ public class FilterManagerLogFilterTest {
     assertThat(filterManager.logsChanges(filterId).size()).isEqualTo(0);
   }
 
+  @Test
+  public void shouldReturnReorgLogsThatTheBloomOfTheNewHeadDoesNotMatch() {
+    final Address address = Address.fromHexString("0x01");
+    final String filterId =
+        filterManager.installLogFilter(
+            latest(), latest(), new LogsQuery(List.of(address), emptyList()));
+    // the new head has no logs, so its bloom matches no filter
+    final Block newHead =
+        new Block(new BlockHeaderTestFixture().number(3).buildHeader(), BlockBody.empty());
+    final LogWithMetadata removedLog = logAt(2, address, true);
+
+    filterManager.recordBlockEvent(
+        BlockAddedEvent.createForChainReorg(
+            newHead, emptyList(), emptyList(), emptyList(), List.of(removedLog), Hash.ZERO));
+
+    assertThat(filterManager.logsChanges(filterId)).isEqualTo(List.of(removedLog));
+  }
+
+  @Test
+  public void shouldReturnReorgLogsUpToTheToBlockOfTheFilter() {
+    final Address address = Address.fromHexString("0x01");
+    final String filterId =
+        filterManager.installLogFilter(
+            blockNum(0), blockNum(3), new LogsQuery(List.of(address), emptyList()));
+    final Block newHead =
+        new Block(new BlockHeaderTestFixture().number(4).buildHeader(), BlockBody.empty());
+    final List<LogWithMetadata> logs =
+        List.of(
+            logAt(4, address, true),
+            logAt(3, address, true),
+            logAt(3, address, false),
+            logAt(4, address, false));
+
+    filterManager.recordBlockEvent(
+        BlockAddedEvent.createForChainReorg(
+            newHead, emptyList(), emptyList(), emptyList(), logs, Hash.ZERO));
+
+    assertThat(filterManager.logsChanges(filterId)).isEqualTo(List.of(logs.get(1), logs.get(2)));
+  }
+
   private List<BlockAddedEvent> recordBlockEvents(final int numEvents) {
     final BlockDataGenerator gen = new BlockDataGenerator();
     final List<BlockAddedEvent> blockAddedEvents =
@@ -223,6 +265,12 @@ public class FilterManagerLogFilterTest {
         Bytes.EMPTY,
         Lists.newArrayList(),
         false);
+  }
+
+  private static LogWithMetadata logAt(
+      final long blockNumber, final Address address, final boolean removed) {
+    return new LogWithMetadata(
+        0, blockNumber, Hash.ZERO, 0L, Hash.ZERO, 0, address, Bytes.EMPTY, emptyList(), removed);
   }
 
   private LogsQuery logsQuery() {

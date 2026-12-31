@@ -72,10 +72,9 @@ public class GenerateLogBloomCache implements Runnable {
         createBesuController().getProtocolContext().getBlockchain();
     final EthScheduler scheduler = new EthScheduler(1, 1, 1, 1, new NoOpMetricsSystem());
     try {
-      final long finalBlock = Math.min(blockchain.getChainHeadBlockNumber(), endBlock);
       final TransactionLogBloomCacher cacher =
           new TransactionLogBloomCacher(blockchain, cacheDir, scheduler);
-      cacher.generateLogBloomCache(startBlock, finalBlock);
+      cacher.generateLogBloomCache(startBlock, endBlock);
     } finally {
       scheduler.stop();
       try {

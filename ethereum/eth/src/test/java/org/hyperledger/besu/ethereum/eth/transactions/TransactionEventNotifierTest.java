@@ -15,6 +15,7 @@
 package org.hyperledger.besu.ethereum.eth.transactions;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -27,7 +28,9 @@ import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.TransactionTestFixture;
 import org.hyperledger.besu.ethereum.eth.manager.EthScheduler;
+import org.hyperledger.besu.metrics.StubMetricsSystem;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
+import org.hyperledger.besu.plugin.services.OrderingGroup;
 import org.hyperledger.besu.testutil.DeterministicEthScheduler;
 
 import java.time.Duration;
@@ -38,6 +41,12 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.Logger;
+import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.apache.logging.log4j.core.config.Property;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -48,6 +57,7 @@ public class TransactionEventNotifierTest {
   private static final KeyPair KEY_PAIR = SignatureAlgorithmFactory.getInstance().generateKeyPair();
   private static final RemovalReason DROPPED = new TestRemovalReason("dropped");
   private static final RemovalReason REPLACED = new TestRemovalReason("replaced");
+  private static final String ORDERING_GROUP = "ordering-group";
 
   private final PendingTransactionAddedListener addedListener =
       mock(PendingTransactionAddedListener.class);
@@ -174,8 +184,11 @@ public class TransactionEventNotifierTest {
     deterministicEthScheduler.disableAutoRun();
     final var notifier = new TransactionEventNotifier(deterministicEthScheduler);
     final var emitter = notifier.newEmitter();
-    notifier.subscribePendingTransactionAddedAsync(addedListener);
-    notifier.subscribePendingTransactionDroppedAsync(droppedListener);
+    final OrderingGroup orderingGroup =
+        notifier
+            .subscribePendingTransactionAddedAsync(addedListener, ORDERING_GROUP)
+            .orderingGroup();
+    notifier.subscribePendingTransactionDroppedAsync(droppedListener, "dropped", orderingGroup);
 
     emitter.notifyPendingTransactionAdded(pendingTx0);
     emitter.notifyPendingTransactionDropped(pendingTx1, DROPPED);
@@ -199,9 +212,13 @@ public class TransactionEventNotifierTest {
     final var emitter = notifier.newEmitter();
     final var asyncAddedListener = mock(PendingTransactionAddedListener.class);
     final var asyncDroppedListener = mock(PendingTransactionDroppedListener.class);
-    notifier.subscribePendingTransactionAddedAsync(asyncAddedListener);
+    final OrderingGroup orderingGroup =
+        notifier
+            .subscribePendingTransactionAddedAsync(asyncAddedListener, ORDERING_GROUP)
+            .orderingGroup();
     notifier.subscribePendingTransactionAdded(addedListener);
-    notifier.subscribePendingTransactionDroppedAsync(asyncDroppedListener);
+    notifier.subscribePendingTransactionDroppedAsync(
+        asyncDroppedListener, "dropped", orderingGroup);
     notifier.subscribePendingTransactionDropped(droppedListener);
 
     emitter.notifyPendingTransactionAdded(pendingTx0);
@@ -230,8 +247,8 @@ public class TransactionEventNotifierTest {
   public void asyncListenersAreNotNotifiedAfterUnsubscribe() {
     final var notifier = new TransactionEventNotifier(deterministicEthScheduler);
     final var emitter = notifier.newEmitter();
-    final long addedId = notifier.subscribePendingTransactionAddedAsync(addedListener);
-    final long droppedId = notifier.subscribePendingTransactionDroppedAsync(droppedListener);
+    final long addedId = notifier.subscribePendingTransactionAddedAsync(addedListener).id();
+    final long droppedId = notifier.subscribePendingTransactionDroppedAsync(droppedListener).id();
 
     emitter.notifyPendingTransactionAdded(pendingTx0);
     emitter.notifyPendingTransactionDropped(pendingTx0, DROPPED);
@@ -254,9 +271,10 @@ public class TransactionEventNotifierTest {
     final var asyncDroppedListener = mock(PendingTransactionDroppedListener.class);
     final long syncAddedId = notifier.subscribePendingTransactionAdded(addedListener);
     final long syncDroppedId = notifier.subscribePendingTransactionDropped(droppedListener);
-    final long asyncAddedId = notifier.subscribePendingTransactionAddedAsync(asyncAddedListener);
+    final long asyncAddedId =
+        notifier.subscribePendingTransactionAddedAsync(asyncAddedListener).id();
     final long asyncDroppedId =
-        notifier.subscribePendingTransactionDroppedAsync(asyncDroppedListener);
+        notifier.subscribePendingTransactionDroppedAsync(asyncDroppedListener).id();
 
     assertThat(asyncAddedId).isNotEqualTo(syncAddedId);
     assertThat(asyncDroppedId).isNotEqualTo(syncDroppedId);
@@ -456,7 +474,7 @@ public class TransactionEventNotifierTest {
   }
 
   @Test
-  public void asyncNotificationsAreDeliveredInSubmissionOrderWithRealScheduler() {
+  public void listenersOfTheSameOrderingGroupReceiveTheEventsInNotificationOrder() {
     realEthScheduler = new EthScheduler(1, 1, 1, new NoOpMetricsSystem());
     final var notifier = new TransactionEventNotifier(realEthScheduler);
     final var emitter = notifier.newEmitter();
@@ -466,14 +484,18 @@ public class TransactionEventNotifierTest {
         IntStream.range(0, numOfTxs).mapToObj(this::createPendingTransaction).toList();
 
     final List<String> events = new CopyOnWriteArrayList<>();
-    notifier.subscribePendingTransactionAddedAsync(
-        tx -> {
-          events.add("added:" + tx.getNonce());
-          // slow listener, so notifications pile up in the queue
-          sleep(1);
-        });
+    final OrderingGroup orderingGroup =
+        notifier
+            .subscribePendingTransactionAddedAsync(
+                tx -> {
+                  events.add("added:" + tx.getNonce());
+                  // slow listener, so notifications pile up in the queue
+                  sleep(1);
+                },
+                ORDERING_GROUP)
+            .orderingGroup();
     notifier.subscribePendingTransactionDroppedAsync(
-        (tx, reason) -> events.add("dropped:" + tx.getNonce()));
+        (tx, reason) -> events.add("dropped:" + tx.getNonce()), "dropped", orderingGroup);
 
     final List<String> expectedEvents = new ArrayList<>(numOfTxs * 2);
     for (final PendingTransaction pendingTx : pendingTxs) {
@@ -554,6 +576,369 @@ public class TransactionEventNotifierTest {
           .containsExactlyElementsOf(
               txsByProducer.get(p).stream().map(PendingTransaction::getTransaction).toList());
     }
+  }
+
+  @Test
+  public void slowAsyncListenerDoesNotDelayTheOtherAsyncListeners() throws InterruptedException {
+    realEthScheduler = new EthScheduler(1, 1, 1, new NoOpMetricsSystem());
+    final var notifier = new TransactionEventNotifier(realEthScheduler);
+    final var emitter = notifier.newEmitter();
+    final CountDownLatch slowListenerStarted = new CountDownLatch(1);
+    final CountDownLatch releaseSlowListener = new CountDownLatch(1);
+    notifier.subscribePendingTransactionAddedAsync(
+        tx -> {
+          slowListenerStarted.countDown();
+          awaitLatch(releaseSlowListener);
+        });
+    final List<Transaction> added = new CopyOnWriteArrayList<>();
+    final List<Transaction> dropped = new CopyOnWriteArrayList<>();
+    notifier.subscribePendingTransactionAddedAsync(added::add);
+    notifier.subscribePendingTransactionDroppedAsync((tx, reason) -> dropped.add(tx));
+
+    try {
+      emitter.notifyPendingTransactionAdded(pendingTx0);
+      slowListenerStarted.await();
+      emitter.notifyPendingTransactionAdded(pendingTx1);
+      emitter.notifyPendingTransactionDropped(pendingTx0, DROPPED);
+
+      await()
+          .atMost(AWAIT_TIMEOUT)
+          .untilAsserted(
+              () -> {
+                assertThat(added)
+                    .containsExactly(pendingTx0.getTransaction(), pendingTx1.getTransaction());
+                assertThat(dropped).containsExactly(pendingTx0.getTransaction());
+              });
+    } finally {
+      releaseSlowListener.countDown();
+    }
+  }
+
+  @Test
+  public void slowAsyncListenerDelaysTheOtherListenersOfItsOrderingGroup()
+      throws InterruptedException {
+    realEthScheduler = new EthScheduler(1, 1, 1, new NoOpMetricsSystem());
+    final var notifier = new TransactionEventNotifier(realEthScheduler);
+    final var emitter = notifier.newEmitter();
+    final CountDownLatch slowListenerStarted = new CountDownLatch(1);
+    final CountDownLatch releaseSlowListener = new CountDownLatch(1);
+    final OrderingGroup orderingGroup =
+        notifier
+            .subscribePendingTransactionAddedAsync(
+                tx -> {
+                  slowListenerStarted.countDown();
+                  awaitLatch(releaseSlowListener);
+                },
+                ORDERING_GROUP)
+            .orderingGroup();
+    final List<Transaction> dropped = new CopyOnWriteArrayList<>();
+    notifier.subscribePendingTransactionDroppedAsync(
+        (tx, reason) -> dropped.add(tx), "dropped", orderingGroup);
+
+    try {
+      emitter.notifyPendingTransactionAdded(pendingTx0);
+      slowListenerStarted.await();
+      emitter.notifyPendingTransactionDropped(pendingTx0, DROPPED);
+
+      sleep(200);
+      assertThat(dropped).isEmpty();
+    } finally {
+      releaseSlowListener.countDown();
+    }
+    await()
+        .atMost(AWAIT_TIMEOUT)
+        .untilAsserted(() -> assertThat(dropped).containsExactly(pendingTx0.getTransaction()));
+  }
+
+  @Test
+  public void notificationsQueuedBehindAStuckListenerAreKeptAndCountedAsDelayedForThatQueueOnly()
+      throws InterruptedException {
+    realEthScheduler = new EthScheduler(1, 1, 1, new NoOpMetricsSystem());
+    final StubMetricsSystem metricsSystem = new StubMetricsSystem();
+    final Duration delayThreshold = Duration.ofMillis(200);
+    final var notifier =
+        new TransactionEventNotifier(
+            realEthScheduler, new TransactionPoolMetrics(metricsSystem), delayThreshold);
+    final var emitter = notifier.newEmitter();
+    final CountDownLatch slowListenerStarted = new CountDownLatch(1);
+    final CountDownLatch releaseSlowListener = new CountDownLatch(1);
+    final List<Transaction> slowListenerCalls = new CopyOnWriteArrayList<>();
+    notifier.subscribePendingTransactionAddedAsync(
+        tx -> {
+          slowListenerCalls.add(tx);
+          slowListenerStarted.countDown();
+          awaitLatch(releaseSlowListener);
+        },
+        "slow");
+    final List<Transaction> otherListenerCalls = new CopyOnWriteArrayList<>();
+    notifier.subscribePendingTransactionAddedAsync(otherListenerCalls::add, "other");
+
+    final List<PendingTransaction> pendingTxs =
+        IntStream.range(0, 6).mapToObj(this::createPendingTransaction).toList();
+    final List<Transaction> txs =
+        pendingTxs.stream().map(PendingTransaction::getTransaction).toList();
+    pendingTxs.forEach(emitter::notifyPendingTransactionAdded);
+    try {
+      slowListenerStarted.await();
+      await()
+          .atMost(AWAIT_TIMEOUT)
+          .untilAsserted(() -> assertThat(otherListenerCalls).containsExactlyElementsOf(txs));
+      assertThat(notifier.asyncQueueSize("slow")).isEqualTo(txs.size());
+      // let the notifications behind the stuck one wait longer than the threshold
+      Thread.sleep(delayThreshold.multipliedBy(2).toMillis());
+    } finally {
+      releaseSlowListener.countDown();
+    }
+
+    await()
+        .atMost(AWAIT_TIMEOUT)
+        .untilAsserted(() -> assertThat(notifier.asyncQueueSize("slow")).isZero());
+    assertThat(slowListenerCalls).containsExactlyElementsOf(txs);
+    assertThat(
+            metricsSystem.getCounterValue(
+                TransactionPoolMetrics.ASYNC_LISTENER_DELAYED_COUNTER_NAME, "slow"))
+        .isEqualTo(txs.size() - 1);
+    assertThat(
+            metricsSystem.getCounterValue(
+                TransactionPoolMetrics.ASYNC_LISTENER_DELAYED_COUNTER_NAME, "other"))
+        .isZero();
+  }
+
+  @Test
+  public void stuckListenerIsReportedWhileItsNotificationsAreQueued() throws InterruptedException {
+    realEthScheduler = new EthScheduler(1, 1, 1, new NoOpMetricsSystem());
+    final StubMetricsSystem metricsSystem = new StubMetricsSystem();
+    final Duration delayThreshold = Duration.ofMillis(200);
+    final var notifier =
+        new TransactionEventNotifier(
+            realEthScheduler, new TransactionPoolMetrics(metricsSystem), delayThreshold);
+    final var emitter = notifier.newEmitter();
+    final CountDownLatch stuckListenerStarted = new CountDownLatch(1);
+    final CountDownLatch releaseStuckListener = new CountDownLatch(1);
+    notifier.subscribePendingTransactionAddedAsync(
+        tx -> {
+          stuckListenerStarted.countDown();
+          awaitLatch(releaseStuckListener);
+        },
+        "stuck");
+    final PendingTransaction pendingTx2 = createPendingTransaction(2);
+
+    final List<LogEvent> warnings;
+    try {
+      emitter.notifyPendingTransactionAdded(pendingTx0);
+      stuckListenerStarted.await();
+      Thread.sleep(delayThreshold.multipliedBy(2).toMillis());
+
+      warnings =
+          captureWarnings(
+              () -> {
+                emitter.notifyPendingTransactionAdded(pendingTx1);
+                emitter.notifyPendingTransactionAdded(pendingTx2);
+              });
+      // none of the queued notifications has been delivered, so none has been found delayed yet
+      assertThat(
+              metricsSystem.getCounterValue(
+                  TransactionPoolMetrics.ASYNC_LISTENER_DELAYED_COUNTER_NAME, "stuck"))
+          .isZero();
+    } finally {
+      releaseStuckListener.countDown();
+    }
+
+    // reported once, while the delivery of the first notification was stuck
+    assertThat(warnings)
+        .singleElement()
+        .satisfies(
+            warning ->
+                assertThat(warning.getMessage().getFormattedMessage())
+                    .contains("ordering group", "(stuck)", "2 notifications are queued"));
+    await()
+        .atMost(AWAIT_TIMEOUT)
+        .untilAsserted(() -> assertThat(notifier.asyncQueueSize("stuck")).isZero());
+  }
+
+  @SuppressWarnings("BannedMethod")
+  private static List<LogEvent> captureWarnings(final Runnable action) {
+    final Logger logger = (Logger) LogManager.getLogger(TransactionEventNotifier.class);
+    final List<LogEvent> events = new CopyOnWriteArrayList<>();
+    final AbstractAppender appender =
+        new AbstractAppender("test-capture", null, null, false, Property.EMPTY_ARRAY) {
+          @Override
+          public void append(final LogEvent event) {
+            if (Level.WARN.equals(event.getLevel())) {
+              events.add(event.toImmutable());
+            }
+          }
+        };
+    appender.start();
+    logger.addAppender(appender);
+    try {
+      action.run();
+    } finally {
+      logger.removeAppender(appender);
+      appender.stop();
+    }
+    return events;
+  }
+
+  @Test
+  public void lambdaAndMethodReferenceListenersAreNamedAfterTheirDeclaringClass() {
+    final PendingTransactionAddedListener lambda = tx -> {};
+    final List<Transaction> received = new ArrayList<>();
+    final PendingTransactionAddedListener methodReference = received::add;
+
+    assertThat(TransactionEventNotifier.listenerName(lambda))
+        .isEqualTo(TransactionEventNotifierTest.class.getName());
+    assertThat(TransactionEventNotifier.listenerName(methodReference))
+        .isEqualTo(TransactionEventNotifierTest.class.getName());
+    assertThat(TransactionEventNotifier.listenerName(new NamedAddedListener()))
+        .isEqualTo(NamedAddedListener.class.getName());
+  }
+
+  @Test
+  public void listenerSubscribedWithoutANameIsCountedUnderItsDeclaringClass() {
+    deterministicEthScheduler.disableAutoRun();
+    final var notifier = new TransactionEventNotifier(deterministicEthScheduler);
+    final var emitter = notifier.newEmitter();
+    final List<Transaction> received = new ArrayList<>();
+    notifier.subscribePendingTransactionAddedAsync(received::add);
+
+    emitter.notifyPendingTransactionAdded(pendingTx0);
+
+    assertThat(notifier.asyncQueueSize(TransactionEventNotifierTest.class.getName())).isEqualTo(1);
+  }
+
+  private static final class NamedAddedListener implements PendingTransactionAddedListener {
+    @Override
+    public void onTransactionAdded(final Transaction transaction) {}
+  }
+
+  @Test
+  public void listenersOfTheSameOrderingGroupShareOneQueue() {
+    deterministicEthScheduler.disableAutoRun();
+    final var notifier = new TransactionEventNotifier(deterministicEthScheduler);
+    final var emitter = notifier.newEmitter();
+    final OrderingGroup orderingGroup =
+        notifier
+            .subscribePendingTransactionAddedAsync(addedListener, ORDERING_GROUP)
+            .orderingGroup();
+    notifier.subscribePendingTransactionDroppedAsync(droppedListener, "dropped", orderingGroup);
+
+    emitter.notifyPendingTransactionAdded(pendingTx0);
+    emitter.notifyPendingTransactionDropped(pendingTx0, REPLACED);
+    emitter.notifyPendingTransactionAdded(pendingTx1);
+    emitter.notifyPendingTransactionDropped(pendingTx1, DROPPED);
+
+    assertThat(notifier.asyncQueueSize(ORDERING_GROUP)).isEqualTo(4);
+    assertThat(notifier.asyncQueueSize("dropped")).isZero();
+
+    deterministicEthScheduler.runPendingFutures();
+
+    final InOrder inOrder = inOrder(addedListener, droppedListener);
+    inOrder.verify(addedListener).onTransactionAdded(pendingTx0.getTransaction());
+    inOrder.verify(droppedListener).onTransactionDropped(pendingTx0.getTransaction(), REPLACED);
+    inOrder.verify(addedListener).onTransactionAdded(pendingTx1.getTransaction());
+    inOrder.verify(droppedListener).onTransactionDropped(pendingTx1.getTransaction(), DROPPED);
+    inOrder.verifyNoMoreInteractions();
+    assertThat(notifier.asyncQueueSize(ORDERING_GROUP)).isZero();
+  }
+
+  @Test
+  public void unsubscribedAsyncListenerIsNoLongerCountedInTheQueueSize() {
+    deterministicEthScheduler.disableAutoRun();
+    final var notifier = new TransactionEventNotifier(deterministicEthScheduler);
+    final var emitter = notifier.newEmitter();
+    final long addedId =
+        notifier.subscribePendingTransactionAddedAsync(addedListener, "listener").id();
+    final long droppedId =
+        notifier.subscribePendingTransactionDroppedAsync(droppedListener, "listener").id();
+
+    emitter.notifyPendingTransactionAdded(pendingTx0);
+    emitter.notifyPendingTransactionDropped(pendingTx0, DROPPED);
+    assertThat(notifier.asyncQueueSize("listener")).isEqualTo(2);
+
+    notifier.unsubscribePendingTransactionAdded(addedId);
+    assertThat(notifier.asyncQueueSize("listener")).isEqualTo(1);
+    notifier.unsubscribePendingTransactionDropped(droppedId);
+    assertThat(notifier.asyncQueueSize("listener")).isZero();
+  }
+
+  @Test
+  public void orderingGroupsNotHandedOutByTheNotifierAreRejected() {
+    final var notifier = new TransactionEventNotifier(deterministicEthScheduler);
+    final var otherNotifier = new TransactionEventNotifier(deterministicEthScheduler);
+    final OrderingGroup group =
+        notifier.subscribePendingTransactionAddedAsync(addedListener).orderingGroup();
+    final long groupId = group.id();
+    // a different object with the id of an existing group
+    final OrderingGroup sameIdGroup = () -> groupId;
+    final OrderingGroup otherNotifierGroup =
+        otherNotifier.subscribePendingTransactionAddedAsync(addedListener).orderingGroup();
+
+    assertThatThrownBy(
+            () ->
+                notifier.subscribePendingTransactionDroppedAsync(droppedListener, "d", sameIdGroup))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(
+            () ->
+                notifier.subscribePendingTransactionDroppedAsync(
+                    droppedListener, "d", otherNotifierGroup))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  public void listenersWithoutAGroupGetNewGroupsWithSequentialIds() {
+    final var notifier = new TransactionEventNotifier(deterministicEthScheduler);
+    final long firstId =
+        notifier.subscribePendingTransactionAddedAsync(addedListener).orderingGroup().id();
+
+    assertThat(
+            notifier.subscribePendingTransactionDroppedAsync(droppedListener).orderingGroup().id())
+        .isEqualTo(firstId + 1);
+    assertThat(notifier.subscribePendingTransactionAddedAsync(addedListener).orderingGroup().id())
+        .isEqualTo(firstId + 2);
+  }
+
+  @Test
+  public void orderingGroupCanBeJoinedOnlyWhileItHasSubscriptions() {
+    final var notifier = new TransactionEventNotifier(deterministicEthScheduler);
+    final var first = notifier.subscribePendingTransactionAddedAsync(addedListener);
+    final var second =
+        notifier.subscribePendingTransactionDroppedAsync(
+            droppedListener, "dropped", first.orderingGroup());
+    assertThat(second.orderingGroup()).isSameAs(first.orderingGroup());
+
+    notifier.unsubscribePendingTransactionAdded(first.id());
+    // still joinable through the remaining subscription
+    final var third =
+        notifier.subscribePendingTransactionAddedAsync(
+            addedListener, "added", first.orderingGroup());
+    notifier.unsubscribePendingTransactionDropped(second.id());
+    notifier.unsubscribePendingTransactionAdded(third.id());
+
+    assertThatThrownBy(
+            () ->
+                notifier.subscribePendingTransactionAddedAsync(
+                    addedListener, "added", first.orderingGroup()))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  public void closingAnAsyncSubscriptionUnsubscribesTheListenerOnce() {
+    final var notifier = new TransactionEventNotifier(deterministicEthScheduler);
+    final var emitter = notifier.newEmitter();
+    final var addedSubscription = notifier.subscribePendingTransactionAddedAsync(addedListener);
+    final var droppedSubscription =
+        notifier.subscribePendingTransactionDroppedAsync(
+            droppedListener, "dropped", addedSubscription.orderingGroup());
+
+    addedSubscription.close();
+    addedSubscription.close();
+    emitter.notifyPendingTransactionAdded(pendingTx0);
+    emitter.notifyPendingTransactionDropped(pendingTx0, DROPPED);
+
+    verifyNoInteractions(addedListener);
+    verify(droppedListener).onTransactionDropped(pendingTx0.getTransaction(), DROPPED);
+    droppedSubscription.close();
   }
 
   private static void awaitLatch(final CountDownLatch latch) {

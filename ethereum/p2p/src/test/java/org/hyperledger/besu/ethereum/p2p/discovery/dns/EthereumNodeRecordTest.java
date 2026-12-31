@@ -17,10 +17,18 @@ package org.hyperledger.besu.ethereum.p2p.discovery.dns;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.net.InetAddress;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import java.util.stream.Stream;
 
 import org.apache.tuweni.bytes.Bytes;
+import org.apache.tuweni.units.bigints.UInt64;
+import org.ethereum.beacon.discovery.schema.EnrField;
+import org.ethereum.beacon.discovery.schema.IdentitySchema;
+import org.ethereum.beacon.discovery.schema.NodeRecord;
+import org.ethereum.beacon.discovery.schema.NodeRecordFactory;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -64,5 +72,36 @@ class EthereumNodeRecordTest {
             InetAddress.getByAddress(new byte[] {15, (byte) 204, (byte) 180, 57}),
             30303,
             30303));
+  }
+
+  private static NodeRecord recordWith(final EnrField... addressFields) {
+    final List<EnrField> fields = new ArrayList<>();
+    fields.add(new EnrField(EnrField.ID, IdentitySchema.V4));
+    fields.addAll(List.of(addressFields));
+    return NodeRecordFactory.DEFAULT.createFromValues(UInt64.ONE, fields);
+  }
+
+  @Test
+  void hasIpAddressIsTrueForIpv4OrIpv6() {
+    assertThat(
+            EthereumNodeRecord.hasIpAddress(
+                recordWith(new EnrField(EnrField.IP_V4, Bytes.of(127, 0, 0, 1)))))
+        .isTrue();
+    assertThat(
+            EthereumNodeRecord.hasIpAddress(
+                recordWith(new EnrField(EnrField.IP_V6, Bytes.wrap(new byte[16])))))
+        .isTrue();
+  }
+
+  @Test
+  void hasIpAddressIsFalseWithoutAUsableAddress() {
+    assertThat(EthereumNodeRecord.hasIpAddress(recordWith())).isFalse();
+    assertThat(EthereumNodeRecord.hasIpAddress(recordWith(new EnrField(EnrField.UDP, 30303))))
+        .isFalse();
+    // an entry that does not parse as an address counts as absent, as in fromNodeRecord
+    assertThat(
+            EthereumNodeRecord.hasIpAddress(
+                recordWith(new EnrField(EnrField.IP_V4, Bytes.of(1, 2, 3)))))
+        .isFalse();
   }
 }

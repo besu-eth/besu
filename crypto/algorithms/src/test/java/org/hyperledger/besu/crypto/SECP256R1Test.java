@@ -308,6 +308,25 @@ public class SECP256R1Test {
         .isInstanceOf(IllegalArgumentException.class);
   }
 
+  // Forged signature for an arbitrary hash e: R = e*G, r = R.x, s = 1, recId = R.y & 1.
+  // Recovery computes Q = r^-1 * (s*R - e*G), which is the point at infinity. It must be rejected
+  // by both implementations, rather than being returned as an all-zero public key (whose address
+  // is 0x3f17f1962b36e491b30a40b2405849e597ba5fb5).
+  private static final Bytes32 FORGED_HASH =
+      Bytes32.fromHexString("0xce03edb2f1c1dcb7a9d33ddf35193ab313f3596b474008d1315edffdad41a9d3");
+  private static final BigInteger FORGED_R =
+      new BigInteger("27cb174695e34f29c3b994cea1d1429e1028adec628b9a425388c577b526040d", 16);
+
+  @ParameterizedTest(name = "native={0}")
+  @ValueSource(booleans = {true, false})
+  void recoverPublicKeyRejectsForgedSignatureRecoveringPointAtInfinity(final boolean nativeImpl) {
+    useImplementation(nativeImpl);
+    final SECPSignature forged = secp256R1.createSignature(FORGED_R, BigInteger.ONE, (byte) 1);
+
+    assertThat(secp256R1.recoverPublicKeyFromSignature(FORGED_HASH, forged)).isEmpty();
+    assertThat(secp256R1.recoverFromSignature(1, FORGED_R, BigInteger.ONE, FORGED_HASH)).isNull();
+  }
+
   private void useImplementation(final boolean nativeImpl) {
     if (nativeImpl) {
       assumeTrue(secp256R1.maybeEnableNative(), "Native secp256r1 not available on this platform");

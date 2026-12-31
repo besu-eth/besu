@@ -41,8 +41,6 @@ public class GetBodiesFromPeerTask extends AbstractGetBodiesFromPeerTask<Block> 
 
   private static final int DEFAULT_RETRIES_AGAINST_OTHER_PEERS = 5;
 
-  private final List<Block> blocks = new ArrayList<>();
-
   public GetBodiesFromPeerTask(
       final List<BlockHeader> blockHeaders, final ProtocolSchedule protocolSchedule) {
     this(blockHeaders, protocolSchedule, DEFAULT_RETRIES_AGAINST_OTHER_PEERS);
@@ -65,11 +63,12 @@ public class GetBodiesFromPeerTask extends AbstractGetBodiesFromPeerTask<Block> 
       throw new InvalidPeerTaskResponseException();
     }
     final BlockBodiesMessage blocksMessage = BlockBodiesMessage.readFrom(messageData);
-    final List<BlockBody> blockBodies = blocksMessage.bodies(protocolSchedule);
-    if (blockBodies.isEmpty() || blockBodies.size() > blockHeaders.size()) {
+    final List<BlockBody> blockBodies = blocksMessage.bodies(protocolSchedule, blockHeaders.size());
+    if (blockBodies.isEmpty()) {
       throw new InvalidPeerTaskResponseException();
     }
 
+    final List<Block> blocks = new ArrayList<>(blockBodies.size());
     for (int i = 0; i < blockBodies.size(); i++) {
       final BlockBody blockBody = blockBodies.get(i);
       final BlockHeader blockHeader = blockHeaders.get(i);

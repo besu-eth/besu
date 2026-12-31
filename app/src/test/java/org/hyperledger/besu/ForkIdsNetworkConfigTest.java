@@ -108,8 +108,9 @@ public class ForkIdsNetworkConfigTest {
               new ForkId(Bytes.ofUnsignedInt(0xc376cf8bL), 1764798551),
               new ForkId(Bytes.ofUnsignedInt(0x5167e2a6L), 1765290071),
               new ForkId(Bytes.ofUnsignedInt(0xcba2a1c0L), 1767747671),
-              new ForkId(Bytes.ofUnsignedInt(0x07c9462eL), 0),
-              new ForkId(Bytes.ofUnsignedInt(0x07c9462eL), 0))
+              new ForkId(Bytes.ofUnsignedInt(0x07c9462eL), 1800974423L),
+              new ForkId(Bytes.ofUnsignedInt(0xb58019c7L), 0L),
+              new ForkId(Bytes.ofUnsignedInt(0xb58019c7L), 0L))
         });
   }
 

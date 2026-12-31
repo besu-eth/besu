@@ -44,6 +44,7 @@ import org.hyperledger.besu.ethereum.p2p.peers.Peer;
 import org.hyperledger.besu.ethereum.p2p.peers.PeerTestHelper;
 import org.hyperledger.besu.ethereum.p2p.rlpx.ConnectSource;
 import org.hyperledger.besu.ethereum.p2p.rlpx.RlpxAgent;
+import org.hyperledger.besu.ethereum.p2p.rlpx.RlpxAgentAtDiscV4DialCap;
 import org.hyperledger.besu.ethereum.p2p.rlpx.connections.MockPeerConnection;
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.MockSubProtocol;
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.messages.DisconnectMessage.DisconnectReason;
@@ -89,14 +90,24 @@ public final class DefaultP2PNetworkTest {
 
   @Captor private ArgumentCaptor<DiscoveryPeerV4> peerCaptor;
 
-  private final NetworkingConfiguration config =
-      ImmutableNetworkingConfiguration.builder()
-          .discoveryConfiguration(DiscoveryConfiguration.create().setEnabled(false))
-          .rlpxConfiguration(
-              RlpxConfiguration.create()
-                  .setBindPort(0)
-                  .setSupportedProtocols(MockSubProtocol.create()))
-          .build();
+  // Tests' discovered peers are on 127.0.0.1, and the default advertised host is loopback too,
+  // so they are allowed without any configuration
+  private final NetworkingConfiguration config = config();
+
+  private static NetworkingConfiguration config() {
+    return configAdvertising("127.0.0.1");
+  }
+
+  private static NetworkingConfiguration configAdvertising(final String advertisedHost) {
+    return ImmutableNetworkingConfiguration.builder()
+        .discoveryConfiguration(
+            DiscoveryConfiguration.create().setEnabled(false).setAdvertisedHost(advertisedHost))
+        .rlpxConfiguration(
+            RlpxConfiguration.create()
+                .setBindPort(0)
+                .setSupportedProtocols(MockSubProtocol.create()))
+        .build();
+  }
 
   @BeforeEach
   public void before() {
@@ -301,6 +312,24 @@ public final class DefaultP2PNetworkTest {
   }
 
   @Test
+  public void attemptPeerConnections_dialsBondedPeerRefusedAtThePendingDiscV4DialCap() {
+    final RlpxAgent agentAtCap = RlpxAgentAtDiscV4DialCap.create();
+    final DiscoveryPeerV4 refusedPeer = DiscoveryPeerV4.fromEnode(PeerTestHelper.enode());
+    refusedPeer.setBonded();
+    assertThat(agentAtCap.connect(refusedPeer, ConnectSource.DISCV4)).isCompletedExceptionally();
+    when(discoveryAgent.streamDiscoveredPeers()).thenReturn(Stream.of(refusedPeer));
+
+    final DefaultP2PNetwork network =
+        (DefaultP2PNetwork)
+            builder()
+                .rlpxAgentFactory((localNode, peerPrivileges, peerLookup) -> agentAtCap)
+                .build();
+    network.attemptPeerConnections();
+
+    assertThat(agentAtCap.isConnectingOrConnected(refusedPeer.getId())).isTrue();
+  }
+
+  @Test
   public void attemptPeerConnections_skipsPeerWhoseForkIdCheckThrows() {
     final DiscoveryPeerV4 badPeer = DiscoveryPeerV4.fromEnode(PeerTestHelper.enode());
     final DiscoveryPeerV4 goodPeer = DiscoveryPeerV4.fromEnode(PeerTestHelper.enode());
@@ -314,6 +343,31 @@ public final class DefaultP2PNetworkTest {
 
     verify(rlpxAgent, times(1)).connect(peerCaptor.capture(), eq(ConnectSource.MAINTAIN));
     assertThat(peerCaptor.getValue()).isEqualTo(goodPeer);
+  }
+
+  @Test
+  public void attemptPeerConnections_skipsPeersAtAnAddressThatIsNeverAPeer() {
+    // Whether a loopback or private peer is legitimate was settled when its record was learned,
+    // so this dial only refuses the addresses that are never a peer
+    final DiscoveryPeerV4 linkLocalPeer = bondedPeerAt("169.254.169.254");
+    final DiscoveryPeerV4 metadataPeer = bondedPeerAt("168.63.129.16");
+    final DiscoveryPeerV4 loopbackPeer = bondedPeerAt("127.0.0.1");
+    final DiscoveryPeerV4 privatePeer = bondedPeerAt("10.0.0.1");
+    when(discoveryAgent.streamDiscoveredPeers())
+        .thenReturn(Stream.of(linkLocalPeer, metadataPeer, loopbackPeer, privatePeer));
+
+    final DefaultP2PNetwork network = network();
+    network.attemptPeerConnections();
+
+    verify(rlpxAgent, times(2)).connect(peerCaptor.capture(), eq(ConnectSource.MAINTAIN));
+    assertThat(peerCaptor.getAllValues()).containsExactly(loopbackPeer, privatePeer);
+  }
+
+  private static DiscoveryPeerV4 bondedPeerAt(final String ip) {
+    final DiscoveryPeerV4 peer =
+        DiscoveryPeerV4.fromEnode(PeerTestHelper.enodeBuilder().ipAddress(ip).build());
+    peer.setBonded();
+    return peer;
   }
 
   @Test
@@ -572,6 +626,45 @@ public final class DefaultP2PNetworkTest {
     listener.newRecords(1L, List.of(recordWithInvalidPort, validRecord));
 
     verify(discoveryAgent, times(1)).addPeer(any());
+  }
+
+  @Test
+  public void dnsDaemonListenerSkipsRecordsWithDisallowedAddress() throws Exception {
+    // A DNS tree has no sender, so records are measured against the local node's own address
+    final DefaultP2PNetwork network =
+        (DefaultP2PNetwork) builder().config(configAdvertising("203.0.113.7")).build();
+
+    final List<EthereumNodeRecord> records = new ArrayList<>();
+    // 198.51.100.1 is public, so a node on the public internet may use it; the rest are either
+    // never a peer, or more private than the local node
+    for (final String ip : List.of("169.254.169.254", "127.0.0.1", "10.0.0.1", "198.51.100.1")) {
+      records.add(
+          new EthereumNodeRecord(
+              Bytes.random(64),
+              Optional.of(InetAddress.getByName(ip)),
+              Optional.of(30303),
+              Optional.of(30303),
+              Optional.empty(),
+              Optional.empty(),
+              Optional.empty(),
+              mock(NodeRecord.class)));
+    }
+    // Dual-stack record whose IPv6 address is link-local
+    records.add(
+        new EthereumNodeRecord(
+            Bytes.random(64),
+            Optional.of(InetAddress.getByName("192.0.2.1")),
+            Optional.of(30303),
+            Optional.of(30303),
+            Optional.of(InetAddress.getByName("fe80::1")),
+            Optional.of(30303),
+            Optional.of(30303),
+            mock(NodeRecord.class)));
+
+    network.createDaemonListener().newRecords(1L, records);
+
+    verify(discoveryAgent, times(1)).addPeer(peerCaptor.capture());
+    assertThat(peerCaptor.getValue().getEnodeURL().getIpAsString()).isEqualTo("198.51.100.1");
   }
 
   @ParameterizedTest

@@ -28,6 +28,12 @@ import java.util.concurrent.atomic.AtomicInteger;
 /** Schedules tasks that run immediately and synchronously for testing. */
 public class DeterministicEthScheduler extends EthScheduler {
 
+  /**
+   * Per-peer in-flight tx task cap used by this scheduler; enforced unconditionally (the soft
+   * threshold is 0), so tests can exercise the cap without first building up queue pressure.
+   */
+  public static final int MAX_IN_FLIGHT_TX_TASKS_PER_PEER = 20;
+
   private final TimeoutPolicy timeoutPolicy;
   private final List<MockExecutorService> executors;
   private final List<PendingTimeout<?>> pendingTimeouts = new ArrayList<>();
@@ -50,7 +56,10 @@ public class DeterministicEthScheduler extends EthScheduler {
         new MockExecutorService(),
         new MockExecutorService(),
         new MockExecutorService(),
-        new MockExecutorService());
+        new MockExecutorService(),
+        MAX_IN_FLIGHT_TX_TASKS_PER_PEER,
+        0,
+        Integer.MAX_VALUE);
 
     this.timeoutPolicy = timeoutPolicy;
     this.executors =

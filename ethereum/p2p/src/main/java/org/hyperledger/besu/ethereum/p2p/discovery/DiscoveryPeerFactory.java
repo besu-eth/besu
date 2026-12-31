@@ -18,9 +18,15 @@ import org.hyperledger.besu.ethereum.p2p.discovery.discv4.internal.DiscoveryPeer
 import org.hyperledger.besu.ethereum.p2p.discovery.dns.EthereumNodeRecord;
 import org.hyperledger.besu.ethereum.p2p.peers.EnodeURLImpl;
 
+import java.util.Optional;
+
+import org.ethereum.beacon.discovery.schema.EnrField;
 import org.ethereum.beacon.discovery.schema.NodeRecord;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 public class DiscoveryPeerFactory {
+  private static final Logger LOG = LoggerFactory.getLogger(DiscoveryPeerFactory.class);
 
   private DiscoveryPeerFactory() {
     // utility class
@@ -34,6 +40,39 @@ public class DiscoveryPeerFactory {
       final NodeRecord nodeRecord, final boolean preferIpv6Outbound) {
     EthereumNodeRecord enr = EthereumNodeRecord.fromNodeRecord(nodeRecord);
     return fromEthereumNodeRecord(enr, preferIpv6Outbound);
+  }
+
+  /**
+   * Converts a NodeRecord to a DiscoveryPeer, or returns empty if it cannot be converted, so a
+   * caller walking many records can skip one without losing the rest. Routine on DiscV5, which
+   * keeps records with no IP address in its table; also covers a missing or malformed key.
+   *
+   * @param nodeRecord the NodeRecord to convert
+   * @param preferIpv6Outbound whether to prefer the IPv6 address of a dual-stack record
+   * @return the DiscoveryPeer, or empty if the record cannot be converted
+   */
+  public static Optional<DiscoveryPeer> tryFromNodeRecord(
+      final NodeRecord nodeRecord, final boolean preferIpv6Outbound) {
+    if (!EthereumNodeRecord.hasIpAddress(nodeRecord)) {
+      if (LOG.isTraceEnabled()) {
+        LOG.trace("Skipping node record with no IP address, key {}", rawKey(nodeRecord));
+      }
+      return Optional.empty();
+    }
+    try {
+      return Optional.of(fromNodeRecord(nodeRecord, preferIpv6Outbound));
+    } catch (final RuntimeException e) {
+      if (LOG.isTraceEnabled()) {
+        LOG.trace("Skipping unusable node record, key {}: {}", rawKey(nodeRecord), e.getMessage());
+      }
+      return Optional.empty();
+    }
+  }
+
+  // The raw key entry, not getNodeId(), which derives the id from the key and can itself throw on
+  // the malformed records being skipped here.
+  private static Object rawKey(final NodeRecord nodeRecord) {
+    return nodeRecord.get(EnrField.PKEY_SECP256K1);
   }
 
   public static DiscoveryPeer fromEthereumNodeRecord(final EthereumNodeRecord enr) {

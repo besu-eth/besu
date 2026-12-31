@@ -837,7 +837,7 @@ public class TransactionSimulator {
    * its max fee per blob gas is omitted or zero. It runs with a blob base fee of 0 and pays no blob
    * fee. A {@code strict} call is validated as a transaction and keeps the block's blob base fee.
    */
-  private static boolean isUnpricedBlobCall(final CallParameter callParams) {
+  static boolean isUnpricedBlobCall(final CallParameter callParams) {
     return !callParams.getStrict().orElse(false)
         && callParams
             .getMaxFeePerBlobGas()

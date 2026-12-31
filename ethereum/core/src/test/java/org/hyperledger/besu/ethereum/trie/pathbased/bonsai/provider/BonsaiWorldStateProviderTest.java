@@ -96,8 +96,11 @@ class BonsaiWorldStateProviderTest {
         .thenReturn(segmentedKeyValueStorage);
     when(segmentedKeyValueStorage.startTransaction())
         .thenReturn(segmentedKeyValueStorageTransaction);
+    when(segmentedKeyValueStorage.startBatchTransaction())
+        .thenReturn(segmentedKeyValueStorageTransaction);
     when(storageProvider.getStorageBySegmentIdentifier(any())).thenReturn(trieLogStorage);
     when(trieLogStorage.startTransaction()).thenReturn(mock(KeyValueStorageTransaction.class));
+    when(trieLogStorage.startBatchTransaction()).thenReturn(mock(KeyValueStorageTransaction.class));
   }
 
   @Test

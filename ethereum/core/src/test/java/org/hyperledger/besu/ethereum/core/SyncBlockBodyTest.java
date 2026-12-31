@@ -15,6 +15,7 @@
 package org.hyperledger.besu.ethereum.core;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import org.hyperledger.besu.crypto.SignatureAlgorithm;
 import org.hyperledger.besu.crypto.SignatureAlgorithmFactory;
@@ -35,6 +36,9 @@ import org.hyperledger.besu.ethereum.mainnet.feemarket.FeeMarket;
 import org.hyperledger.besu.ethereum.mainnet.staterootcommitter.StateRootCommitterFactory;
 import org.hyperledger.besu.ethereum.rlp.BytesValueRLPInput;
 import org.hyperledger.besu.ethereum.rlp.BytesValueRLPOutput;
+import org.hyperledger.besu.ethereum.rlp.RLP;
+import org.hyperledger.besu.ethereum.rlp.RLPException;
+import org.hyperledger.besu.ethereum.rlp.RLPInput;
 import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
 
 import java.time.Duration;
@@ -173,6 +177,69 @@ public class SyncBlockBodyTest {
         new BytesValueRLPInput(Bytes.fromHexString("0xc0"), false, true);
     assertThat(SyncBlockBody.readWrappedBodyFrom(input, true, DEFAULT_PROTOCOL_SCHEDULE))
         .isEqualTo(SyncBlockBody.emptyWithNullWithdrawals(DEFAULT_PROTOCOL_SCHEDULE));
+  }
+
+  @Test
+  public void rejectsWithdrawalEndingAfterTheWithdrawalsList() {
+    final Bytes withdrawals = withdrawalsDeclaringOneByteLess(1);
+    assertBodyRejected(list(RLP.EMPTY_LIST, RLP.EMPTY_LIST, withdrawals));
+  }
+
+  @Test
+  public void rejectsWithdrawalEndingAfterALongFormWithdrawalsList() {
+    final Bytes withdrawals = withdrawalsDeclaringOneByteLess(3);
+    // 75 bytes of withdrawals need a long-form header.
+    assertThat(withdrawals.get(0)).isEqualTo((byte) 0xf8);
+    assertBodyRejected(list(RLP.EMPTY_LIST, RLP.EMPTY_LIST, withdrawals));
+  }
+
+  @Test
+  public void rejectsLegacyTransactionEndingAfterTheTransactionsList() {
+    // A legacy transaction is kept as an opaque list, so any list stands for one.
+    final Bytes transaction = Bytes.fromHexString("0xc20102");
+    final Bytes transactions = listDeclaring(transaction.size() - 1, transaction);
+    assertBodyRejected(list(transactions, RLP.EMPTY_LIST, RLP.EMPTY_LIST));
+  }
+
+  @Test
+  public void rejectsOmmersAfterTheEndOfTheBody() {
+    // A pre-Shanghai body whose list declares only its transactions.
+    assertBodyRejected(listDeclaring(RLP.EMPTY_LIST.size(), RLP.EMPTY_LIST, RLP.EMPTY_LIST));
+  }
+
+  private static void assertBodyRejected(final Bytes body) {
+    // Bodies arrive inside the list of a BlockBodies message.
+    final RLPInput input = RLP.input(list(body));
+    input.enterList();
+    assertThatThrownBy(
+            () -> SyncBlockBody.readWrappedBodyFrom(input, false, DEFAULT_PROTOCOL_SCHEDULE))
+        .isInstanceOf(RLPException.class)
+        .hasMessageContaining("too large for enclosing list");
+  }
+
+  // The list declares one byte less: the last amount byte 0x01 is left over in the body.
+  private static Bytes withdrawalsDeclaringOneByteLess(final int count) {
+    final Bytes[] withdrawals = new Bytes[count];
+    for (int i = 0; i < count; i++) {
+      final Withdrawal withdrawal =
+          new Withdrawal(UInt64.valueOf(i), UInt64.ONE, Address.fromHexString("0x1"), GWei.ONE);
+      withdrawals[i] = RLP.encode(withdrawal::writeTo);
+    }
+    return listDeclaring(Bytes.concatenate(withdrawals).size() - 1, withdrawals);
+  }
+
+  private static Bytes list(final Bytes... items) {
+    return listDeclaring(Bytes.concatenate(items).size(), items);
+  }
+
+  private static Bytes listDeclaring(final int payloadSize, final Bytes... items) {
+    final Bytes header =
+        payloadSize <= 55
+            ? Bytes.of(0xc0 + payloadSize)
+            : Bytes.concatenate(
+                Bytes.of(0xf7 + Bytes.minimalBytes(payloadSize).size()),
+                Bytes.minimalBytes(payloadSize));
+    return Bytes.concatenate(header, Bytes.concatenate(items));
   }
 
   private static Block getBlock() {

@@ -82,7 +82,10 @@ public interface SyncRequest<T> {
    */
   T decode(MessageData response, EthPeer peer);
 
-  /** Returns the chain height a peer must have announced to serve this request, 0 if any. */
+  /**
+   * Returns the chain height a peer should have announced to serve this request, 0 if any. A peer
+   * below it may still get the request when no other peer can take it.
+   */
   default long minimumPeerHeight() {
     return 0;
   }

@@ -35,6 +35,7 @@ import org.hyperledger.besu.ethereum.p2p.discovery.discv4.internal.packet.Packet
 import org.hyperledger.besu.ethereum.p2p.discovery.discv4.internal.packet.ping.PingPacketData;
 import org.hyperledger.besu.ethereum.p2p.peers.EnodeURLImpl;
 import org.hyperledger.besu.ethereum.p2p.peers.Peer;
+import org.hyperledger.besu.ethereum.p2p.peers.PeerAddressPolicy;
 import org.hyperledger.besu.ethereum.p2p.peers.PeerId;
 import org.hyperledger.besu.ethereum.p2p.permissions.PeerPermissions;
 import org.hyperledger.besu.ethereum.p2p.rlpx.RlpxAgent;
@@ -44,6 +45,7 @@ import org.hyperledger.besu.plugin.services.metrics.Counter;
 import org.hyperledger.besu.plugin.services.metrics.LabelledMetric;
 import org.hyperledger.besu.util.NetworkUtility;
 
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.util.List;
 import java.util.Optional;
@@ -409,6 +411,7 @@ public abstract class PeerDiscoveryAgentV4 implements PeerDiscoveryAgent {
         .rlpxAgent(rlpxAgent)
         .peerTable(peerTable)
         .includeBootnodesOnPeerRefresh(config.getIncludeBootnodesOnPeerRefresh())
+        .discoveryConfiguration(config)
         .build();
   }
 
@@ -475,6 +478,7 @@ public abstract class PeerDiscoveryAgentV4 implements PeerDiscoveryAgent {
         .filter(InetAddresses::isInetAddress)
         .filter(h -> !NetworkUtility.isUnspecifiedAddress(h))
         .filter(h -> !NetworkUtility.isLocalhostAddress(h))
+        .filter(h -> isUsableAsPingAddress(InetAddresses.forString(h)))
         .filter(h -> isIpv6Available || !NetworkUtility.isIpV6Address(h))
         .stream()
         .peek(
@@ -496,6 +500,17 @@ public abstract class PeerDiscoveryAgentV4 implements PeerDiscoveryAgent {
                   .log();
               return sourceEndpoint.getHost();
             });
+  }
+
+  /**
+   * Whether the address a peer gives as its own in a PING is one it could be reached at. Rejects
+   * the addresses that are never a peer, and loopback addresses that {@link
+   * NetworkUtility#isLocalhostAddress} does not recognise, such as 127.1.2.3 or an IPv4-mapped form
+   * of either.
+   */
+  private static boolean isUsableAsPingAddress(final InetAddress address) {
+    final InetAddress checked = PeerAddressPolicy.withoutIpv4Mapping(null, address);
+    return !checked.isLoopbackAddress() && PeerAddressPolicy.isAllowedPeerAddress(checked);
   }
 
   /**

@@ -17,7 +17,9 @@ package org.hyperledger.besu.ethereum.blockcreation.txselection.selectors;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.ethereum.blockcreation.txselection.BlockSelectionContext;
 import org.hyperledger.besu.ethereum.blockcreation.txselection.TransactionEvaluationContext;
+import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.processing.TransactionProcessingResult;
+import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 import org.hyperledger.besu.plugin.data.TransactionSelectionResult;
 
 import java.util.HashMap;
@@ -60,6 +62,17 @@ public class SkipSenderTransactionSelector extends AbstractTransactionSelector {
     return TransactionSelectionResult.SELECTED;
   }
 
+  /**
+   * Cheap check, without evaluation context, that a lower nonce of this sender was not selected.
+   *
+   * @param transaction the candidate transaction
+   * @return true if the transaction can be skipped due to the nonce gap
+   */
+  public boolean isSkipped(final Transaction transaction) {
+    final Long skippedNonce = skippedSenderNonceMap.get(transaction.getSender());
+    return skippedNonce != null && transaction.getNonce() > skippedNonce;
+  }
+
   private static boolean nonceGap(
       final TransactionEvaluationContext evaluationContext, final @Nullable Long skippedNonce) {
     return skippedNonce != null && evaluationContext.getTransaction().getNonce() > skippedNonce;
@@ -85,6 +98,13 @@ public class SkipSenderTransactionSelector extends AbstractTransactionSelector {
   public void onTransactionNotSelected(
       final TransactionEvaluationContext evaluationContext,
       final TransactionSelectionResult transactionSelectionResult) {
+    if (transactionSelectionResult
+        .maybeInvalidReason()
+        .filter(TransactionInvalidReason.NONCE_TOO_LOW.name()::equals)
+        .isPresent()) {
+      // a stale tx leaves no nonce gap, so the next txs of the sender can still be selected
+      return;
+    }
     final var sender = evaluationContext.getTransaction().getSender();
     final var nonce = evaluationContext.getTransaction().getNonce();
     skippedSenderNonceMap.put(sender, nonce);

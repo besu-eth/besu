@@ -15,6 +15,7 @@
 package org.hyperledger.besu.ethereum.eth.sync.snap2.net;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.Wei;
@@ -22,6 +23,7 @@ import org.hyperledger.besu.ethereum.eth.messages.snap.AccountRangeMessage;
 import org.hyperledger.besu.ethereum.eth.messages.snap.StorageRangeMessage;
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.MessageData;
 import org.hyperledger.besu.ethereum.rlp.RLP;
+import org.hyperledger.besu.ethereum.rlp.RLPException;
 import org.hyperledger.besu.ethereum.trie.common.PatriciaTrieAccountValue;
 
 import java.math.BigInteger;
@@ -74,12 +76,27 @@ class SnapMessagesTest {
     final MessageData wire =
         StorageRangeMessage.create(slots, List.of(Bytes.of(9))).wrapMessageData(REQUEST_ID);
 
-    final SnapMessages.StorageRanges decoded = SnapMessages.storageRanges(wire);
+    final SnapMessages.StorageRanges decoded = SnapMessages.storageRanges(wire, 2);
 
     assertThat(decoded.slotHashes()).hasSize(2);
     assertThat(decoded.slotHashes().get(0)).containsExactlyElementsOf(first.keySet());
     assertThat(decoded.slotValues().get(0)).containsExactlyElementsOf(first.values());
     assertThat(decoded.slotHashes().get(1)).isEmpty();
     assertThat(decoded.proof()).containsExactly(Bytes.of(9));
+  }
+
+  @Test
+  void rejectsMoreStorageRangesThanRequested() {
+    final kotlin.collections.ArrayDeque<NavigableMap<Bytes32, Bytes>> slots =
+        new kotlin.collections.ArrayDeque<>();
+    for (int i = 0; i < 1_000; i++) {
+      slots.add(new TreeMap<>());
+    }
+    final MessageData wire =
+        StorageRangeMessage.create(slots, List.of()).wrapMessageData(REQUEST_ID);
+
+    assertThatThrownBy(() -> SnapMessages.storageRanges(wire, 2))
+        .isInstanceOf(RLPException.class)
+        .hasMessageContaining("exceeds the maximum permitted size of 2");
   }
 }

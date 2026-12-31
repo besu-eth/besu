@@ -28,6 +28,7 @@ import org.hyperledger.besu.ethereum.eth.manager.EthPeer;
 import org.hyperledger.besu.ethereum.eth.manager.EthPeerImmutableAttributes;
 import org.hyperledger.besu.ethereum.eth.manager.EthPeers;
 import org.hyperledger.besu.ethereum.eth.manager.RequestManager.ResponseStream;
+import org.hyperledger.besu.ethereum.eth.messages.EthProtocolMessages;
 import org.hyperledger.besu.ethereum.eth.sync.snap2.net.SyncRequest.EmptyResponseException;
 import org.hyperledger.besu.ethereum.eth.sync.snap2.net.SyncRequest.InvalidResponseException;
 import org.hyperledger.besu.ethereum.eth.sync.snap2.net.SyncRequest.Protocol;
@@ -265,12 +266,18 @@ public final class RequestScheduler implements RequestSender {
   @Override
   public <T> CompletableFuture<RequestSender.Response<T>> submit(
       final SyncRequest<T> request, final Set<EthPeer> excluded) {
-    return enqueue(request, excluded);
+    return enqueue(request, excluded, Optional.empty());
+  }
+
+  @Override
+  public <T> CompletableFuture<RequestSender.Response<T>> submitTo(
+      final SyncRequest<T> request, final EthPeer peer) {
+    return enqueue(request, Set.of(), Optional.of(peer));
   }
 
   private <T> CompletableFuture<RequestSender.Response<T>> enqueue(
-      final SyncRequest<T> request, final Set<EthPeer> excluded) {
-    final Pending<T> pending = new Pending<>(request, new HashSet<>(excluded));
+      final SyncRequest<T> request, final Set<EthPeer> excluded, final Optional<EthPeer> only) {
+    final Pending<T> pending = new Pending<>(request, new HashSet<>(excluded), only);
     track(pending.future);
 
     // tracked first, so that a concurrent stop either fails it or is seen here
@@ -297,10 +304,21 @@ public final class RequestScheduler implements RequestSender {
   @Override
   public <T> CompletableFuture<RequestSender.Response<T>> submitWithRetries(
       final SyncRequest<T> request, final int attempts) {
+    return submitWithRetries(request, Set.of(), attempts);
+  }
+
+  @Override
+  public <T> CompletableFuture<RequestSender.Response<T>> submitWithRetries(
+      final SyncRequest<T> request, final Set<EthPeer> excluded) {
+    return submitWithRetries(request, excluded, DEFAULT_ATTEMPTS);
+  }
+
+  private <T> CompletableFuture<RequestSender.Response<T>> submitWithRetries(
+      final SyncRequest<T> request, final Set<EthPeer> excluded, final int attempts) {
     final CompletableFuture<RequestSender.Response<T>> result = new CompletableFuture<>();
     // also failed by a stop during the pause between two attempts
     track(result);
-    attempt(request, new HashSet<>(), attempts, result);
+    attempt(request, new HashSet<>(excluded), attempts, result);
     return result;
   }
 
@@ -309,7 +327,7 @@ public final class RequestScheduler implements RequestSender {
       final Set<EthPeer> excluded,
       final int attemptsLeft,
       final CompletableFuture<RequestSender.Response<T>> result) {
-    enqueue(request, excluded)
+    enqueue(request, excluded, Optional.empty())
         .whenComplete(
             (response, error) -> {
               if (error == null) {
@@ -483,6 +501,13 @@ public final class RequestScheduler implements RequestSender {
       final List<PeerState> candidates,
       final long now,
       final List<Pending<?>> deferred) {
+    if (pending.only.isPresent() && pending.only.get().isDisconnected()) {
+      // the one peer that serves it is gone, and no other will
+      countRequest(pending.request.name(), Outcome.NO_PEER);
+      pending.future.completeExceptionally(
+          failure(NO_PEER, null, "the only peer that serves " + pending.request.name() + " left"));
+      return;
+    }
     final PeerState peer = select(pending, candidates, now);
     if (peer != null) {
       send(pending, peer);
@@ -519,7 +544,9 @@ public final class RequestScheduler implements RequestSender {
     int ethBusy = 0;
     int snapBusy = 0;
     for (final PeerState state : candidates) {
-      final int snapLane = state.snap.capacity(now, state.room);
+      // a peer at genesis takes no state range: only its requests in flight count
+      final int snapLane =
+          atGenesis(state.peer) ? state.snap.inFlight : state.snap.capacity(now, state.room);
       eth += state.eth.capacity(now, state.room);
       if (speaks(state.peer, Protocol.SNAP)) {
         snap += snapLane;
@@ -543,9 +570,8 @@ public final class RequestScheduler implements RequestSender {
     final String name = pending.request.name();
     final long minimumHeight = pending.request.minimumPeerHeight();
     for (final PeerState state : candidates) {
-      final Protocol protocol = pending.request.protocolFor(state.peer);
-      final Lane lane = state.lane(protocol);
-      if (!canTake(state, lane, protocol, pending, now)) {
+      final Lane lane = state.lane(pending.request.protocolFor(state.peer));
+      if (!canTake(state, lane, pending, now)) {
         continue;
       }
       final double score =
@@ -561,17 +587,13 @@ public final class RequestScheduler implements RequestSender {
   }
 
   private static boolean canTake(
-      final PeerState state,
-      final Lane lane,
-      final Protocol protocol,
-      final Pending<?> pending,
-      final long now) {
+      final PeerState state, final Lane lane, final Pending<?> pending, final long now) {
     return state.room > 0
         && !state.peer.isDisconnected()
         && lane.isOpen(now)
         && !pending.excluded.contains(state.peer)
-        && speaks(state.peer, protocol)
-        && pending.request.canServe(state.peer);
+        && (pending.only.isEmpty() || pending.only.get().equals(state.peer))
+        && serves(state.peer, pending.request);
   }
 
   private static Servers servers(final Pending<?> pending, final List<PeerState> candidates) {
@@ -579,8 +601,8 @@ public final class RequestScheduler implements RequestSender {
     for (final PeerState state : candidates) {
       final EthPeer peer = state.peer;
       if (peer.isDisconnected()
-          || !speaks(peer, pending.request.protocolFor(peer))
-          || !pending.request.canServe(peer)) {
+          || pending.only.filter(only -> !only.equals(peer)).isPresent()
+          || !serves(peer, pending.request)) {
         continue;
       }
       if (!pending.excluded.contains(peer)) {
@@ -833,13 +855,21 @@ public final class RequestScheduler implements RequestSender {
     requestCounter.labels(request, outcome.label).inc();
   }
 
+  private static boolean serves(final EthPeer peer, final SyncRequest<?> request) {
+    return speaks(peer, request.protocolFor(peer))
+        && request.canServe(peer)
+        && !(request.minimumPeerHeight() > 0 && atGenesis(peer));
+  }
+
+  // at 0 a peer sending block ranges is at genesis, an eth/68 one may have caught up since
+  private static boolean atGenesis(final EthPeer peer) {
+    return peer.chainState().getEstimatedHeight() == 0
+        && peer.hasSupportForMessage(EthProtocolMessages.BLOCK_RANGE_UPDATE);
+  }
+
   // a peer that announced a lower head may be syncing, or may just not have announced more
   private static boolean behind(final EthPeer peer, final long minimumHeight) {
-    if (minimumHeight <= 0) {
-      return false;
-    }
-    final long height = peer.chainState().getEstimatedHeight();
-    return height > 0 && height < minimumHeight;
+    return peer.chainState().getEstimatedHeight() < minimumHeight;
   }
 
   private static boolean speaks(final EthPeer peer, final Protocol protocol) {
@@ -867,14 +897,18 @@ public final class RequestScheduler implements RequestSender {
   private static final class Pending<T> {
     private final SyncRequest<T> request;
     private final Set<EthPeer> excluded;
+    // the one peer it may go to, if any
+    private final Optional<EthPeer> only;
     private final CompletableFuture<RequestSender.Response<T>> future = new CompletableFuture<>();
     private long sequence;
     // when it was queued, or last found waiting for a busy peer
     private long waitingSince;
 
-    private Pending(final SyncRequest<T> request, final Set<EthPeer> excluded) {
+    private Pending(
+        final SyncRequest<T> request, final Set<EthPeer> excluded, final Optional<EthPeer> only) {
       this.request = request;
       this.excluded = excluded;
+      this.only = only;
     }
   }
 

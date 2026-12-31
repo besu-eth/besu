@@ -20,8 +20,10 @@ import static org.assertj.core.api.Java6Assertions.assertThatThrownBy;
 import org.hyperledger.besu.ethereum.p2p.peers.EnodeURLImpl;
 import org.hyperledger.besu.ethereum.p2p.peers.Peer;
 
+import java.net.InetAddress;
 import java.util.Collections;
 
+import com.google.common.net.InetAddresses;
 import org.junit.jupiter.api.Test;
 
 public class DiscoveryConfigurationTest {
@@ -79,5 +81,59 @@ public class DiscoveryConfigurationTest {
 
     assertThat(config.getEnrBootnodes()).isEmpty();
     assertThat(config.getBootnodeIdentifiers()).isEmpty();
+  }
+
+  @Test
+  public void isDiscoveredPeerAddressAllowed_measuresAgainstTheAddressItCameFrom() {
+    final DiscoveryConfiguration config = DiscoveryConfiguration.create();
+
+    // From the public internet: only public addresses
+    assertThat(config.isDiscoveredPeerAddressAllowed(ip("203.0.113.7"), ip("198.51.100.1")))
+        .isTrue();
+    assertThat(config.isDiscoveredPeerAddressAllowed(ip("10.0.0.1"), ip("198.51.100.1"))).isFalse();
+    assertThat(config.isDiscoveredPeerAddressAllowed(ip("127.0.0.1"), ip("198.51.100.1")))
+        .isFalse();
+
+    // From a private address: private and public, but not loopback
+    assertThat(config.isDiscoveredPeerAddressAllowed(ip("10.0.0.1"), ip("10.0.0.2"))).isTrue();
+    assertThat(config.isDiscoveredPeerAddressAllowed(ip("127.0.0.1"), ip("10.0.0.2"))).isFalse();
+
+    // From loopback: anything, so a local test network needs no configuration
+    assertThat(config.isDiscoveredPeerAddressAllowed(ip("127.0.0.1"), ip("127.0.0.1"))).isTrue();
+
+    // Never a peer, whatever it came from
+    assertThat(config.isDiscoveredPeerAddressAllowed(ip("169.254.169.254"), ip("127.0.0.1")))
+        .isFalse();
+  }
+
+  @Test
+  public void isDiscoveredPeerAddressAllowedForLocalNode_usesTheAdvertisedAddress() {
+    final DiscoveryConfiguration onPublicInternet =
+        DiscoveryConfiguration.create().setAdvertisedHost("203.0.113.7");
+
+    assertThat(onPublicInternet.isDiscoveredPeerAddressAllowedForLocalNode(ip("198.51.100.1")))
+        .isTrue();
+    assertThat(onPublicInternet.isDiscoveredPeerAddressAllowedForLocalNode(ip("10.0.0.1")))
+        .isFalse();
+    assertThat(onPublicInternet.isDiscoveredPeerAddressAllowedForLocalNode(ip("127.0.0.1")))
+        .isFalse();
+
+    final DiscoveryConfiguration onPrivateNetwork =
+        DiscoveryConfiguration.create().setAdvertisedHost("10.0.0.2");
+
+    assertThat(onPrivateNetwork.isDiscoveredPeerAddressAllowedForLocalNode(ip("10.0.0.1")))
+        .isTrue();
+    assertThat(onPrivateNetwork.isDiscoveredPeerAddressAllowedForLocalNode(ip("127.0.0.1")))
+        .isFalse();
+
+    // The default advertised host is loopback, as on a local test network
+    assertThat(
+            DiscoveryConfiguration.create()
+                .isDiscoveredPeerAddressAllowedForLocalNode(ip("127.0.0.1")))
+        .isTrue();
+  }
+
+  private static InetAddress ip(final String address) {
+    return InetAddresses.forString(address);
   }
 }

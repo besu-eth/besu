@@ -54,8 +54,10 @@ public class GetSyncBlocksFromPeerTask
 
   @Override
   List<SyncBlockBody> getBodies(
-      final BlockBodiesMessage message, final ProtocolSchedule protocolSchedule) {
-    return message.syncBodies(protocolSchedule);
+      final BlockBodiesMessage message,
+      final ProtocolSchedule protocolSchedule,
+      final int maxBodies) {
+    return message.syncBodies(protocolSchedule, maxBodies);
   }
 
   @Override

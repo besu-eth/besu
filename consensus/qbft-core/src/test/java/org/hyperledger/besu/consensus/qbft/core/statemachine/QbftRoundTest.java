@@ -39,6 +39,7 @@ import org.hyperledger.besu.consensus.qbft.core.types.QbftBlock;
 import org.hyperledger.besu.consensus.qbft.core.types.QbftBlockCodec;
 import org.hyperledger.besu.consensus.qbft.core.types.QbftBlockCreator;
 import org.hyperledger.besu.consensus.qbft.core.types.QbftBlockHeader;
+import org.hyperledger.besu.consensus.qbft.core.types.QbftBlockImportTimings;
 import org.hyperledger.besu.consensus.qbft.core.types.QbftBlockImporter;
 import org.hyperledger.besu.consensus.qbft.core.types.QbftBlockInterface;
 import org.hyperledger.besu.consensus.qbft.core.types.QbftMinedBlockObserver;
@@ -402,5 +403,49 @@ public class QbftRoundTest {
     assertThat(roundState.constructPreparedCertificate()).isEmpty();
 
     verifyNoInteractions(transmitter);
+  }
+
+  @Test
+  public void blockImportedNotifiesObserverWithTimings() {
+    final int quorumSize = 1;
+    final RoundState roundState = new RoundState(roundIdentifier, quorumSize, messageValidator);
+    final QbftRound round =
+        new QbftRound(
+            roundState,
+            blockCreator,
+            blockInterface,
+            protocolSchedule,
+            subscribers,
+            nodeKey,
+            localAddress,
+            messageFactory,
+            transmitter,
+            roundTimer,
+            parentHeader);
+
+    when(blockInterface.replaceRoundForCommitBlock(eq(proposedBlock), eq(0)))
+        .thenReturn(proposedBlock);
+    when(blockCreator.createSealedBlock(eq(proposedBlock), eq(0), any())).thenReturn(proposedBlock);
+
+    round.handleProposalMessage(
+        messageFactory.createProposal(
+            roundIdentifier, proposedBlock, Collections.emptyList(), Collections.emptyList()));
+
+    final ArgumentCaptor<QbftBlockImportTimings> timingsCaptor =
+        ArgumentCaptor.forClass(QbftBlockImportTimings.class);
+    verify(minedBlockObserver).blockImported(eq(proposedBlock), timingsCaptor.capture());
+
+    final QbftBlockImportTimings timings = timingsCaptor.getValue();
+    assertThat(timings.proposalValidationNanos()).isGreaterThanOrEqualTo(0);
+    assertThat(timings.proposalToCommitNanos()).isGreaterThanOrEqualTo(0);
+    assertThat(timings.importNanos()).isGreaterThanOrEqualTo(0);
+  }
+
+  @Test
+  public void qbftBlockImportTimingsFormatsMeasuredAndUnmeasuredValues() {
+    assertThat(new QbftBlockImportTimings(12_000_000L, 5_000_000L, 34_000_000L).toString())
+        .isEqualTo("Timing(proposalValidation=12ms, proposalToCommit=5ms, imported=34ms)");
+    assertThat(new QbftBlockImportTimings(-1L, -1L, 0L).toString())
+        .isEqualTo("Timing(proposalValidation=n/a, proposalToCommit=n/a, imported=0ms)");
   }
 }

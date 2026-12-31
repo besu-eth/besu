@@ -17,14 +17,18 @@ package org.hyperledger.besu.ethereum.p2p.config;
 import org.hyperledger.besu.ethereum.p2p.discovery.NodeIdentifier;
 import org.hyperledger.besu.ethereum.p2p.discovery.dns.EthereumNodeRecord;
 import org.hyperledger.besu.ethereum.p2p.peers.EnodeURLImpl;
+import org.hyperledger.besu.ethereum.p2p.peers.PeerAddressPolicy;
 import org.hyperledger.besu.util.NetworkUtility;
 
+import java.net.InetAddress;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+
+import com.google.common.net.InetAddresses;
 
 public class DiscoveryConfiguration {
 
@@ -256,6 +260,53 @@ public class DiscoveryConfiguration {
   public DiscoveryConfiguration setDiscoveryMode(final DiscoveryMode discoveryMode) {
     this.discoveryMode = discoveryMode;
     return this;
+  }
+
+  /**
+   * Whether a peer address learned at runtime may be used, given the address it was learned from.
+   *
+   * <p>See {@link PeerAddressPolicy}: a peer may introduce us to addresses no more private than
+   * itself, so no configuration is needed to keep private networks and local test networks working.
+   *
+   * @param address the address the peer would be contacted at
+   * @param learnedFrom the address the record was learned from, e.g. the peer that sent it
+   * @return true if the peer may be contacted at the address
+   */
+  public boolean isDiscoveredPeerAddressAllowed(
+      final InetAddress address, final InetAddress learnedFrom) {
+    return PeerAddressPolicy.isAllowedFrom(address, learnedFrom);
+  }
+
+  /**
+   * As {@link #isDiscoveredPeerAddressAllowed(InetAddress, InetAddress)}, for a record that did not
+   * arrive from a peer and so has no address it was learned from, such as one from DNS discovery.
+   * The local node's own advertised address stands in: a node on a public address accepts only
+   * public peers, while a node on a private network or a local test network accepts the addresses
+   * its own network uses.
+   *
+   * @param address the address the peer would be contacted at
+   * @return true if the peer may be contacted at the address
+   */
+  public boolean isDiscoveredPeerAddressAllowedForLocalNode(final InetAddress address) {
+    return PeerAddressPolicy.isAllowedFrom(address, getAdvertisedAddress());
+  }
+
+  /**
+   * The local node's advertised address, used as the reference scope for records with no sender.
+   *
+   * @return the advertised address, or the loopback address if it cannot be parsed
+   */
+  private InetAddress getAdvertisedAddress() {
+    final String host = advertisedHostIpv6.filter(__ -> preferIpv6Outbound).orElse(advertisedHost);
+    try {
+      return InetAddresses.forString(host);
+    } catch (final IllegalArgumentException e) {
+      // Not an IP literal (e.g. a hostname). Resolving it here would put a DNS lookup on this path,
+      // so fall back to loopback, which accepts any address that may be a peer. This fails open on
+      // purpose: only records with no sender reach this check, and those come from the DNS
+      // discovery tree the operator configured.
+      return InetAddress.getLoopbackAddress();
+    }
   }
 
   @Override

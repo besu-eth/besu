@@ -23,6 +23,7 @@ import org.hyperledger.besu.ethereum.core.SyncTransactionReceipt;
 import org.hyperledger.besu.ethereum.core.Util;
 import org.hyperledger.besu.ethereum.core.encoding.receipt.SyncTransactionReceiptEncoder;
 import org.hyperledger.besu.ethereum.eth.EthProtocol;
+import org.hyperledger.besu.ethereum.eth.manager.EthPeer;
 import org.hyperledger.besu.ethereum.eth.manager.EthPeerImmutableAttributes;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.InvalidPeerTaskResponseException;
 import org.hyperledger.besu.ethereum.eth.manager.peertask.MalformedRlpFromPeerException;
@@ -42,17 +43,43 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Predicate;
 
 import com.google.common.annotations.VisibleForTesting;
-import org.apache.tuweni.bytes.Bytes;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 public class GetSyncReceiptsFromPeerTask implements PeerTask<GetSyncReceiptsFromPeerTask.Response> {
   private static final Logger LOG = LoggerFactory.getLogger(GetSyncReceiptsFromPeerTask.class);
+
+  private static final int MIN_CONTINUATIONS_PER_BLOCK = 16;
+  // EIP-7975 bounds the receipts of a block by its gas limit, since log data costs 8 gas a byte
+  private static final long GAS_PER_RECEIPT_BYTE = 8;
+  // the eth/70 spec sets no page size; geth, and Besu by default, cut a block only at a 10 MiB
+  // message limit
+  private static final long SMALLEST_HONEST_PAGE_BYTES = 1024 * 1024;
+
+  /**
+   * Returns how many continuations of a cut block are asked of the peer that cut it before the
+   * block restarts from its first receipt.
+   *
+   * <p>The limit grows with the block's gas limit, so that a peer paging the most receipts the
+   * block can hold, 1 MiB at a time, stays under it, while a peer that sends a receipt at a time is
+   * still blamed.
+   *
+   * @param cutBlock the header of the block that is cut
+   * @return the continuations allowed, at least 16
+   */
+  public static int maxContinuations(final BlockHeader cutBlock) {
+    final long maxReceiptBytes = cutBlock.getGasLimit() / GAS_PER_RECEIPT_BYTE;
+    // the page that cuts the block may hold little of it
+    final long pages = Math.ceilDiv(maxReceiptBytes, SMALLEST_HONEST_PAGE_BYTES) + 1;
+    return Math.clamp(pages, MIN_CONTINUATIONS_PER_BLOCK, Integer.MAX_VALUE);
+  }
+
   private final Request request;
   protected final ProtocolSchedule protocolSchedule;
   private final List<BlockHeader> requestedHeaders;
@@ -113,13 +140,11 @@ public class GetSyncReceiptsFromPeerTask implements PeerTask<GetSyncReceiptsFrom
   }
 
   private Response processNotPaginatedResponse(final MessageData messageData)
-      throws InvalidPeerTaskResponseException, MalformedRlpFromPeerException {
+      throws MalformedRlpFromPeerException {
     final ReceiptsMessage receiptsMessage = ReceiptsMessage.readFrom(messageData);
     try {
-      final List<List<SyncTransactionReceipt>> receivedBlocks = receiptsMessage.syncReceipts();
-      if (receivedBlocks.size() > request.size()) {
-        throw new InvalidPeerTaskResponseException("Too many result returned");
-      }
+      final List<List<SyncTransactionReceipt>> receivedBlocks =
+          receiptsMessage.syncReceipts(request.size());
       final Map<SyncBlock, List<SyncTransactionReceipt>> receiptsByBlock =
           HashMap.newHashMap(receivedBlocks.size());
       for (int i = 0; i < receivedBlocks.size(); i++) {
@@ -138,14 +163,14 @@ public class GetSyncReceiptsFromPeerTask implements PeerTask<GetSyncReceiptsFrom
         PaginatedReceiptsMessage.readFrom(messageData);
     try {
       final List<List<SyncTransactionReceipt>> receivedReceipts =
-          paginatedReceiptsMessage.syncReceipts();
+          paginatedReceiptsMessage.syncReceipts(request.size());
 
       if (receivedReceipts.isEmpty()) {
-        throw new InvalidPeerTaskResponseException("No result returned");
-      }
-
-      if (receivedReceipts.size() > request.size()) {
-        throw new InvalidPeerTaskResponseException("Too many result returned");
+        // a cut block with no receipt is wrong, an empty answer means the peer lacks the blocks
+        if (paginatedReceiptsMessage.lastBlockIncomplete()) {
+          throw new InvalidPeerTaskResponseException("No result returned");
+        }
+        return new Response(Map.of(), List.of());
       }
 
       final List<List<SyncTransactionReceipt>> cumulativeReceivedReceipts =
@@ -199,7 +224,27 @@ public class GetSyncReceiptsFromPeerTask implements PeerTask<GetSyncReceiptsFrom
 
   @Override
   public Predicate<EthPeerImmutableAttributes> getPeerRequirementFilter() {
-    return (ethPeer) -> isPoS || ethPeer.estimatedChainHeight() >= requiredBlockchainHeight;
+    // The rest of a cut block is asked only of the peer that sent its first receipts. Those cannot
+    // be checked until the block is complete, so a root mismatch is then that one peer's fault, and
+    // another peer is never asked to complete, or blamed for, receipts it did not send. A peer that
+    // failed to complete the first block is not asked for it again, since peers are chosen by chain
+    // height and that peer would otherwise be chosen each time.
+    return (ethPeer) ->
+        (isPoS || ethPeer.estimatedChainHeight() >= requiredBlockchainHeight)
+            && !request.excludedPeers().contains(ethPeer.ethPeer())
+            && request
+                .firstBlockPartialReceiptsPeer()
+                .map(partialReceiptsPeer -> partialReceiptsPeer.equals(ethPeer.ethPeer()))
+                .orElse(true);
+  }
+
+  // a failed continuation is not retried: the caller asks for the block again from its first
+  // receipt, which any peer can serve
+  @Override
+  public int getRetriesWithOtherPeer() {
+    return request.firstBlockPartialReceiptsPeer().isPresent()
+        ? 0
+        : PeerTask.super.getRetriesWithOtherPeer();
   }
 
   @Override
@@ -231,6 +276,12 @@ public class GetSyncReceiptsFromPeerTask implements PeerTask<GetSyncReceiptsFrom
       if (tooManyResultsReturned != null) return tooManyResultsReturned;
     }
 
+    // Only now are the parsed fields no longer needed. The partial receipts carried over from an
+    // earlier response belong to the request, so a failed check must leave them untouched.
+    result
+        .completeReceiptsByBlock
+        .values()
+        .forEach(receipts -> receipts.forEach(SyncTransactionReceipt::clearSubVariables));
     return PeerTaskValidationResponse.RESULTS_VALID_AND_GOOD;
   }
 
@@ -238,7 +289,9 @@ public class GetSyncReceiptsFromPeerTask implements PeerTask<GetSyncReceiptsFrom
     final SyncBlock lastBlockReceived = request.blocks.get(result.completeReceiptsByBlock().size());
     final List<SyncTransactionReceipt> lastBlockPartialReceipts = result.lastBlockPartialReceipts();
 
-    if (lastBlockPartialReceipts.size() > lastBlockReceived.getBody().getTransactionCount()) {
+    // a block flagged incomplete holds fewer receipts than transactions; all of them would be a
+    // complete block, whose receipts root must be checked rather than carried over unchecked
+    if (lastBlockPartialReceipts.size() >= lastBlockReceived.getBody().getTransactionCount()) {
       return PeerTaskValidationResponse.TOO_MANY_RESULTS_RETURNED;
     }
 
@@ -277,14 +330,10 @@ public class GetSyncReceiptsFromPeerTask implements PeerTask<GetSyncReceiptsFrom
         Util.getRootFromListOfBytes(
             receipts.stream()
                 .map(
-                    (r) -> {
-                      Bytes rlp =
-                          r.isFormattedForRootCalculation()
-                              ? r.getRlpBytes()
-                              : syncTransactionReceiptEncoder.encodeForRootCalculation(r);
-                      r.clearSubVariables();
-                      return rlp;
-                    })
+                    r ->
+                        r.isFormattedForRootCalculation()
+                            ? r.getRlpBytes()
+                            : syncTransactionReceiptEncoder.encodeForRootCalculation(r))
                 .toList());
 
     final boolean matches = calculatedReceiptsRoot.equals(blockHeader.getReceiptsRoot());
@@ -304,8 +353,33 @@ public class GetSyncReceiptsFromPeerTask implements PeerTask<GetSyncReceiptsFrom
     return request.blocks();
   }
 
+  /**
+   * The blocks to fetch receipts for.
+   *
+   * @param blocks the blocks, in order
+   * @param firstBlockPartialReceipts the receipts of the first block an earlier response delivered
+   * @param firstBlockPartialReceiptsPeer the peer that delivered them, the only one then asked
+   * @param excludedPeers the peers that failed to complete the first block, which are not asked
+   */
   public record Request(
-      List<SyncBlock> blocks, List<SyncTransactionReceipt> firstBlockPartialReceipts) {
+      List<SyncBlock> blocks,
+      List<SyncTransactionReceipt> firstBlockPartialReceipts,
+      Optional<EthPeer> firstBlockPartialReceiptsPeer,
+      Set<EthPeer> excludedPeers) {
+
+    public Request(
+        final List<SyncBlock> blocks,
+        final List<SyncTransactionReceipt> firstBlockPartialReceipts) {
+      this(blocks, firstBlockPartialReceipts, Optional.empty());
+    }
+
+    public Request(
+        final List<SyncBlock> blocks,
+        final List<SyncTransactionReceipt> firstBlockPartialReceipts,
+        final Optional<EthPeer> firstBlockPartialReceiptsPeer) {
+      this(blocks, firstBlockPartialReceipts, firstBlockPartialReceiptsPeer, Set.of());
+    }
+
     public boolean isEmpty() {
       return blocks.isEmpty();
     }

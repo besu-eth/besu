@@ -15,7 +15,6 @@
 package org.hyperledger.besu.ethereum.api.jsonrpc;
 
 import static com.google.common.base.Preconditions.checkArgument;
-import static org.apache.tuweni.net.tls.VertxTrustOptions.allowlistClients;
 
 import org.hyperledger.besu.ethereum.api.handlers.HandlerFactory;
 import org.hyperledger.besu.ethereum.api.handlers.TimeoutOptions;
@@ -29,7 +28,6 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.execution.TracedJsonRpcProcesso
 import org.hyperledger.besu.ethereum.api.jsonrpc.health.HealthService;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.exception.Logging403ErrorHandler;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods.JsonRpcMethod;
-import org.hyperledger.besu.ethereum.api.tls.TlsClientAuthConfiguration;
 import org.hyperledger.besu.ethereum.api.tls.TlsConfiguration;
 import org.hyperledger.besu.metrics.BesuMetricCategory;
 import org.hyperledger.besu.metrics.opentelemetry.OpenTelemetrySystem;
@@ -68,7 +66,6 @@ import io.opentelemetry.extension.trace.propagation.JaegerPropagator;
 import io.vertx.core.Handler;
 import io.vertx.core.Vertx;
 import io.vertx.core.VertxException;
-import io.vertx.core.http.ClientAuth;
 import io.vertx.core.http.HttpConnection;
 import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.HttpServer;
@@ -455,34 +452,13 @@ public class JsonRpcHttpService {
           .getClientAuthConfiguration()
           .ifPresent(
               clientAuthConfiguration ->
-                  applyTlsClientAuth(clientAuthConfiguration, httpServerOptions));
+                  TlsClientAuthOptions.apply(clientAuthConfiguration, httpServerOptions));
     } catch (final RuntimeException re) {
       throw new JsonRpcServiceException(
           String.format(
               "TLS options failed to initialize for Ethereum JSON-RPC listener: %s",
               re.getMessage()));
     }
-  }
-
-  private void applyTlsClientAuth(
-      final TlsClientAuthConfiguration clientAuthConfiguration,
-      final HttpServerOptions httpServerOptions) {
-    httpServerOptions.setClientAuth(ClientAuth.REQUIRED);
-    clientAuthConfiguration
-        .getKnownClientsFile()
-        .ifPresent(
-            knownClientsFile ->
-                httpServerOptions.setTrustOptions(
-                    allowlistClients(
-                        knownClientsFile, clientAuthConfiguration.isCaClientsEnabled())));
-    clientAuthConfiguration
-        .getTruststorePath()
-        .ifPresent(
-            truststorePath ->
-                httpServerOptions.setTrustOptions(
-                    new PfxOptions()
-                        .setPath(truststorePath.toString())
-                        .setPassword(clientAuthConfiguration.getTrustStorePassword())));
   }
 
   private String tlsLogMessage() {

@@ -184,7 +184,29 @@ public class SECP256R1 extends AbstractSECP256 {
       return Optional.empty();
     }
 
+    // Match the BouncyCastle path, which rejects a recovered point at infinity: never accept a
+    // native result that is not a valid point on the curve. Older native libraries return an
+    // all-zero key, without an error, when the recovered point is the point at infinity.
+    if (!isValidUncompressedPoint(recoveredKey)) {
+      return Optional.empty();
+    }
+
     return Optional.of(SECPPublicKey.create(Bytes.of(recoveredKey), ALGORITHM));
+  }
+
+  private boolean isValidUncompressedPoint(final byte[] rawPublicKey) {
+    if (rawPublicKey == null || rawPublicKey.length != SECPPublicKey.BYTE_LENGTH) {
+      return false;
+    }
+    final byte[] encoded = new byte[SECPPublicKey.BYTE_LENGTH + 1];
+    encoded[0] = 0x04;
+    System.arraycopy(rawPublicKey, 0, encoded, 1, rawPublicKey.length);
+    try {
+      // decodePoint validates that the point lies on the curve and is not the point at infinity
+      return curve.getCurve().decodePoint(encoded).isValid();
+    } catch (IllegalArgumentException e) {
+      return false;
+    }
   }
 
   private boolean verifyNative(

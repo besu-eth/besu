@@ -14,6 +14,8 @@
  */
 package org.hyperledger.besu.ethereum.mainnet.systemcall;
 
+import org.hyperledger.besu.datatypes.Address;
+import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.core.ProcessableBlockHeader;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList.BlockAccessListBuilder;
@@ -31,20 +33,38 @@ public class BlockProcessingContext {
   private final BlockHashLookup blockHashLookup;
   private final ProtocolSpec protocolSpec;
   private final Optional<BlockAccessListBuilder> blockAccessListBuilder;
+  private final Address miningBeneficiary;
+  private final Wei blobGasPrice;
 
+  /**
+   * Creates the context of the system calls of a block.
+   *
+   * @param blockHeader the header of the block
+   * @param worldState the world state the block runs on
+   * @param protocolSpec the protocol spec of the block
+   * @param blockHashLookup the block hash lookup of the block
+   * @param operationTracer the tracer of the system calls
+   * @param blockAccessListBuilder the block access list builder, if the fork has one
+   * @param miningBeneficiary the beneficiary that the transactions of the block see as COINBASE
+   * @param blobGasPrice the blob gas price that the transactions of the block see as BLOBBASEFEE
+   */
   public BlockProcessingContext(
       final ProcessableBlockHeader blockHeader,
       final MutableWorldState worldState,
       final ProtocolSpec protocolSpec,
       final BlockHashLookup blockHashLookup,
       final OperationTracer operationTracer,
-      final Optional<BlockAccessListBuilder> blockAccessListBuilder) {
+      final Optional<BlockAccessListBuilder> blockAccessListBuilder,
+      final Address miningBeneficiary,
+      final Wei blobGasPrice) {
     this.blockHeader = blockHeader;
     this.worldState = worldState;
     this.protocolSpec = protocolSpec;
     this.blockHashLookup = blockHashLookup;
     this.operationTracer = operationTracer;
     this.blockAccessListBuilder = blockAccessListBuilder;
+    this.miningBeneficiary = miningBeneficiary;
+    this.blobGasPrice = blobGasPrice;
   }
 
   public MutableWorldState getWorldState() {
@@ -69,5 +89,13 @@ public class BlockProcessingContext {
 
   public Optional<BlockAccessListBuilder> getBlockAccessListBuilder() {
     return blockAccessListBuilder;
+  }
+
+  public Address getMiningBeneficiary() {
+    return miningBeneficiary;
+  }
+
+  public Wei getBlobGasPrice() {
+    return blobGasPrice;
   }
 }

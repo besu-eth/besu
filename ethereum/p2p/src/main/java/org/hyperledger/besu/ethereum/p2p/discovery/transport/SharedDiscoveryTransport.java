@@ -43,6 +43,7 @@ import io.netty.bootstrap.Bootstrap;
 import io.netty.channel.ChannelFactory;
 import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelInitializer;
+import io.netty.channel.ChannelOption;
 import io.netty.channel.EventLoopGroup;
 import io.netty.channel.MultiThreadIoEventLoopGroup;
 import io.netty.channel.nio.NioIoHandler;
@@ -92,6 +93,9 @@ public final class SharedDiscoveryTransport {
 
   private final DemuxCounters demuxCounters;
   private final Counter v5DispatchDroppedCounter;
+  private final OutboundDatagramLimiter outboundLimiter;
+  // shared by every channel, so a source keeps one budget whichever socket its packets reach
+  private final DiscV5SessionAdmission v5Admission;
 
   // Lazily created in start() - constructing it eagerly here would spawn a permanently-idle
   // thread whenever a transport is built but never started (e.g. discovery disabled).
@@ -155,6 +159,22 @@ public final class SharedDiscoveryTransport {
                 ipv6BindAddress.get().getPort());
     this.demuxCounters = buildDemuxCounters(builder.metricsSystem);
     this.v5DispatchDroppedCounter = buildV5DispatchDroppedCounter(builder.metricsSystem);
+    this.outboundLimiter =
+        new OutboundDatagramLimiter(buildOutboundDroppedCounter(builder.metricsSystem));
+    this.v5Admission =
+        v5Enabled
+            ? new DiscV5SessionAdmission(buildV5ThrottledCounter(builder.metricsSystem))
+            : null;
+  }
+
+  private static Counter buildV5ThrottledCounter(final MetricsSystem metricsSystem) {
+    if (metricsSystem == null) {
+      return DemuxCounters.NO_OP_COUNTER;
+    }
+    return metricsSystem.createCounter(
+        BesuMetricCategory.NETWORK,
+        "discovery_v5_new_sender_throttled_total",
+        "DiscV5 packets from new senders dropped because their source reached its new-sender rate limit");
   }
 
   private static DemuxCounters buildDemuxCounters(final MetricsSystem metricsSystem) {
@@ -171,6 +191,16 @@ public final class SharedDiscoveryTransport {
         demuxCounter.labels(DemuxProtocol.V4.label()),
         demuxCounter.labels(DemuxProtocol.V5.label()),
         demuxCounter.labels(DemuxProtocol.DROPPED.label()));
+  }
+
+  private static Counter buildOutboundDroppedCounter(final MetricsSystem metricsSystem) {
+    if (metricsSystem == null) {
+      return DemuxCounters.NO_OP_COUNTER;
+    }
+    return metricsSystem.createCounter(
+        BesuMetricCategory.NETWORK,
+        "discovery_outbound_dropped_total",
+        "Discovery packets dropped because the outbound buffer was full");
   }
 
   private static Counter buildV5DispatchDroppedCounter(final MetricsSystem metricsSystem) {
@@ -324,6 +354,8 @@ public final class SharedDiscoveryTransport {
         .channelFactory(
             (ChannelFactory<NioDatagramChannel>)
                 () -> new NioDatagramChannel(SocketProtocolFamily.of(family)))
+        // Bounds the packets waiting to be sent; see OutboundDatagramLimiter
+        .option(ChannelOption.WRITE_BUFFER_WATER_MARK, OutboundDatagramLimiter.WATER_MARK)
         .handler(
             new ChannelInitializer<NioDatagramChannel>() {
               @Override
@@ -337,7 +369,10 @@ public final class SharedDiscoveryTransport {
                             v5Enabled ? maskingKey : null,
                             v4Enabled ? v4Sink : null,
                             v5Enabled ? v5PacketSink : null,
-                            demuxCounters));
+                            demuxCounters,
+                            v5Admission));
+                // At the tail, so it sees every write, from either protocol
+                ch.pipeline().addLast(outboundLimiter);
               }
             })
         .bind(bindAddr)

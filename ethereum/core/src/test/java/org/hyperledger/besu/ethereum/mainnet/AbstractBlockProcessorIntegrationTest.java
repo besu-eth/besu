@@ -40,6 +40,7 @@ import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.BlockHeaderTestFixture;
 import org.hyperledger.besu.ethereum.core.ExecutionContextTestFixture;
 import org.hyperledger.besu.ethereum.core.Transaction;
+import org.hyperledger.besu.ethereum.core.TransactionReceipt;
 import org.hyperledger.besu.ethereum.mainnet.AbstractBlockProcessor.TransactionReceiptFactory;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessListAccountLookup;
@@ -55,6 +56,7 @@ import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.BonsaiWorld
 import org.hyperledger.besu.ethereum.worldstate.WorldStateArchive;
 import org.hyperledger.besu.ethereum.worldstate.WorldStateQueryParams;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
+import org.hyperledger.besu.evm.worldstate.WorldState;
 import org.hyperledger.besu.evm.worldstate.WorldView;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 import org.hyperledger.besu.plugin.services.exception.StorageException;
@@ -615,6 +617,34 @@ class AbstractBlockProcessorIntegrationTest {
     assertThat(result.isSuccessful()).isTrue();
   }
 
+  @Test
+  void runtimeExceptionAfterTheTransactionsResetsTheWorldState() {
+    final ProtocolSchedule protocolSchedule = protocolSchedule();
+    final ProtocolSpec spec = genesisSpec(protocolSchedule);
+    final BlockProcessor blockProcessor =
+        new MainnetBlockProcessor(
+            spec.getTransactionProcessor(),
+            new FailingSecondReceipt(spec.getTransactionReceiptFactory()),
+            BlockHeader::getCoinbase,
+            protocolSchedule,
+            BalConfiguration.DEFAULT);
+    final BlockExecutionContext context =
+        BlockExecutionContext.builder()
+            .protocolContext(protocolContext)
+            .worldState(worldStateArchive.getWorldState())
+            .block(createBlockWithTwoTransfers())
+            .blockAccessList(Optional.empty())
+            .build();
+
+    assertThatThrownBy(() -> blockProcessor.processBlock(context))
+        .isInstanceOf(IllegalStateException.class);
+
+    // Both transfers were applied before the second receipt failed. Processing the block again on
+    // the same world state only succeeds if it was reset; otherwise the first transfer fails on its
+    // nonce.
+    assertThat(blockProcessor.processBlock(context).isSuccessful()).isTrue();
+  }
+
   /** The block's access list, built by processing it sequentially on a separate world state. */
   private static BlockAccessList blockAccessListOf(final Block block) {
     final ExecutionContextTestFixture fixture =
@@ -875,6 +905,37 @@ class AbstractBlockProcessorIntegrationTest {
               ValidationResult.valid());
       result.setExecutionGasUsedForBlock(gasUsed);
       return Optional.of(result);
+    }
+  }
+
+  /** Fails once, on the second receipt it creates, after its transaction was applied. */
+  private static final class FailingSecondReceipt implements TransactionReceiptFactory {
+
+    private final TransactionReceiptFactory delegate;
+    private int created;
+
+    FailingSecondReceipt(final TransactionReceiptFactory delegate) {
+      this.delegate = delegate;
+    }
+
+    @Override
+    public TransactionReceipt create(
+        final TransactionType transactionType,
+        final TransactionProcessingResult result,
+        final WorldState worldState,
+        final long gasUsed) {
+      if (++created == 2) {
+        throw new IllegalStateException("Simulated receipt failure");
+      }
+      return delegate.create(transactionType, result, worldState, gasUsed);
+    }
+
+    @Override
+    public TransactionReceipt create(
+        final TransactionType transactionType,
+        final TransactionProcessingResult result,
+        final long gasUsed) {
+      return delegate.create(transactionType, result, gasUsed);
     }
   }
 

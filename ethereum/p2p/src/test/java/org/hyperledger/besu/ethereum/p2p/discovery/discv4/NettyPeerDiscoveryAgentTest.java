@@ -37,6 +37,7 @@ import org.hyperledger.besu.ethereum.p2p.discovery.discv4.internal.packet.Dagger
 import org.hyperledger.besu.ethereum.p2p.discovery.discv4.internal.packet.Packet;
 import org.hyperledger.besu.ethereum.p2p.discovery.discv4.internal.packet.PacketPackage;
 import org.hyperledger.besu.ethereum.p2p.discovery.discv4.internal.packet.ping.PingPacketData;
+import org.hyperledger.besu.ethereum.p2p.discovery.transport.OutboundBufferFullException;
 import org.hyperledger.besu.ethereum.p2p.peers.EnodeURLImpl;
 import org.hyperledger.besu.ethereum.p2p.peers.Peer;
 import org.hyperledger.besu.ethereum.p2p.permissions.PeerPermissions;
@@ -164,6 +165,7 @@ class NettyPeerDiscoveryAgentTest {
         new SocketException("Network is unreachable"),
         new SocketException("Operation not permitted"),
         new UnsupportedAddressTypeException(),
+        new OutboundBufferFullException(),
         new RuntimeException("unexpected error"));
   }
 

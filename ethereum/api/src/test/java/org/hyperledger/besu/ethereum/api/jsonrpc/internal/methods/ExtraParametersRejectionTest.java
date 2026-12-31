@@ -103,7 +103,7 @@ class ExtraParametersRejectionTest {
             new EthCall(BLOCKCHAIN_QUERIES, TRANSACTION_SIMULATOR, mock(MetricsSystem.class)),
             new EthEstimateGas(
                 BLOCKCHAIN_QUERIES, TRANSACTION_SIMULATOR, mock(ApiConfiguration.class)),
-            new EthCreateAccessList(BLOCKCHAIN_QUERIES, TRANSACTION_SIMULATOR)),
+            new EthCreateAccessList(BLOCKCHAIN_QUERIES, TRANSACTION_SIMULATOR, PROTOCOL_SCHEDULE)),
         traceMethods());
   }
 

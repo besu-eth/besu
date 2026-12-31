@@ -19,8 +19,6 @@ import static org.hyperledger.besu.ethereum.trie.RangeManager.MAX_RANGE;
 import static org.hyperledger.besu.ethereum.trie.RangeManager.MIN_RANGE;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyLong;
-import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -32,18 +30,9 @@ import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.ethereum.chain.Blockchain;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.BlockHeaderTestFixture;
-import org.hyperledger.besu.ethereum.core.Difficulty;
 import org.hyperledger.besu.ethereum.core.InMemoryKeyValueStorageProvider;
 import org.hyperledger.besu.ethereum.core.TrieGenerator;
-import org.hyperledger.besu.ethereum.eth.manager.ChainState;
 import org.hyperledger.besu.ethereum.eth.manager.EthContext;
-import org.hyperledger.besu.ethereum.eth.manager.EthPeer;
-import org.hyperledger.besu.ethereum.eth.manager.EthPeerImmutableAttributes;
-import org.hyperledger.besu.ethereum.eth.manager.EthPeers;
-import org.hyperledger.besu.ethereum.eth.manager.PeerReputation;
-import org.hyperledger.besu.ethereum.eth.manager.PendingPeerRequest;
-import org.hyperledger.besu.ethereum.eth.manager.RequestManager.ResponseCallback;
-import org.hyperledger.besu.ethereum.eth.manager.RequestManager.ResponseStream;
 import org.hyperledger.besu.ethereum.eth.messages.snap.StorageRangeMessage;
 import org.hyperledger.besu.ethereum.eth.sync.snapsync.context.SnapSyncStatePersistenceManager;
 import org.hyperledger.besu.ethereum.eth.sync.snapsync.request.AccountRangeDataRequest;
@@ -51,7 +40,6 @@ import org.hyperledger.besu.ethereum.eth.sync.snapsync.request.SnapDataRequest;
 import org.hyperledger.besu.ethereum.eth.sync.snapsync.request.SnapRequestContext;
 import org.hyperledger.besu.ethereum.eth.sync.snapsync.request.StorageRangeDataRequest;
 import org.hyperledger.besu.ethereum.eth.sync.snapsync.request.UndoLog;
-import org.hyperledger.besu.ethereum.p2p.rlpx.connections.PeerConnection;
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.MessageData;
 import org.hyperledger.besu.ethereum.proof.WorldStateProofProvider;
 import org.hyperledger.besu.ethereum.rlp.RLP;
@@ -70,7 +58,6 @@ import org.hyperledger.besu.metrics.SyncDurationMetrics;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 import org.hyperledger.besu.services.tasks.InMemoryTasksPriorityQueues;
 import org.hyperledger.besu.services.tasks.Task;
-import org.hyperledger.besu.testutil.DeterministicEthScheduler;
 import org.hyperledger.besu.testutil.TestClock;
 
 import java.math.BigInteger;
@@ -82,10 +69,8 @@ import java.util.Optional;
 import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
-import java.util.stream.Stream;
 
 import kotlin.collections.ArrayDeque;
 import org.apache.tuweni.bytes.Bytes;
@@ -657,40 +642,7 @@ class StorageRootRefreshTest {
     // peer available and it answers the request with the given message.
     private void sendWithPeerAnswering(
         final MessageData answer, final StorageRangeDataRequest request) {
-      final EthPeers ethPeers = mock(EthPeers.class);
-      final EthPeer peer = mock(EthPeer.class);
-      final ChainState chainState = mock(ChainState.class);
-      when(chainState.getEstimatedTotalDifficulty()).thenReturn(Difficulty.ZERO);
-      when(peer.chainState()).thenReturn(chainState);
-      when(peer.getReputation()).thenReturn(mock(PeerReputation.class));
-      when(peer.getConnection()).thenReturn(mock(PeerConnection.class));
-      when(peer.isServingSnap()).thenReturn(true);
-      when(ethPeers.streamBestPeers())
-          .thenAnswer(invocation -> Stream.of(EthPeerImmutableAttributes.from(peer)));
-
-      final ResponseStream responseStream = mock(ResponseStream.class);
-      when(responseStream.getPeer()).thenReturn(peer);
-      when(responseStream.then(any()))
-          .thenAnswer(
-              invocation -> {
-                final ResponseCallback callback = invocation.getArgument(0);
-                callback.exec(false, answer, peer);
-                return responseStream;
-              });
-      final PendingPeerRequest pendingRequest = mock(PendingPeerRequest.class);
-      when(pendingRequest.abort()).thenReturn(Optional.of(responseStream));
-      doAnswer(
-              invocation -> {
-                final Consumer<ResponseStream> onSent = invocation.getArgument(0);
-                onSent.accept(responseStream);
-                return null;
-              })
-          .when(pendingRequest)
-          .then(any(), any());
-      when(ethPeers.executePeerRequest(any(), anyLong(), any())).thenReturn(pendingRequest);
-
-      when(ethContext.getEthPeers()).thenReturn(ethPeers);
-      when(ethContext.getScheduler()).thenReturn(new DeterministicEthScheduler());
+      FakeSnapPeer.answerEveryRequestWith(ethContext, answer);
 
       final List<Task<SnapDataRequest>> tasks = List.of(new StubTask(request));
 

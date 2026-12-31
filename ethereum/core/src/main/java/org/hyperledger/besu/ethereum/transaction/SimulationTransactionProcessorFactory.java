@@ -139,9 +139,10 @@ public class SimulationTransactionProcessorFactory {
   /**
    * Creates a new PrecompileContractRegistry with the specified address overrides and removals.
    *
-   * <p>Addresses in {@code precompileOverrides} are moved to their mapped addresses. Addresses in
-   * {@code precompilesToRemove} are dropped from the registry entirely, allowing the overriding
-   * code set in the world state to execute in their place.
+   * <p>Addresses in {@code precompileOverrides} are moved to their mapped addresses, replacing any
+   * precompile already at the mapped address. Addresses in {@code precompilesToRemove} are dropped
+   * from the registry entirely, allowing the overriding code set in the world state to execute in
+   * their place.
    *
    * @param originalRegistry the original precompile contract registry
    * @param precompileOverrides the address overrides (old address → new address)
@@ -157,6 +158,15 @@ public class SimulationTransactionProcessorFactory {
     PrecompileContractRegistry newRegistry = new PrecompileContractRegistry();
     Set<Address> originalAddresses = originalRegistry.getPrecompileAddresses();
 
+    originalAddresses.stream()
+        .filter(originalAddress -> !precompileOverrides.containsKey(originalAddress))
+        .filter(originalAddress -> !precompilesToRemove.contains(originalAddress))
+        .forEach(
+            originalAddress ->
+                newRegistry.put(originalAddress, originalRegistry.get(originalAddress)));
+
+    // Moves are applied after the copy, so a precompile moved onto another precompile's address
+    // replaces the one that was there.
     precompileOverrides.forEach(
         (oldAddress, newAddress) -> {
           if (!originalAddresses.contains(oldAddress)) {
@@ -166,13 +176,6 @@ public class SimulationTransactionProcessorFactory {
           }
           newRegistry.put(newAddress, originalRegistry.get(oldAddress));
         });
-
-    originalAddresses.stream()
-        .filter(originalAddress -> !precompileOverrides.containsKey(originalAddress))
-        .filter(originalAddress -> !precompilesToRemove.contains(originalAddress))
-        .forEach(
-            originalAddress ->
-                newRegistry.put(originalAddress, originalRegistry.get(originalAddress)));
 
     return newRegistry;
   }

@@ -48,8 +48,10 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import com.google.common.annotations.VisibleForTesting;
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.units.bigints.UInt256;
 
@@ -59,6 +61,8 @@ public final class BalStateRootCommitter implements StateRootCommitter {
   private final BlockHeader blockHeader;
   private final BlockAccessListAccountLookup accountLookup;
   private final boolean storageFrozen;
+  private final Executor stateRootExecutor;
+  private final Executor storageTrieExecutor;
 
   private final AtomicBoolean cancelled = new AtomicBoolean(false);
   // Assigned by start(); null until then. start() must be called before compute()/cancel().
@@ -69,10 +73,29 @@ public final class BalStateRootCommitter implements StateRootCommitter {
       final BlockHeader blockHeader,
       final BlockAccessListAccountLookup accountLookup,
       final boolean storageFrozen) {
+    this(
+        protocolContext,
+        blockHeader,
+        accountLookup,
+        storageFrozen,
+        BlockProcessingExecutors.stateRootExecutor(),
+        BlockProcessingExecutors.storageTrieExecutor());
+  }
+
+  @VisibleForTesting
+  BalStateRootCommitter(
+      final ProtocolContext protocolContext,
+      final BlockHeader blockHeader,
+      final BlockAccessListAccountLookup accountLookup,
+      final boolean storageFrozen,
+      final Executor stateRootExecutor,
+      final Executor storageTrieExecutor) {
     this.protocolContext = protocolContext;
     this.blockHeader = blockHeader;
     this.accountLookup = accountLookup;
     this.storageFrozen = storageFrozen;
+    this.stateRootExecutor = stateRootExecutor;
+    this.storageTrieExecutor = storageTrieExecutor;
   }
 
   /**
@@ -87,20 +110,28 @@ public final class BalStateRootCommitter implements StateRootCommitter {
     this.backgroundComputation =
         CompletableFuture.supplyAsync(
             () -> {
+              throwIfCancelled(cancelled);
               try (BonsaiWorldState parent =
                   openParentWorldState(protocolContext, blockHeader, accountLookup)) {
                 return runComputation(parent, accountLookup, storageFrozen);
               }
             },
-            BlockProcessingExecutors.stateRootExecutor());
+            stateRootExecutor);
     return this;
   }
 
-  /** Cancels the background computation; {@link #compute} will throw if called afterwards. */
+  /**
+   * Cancels the background computation; {@link #compute} will throw if called afterwards.
+   *
+   * <p>Cancelling the future alone would not stop a computation that is already running, so the
+   * computation and its storage-trie tasks also check the flag at each account and stop at the next
+   * one. The parent world state is closed only after every storage-trie task has finished.
+   */
   @Override
   public void cancel() {
-    cancelled.set(true);
+    // cancel the future first: a computation that sees the flag throws, which must not complete it
     backgroundComputation.cancel(true);
+    cancelled.set(true);
   }
 
   /**
@@ -143,7 +174,30 @@ public final class BalStateRootCommitter implements StateRootCommitter {
     if (accountLookup.isEmpty()) {
       return new BackgroundResult(worldState.getWorldStateRootHash(), List.of(), Map.of());
     }
-    return new BalComputation(worldState, accountLookup, storageFrozen).execute();
+    final BalComputation computation =
+        new BalComputation(
+            worldState, accountLookup, storageFrozen, cancelled, storageTrieExecutor);
+    try {
+      return computation.execute();
+    } catch (final RuntimeException | Error e) {
+      // stop the storage tasks that have not finished, so they do no more work for a result
+      // nobody will use
+      cancelled.set(true);
+      throw e;
+    } finally {
+      // the caller closes the world state next, which the storage tasks read through
+      computation.awaitStorageFutures();
+    }
+  }
+
+  private static void throwIfCancelled(final AtomicBoolean flag) {
+    if (flag.get()) {
+      throw cancellation();
+    }
+  }
+
+  private static CancellationException cancellation() {
+    return new CancellationException("Background BAL state root computation was cancelled");
   }
 
   private BackgroundResult awaitBackgroundComputation(
@@ -154,9 +208,7 @@ public final class BalStateRootCommitter implements StateRootCommitter {
     try {
       result = future.get();
     } catch (final CancellationException e) {
-      throw (CancellationException)
-          new CancellationException("Background BAL state root computation was cancelled")
-              .initCause(e);
+      throw (CancellationException) cancellation().initCause(e);
     } catch (final ExecutionException e) {
       final Throwable cause = e.getCause() != null ? e.getCause() : e;
       throw new IllegalStateException("Background BAL state root computation failed", cause);
@@ -165,9 +217,7 @@ public final class BalStateRootCommitter implements StateRootCommitter {
       throw new IllegalStateException(
           "Interrupted while waiting for background BAL state root computation", e);
     }
-    if (cancelled.get()) {
-      throw new CancellationException("Background BAL state root computation was cancelled");
-    }
+    throwIfCancelled(cancelled);
     return result;
   }
 
@@ -237,13 +287,22 @@ public final class BalStateRootCommitter implements StateRootCommitter {
      */
     private final Map<Address, CompletableFuture<Hash>> storageFutures = new ConcurrentHashMap<>();
 
+    /** Set by {@link BalStateRootCommitter#cancel}, or by {@code runComputation} on failure. */
+    private final AtomicBoolean stopped;
+
+    private final Executor storageTrieExecutor;
+
     BalComputation(
         final BonsaiWorldState worldState,
         final BlockAccessListAccountLookup accountLookup,
-        final boolean storageFrozen) {
+        final boolean storageFrozen,
+        final AtomicBoolean stopped,
+        final Executor storageTrieExecutor) {
       this.worldState = worldState;
       this.accountLookup = accountLookup;
       this.sink = storageFrozen ? new FrozenSink() : new PersistingSink(writes);
+      this.stopped = stopped;
+      this.storageTrieExecutor = storageTrieExecutor;
     }
 
     /**
@@ -262,13 +321,13 @@ public final class BalStateRootCommitter implements StateRootCommitter {
       // storage I/O overlaps with step 2.
       for (final BlockAccessList.AccountChanges changes : accountLookup.accountChanges()) {
         if (!changes.storageChanges().isEmpty()) {
+          throwIfCancelled(stopped);
           final Address address = changes.address();
           final Hash accountHash = address.addressHash();
           storageFutures.put(
               address,
               CompletableFuture.supplyAsync(
-                  () -> updateStorageTrie(address, accountHash, changes),
-                  BlockProcessingExecutors.storageTrieExecutor()));
+                  () -> updateStorageTrie(address, accountHash, changes), storageTrieExecutor));
         }
       }
 
@@ -285,10 +344,22 @@ public final class BalStateRootCommitter implements StateRootCommitter {
       }
 
       // Step 3: commit the account trie.
+      throwIfCancelled(stopped);
       sink.commitTrie(
           accountTrie, (location, hash, value) -> u -> u.putTrieNode(location, hash, value));
       return new BackgroundResult(
           Hash.wrap(accountTrie.getRootHash()), new ArrayList<>(writes), storageRoots);
+    }
+
+    /** Waits for every storage-trie task launched so far to finish, ignoring how it ended. */
+    void awaitStorageFutures() {
+      for (final CompletableFuture<Hash> storageFuture : storageFutures.values()) {
+        try {
+          storageFuture.join();
+        } catch (final RuntimeException ignored) {
+          // a stopped or failed task has finished, which is all that matters here
+        }
+      }
     }
 
     private Optional<Bytes> resolveAccount(
@@ -296,6 +367,7 @@ public final class BalStateRootCommitter implements StateRootCommitter {
         final Address address,
         final BlockAccessList.AccountChanges changes,
         final Optional<Bytes> maybeRlp) {
+      throwIfCancelled(stopped);
 
       final PatriciaTrieAccountValue priorAccount =
           maybeRlp.map(rlp -> PatriciaTrieAccountValue.readFrom(RLP.input(rlp))).orElse(null);
@@ -366,6 +438,7 @@ public final class BalStateRootCommitter implements StateRootCommitter {
         final Address address,
         final Hash accountHash,
         final BlockAccessList.AccountChanges accountChanges) {
+      throwIfCancelled(stopped);
 
       final Hash priorStorageRoot = priorStorageRoot(address);
 
@@ -385,6 +458,7 @@ public final class BalStateRootCommitter implements StateRootCommitter {
         }
       }
 
+      throwIfCancelled(stopped);
       sink.commitTrie(
           storageTrie,
           (location, nodeHash, value) ->

@@ -50,7 +50,7 @@ public final class PeerTaskRequest<T> implements SyncRequest<T> {
     this(tasks, priority, name, 0);
   }
 
-  /** Creates a request only sent to peers that announced at least the given chain height. */
+  /** Creates a request sent first to the peers that announced at least the given chain height. */
   public PeerTaskRequest(
       final Supplier<PeerTask<T>> tasks,
       final Priority priority,

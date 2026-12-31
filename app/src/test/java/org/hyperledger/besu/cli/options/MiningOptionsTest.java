@@ -180,6 +180,22 @@ public class MiningOptionsTest extends AbstractCLIOptionsTest<MiningConfiguratio
   }
 
   @Test
+  public void posBlockProposalValidateExecutionIsDisabledByDefault() {
+    internalTestSuccess(
+        miningParams ->
+            assertThat(miningParams.getUnstable().getPosBlockProposalValidateExecution())
+                .isFalse());
+  }
+
+  @Test
+  public void posBlockProposalValidateExecutionOption() {
+    internalTestSuccess(
+        miningParams ->
+            assertThat(miningParams.getUnstable().getPosBlockProposalValidateExecution()).isTrue(),
+        "--Xpos-block-proposal-validate-execution");
+  }
+
+  @Test
   public void posBlockCreationMaxTimeOutOfAllowedRange() {
     internalTestFailure(
         "--Xpos-block-creation-max-time must be positive and ≤ 12000",

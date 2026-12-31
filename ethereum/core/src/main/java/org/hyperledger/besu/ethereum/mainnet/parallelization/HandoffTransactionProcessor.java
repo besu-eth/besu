@@ -15,7 +15,6 @@
 package org.hyperledger.besu.ethereum.mainnet.parallelization;
 
 import org.hyperledger.besu.datatypes.Address;
-import org.hyperledger.besu.datatypes.StorageSlotKey;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.ProtocolContext;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
@@ -24,7 +23,9 @@ import org.hyperledger.besu.ethereum.mainnet.MainnetTransactionProcessor;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList.BlockAccessListBuilder;
 import org.hyperledger.besu.ethereum.mainnet.parallelization.BlockReadWriteSets.RawWrite;
 import org.hyperledger.besu.ethereum.mainnet.parallelization.BlockReadWriteSets.ReadWriteSet;
+import org.hyperledger.besu.ethereum.mainnet.parallelization.BlockReadWriteSets.Refresh;
 import org.hyperledger.besu.ethereum.processing.TransactionProcessingResult;
+import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.account.MutableAccount;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
@@ -52,8 +53,8 @@ import org.slf4j.LoggerFactory;
  * OptimisticConcurrentTransactionProcessor}, and runs a transaction again before block processing
  * reaches it once the values its run read have changed.
  *
- * <p>Each finished run leaves a read/write set, which {@link BlockReadWriteSets} indexes by slot. A
- * refresh worker runs the transactions whose read/write sets the writes before them invalidate
+ * <p>Each finished run leaves a read/write set, which {@link BlockReadWriteSets} indexes by slot.
+ * Refresh workers run the transactions whose read/write sets the writes before them invalidate
  * again, nearest to block processing first, with the slots they read seeded with the values the
  * transactions before them leave. Block processing takes a refreshed result when the block holds
  * every value the refresh read, and otherwise checks the transaction's run as the optimistic
@@ -63,6 +64,10 @@ import org.slf4j.LoggerFactory;
 public class HandoffTransactionProcessor extends OptimisticConcurrentTransactionProcessor {
 
   private static final Logger LOG = LoggerFactory.getLogger(HandoffTransactionProcessor.class);
+
+  // refresh workers per block; each takes only settled positions, so one rarely refreshes on a
+  // value another is about to replace
+  private static final int REFRESH_WORKERS = 3;
 
   private record BlockRun(
       ProtocolContext protocolContext,
@@ -87,8 +92,9 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
    * Creates the processor of one block.
    *
    * @param transactionProcessor the processor of single transactions
-   * @param refreshExecutor runs the block's refresh worker, or empty for block processing to run
-   *     the refreshes the worker would before each transaction, so that tests know when they happen
+   * @param refreshExecutor runs the block's refresh workers, or empty for block processing to run
+   *     the refreshes the workers would before each transaction, so that tests know when they
+   *     happen
    * @param refreshCounter counts the refreshes the block runs
    * @param refreshedTransactionCounter counts the transactions whose refreshed result is taken
    */
@@ -144,7 +150,9 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
     // block processing reaches the first two transactions before a worker could refresh them
     if (refreshExecutor.isPresent() && maybeParentHeader.isPresent() && transactions.size() > 2) {
       try {
-        refreshExecutor.get().execute(() -> refreshInvalidated(sets, run));
+        for (int i = 0; i < REFRESH_WORKERS; i++) {
+          refreshExecutor.get().execute(() -> refreshInvalidated(sets, run));
+        }
       } catch (final RejectedExecutionException e) {
         LOG.debug("Could not start refreshing the block's runs", e);
       }
@@ -175,6 +183,14 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
   }
 
   @Override
+  protected RefreshAccumulator.Seeds moreSeeds(final int transactionLocation) {
+    final BlockReadWriteSets sets = readWriteSets;
+    return sets == null
+        ? RefreshAccumulator.Seeds.NONE
+        : (address, slotKey) -> sets.seedFor(transactionLocation, address, slotKey);
+  }
+
+  @Override
   public Optional<TransactionProcessingResult> getProcessingResult(
       final MutableWorldState worldState,
       final Address miningBeneficiary,
@@ -195,16 +211,18 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
 
     final BlockRun run = blockRun;
     if (refreshExecutor.isEmpty() && run != null) {
-      // the refreshes the worker runs before block processing gets here
-      for (int position = nextInvalidated(sets); position >= 0; position = nextInvalidated(sets)) {
-        refresh(sets, run, position);
+      // the refreshes the workers run before block processing gets here
+      for (Refresh refresh = nextInvalidated(sets);
+          refresh != null;
+          refresh = nextInvalidated(sets)) {
+        refresh(sets, run, refresh);
       }
     }
 
     sets.blockProcessingReached(transactionLocation);
     final ReadWriteSet latest = sets.latest(transactionLocation);
     final ParallelizedTransactionContext runResult =
-        finishedRun(transaction, takeOverRuns(transactionLocation));
+        finishedRun(transaction, transactionLocation, takeOverRuns(transactionLocation));
     // Taken out so that the block doesn't hold every run's accumulators until it ends. A run
     // stores its set before its future completes, so the set of a finished run is there.
     final AtomicReferenceArray<ReadWriteSet> runs = runReadWriteSets;
@@ -263,7 +281,7 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
       return;
     }
 
-    // read from the updater on this thread before the commit, hashed on the refresh worker
+    // read from the updater on this thread before the commit, hashed on a refresh worker
     final List<RawWrite> writes = new ArrayList<>();
     for (final Account account : transactionUpdater.getTouchedAccounts()) {
       if (account instanceof MutableAccount mutable) {
@@ -299,11 +317,13 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
   private void refreshInvalidated(final BlockReadWriteSets sets, final BlockRun run) {
     try {
       while (!sets.isFinished() && sets.blockProcessingAt() < sets.size() - 1) {
-        final int position = nextInvalidated(sets);
-        if (position < 0) {
-          sets.waitForWork();
+        // read first, so that a change while it looks for work doesn't leave it waiting
+        final long seen = sets.changeCount();
+        final Refresh refresh = nextInvalidated(sets);
+        if (refresh == null) {
+          sets.waitForWork(seen);
         } else {
-          refresh(sets, run, position);
+          refresh(sets, run, refresh);
         }
       }
     } catch (final InterruptedException e) {
@@ -317,31 +337,17 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
    * Indexes what block processing reported and takes the invalidated position nearest to it. The
    * transaction block processing reaches next is left to it.
    *
-   * @return the position to refresh, or -1 if there is none
+   * @return the refresh to run, or null if there is none
    */
-  private static int nextInvalidated(final BlockReadWriteSets sets) {
+  private static @Nullable Refresh nextInvalidated(final BlockReadWriteSets sets) {
     sets.applyReported();
-    return sets.takeInvalidated(sets.blockProcessingAt() + 1);
+    return sets.takeInvalidated();
   }
 
-  private void refresh(final BlockReadWriteSets sets, final BlockRun run, final int position) {
-    final ReadWriteSet invalidated = sets.latest(position);
-    // a chain member runs on its predecessor's result, which a refresh on the parent state lacks
-    if (invalidated == null
-        || !invalidated.refreshable
-        || invalidated.context.chainPredecessorAccumulator() != null) {
-      return;
-    }
-
-    final Map<Address, Map<StorageSlotKey, UInt256>> seeds = sets.seedsFor(position, invalidated);
-    if (seeds == null || sets.blockProcessingAt() >= position) {
-      return;
-    }
-
-    sets.refreshStarts();
-    final ParallelizedTransactionContext context;
+  private void refresh(final BlockReadWriteSets sets, final BlockRun run, final Refresh refresh) {
+    final int position = refresh.position();
     try {
-      context =
+      final ParallelizedTransactionContext context =
           runSeeded(
               run.protocolContext(),
               run.blockHeader(),
@@ -352,17 +358,26 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
               run.blobGasPrice(),
               run.blockAccessListBuilder(),
               run.maybeParentHeader(),
-              seeds);
+              refresh.seeds());
+
+      refreshCounter.ifPresent(Counter::inc);
+      if (context != null
+          && context.transactionProcessingResult().isInvalid()
+          && context.transactionProcessingResult().getValidationResult().getInvalidReason()
+              == TransactionInvalidReason.EXECUTION_INTERRUPTED) {
+        // the kill switch cleared this thread's interrupt to stop the refresh, whose result is
+        // dropped: hand the interrupt back, as it may be aimed at the block processing that
+        // runs refreshes on its own thread
+        Thread.currentThread().interrupt();
+      }
+      if (context != null && !context.transactionProcessingResult().isInvalid()) {
+        sets.store(position, ReadWriteSet.of(context, context.seeds()), false);
+      }
     } catch (final RuntimeException e) {
       LOG.debug("Error refreshing the run of transaction {}", position, e);
-      return;
+    } finally {
+      // after the store, so that the readers of what it writes see them settled
+      sets.refreshEnds(position);
     }
-
-    refreshCounter.ifPresent(Counter::inc);
-    if (context == null || context.transactionProcessingResult().isInvalid()) {
-      return;
-    }
-
-    sets.store(position, ReadWriteSet.of(context, context.seeds()), false);
   }
 }

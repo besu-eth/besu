@@ -50,8 +50,10 @@ public class GetBodiesFromPeerTask extends AbstractGetBodiesFromPeerTask<Block, 
 
   @Override
   List<BlockBody> getBodies(
-      final BlockBodiesMessage message, final ProtocolSchedule protocolSchedule) {
-    return message.bodies(protocolSchedule);
+      final BlockBodiesMessage message,
+      final ProtocolSchedule protocolSchedule,
+      final int maxBodies) {
+    return message.bodies(protocolSchedule, maxBodies);
   }
 
   @Override

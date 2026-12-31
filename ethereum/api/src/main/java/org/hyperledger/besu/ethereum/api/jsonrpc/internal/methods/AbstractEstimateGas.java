@@ -78,6 +78,10 @@ public abstract class AbstractEstimateGas extends AbstractBlockParameterMethod {
       // value that is not a hash keeps the BlockParameter handling.
       return super.findResultByParamType(requestContext);
     }
+    // BlockParameter cannot read the EIP-1898 {"blockNumber": ...} object.
+    if (maybeBlockParameter.map(BlockParameterOrBlockHash::isNumeric).orElse(false)) {
+      return resultByBlockNumber(requestContext, maybeBlockParameter.get().getNumber().getAsLong());
+    }
     final Optional<Hash> maybeBlockHash =
         maybeBlockParameter.flatMap(BlockParameterOrBlockHash::getHash);
     if (maybeBlockHash.isEmpty()) {

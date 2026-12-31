@@ -26,6 +26,7 @@ import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.tests.acceptance.bft.BftAcceptanceTestParameterization;
 import org.hyperledger.besu.tests.acceptance.bft.ParameterizedBftTestBase;
+import org.hyperledger.besu.tests.acceptance.dsl.WaitUtils;
 import org.hyperledger.besu.tests.acceptance.dsl.account.Account;
 import org.hyperledger.besu.tests.acceptance.dsl.node.BesuNode;
 import org.hyperledger.besu.tests.web3j.generated.HighGasTxnsContract;
@@ -667,6 +668,18 @@ public class BftMiningSoakTest extends ParameterizedBftTestBase {
     // Wait for the snap node to catch up to the chain head reached by the validators.
     final BigInteger head = chainSourceNode.execute(ethTransactions.blockNumber());
     snapNode.verify(blockchain.minimumHeight(head.intValue(), 180));
+
+    // SNAP2 sets the head before it back-fills the older blocks
+    WaitUtils.waitFor(
+        120,
+        () -> {
+          assertThat(
+                  snapNode.execute(
+                      ethTransactions.block(DefaultBlockParameter.valueOf(BigInteger.ONE))))
+              .isNotNull();
+          assertThat(snapNode.execute(ethTransactions.getTransactionReceipt(earlyTxHash)))
+              .isPresent();
+        });
 
     // 1) Historic block retrieval: block 1 must be present and identical to the validator's copy.
     final org.web3j.protocol.core.methods.response.EthBlock.Block snapBlock1 =

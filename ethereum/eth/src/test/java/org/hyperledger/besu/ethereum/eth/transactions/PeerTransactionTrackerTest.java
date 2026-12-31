@@ -19,6 +19,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import org.hyperledger.besu.datatypes.Hash;
+import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.ethereum.chain.BlockAddedEvent;
 import org.hyperledger.besu.ethereum.core.Block;
 import org.hyperledger.besu.ethereum.core.BlockDataGenerator;
@@ -92,6 +93,35 @@ public class PeerTransactionTrackerTest {
     assertThat(claimAllTransactionsToSend(tracker, ethPeer1))
         .containsOnly(transaction1, transaction2);
     assertThat(claimAllTransactionsToSend(tracker, ethPeer2)).containsOnly(transaction3);
+  }
+
+  @Test
+  public void shouldTrackAnnouncementsWhoseHashesShareAHashCode() {
+    final List<Hash> hashes = TransactionHashKeyTest.collidingHashes(4096);
+    final List<TransactionAnnouncement> announcements =
+        hashes.stream()
+            .map(hash -> new TransactionAnnouncement(hash, TransactionType.EIP1559, 100L, null))
+            .toList();
+
+    assertThat(tracker.receivedAnnouncements(ethPeer1, announcements)).hasSize(hashes.size());
+    assertThat(tracker.hasPeerSeenAnnouncement(ethPeer1, hashes.get(1))).isTrue();
+    assertThat(tracker.hasPeerSeenAnnouncement(ethPeer2, hashes.get(1))).isFalse();
+
+    tracker.markTransactionsAsSeen(ethPeer2, List.of(hashes.getFirst()));
+    assertThat(tracker.alreadySeenTransaction(hashes.getFirst())).isTrue();
+    assertThat(tracker.alreadySeenTransaction(hashes.get(1))).isFalse();
+
+    final List<TransactionAnnouncement> claimed =
+        tracker.claimAnnouncementsToRequestFromPeer(ethPeer1, hashes.size(), Long.MAX_VALUE);
+    assertThat(claimed).hasSize(hashes.size() - 1).doesNotContain(announcements.getFirst());
+    // the claimed hashes are in progress, so a second peer announcing them gets nothing to request
+    tracker.receivedAnnouncements(ethPeer2, announcements);
+    assertThat(tracker.claimAnnouncementsToRequestFromPeer(ethPeer2, hashes.size(), Long.MAX_VALUE))
+        .isEmpty();
+
+    tracker.consumedAnnouncements(hashes);
+    assertThat(tracker.claimAnnouncementsToRequestFromPeer(ethPeer2, hashes.size(), Long.MAX_VALUE))
+        .hasSize(hashes.size() - 1);
   }
 
   @Test

@@ -18,6 +18,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 
+import java.util.concurrent.atomic.AtomicInteger;
+
 import org.junit.jupiter.api.Test;
 
 public class BoundedQueueTest {
@@ -51,5 +53,36 @@ public class BoundedQueueTest {
     assertThat(queue).contains(task2);
     assertThat(queue).contains(task3);
     assertThat(queue.size()).isEqualTo(2);
+  }
+
+  @Test
+  public void offerShouldNotifyEvictableTaskWhenEvicted() {
+    final BoundedQueue queue = new BoundedQueue(1, "test", new NoOpMetricsSystem());
+    final AtomicInteger evictionCount = new AtomicInteger();
+    final EvictionCountingTask evictableTask = new EvictionCountingTask(evictionCount);
+    final Runnable plainTask = () -> {};
+
+    assertThat(queue.offer(evictableTask)).isTrue();
+    assertThat(queue.offer(plainTask)).isTrue();
+
+    assertThat(evictionCount.get()).isEqualTo(1);
+    assertThat(queue).doesNotContain((Runnable) evictableTask);
+    assertThat(queue).contains(plainTask);
+  }
+
+  private static final class EvictionCountingTask implements Runnable, EvictableTask {
+    private final AtomicInteger evictionCount;
+
+    private EvictionCountingTask(final AtomicInteger evictionCount) {
+      this.evictionCount = evictionCount;
+    }
+
+    @Override
+    public void run() {}
+
+    @Override
+    public void onEvicted() {
+      evictionCount.incrementAndGet();
+    }
   }
 }

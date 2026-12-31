@@ -19,12 +19,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.BlockHeaderTestFixture;
+import org.hyperledger.besu.ethereum.mainnet.feemarket.BaseFeeMarket;
+import org.hyperledger.besu.ethereum.mainnet.feemarket.FeeMarket;
 
 import java.util.Optional;
 import java.util.stream.Stream;
 
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
 public class GasLimitRangeAndDeltaValidationRuleTest {
@@ -101,5 +104,31 @@ public class GasLimitRangeAndDeltaValidationRuleTest {
     final BlockHeader parent = blockHeaderBuilder.buildHeader();
 
     assertThat(uut.validate(header, parent)).isEqualTo(expectedResult);
+  }
+
+  @ParameterizedTest(name = "parent gas limit {0}, London fork block {1}")
+  @CsvSource({"4096, -1", "30000000, -1", "30000000, 1", "9223372036854775807, -1"})
+  public void maxGasLimitAfterIsTheLargestGasLimitTheRuleAccepts(
+      final long parentGasLimit, final long londonForkBlock) {
+    final Optional<BaseFeeMarket> baseFeeMarket =
+        londonForkBlock < 0 ? Optional.empty() : Optional.of(FeeMarket.london(londonForkBlock));
+    final GasLimitRangeAndDeltaValidationRule rule =
+        new GasLimitRangeAndDeltaValidationRule(1024, Long.MAX_VALUE, baseFeeMarket);
+    final BlockHeader parent = new BlockHeaderTestFixture().gasLimit(parentGasLimit).buildHeader();
+
+    final long max = GasLimitRangeAndDeltaValidationRule.maxGasLimitAfter(parent, 1, baseFeeMarket);
+
+    assertThat(rule.validate(childOf(parent, max, baseFeeMarket), parent)).isTrue();
+    if (max < Long.MAX_VALUE) {
+      assertThat(rule.validate(childOf(parent, max + 1, baseFeeMarket), parent)).isFalse();
+    }
+  }
+
+  private static BlockHeader childOf(
+      final BlockHeader parent, final long gasLimit, final Optional<BaseFeeMarket> baseFeeMarket) {
+    final BlockHeaderTestFixture child =
+        new BlockHeaderTestFixture().number(parent.getNumber() + 1).gasLimit(gasLimit);
+    baseFeeMarket.ifPresent(market -> child.baseFeePerGas(Wei.of(10L)));
+    return child.buildHeader();
   }
 }

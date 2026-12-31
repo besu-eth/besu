@@ -132,7 +132,24 @@ public record EthereumNodeRecord(
    * @return The IP address of the ENR
    */
   static Optional<InetAddress> initIPAddr(final Map<String, Object> fields) {
-    final Object value = fields.get("ip");
+    return toInetAddress(fields.get("ip"));
+  }
+
+  /**
+   * Whether a NodeRecord carries a usable IPv4 or IPv6 address, which {@link
+   * #fromNodeRecord(NodeRecord)} requires. Lets callers skip a record without building one and
+   * catching the resulting exception: DiscV5 keeps records with no address in its table, since it
+   * reaches them at their observed source address.
+   *
+   * @param nodeRecord the NodeRecord to check
+   * @return true if the record has an {@code ip} or {@code ip6} entry that parses as an address
+   */
+  public static boolean hasIpAddress(final NodeRecord nodeRecord) {
+    return toInetAddress(nodeRecord.get(EnrField.IP_V4)).isPresent()
+        || toInetAddress(nodeRecord.get(EnrField.IP_V6)).isPresent();
+  }
+
+  private static Optional<InetAddress> toInetAddress(final Object value) {
     if (value instanceof Bytes ipBytes) {
       try {
         return Optional.of(InetAddress.getByAddress(ipBytes.toArrayUnsafe()));
@@ -162,15 +179,7 @@ public record EthereumNodeRecord(
   }
 
   static Optional<InetAddress> initIPv6Addr(final Map<String, Object> fields) {
-    final Object value = fields.get("ip6");
-    if (value instanceof Bytes ipBytes) {
-      try {
-        return Optional.of(InetAddress.getByAddress(ipBytes.toArrayUnsafe()));
-      } catch (final Exception e) {
-        return Optional.empty();
-      }
-    }
-    return Optional.empty();
+    return toInetAddress(fields.get("ip6"));
   }
 
   static Optional<Integer> initTCPV6(final Map<String, Object> fields) {

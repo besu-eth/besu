@@ -14,8 +14,6 @@
  */
 package org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods;
 
-import static org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType.INTERNAL_ERROR;
-
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.ethereum.api.ApiConfiguration;
 import org.hyperledger.besu.ethereum.api.jsonrpc.RpcMethod;
@@ -89,18 +87,24 @@ public class DebugTraceCall extends AbstractTraceCall {
 
   @Override
   protected Object findResultByParamType(final JsonRpcRequestContext request) {
-    return blockHashParameter(request)
+    final Optional<BlockParameterOrBlockHash> maybeBlockParameter =
+        blockParameterOrBlockHash(request);
+    // BlockParameter cannot read the EIP-1898 {"blockNumber": ...} object.
+    if (maybeBlockParameter.map(BlockParameterOrBlockHash::isNumeric).orElse(false)) {
+      return resultByBlockNumber(request, maybeBlockParameter.get().getNumber().getAsLong());
+    }
+    return maybeBlockParameter
+        .flatMap(BlockParameterOrBlockHash::getHash)
         .map(blockHash -> resultByBlockHash(request, blockHash))
         .orElseGet(() -> super.findResultByParamType(request));
   }
 
-  private Optional<Hash> blockHashParameter(final JsonRpcRequestContext request) {
+  private Optional<BlockParameterOrBlockHash> blockParameterOrBlockHash(
+      final JsonRpcRequestContext request) {
     try {
-      return request
-          .getOptionalParameter(1, BlockParameterOrBlockHash.class)
-          .flatMap(BlockParameterOrBlockHash::getHash);
+      return request.getOptionalParameter(1, BlockParameterOrBlockHash.class);
     } catch (JsonRpcParameterException e) {
-      // Not a hash. blockParameter() parses the value again and reports any error.
+      // blockParameter() parses the value again and reports any error.
       return Optional.empty();
     }
   }
@@ -139,10 +143,9 @@ public class DebugTraceCall extends AbstractTraceCall {
             maybeSimulatorResult.map(
                 result -> {
                   if (result.isInvalid()) {
-                    final JsonRpcError error =
-                        new JsonRpcError(
-                            INTERNAL_ERROR, result.getValidationResult().getErrorMessage());
-                    return new JsonRpcErrorResponse(requestContext.getRequest().getId(), error);
+                    return new JsonRpcErrorResponse(
+                        requestContext.getRequest().getId(),
+                        JsonRpcError.from(result.getValidationResult()));
                   }
 
                   final TransactionTrace transactionTrace =

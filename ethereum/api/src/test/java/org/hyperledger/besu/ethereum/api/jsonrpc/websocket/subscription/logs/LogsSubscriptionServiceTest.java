@@ -18,6 +18,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
@@ -30,6 +31,7 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.FilterParam
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.LogResult;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.Quantity;
 import org.hyperledger.besu.ethereum.api.jsonrpc.websocket.subscription.SubscriptionManager;
+import org.hyperledger.besu.ethereum.chain.BlockAddedEvent;
 import org.hyperledger.besu.ethereum.chain.MutableBlockchain;
 import org.hyperledger.besu.ethereum.core.Block;
 import org.hyperledger.besu.ethereum.core.BlockDataGenerator;
@@ -44,6 +46,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -72,7 +75,7 @@ public class LogsSubscriptionServiceTest {
   @BeforeEach
   public void before() {
     logsSubscriptionService = new LogsSubscriptionService(subscriptionManager);
-    blockchain.observeLogs(logsSubscriptionService);
+    blockchain.observeBlockAdded(logsSubscriptionService);
   }
 
   @Test
@@ -289,6 +292,25 @@ public class LogsSubscriptionServiceTest {
     final ArgumentCaptor<LogResult> captor = ArgumentCaptor.forClass(LogResult.class);
     verify(subscriptionManager, times(0))
         .sendMessage(eq(subscription.getSubscriptionId()), captor.capture());
+  }
+
+  @Test
+  public void logsAreNotStreamedWithoutALogsSubscription() {
+    final AtomicBoolean streamed = new AtomicBoolean();
+    final BlockWithReceipts blockWithReceipts = generateBlock(2, 2, 2);
+
+    logsSubscriptionService.onBlockAdded(
+        BlockAddedEvent.createForDeepChainReorg(
+            blockWithReceipts.getBlock(),
+            blockWithReceipts.getReceipts(),
+            () -> {
+              streamed.set(true);
+              return Stream.empty();
+            },
+            blockchain.getGenesisBlock().getHash()));
+
+    assertThat(streamed).isFalse();
+    verify(subscriptionManager, never()).sendMessage(any(), any());
   }
 
   private void assertLogResultMatches(

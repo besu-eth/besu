@@ -100,7 +100,8 @@ public class EthEstimateGas extends AbstractEstimateGas {
       low = estimateGasUsed;
     }
 
-    var optimisticGasLimit = processEstimateGas(result);
+    // the 64/63 headroom must not push the limit past the bound a transaction can actually use
+    final long optimisticGasLimit = Math.min(processEstimateGas(result), gasLimitUpperBound);
 
     final var optimisticResult =
         simulationFunction.simulate(

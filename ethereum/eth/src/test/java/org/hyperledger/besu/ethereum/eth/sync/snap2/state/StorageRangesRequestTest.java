@@ -27,6 +27,7 @@ import org.hyperledger.besu.ethereum.eth.sync.snap2.net.SyncRequest;
 import org.hyperledger.besu.ethereum.eth.sync.snap2.trie.RangeProofs;
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.MessageData;
 import org.hyperledger.besu.ethereum.rlp.RLP;
+import org.hyperledger.besu.ethereum.rlp.RLPException;
 import org.hyperledger.besu.ethereum.trie.MerkleTrie;
 import org.hyperledger.besu.ethereum.trie.RangeManager;
 import org.hyperledger.besu.ethereum.trie.patricia.SimpleMerklePatriciaTrie;
@@ -116,9 +117,10 @@ class StorageRangesRequestTest {
     final MessageData twoStorages =
         response(List.of(slots(storage, 3), slots(other, 4)), List.of());
 
+    // rejected while decoding, before a storage beyond the requested ones is materialised
     assertThatThrownBy(() -> chunk(RangeManager.MIN_RANGE).decode(twoStorages, peer()))
-        .isInstanceOf(SyncRequest.InvalidResponseException.class)
-        .hasMessageContaining("more storage ranges than requested");
+        .isInstanceOf(RLPException.class)
+        .hasMessageContaining("exceeds the maximum permitted size of 1");
   }
 
   @Test

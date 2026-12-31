@@ -22,11 +22,14 @@ import org.hyperledger.besu.ethereum.core.encoding.receipt.TransactionReceiptEnc
 import org.hyperledger.besu.ethereum.eth.core.Utils;
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.MessageData;
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.RawMessage;
+import org.hyperledger.besu.ethereum.rlp.RLPException;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
 
+import org.apache.tuweni.bytes.Bytes;
 import org.assertj.core.api.Assertions;
 import org.junit.jupiter.api.Test;
 
@@ -69,5 +72,29 @@ public final class ReceiptsMessageTest {
       Assertions.assertThat(readData.next()).isEqualTo(receipts.get(i));
     }
     Assertions.assertThat(readData.hasNext()).isFalse();
+  }
+
+  @Test
+  public void rejectsReceiptsForMoreBlocksThanRequested() {
+    // a list of 1000 empty receipt lists
+    final byte[] emptyLists = new byte[1_000];
+    Arrays.fill(emptyLists, (byte) 0xc0);
+    final ReceiptsMessage message =
+        ReceiptsMessage.createUnsafe(
+            Bytes.concatenate(Bytes.fromHexString("0xf903e8"), Bytes.wrap(emptyLists)));
+
+    Assertions.assertThatThrownBy(() -> message.syncReceipts(2))
+        .isInstanceOf(RLPException.class)
+        .hasMessageContaining("exceeds the maximum permitted size of 2");
+  }
+
+  @Test
+  public void rejectsAlreadyDecodedReceiptsForMoreBlocksThanRequested() {
+    final ReceiptsMessage message = ReceiptsMessage.createUnsafe(Bytes.fromHexString("0xc3c0c0c0"));
+    Assertions.assertThat(message.syncReceipts()).hasSize(3);
+
+    Assertions.assertThatThrownBy(() -> message.syncReceipts(2))
+        .isInstanceOf(RLPException.class)
+        .hasMessageContaining("List of 3 elements exceeds the maximum permitted size of 2");
   }
 }

@@ -21,22 +21,33 @@ import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.evm.EvmSpecVersion;
 import org.hyperledger.besu.evm.fluent.EVMExecutor;
 import org.hyperledger.besu.evm.fluent.EvmSpec;
+import org.hyperledger.besu.evm.internal.EvmConfiguration;
+import org.hyperledger.besu.evm.testutils.TestEvmConfigurations;
 import org.hyperledger.besu.evm.tracing.OpCodeTracerConfigBuilder.OpCodeTracerConfig;
 
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
+import java.math.BigInteger;
+import java.util.List;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.FieldSource;
 
 class StreamingOperationTracerTest {
 
-  @Test
-  void eip3155ModifiedTestCaseStrictTypes() {
+  static final List<EvmConfiguration> EVM_CONFIGURATIONS =
+      List.of(TestEvmConfigurations.EVM_V1, TestEvmConfigurations.EVM_V2);
+
+  @ParameterizedTest
+  @FieldSource("EVM_CONFIGURATIONS")
+  void eip3155ModifiedTestCaseStrictTypes(final EvmConfiguration evmConfiguration) {
 
     ByteArrayOutputStream baos = new ByteArrayOutputStream();
     PrintStream out = new PrintStream(baos);
-    var executor = new EVMExecutor(EvmSpec.evmSpec(EvmSpecVersion.ISTANBUL));
+    var executor =
+        new EVMExecutor(EvmSpec.evmSpec(EvmSpecVersion.ISTANBUL, BigInteger.ONE, evmConfiguration));
     StreamingOperationTracer tracer =
         new StreamingOperationTracer(
             out,
@@ -82,12 +93,14 @@ class StreamingOperationTracerTest {
                         """);
   }
 
-  @Test
-  void eip3155ModifiedTestCase() {
+  @ParameterizedTest
+  @FieldSource("EVM_CONFIGURATIONS")
+  void eip3155ModifiedTestCase(final EvmConfiguration evmConfiguration) {
 
     ByteArrayOutputStream baos = new ByteArrayOutputStream();
     PrintStream out = new PrintStream(baos);
-    var executor = new EVMExecutor(EvmSpec.evmSpec(EvmSpecVersion.ISTANBUL));
+    var executor =
+        new EVMExecutor(EvmSpec.evmSpec(EvmSpecVersion.ISTANBUL, BigInteger.ONE, evmConfiguration));
     StreamingOperationTracer tracer =
         new StreamingOperationTracer(
             out,

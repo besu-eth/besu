@@ -304,7 +304,7 @@ public final class HeaderBackfill {
         "Header segment {} to {} is missing or on another chain, fetching it by hash",
         fetched.segment().high(),
         fetched.segment().low());
-    return chainByHash(expected, fetched.segment().low());
+    return chainByHash(expected, lowestTrusted.getNumber() - 1, fetched.segment().low());
   }
 
   private void throwIfStopped() {
@@ -317,10 +317,12 @@ public final class HeaderBackfill {
     return new CancellationException("header download stopped");
   }
 
-  // the trusted chain from the header with this hash down to low, highest first
-  private List<BlockHeader> chainByHash(final Hash hash, final long low) {
+  // the trusted chain from the header with this hash and number down to low, highest first
+  private List<BlockHeader> chainByHash(final Hash hash, final long number, final long low) {
     final CompletableFuture<List<BlockHeader>> chain =
-        fetcher.byHash(hash, Priority.HEADERS).thenCompose(header -> descendingFrom(header, low));
+        fetcher
+            .byHash(hash, Priority.HEADERS, number)
+            .thenCompose(header -> descendingFrom(header, low));
     // get rather than join, which the interrupt of a stop does not end
     try {
       return chain.get();

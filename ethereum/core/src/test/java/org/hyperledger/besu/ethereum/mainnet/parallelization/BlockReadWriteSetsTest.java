@@ -25,6 +25,7 @@ import org.hyperledger.besu.ethereum.mainnet.parallelization.BlockReadWriteSets.
 import org.hyperledger.besu.ethereum.mainnet.parallelization.BlockReadWriteSets.RawWrite;
 import org.hyperledger.besu.ethereum.mainnet.parallelization.BlockReadWriteSets.Read;
 import org.hyperledger.besu.ethereum.mainnet.parallelization.BlockReadWriteSets.ReadWriteSet;
+import org.hyperledger.besu.ethereum.mainnet.parallelization.BlockReadWriteSets.Refresh;
 import org.hyperledger.besu.ethereum.mainnet.parallelization.BlockReadWriteSets.Write;
 import org.hyperledger.besu.ethereum.processing.TransactionProcessingResult;
 import org.hyperledger.besu.ethereum.trie.common.MptStorageRootStrategy;
@@ -73,7 +74,24 @@ class BlockReadWriteSetsTest {
       final Write[] writes,
       final Set<Address> cleared,
       final boolean refreshed) {
-    return new ReadWriteSet(null, reads, writes, cleared, refreshed);
+    return new ReadWriteSet(null, reads, writes, cleared, refreshed, false);
+  }
+
+  /** A chain member that read the slot at {@code read} (parent 10) and left it at {@code write}. */
+  private static ReadWriteSet chainMember(final long read, final long write) {
+    return new ReadWriteSet(
+        null,
+        new Read[] {new Read(SLOT, v(read), v(10))},
+        new Write[] {new Write(SLOT, v(write))},
+        Set.of(),
+        false,
+        true);
+  }
+
+  /** The position the take returns, or -1 if it returns none. */
+  private static int take(final BlockReadWriteSets readWriteSets) {
+    final Refresh refresh = readWriteSets.takeInvalidated();
+    return refresh == null ? -1 : refresh.position();
   }
 
   @Test
@@ -83,8 +101,8 @@ class BlockReadWriteSetsTest {
 
     readWriteSets.store(0, readWrite(10, 10, 11), true);
 
-    assertThat(readWriteSets.takeInvalidated(-1)).isEqualTo(1);
-    assertThat(readWriteSets.takeInvalidated(-1)).isEqualTo(-1);
+    assertThat(take(readWriteSets)).isEqualTo(1);
+    assertThat(take(readWriteSets)).isEqualTo(-1);
   }
 
   @Test
@@ -94,7 +112,7 @@ class BlockReadWriteSetsTest {
 
     readWriteSets.store(1, readWrite(10, 10, 11), true);
 
-    assertThat(readWriteSets.takeInvalidated(-1)).isEqualTo(1);
+    assertThat(take(readWriteSets)).isEqualTo(1);
   }
 
   @Test
@@ -104,7 +122,7 @@ class BlockReadWriteSetsTest {
 
     readWriteSets.store(1, readWrite(10, 11, 12), true);
 
-    assertThat(readWriteSets.takeInvalidated(-1)).isEqualTo(-1);
+    assertThat(take(readWriteSets)).isEqualTo(-1);
   }
 
   @Test
@@ -113,12 +131,12 @@ class BlockReadWriteSetsTest {
     // predicted to leave 11, which the reader read
     readWriteSets.store(0, readWrite(10, 10, 11), true);
     readWriteSets.store(1, readWrite(10, 11, 12), true);
-    assertThat(readWriteSets.takeInvalidated(-1)).isEqualTo(-1);
+    assertThat(take(readWriteSets)).isEqualTo(-1);
 
     readWriteSets.reportExecuted(0, List.of(new RawWrite(CONTRACT, KEY, v(50))), Set.of());
     readWriteSets.applyReported();
 
-    assertThat(readWriteSets.takeInvalidated(-1)).isEqualTo(1);
+    assertThat(take(readWriteSets)).isEqualTo(1);
   }
 
   @Test
@@ -131,11 +149,11 @@ class BlockReadWriteSetsTest {
     readWriteSets.reportTaken(0, taken);
     readWriteSets.applyReported();
 
-    assertThat(readWriteSets.takeInvalidated(-1)).isEqualTo(-1);
+    assertThat(take(readWriteSets)).isEqualTo(-1);
 
     // a later reader still sees what the taken transaction wrote
     readWriteSets.store(2, readWrite(10, 10, 11), true);
-    assertThat(readWriteSets.takeInvalidated(-1)).isEqualTo(2);
+    assertThat(take(readWriteSets)).isEqualTo(2);
   }
 
   @Test
@@ -147,7 +165,7 @@ class BlockReadWriteSetsTest {
     assertThat(readWriteSets.store(1, readWrite(10, 10, 11), false)).isFalse();
 
     readWriteSets.store(0, readWrite(10, 10, 11), true);
-    assertThat(readWriteSets.takeInvalidated(-1)).isEqualTo(-1);
+    assertThat(take(readWriteSets)).isEqualTo(-1);
   }
 
   @Test
@@ -165,46 +183,52 @@ class BlockReadWriteSetsTest {
   void seedsAreTheValuesTheWritesBeforeLeave() {
     final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(3);
     readWriteSets.store(0, readWrite(10, 10, 11), true);
-    final ReadWriteSet reader = readWrite(10, 10, 11);
-    readWriteSets.store(1, reader, true);
+    readWriteSets.store(1, readWrite(10, 10, 11), true);
 
-    final Map<Address, Map<StorageSlotKey, UInt256>> seeds = readWriteSets.seedsFor(1, reader);
+    final Refresh refresh = readWriteSets.takeInvalidated();
 
-    assertThat(seeds).containsOnlyKeys(CONTRACT);
-    assertThat(seeds.get(CONTRACT)).containsExactly(Map.entry(SLOT.slot(), v(11)));
+    assertThat(refresh.position()).isEqualTo(1);
+    assertThat(refresh.seeds()).containsExactly(Map.entry(CONTRACT, Map.of(SLOT.slot(), v(11))));
   }
 
   @Test
-  void noSeedsWhenNothingMoved() {
+  void aPositionWhoseReadsHoldAgainIsNoLongerInvalidated() {
     final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(3);
     readWriteSets.store(0, readWrite(10, 10, 11), true);
-    final ReadWriteSet reader = readWrite(10, 11, 12);
-    readWriteSets.store(1, reader, true);
+    // read 10 where 0 leaves 11, and write 12
+    readWriteSets.store(1, readWrite(10, 10, 12), true);
+    // read 11 where 1 leaves 12
+    readWriteSets.store(2, readWrite(10, 11, 13), true);
 
-    assertThat(readWriteSets.seedsFor(1, reader)).isNull();
+    // 0 refreshed onto the parent's 10, which 1 read
+    readWriteSets.store(0, readWrite(10, 10, 10), false);
+
+    assertThat(take(readWriteSets)).as("1 holds again, so 2 no longer waits").isEqualTo(2);
+    assertThat(take(readWriteSets)).isEqualTo(-1);
   }
 
   @Test
   void aRefreshedReadWriteSetReadingASeedWhoseWriterIsGoneMoves() {
     final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(3);
     // refreshed on 11, which no transaction before it writes any more: the slot is at the parent's
-    final ReadWriteSet refreshed =
-        readWriteSet(new Read[] {new Read(SLOT, v(11), v(10))}, new Write[0], Set.of(), true);
-    readWriteSets.store(1, refreshed, false);
+    readWriteSets.store(
+        1,
+        readWriteSet(new Read[] {new Read(SLOT, v(11), v(10))}, new Write[0], Set.of(), true),
+        false);
 
-    assertThat(readWriteSets.takeInvalidated(-1)).isEqualTo(1);
-    assertThat(readWriteSets.seedsFor(1, refreshed)).isEmpty();
+    final Refresh refresh = readWriteSets.takeInvalidated();
+
+    assertThat(refresh.position()).isEqualTo(1);
+    assertThat(refresh.seeds()).isEmpty();
   }
 
   @Test
   void aClearedAccountIsNotTrackedAndItsReadersAreNotRefreshed() {
     final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(3);
     readWriteSets.store(0, readWriteSet(new Read[0], new Write[0], Set.of(CONTRACT), false), true);
-    final ReadWriteSet reader = readWrite(10, 10, 11);
-    readWriteSets.store(1, reader, true);
+    readWriteSets.store(1, readWrite(10, 10, 11), true);
 
-    assertThat(readWriteSets.takeInvalidated(-1)).isEqualTo(-1);
-    assertThat(readWriteSets.seedsFor(1, reader)).isNull();
+    assertThat(take(readWriteSets)).isEqualTo(-1);
   }
 
   @Test
@@ -215,17 +239,16 @@ class BlockReadWriteSetsTest {
       readWriteSets.store(i, readWrite(10, 10 + i, 11 + i), true);
     }
 
-    final ReadWriteSet reader = readWrite(10, 10, 11);
-    readWriteSets.store(writers, reader, true);
+    readWriteSets.store(writers, readWrite(10, 10, 11), true);
 
-    assertThat(readWriteSets.seedsFor(writers, reader)).isNull();
+    assertThat(readWriteSets.seedFor(writers, CONTRACT, SLOT.slot())).isNull();
   }
 
   @Test
-  void invalidatedPositionsAreTakenInBlockOrderAfterTheGivenOne() {
+  void invalidatedPositionsAreTakenInBlockOrderAfterTheOneBlockProcessingReachesNext() {
     final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(5);
     readWriteSets.store(1, readWrite(10, 10, 11), true);
-    readWriteSets.store(2, readWrite(10, 10, 11), true);
+    readWriteSets.store(2, readWrite(10, 10, 10), true);
     readWriteSets.store(
         3,
         readWriteSet(
@@ -236,9 +259,13 @@ class BlockReadWriteSetsTest {
         true);
     readWriteSets.store(0, readWrite(10, 10, 11), true);
 
-    // block processing is at 1: the next one, 2, is left to it
-    assertThat(readWriteSets.takeInvalidated(2)).isEqualTo(3);
-    assertThat(readWriteSets.takeInvalidated(2)).isEqualTo(-1);
+    // block processing executed 1 and is at it: the next one, 2, is left to it
+    readWriteSets.blockProcessingReached(1);
+    readWriteSets.reportExecuted(1, List.of(new RawWrite(CONTRACT, KEY, v(11))), Set.of());
+    readWriteSets.applyReported();
+
+    assertThat(take(readWriteSets)).isEqualTo(3);
+    assertThat(take(readWriteSets)).isEqualTo(-1);
   }
 
   @Test
@@ -247,7 +274,7 @@ class BlockReadWriteSetsTest {
     readWriteSets.store(0, readWrite(10, 10, 11), true);
     readWriteSets.store(1, readWrite(10, 11, 12), true);
     readWriteSets.store(2, readWrite(10, 12, 13), true);
-    assertThat(readWriteSets.takeInvalidated(-1)).isEqualTo(-1);
+    assertThat(take(readWriteSets)).isEqualTo(-1);
 
     // position 1 refreshed onto another value: the reader after it relied on its old write
     readWriteSets.store(
@@ -259,7 +286,7 @@ class BlockReadWriteSetsTest {
             true),
         false);
 
-    assertThat(readWriteSets.takeInvalidated(-1)).isEqualTo(2);
+    assertThat(take(readWriteSets)).isEqualTo(2);
   }
 
   @Test
@@ -268,8 +295,8 @@ class BlockReadWriteSetsTest {
     readWriteSets.store(0, readWrite(10, 10, 11), true);
     final ReadWriteSet run = readWrite(10, 11, 12);
     readWriteSets.store(1, run, true);
-    final ReadWriteSet reader = readWrite(10, 12, 13);
-    readWriteSets.store(2, reader, true);
+    // read 12 where 1 leaves 12
+    readWriteSets.store(2, readWrite(10, 12, 13), true);
 
     // block processing takes the run while a refresh of it ends
     readWriteSets.reportTaken(1, run);
@@ -284,8 +311,7 @@ class BlockReadWriteSetsTest {
     readWriteSets.applyReported();
 
     assertThat(readWriteSets.latest(1)).isNull();
-    // the reader read what the taken run left
-    assertThat(readWriteSets.seedsFor(2, reader)).isNull();
+    assertThat(take(readWriteSets)).as("2 read what the taken run left").isEqualTo(-1);
   }
 
   @Test
@@ -300,43 +326,41 @@ class BlockReadWriteSetsTest {
 
     final List<Integer> taken = new ArrayList<>();
     int position;
-    while ((position = readWriteSets.takeInvalidated(-1)) >= 0) {
+    while ((position = take(readWriteSets)) >= 0) {
       taken.add(position);
     }
 
     assertThat(taken).hasSize(BlockReadWriteSets.MAX_INDEXED_PER_SLOT).doesNotContain(readers);
-    assertThat(readWriteSets.seedsFor(readers, readWriteSets.latest(readers)))
-        .containsExactly(Map.entry(CONTRACT, Map.of(SLOT.slot(), v(11))));
+    assertThat(readWriteSets.seedFor(readers, CONTRACT, SLOT.slot())).isEqualTo(v(11));
   }
 
   @Test
   void aPredictedWriteThatExecutionDoesNotMakeLeavesItsReadersOnTheParentsValue() {
     final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(3);
     readWriteSets.store(0, readWrite(10, 10, 11), true);
-    final ReadWriteSet reader = readWrite(10, 11, 12);
-    readWriteSets.store(1, reader, true);
+    readWriteSets.store(1, readWrite(10, 11, 12), true);
 
     readWriteSets.reportExecuted(0, List.of(), Set.of());
     readWriteSets.applyReported();
 
-    assertThat(readWriteSets.takeInvalidated(-1)).isEqualTo(1);
-    assertThat(readWriteSets.seedsFor(1, reader)).isEmpty();
+    final Refresh refresh = readWriteSets.takeInvalidated();
+    assertThat(refresh.position()).isEqualTo(1);
+    assertThat(refresh.seeds()).isEmpty();
   }
 
   @Test
   void anAccountAnExecutedTransactionClearedIsNoLongerTracked() {
     final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(3);
     readWriteSets.store(0, readWrite(10, 10, 11), true);
-    final ReadWriteSet reader = readWrite(10, 11, 12);
-    readWriteSets.store(2, reader, true);
+    readWriteSets.store(2, readWrite(10, 11, 12), true);
 
     readWriteSets.reportExecuted(0, List.of(new RawWrite(CONTRACT, KEY, v(50))), Set.of());
     readWriteSets.reportExecuted(1, List.of(), Set.of(CONTRACT));
     readWriteSets.applyReported();
 
-    // the write at 0 replaced the one the reader read before the clear untracked the account
-    assertThat(readWriteSets.takeInvalidated(-1)).isEqualTo(2);
-    assertThat(readWriteSets.seedsFor(2, reader)).isNull();
+    // the write at 0 replaced the one the reader read, but the clear untracked the account
+    assertThat(take(readWriteSets)).as("its slot gets no seed").isEqualTo(-1);
+    assertThat(readWriteSets.seedFor(2, CONTRACT, SLOT.slot())).isNull();
   }
 
   @Test
@@ -349,7 +373,7 @@ class BlockReadWriteSetsTest {
 
     readWriteSets.store(0, readWrite(10, 10, 20), false);
 
-    assertThat(readWriteSets.takeInvalidated(-1)).isEqualTo(-1);
+    assertThat(take(readWriteSets)).isEqualTo(-1);
   }
 
   @Test
@@ -361,29 +385,53 @@ class BlockReadWriteSetsTest {
       readWriteSets.store(i, readWrite(10, 10, 10), true);
     }
 
-    for (int i = 0; i < BlockReadWriteSets.MAX_REFRESHES_PER_BLOCK; i++) {
-      final int position = readWriteSets.takeInvalidated(-1);
-      assertThat(readWriteSets.seedsFor(position, readWriteSets.latest(position))).isNotNull();
-      readWriteSets.refreshStarts();
+    for (int i = 1; i <= BlockReadWriteSets.MAX_REFRESHES_PER_BLOCK; i++) {
+      assertThat(take(readWriteSets)).isEqualTo(i);
     }
 
-    assertThat(readWriteSets.takeInvalidated(-1)).isEqualTo(-1);
+    assertThat(take(readWriteSets)).isEqualTo(-1);
   }
 
   @Test
-  void seedsAloneCountNoRefresh() {
+  void aPositionWhoseReadsHoldAgainCountsNoRefresh() {
     final int readers = BlockReadWriteSets.MAX_REFRESHES_PER_BLOCK + 1;
-    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(readers + 1);
-    readWriteSets.store(0, readWrite(10, 10, 11), true);
+    final int first = readers + 1;
+    final int second = readers + 2;
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(second + 1);
+    final Write[] writes = new Write[readers];
     for (int i = 1; i <= readers; i++) {
-      readWriteSets.store(i, readWrite(10, 10, 10), true);
+      writes[i - 1] = new Write(cell(100 + i), v(11));
     }
+    readWriteSets.store(0, readWriteSet(new Read[0], writes, Set.of(), false), true);
+    // each read a slot of its own at the parent's 10, where 0 leaves 11
+    for (int i = 1; i <= readers; i++) {
+      readWriteSets.store(
+          i,
+          readWriteSet(
+              new Read[] {new Read(cell(100 + i), v(10), v(10))}, new Write[0], Set.of(), false),
+          true);
+    }
+    readWriteSets.store(
+        first,
+        readWriteSet(new Read[] {new Read(OTHER_SLOT, v(5), v(5))}, new Write[0], Set.of(), false),
+        true);
+    readWriteSets.store(
+        second,
+        readWriteSet(new Read[] {new Read(cell(3), v(5), v(5))}, new Write[0], Set.of(), false),
+        true);
 
-    // block processing reached each of them before its refresh started
-    for (int i = 1; i <= readers; i++) {
-      assertThat(readWriteSets.takeInvalidated(-1)).isEqualTo(i);
-      assertThat(readWriteSets.seedsFor(i, readWriteSets.latest(i))).isNotNull();
-    }
+    // 0 refreshed: it leaves the readers' slots at the parent's 10 and writes the last two's
+    readWriteSets.store(
+        0,
+        readWriteSet(
+            new Read[0],
+            new Write[] {new Write(OTHER_SLOT, v(6)), new Write(cell(3), v(6))},
+            Set.of(),
+            true),
+        false);
+
+    assertThat(take(readWriteSets)).isEqualTo(first);
+    assertThat(take(readWriteSets)).isEqualTo(second);
   }
 
   @Test
@@ -492,7 +540,17 @@ class BlockReadWriteSetsTest {
     final ReadWriteSet readWriteSet = ReadWriteSet.of(context(run, predecessor), null);
 
     assertThat(readWriteSet.cleared).isEmpty();
-    assertThat(readWriteSet.refreshable).isTrue();
+  }
+
+  @Test
+  void aChainMembersReadWriteSetIsNotRefreshable() {
+    final BonsaiWorldStateUpdateAccumulator predecessor = accumulator();
+    putSlot(predecessor, CONTRACT, 1, 0, 11);
+    final BonsaiWorldStateUpdateAccumulator run = chainedOn(predecessor);
+    putSlot(run, CONTRACT, 2, 0, 12);
+
+    assertThat(ReadWriteSet.of(context(run, predecessor), null).refreshable).isFalse();
+    assertThat(ReadWriteSet.of(context(predecessor, null), null).refreshable).isTrue();
   }
 
   @Test
@@ -518,6 +576,203 @@ class BlockReadWriteSetsTest {
 
     assertThat(readWriteSet.reads).containsExactly(new Read(cell(1), v(5), v(5)));
     assertThat(readWriteSet.writes).containsExactly(new Write(cell(1), UInt256.ZERO));
+  }
+
+  @Test
+  void aReaderWhoseWriterIsRefreshedIsTakenOnceTheRefreshEnds() {
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(4);
+    readWriteSets.store(0, readWrite(10, 10, 11), true);
+    // read the parent's 10 where 0 leaves 11: invalidated, and writes 12
+    readWriteSets.store(1, readWrite(10, 10, 12), true);
+    // read 11 where 1 leaves 12: invalidated, and its writer 1 is invalidated too
+    readWriteSets.store(2, readWrite(10, 11, 13), true);
+
+    assertThat(take(readWriteSets)).isEqualTo(1);
+    assertThat(take(readWriteSets)).as("1 is refreshed").isEqualTo(-1);
+
+    readWriteSets.refreshEnds(1);
+    assertThat(take(readWriteSets)).isEqualTo(2);
+  }
+
+  @Test
+  void aReaderWhoseWriterWaitsForARefreshIsSkipped() {
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(4);
+    // read slot 3 at 7 where the parent has 5: invalidated, and writes 11 over the parent's 10
+    readWriteSets.store(
+        1,
+        readWriteSet(
+            new Read[] {new Read(cell(3), v(7), v(5))},
+            new Write[] {new Write(SLOT, v(11))},
+            Set.of(),
+            false),
+        true);
+    // read the parent's 10 where 1 leaves 11, and writes 6 over the parent's 5
+    readWriteSets.store(
+        2,
+        readWriteSet(
+            new Read[] {new Read(SLOT, v(10), v(10)), new Read(OTHER_SLOT, v(5), v(5))},
+            new Write[] {new Write(OTHER_SLOT, v(6))},
+            Set.of(),
+            false),
+        true);
+    // read the parent's 5 where 2 leaves 6
+    readWriteSets.store(
+        3,
+        readWriteSet(new Read[] {new Read(OTHER_SLOT, v(5), v(5))}, new Write[0], Set.of(), false),
+        true);
+
+    assertThat(take(readWriteSets)).isEqualTo(1);
+    assertThat(take(readWriteSets)).as("1 is refreshed, 2 waits").isEqualTo(-1);
+
+    readWriteSets.refreshEnds(1);
+    assertThat(take(readWriteSets)).isEqualTo(2);
+    readWriteSets.refreshEnds(2);
+    assertThat(take(readWriteSets)).isEqualTo(3);
+  }
+
+  @Test
+  void aWriterBlockProcessingReachedIsSettledOnceItsReportIsIndexed() {
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(4);
+    readWriteSets.store(0, readWrite(10, 10, 11), true);
+    readWriteSets.store(1, readWrite(10, 10, 12), true);
+    // read 11 where 1 leaves 12
+    readWriteSets.store(3, readWrite(10, 11, 13), true);
+    assertThat(take(readWriteSets)).isEqualTo(1);
+
+    readWriteSets.blockProcessingReached(1);
+    assertThat(take(readWriteSets)).as("1 can still write another value").isEqualTo(-1);
+
+    // block processing executed 1 itself, which wrote 14 where its run wrote 12
+    readWriteSets.reportExecuted(1, List.of(new RawWrite(CONTRACT, KEY, v(14))), Set.of());
+    readWriteSets.applyReported();
+
+    assertThat(take(readWriteSets)).isEqualTo(3);
+  }
+
+  @Test
+  void aWriterLeftToBlockProcessingKeepsItsReadersWaitingForItsReport() {
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(4);
+    readWriteSets.store(0, readWrite(10, 10, 11), true);
+    // read 10 where 0 leaves 11, and write 12
+    readWriteSets.store(1, readWrite(10, 10, 12), true);
+    // read 10 where 1 leaves 12
+    readWriteSets.store(2, readWrite(10, 10, 10), true);
+    readWriteSets.store(3, readWrite(10, 10, 10), true);
+    readWriteSets.blockProcessingReached(0);
+
+    assertThat(take(readWriteSets)).as("1 is left to block processing").isEqualTo(-1);
+
+    readWriteSets.blockProcessingReached(1);
+    readWriteSets.reportExecuted(1, List.of(new RawWrite(CONTRACT, KEY, v(14))), Set.of());
+    readWriteSets.applyReported();
+
+    assertThat(take(readWriteSets)).isEqualTo(3);
+  }
+
+  @Test
+  void aPositionInvalidatedAgainDuringItsRefreshIsTakenAgainOnceItEnds() {
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(3);
+    readWriteSets.store(0, readWrite(10, 10, 11), true);
+    // read 10 where 0 leaves 11
+    readWriteSets.store(1, readWrite(10, 10, 10), true);
+    assertThat(take(readWriteSets)).isEqualTo(1);
+
+    // 0 refreshed onto 12 while 1 is refreshed from 11
+    readWriteSets.store(
+        0,
+        readWriteSet(
+            new Read[] {new Read(SLOT, v(10), v(10))},
+            new Write[] {new Write(SLOT, v(12))},
+            Set.of(),
+            true),
+        false);
+    assertThat(take(readWriteSets)).as("1 is refreshed").isEqualTo(-1);
+
+    readWriteSets.refreshEnds(1);
+    assertThat(take(readWriteSets)).isEqualTo(1);
+  }
+
+  @Test
+  void aChainMemberStaysInvalidatedAndItsReadersWaitForItsReport() {
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(3);
+    readWriteSets.store(0, readWrite(10, 10, 11), true);
+    // read 10 where 0 leaves 11, and write 12
+    readWriteSets.store(1, chainMember(10, 12), true);
+    // read 10 where 1 leaves 12
+    readWriteSets.store(2, readWrite(10, 10, 10), true);
+
+    assertThat(take(readWriteSets)).as("1 is not refreshed, 2 waits").isEqualTo(-1);
+
+    readWriteSets.reportExecuted(1, List.of(new RawWrite(CONTRACT, KEY, v(13))), Set.of());
+    readWriteSets.applyReported();
+
+    assertThat(take(readWriteSets)).isEqualTo(2);
+  }
+
+  @Test
+  void aPositionThatReadASlotNoLongerTrackedIsNotTaken() {
+    final Address other = Address.fromHexString("0x0000000000000000000000000000000000000ca7");
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(3);
+    readWriteSets.store(0, readWrite(10, 10, 11), true);
+    // clears the other account's storage, whose slots are no longer tracked
+    readWriteSets.store(1, readWriteSet(new Read[0], new Write[0], Set.of(other), false), true);
+    // read 10 where 0 leaves 11, and a slot of the other account
+    readWriteSets.store(
+        2,
+        readWriteSet(
+            new Read[] {
+              new Read(SLOT, v(10), v(10)), new Read(new Cell(other, slotKey(1)), v(5), v(5))
+            },
+            new Write[0],
+            Set.of(),
+            false),
+        true);
+
+    assertThat(take(readWriteSets)).isEqualTo(-1);
+  }
+
+  @Test
+  void theChangesMoveOnForWhatAWaitingWorkerCanDo() {
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(3);
+    readWriteSets.store(0, readWrite(10, 10, 11), true);
+
+    long seen = readWriteSets.changeCount();
+    readWriteSets.store(1, readWrite(10, 10, 10), true);
+    assertThat(readWriteSets.changeCount()).as("1 invalidated").isGreaterThan(seen);
+
+    assertThat(take(readWriteSets)).isEqualTo(1);
+    seen = readWriteSets.changeCount();
+    readWriteSets.refreshEnds(1);
+    assertThat(readWriteSets.changeCount()).as("1's refresh ended").isGreaterThan(seen);
+
+    seen = readWriteSets.changeCount();
+    readWriteSets.reportExecuted(0, List.of(), Set.of());
+    assertThat(readWriteSets.changeCount()).as("0 executed").isGreaterThan(seen);
+
+    seen = readWriteSets.changeCount();
+    readWriteSets.finish();
+    assertThat(readWriteSets.changeCount()).as("the block ended").isGreaterThan(seen);
+  }
+
+  @Test
+  void aSlotsSeedIsTheValueTheWritersBeforeLeave() {
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(4);
+    readWriteSets.store(0, readWrite(10, 10, 11), true);
+    readWriteSets.store(2, readWrite(10, 11, 13), true);
+
+    assertThat(readWriteSets.seedFor(0, CONTRACT, SLOT.slot())).isNull();
+    assertThat(readWriteSets.seedFor(1, CONTRACT, SLOT.slot())).isEqualTo(v(11));
+    assertThat(readWriteSets.seedFor(3, CONTRACT, SLOT.slot())).isEqualTo(v(13));
+    assertThat(readWriteSets.seedFor(3, CONTRACT, OTHER_SLOT.slot())).isNull();
+  }
+
+  @Test
+  void aSlotOfAClearedAccountHasNoSeed() {
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(3);
+    readWriteSets.store(0, readWrite(10, 10, 11), true);
+    readWriteSets.store(1, readWriteSet(new Read[0], new Write[0], Set.of(CONTRACT), false), true);
+
+    assertThat(readWriteSets.seedFor(2, CONTRACT, SLOT.slot())).isNull();
   }
 
   private static Cell cell(final long slot) {

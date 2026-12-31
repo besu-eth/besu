@@ -20,6 +20,7 @@ import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import org.apache.tuweni.bytes.Bytes;
+import org.jspecify.annotations.Nullable;
 
 /**
  * A VM test case specification.
@@ -33,7 +34,7 @@ public class VMReferenceTestCaseSpec {
   private final EnvironmentInformation exec;
 
   /** The VM output. */
-  private final Bytes out;
+  @Nullable private final Bytes out;
 
   private final long finalGas;
 
@@ -41,7 +42,7 @@ public class VMReferenceTestCaseSpec {
 
   private final boolean exceptionalHaltExpected;
 
-  private final ReferenceTestWorldState finalWorldState;
+  @Nullable private final ReferenceTestWorldState finalWorldState;
 
   @JsonCreator
   public VMReferenceTestCaseSpec(
@@ -94,7 +95,7 @@ public class VMReferenceTestCaseSpec {
    *
    * @return The final world state to use when setting up the test.
    */
-  public WorldState getFinalWorldState() {
+  public @Nullable WorldState getFinalWorldState() {
     return finalWorldState;
   }
 
@@ -107,7 +108,7 @@ public class VMReferenceTestCaseSpec {
    *
    * @return The expected VM return value.
    */
-  public Bytes getOut() {
+  public @Nullable Bytes getOut() {
     return out;
   }
 

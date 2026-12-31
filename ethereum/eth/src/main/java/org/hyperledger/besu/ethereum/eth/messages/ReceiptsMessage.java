@@ -19,6 +19,7 @@ import org.hyperledger.besu.ethereum.core.encoding.receipt.SyncTransactionReceip
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.AbstractMessageData;
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.MessageData;
 import org.hyperledger.besu.ethereum.rlp.BytesValueRLPInput;
+import org.hyperledger.besu.ethereum.rlp.RLPException;
 import org.hyperledger.besu.ethereum.rlp.RLPInput;
 
 import java.util.ArrayList;
@@ -68,20 +69,46 @@ public class ReceiptsMessage extends AbstractMessageData {
     return EthProtocolMessages.RECEIPTS;
   }
 
+  /**
+   * Decodes the receipts of this message without bounding for how many blocks it may hold. Only for
+   * messages that were not received from a peer.
+   *
+   * @return the receipts, per block
+   */
   public List<List<SyncTransactionReceipt>> syncReceipts() {
+    return syncReceipts(Integer.MAX_VALUE);
+  }
+
+  /**
+   * Decodes the receipts of this message, rejecting it before materialising any receipt list when
+   * it holds receipts for more than {@code maxBlocks} blocks.
+   *
+   * @param maxBlocks the number of blocks whose receipts were requested
+   * @return the receipts, per block
+   * @throws RLPException if the message is malformed or holds more than {@code maxBlocks} receipt
+   *     lists
+   */
+  public List<List<SyncTransactionReceipt>> syncReceipts(final int maxBlocks) {
     if (syncReceiptsByBlock == null) {
-      deserialize();
+      deserialize(maxBlocks);
+    } else if (syncReceiptsByBlock.size() > maxBlocks) {
+      // decoded earlier under a looser bound
+      throw new RLPException(
+          String.format(
+              "List of %d elements exceeds the maximum permitted size of %d",
+              syncReceiptsByBlock.size(), maxBlocks));
     }
     return syncReceiptsByBlock;
   }
 
-  protected void deserialize() {
+  protected void deserialize(final int maxBlocks) {
     final RLPInput input = new BytesValueRLPInput(data, false);
-    deserializeReceiptLists(input);
+    deserializeReceiptLists(input, maxBlocks);
   }
 
-  protected void deserializeReceiptLists(final RLPInput input) {
-    final List<List<SyncTransactionReceipt>> receiptsByBlock = new ArrayList<>(input.enterList());
+  protected void deserializeReceiptLists(final RLPInput input, final int maxBlocks) {
+    final List<List<SyncTransactionReceipt>> receiptsByBlock =
+        new ArrayList<>(input.enterList(maxBlocks));
     while (input.nextIsList()) {
       final int setSize = input.enterList();
       final List<SyncTransactionReceipt> receiptSet = new ArrayList<>(setSize);

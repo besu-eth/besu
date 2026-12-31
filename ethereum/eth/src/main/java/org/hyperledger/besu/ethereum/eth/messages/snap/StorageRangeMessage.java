@@ -18,6 +18,7 @@ import org.hyperledger.besu.ethereum.p2p.rlpx.wire.AbstractSnapMessageData;
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.MessageData;
 import org.hyperledger.besu.ethereum.rlp.BytesValueRLPInput;
 import org.hyperledger.besu.ethereum.rlp.BytesValueRLPOutput;
+import org.hyperledger.besu.ethereum.rlp.RLPException;
 import org.hyperledger.besu.ethereum.rlp.RLPInput;
 
 import java.util.List;
@@ -72,7 +73,27 @@ public final class StorageRangeMessage extends AbstractSnapMessageData {
     return SnapV1.STORAGE_RANGE;
   }
 
+  /**
+   * Decodes the storage ranges of this message without bounding how many it may hold. Only for
+   * messages that were not received from a peer.
+   *
+   * @param withRequestId whether the message is prefixed with a request id
+   * @return the decoded storage ranges and proof
+   */
   public SlotRangeData slotsData(final boolean withRequestId) {
+    return slotsData(withRequestId, Integer.MAX_VALUE);
+  }
+
+  /**
+   * Decodes the storage ranges of this message, rejecting it before materialising any range when it
+   * holds more than {@code maxAccounts} of them.
+   *
+   * @param withRequestId whether the message is prefixed with a request id
+   * @param maxAccounts the number of accounts whose storage was requested
+   * @return the decoded storage ranges and proof
+   * @throws RLPException if the message is malformed or holds more than {@code maxAccounts} ranges
+   */
+  public SlotRangeData slotsData(final boolean withRequestId, final int maxAccounts) {
     final ArrayDeque<NavigableMap<Bytes32, Bytes>> slots = new ArrayDeque<>();
     final ArrayDeque<Bytes> proofs = new ArrayDeque<>();
     final RLPInput input = new BytesValueRLPInput(data, false);
@@ -80,17 +101,19 @@ public final class StorageRangeMessage extends AbstractSnapMessageData {
 
     if (withRequestId) input.skipNext();
 
-    input.readList(
-        accountRlpInput -> {
-          slots.add(new TreeMap<>());
-          return accountRlpInput.readList(
-              slotRlpInput -> {
-                slotRlpInput.enterList();
-                slots.last().put(slotRlpInput.readBytes32(), slotRlpInput.readBytes());
-                slotRlpInput.leaveList();
-                return Void.TYPE; // we don't need the response
-              });
-        });
+    final int accounts = input.enterList(maxAccounts);
+    for (int i = 0; i < accounts; i++) {
+      final NavigableMap<Bytes32, Bytes> accountSlots = new TreeMap<>();
+      input.enterList();
+      while (!input.isEndOfCurrentList()) {
+        input.enterList();
+        accountSlots.put(input.readBytes32(), input.readBytes());
+        input.leaveList();
+      }
+      input.leaveList();
+      slots.add(accountSlots);
+    }
+    input.leaveList();
 
     input.enterList();
     while (!input.isEndOfCurrentList()) {

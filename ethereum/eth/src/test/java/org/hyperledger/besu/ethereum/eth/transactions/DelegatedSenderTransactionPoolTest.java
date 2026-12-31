@@ -689,6 +689,43 @@ public class DelegatedSenderTransactionPoolTest extends AbstractTransactionPoolT
   }
 
   @Test
+  public void pendingTransactionsOfAnAuthorityDelegatedBelowTheNewHeadOfADeepReorgArePurged() {
+    givenAllTransactionsAreValid();
+    final KeyPair sponsor = generateKeyPairs(1).get(0);
+    final KeyPair authority = generateKeyPairs(1).get(0);
+
+    final BlockHeader commonParent = blockchain.getChainHeadHeader();
+    appendBlockWithState(commonParent, Difficulty.of(1000), emptyList(), emptyList());
+    for (int nonce = 0; nonce < ATTACK_TXS_PER_ACCOUNT; nonce++) {
+      transactionPool.addRemoteTransactions(List.of(attackTransaction(nonce, authority)));
+    }
+    assertThat(pendingNoncesOf(authority)).hasSize(ATTACK_TXS_PER_ACCOUNT);
+
+    // the delegation is in the first block of a fork too deep for the event to list its
+    // transactions, only the state of the new head shows the authority delegated
+    final Transaction delegationTx =
+        delegationTransaction(0, sponsor, signedDelegation(authority, 0L));
+    Block forkBlock =
+        appendBlockWithState(
+            commonParent,
+            Difficulty.ONE,
+            List.of(delegationTx),
+            List.of(new AccountSeed(sponsor, 1, false)));
+    for (int i = 1; i < 69; i++) {
+      forkBlock = appendBlock(Difficulty.ONE, forkBlock.getHeader());
+    }
+    final Block forkHead =
+        appendBlockWithState(
+            forkBlock.getHeader(),
+            Difficulty.of(2000),
+            emptyList(),
+            List.of(new AccountSeed(sponsor, 1, false), new AccountSeed(authority, 1, true)));
+    assertThat(blockchain.getChainHeadHash()).isEqualTo(forkHead.getHash());
+
+    await().untilAsserted(() -> assertThat(pendingNoncesOf(authority)).containsExactly(1L));
+  }
+
+  @Test
   public void transactionValidatedBeforeABlockDelegatedTheSenderIsCheckedAgainstTheNewHead() {
     givenAllTransactionsAreValid();
     final KeyPair sender = generateKeyPairs(1).get(0);

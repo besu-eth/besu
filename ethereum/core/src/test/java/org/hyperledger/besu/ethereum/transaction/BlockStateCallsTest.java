@@ -17,6 +17,7 @@ package org.hyperledger.besu.ethereum.transaction;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -25,6 +26,7 @@ import org.hyperledger.besu.ethereum.transaction.exceptions.BlockStateCallError;
 import org.hyperledger.besu.ethereum.transaction.exceptions.BlockStateCallException;
 import org.hyperledger.besu.plugin.data.BlockOverrides;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -271,6 +273,94 @@ class BlockStateCallsTest {
     assertEquals(
         "Block number 258 exceeds the limit of 257 (header: 1 + MAX_BLOCK_CALL_SIZE: 256)",
         exception.getMessage());
+  }
+
+  /**
+   * A block number near Long.MAX_VALUE followed by two calls without a number used to wrap the
+   * limit check around to a negative value and generate about 2^63 filler blocks.
+   */
+  @Test
+  void shouldRejectBlockNumberThatWouldOverflowWithTrailingCalls() {
+    List<BlockStateCall> blockStateCalls = new ArrayList<>();
+    blockStateCalls.add(createBlockStateCall(Long.MAX_VALUE - 1, null));
+    blockStateCalls.add(createBlockStateCall(null, null));
+    blockStateCalls.add(createBlockStateCall(null, null));
+    BlockStateCallException exception =
+        assertTimeoutPreemptively(
+            Duration.ofSeconds(1),
+            () ->
+                assertThrows(
+                    BlockStateCallException.class,
+                    () -> BlockStateCalls.fillBlockStateCalls(blockStateCalls, mockBlockHeader)));
+    assertThat(exception.getError()).isEqualTo(BlockStateCallError.TOO_MANY_BLOCK_CALLS);
+    assertEquals(
+        String.format(
+            "Block number %d exceeds the limit of 257 (header: 1 + MAX_BLOCK_CALL_SIZE: 256)",
+            Long.MAX_VALUE - 1),
+        exception.getMessage());
+  }
+
+  @Test
+  void shouldRejectBlockNumberNearLongMaxValueWithOneTrailingCall() {
+    List<BlockStateCall> blockStateCalls = new ArrayList<>();
+    blockStateCalls.add(createBlockStateCall(Long.MAX_VALUE - 1, null));
+    blockStateCalls.add(createBlockStateCall(null, null));
+    BlockStateCallException exception =
+        assertThrows(
+            BlockStateCallException.class,
+            () -> BlockStateCalls.fillBlockStateCalls(blockStateCalls, mockBlockHeader));
+    assertThat(exception.getError()).isEqualTo(BlockStateCallError.TOO_MANY_BLOCK_CALLS);
+  }
+
+  @Test
+  void shouldAcceptExplicitBlockNumberAtTheLimit() {
+    List<BlockStateCall> blockStateCalls =
+        BlockStateCalls.fillBlockStateCalls(
+            List.of(createBlockStateCall(1 + MAX_BLOCK_CALL_SIZE, null)), mockBlockHeader);
+    assertEquals(MAX_BLOCK_CALL_SIZE, blockStateCalls.size());
+    assertEquals(
+        1 + MAX_BLOCK_CALL_SIZE,
+        blockStateCalls.getLast().getBlockOverrides().getBlockNumber().orElseThrow());
+  }
+
+  @Test
+  void shouldAcceptCallsWithoutNumbersUpToTheLimit() {
+    List<BlockStateCall> blockStateCalls = new ArrayList<>();
+    blockStateCalls.add(createBlockStateCall(MAX_BLOCK_CALL_SIZE, null));
+    blockStateCalls.add(createBlockStateCall(null, null));
+    List<BlockStateCall> filled =
+        BlockStateCalls.fillBlockStateCalls(blockStateCalls, mockBlockHeader);
+    assertEquals(MAX_BLOCK_CALL_SIZE, filled.size());
+    assertEquals(
+        1 + MAX_BLOCK_CALL_SIZE,
+        filled.getLast().getBlockOverrides().getBlockNumber().orElseThrow());
+  }
+
+  @Test
+  void shouldRejectCallsWithoutNumbersPastTheLimit() {
+    List<BlockStateCall> blockStateCalls = new ArrayList<>();
+    blockStateCalls.add(createBlockStateCall(1 + MAX_BLOCK_CALL_SIZE, null));
+    blockStateCalls.add(createBlockStateCall(null, null));
+    BlockStateCallException exception =
+        assertThrows(
+            BlockStateCallException.class,
+            () -> BlockStateCalls.fillBlockStateCalls(blockStateCalls, mockBlockHeader));
+    assertThat(exception.getError()).isEqualTo(BlockStateCallError.TOO_MANY_BLOCK_CALLS);
+    assertEquals(
+        "Block number 258 exceeds the limit of 257 (header: 1 + MAX_BLOCK_CALL_SIZE: 256)",
+        exception.getMessage());
+  }
+
+  /** Over the plugin API nothing validates the calls first, so a negative number reaches here. */
+  @Test
+  void shouldRejectNegativeBlockNumberWithoutFillingGaps() {
+    BlockStateCallException exception =
+        assertThrows(
+            BlockStateCallException.class,
+            () ->
+                BlockStateCalls.fillBlockStateCalls(
+                    List.of(createBlockStateCall(Long.MIN_VALUE, null)), mockBlockHeader));
+    assertThat(exception.getError()).isEqualTo(BlockStateCallError.BLOCK_NUMBERS_NOT_ASCENDING);
   }
 
   private BlockStateCall createBlockStateCall(final Long blockNumber, final Long timestamp) {

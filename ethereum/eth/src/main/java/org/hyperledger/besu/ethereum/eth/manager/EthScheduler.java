@@ -16,7 +16,9 @@ package org.hyperledger.besu.ethereum.eth.manager;
 
 import static org.hyperledger.besu.util.FutureUtils.propagateResult;
 
+import org.hyperledger.besu.ethereum.eth.manager.bounded.InFlightTaskLimiter;
 import org.hyperledger.besu.ethereum.eth.manager.task.EthTask;
+import org.hyperledger.besu.evm.internal.EvmKillSwitch;
 import org.hyperledger.besu.plugin.services.MetricsSystem;
 import org.hyperledger.besu.services.pipeline.Pipeline;
 import org.hyperledger.besu.util.ExceptionUtils;
@@ -51,6 +53,30 @@ public class EthScheduler {
   private final CountDownLatch shutdown = new CountDownLatch(1);
   public static final int TX_WORKER_CAPACITY = 1_000;
 
+  /**
+   * Derives the per-peer in-flight tx worker task cap. The cap is only enforced while the total
+   * number of in-flight tx worker tasks is at or above half of the queue capacity, so legitimate
+   * bursts from a few peers — e.g. a peer relaying its whole transaction pool on connect — are
+   * absorbed while the workers keep up. Once the threshold is reached, each peer is limited to this
+   * cap, so the total in flight stays at most threshold + submitters * cap, which at a capacity of
+   * at least twice the submitter bound never exceeds the queue capacity. Independently of how many
+   * identities hold queued tasks — churn through fresh peer identities is not bounded by the
+   * submitter count — a hard ceiling at the queue capacity refuses every submission once the total
+   * in flight reaches it, so the queue's evict-oldest policy never fires and no peer's flood can
+   * push out gossip that is already queued. Below that capacity the cap bottoms out at 1 task per
+   * peer and the fairness guarantee degrades rather than starving peers entirely.
+   *
+   * @param txWorkerQueueCapacity the capacity of the tx worker queue
+   * @param maxSubmitters the maximum number of peers that may concurrently submit tasks, including
+   *     peers not yet admitted but already able to deliver gossip
+   * @return the maximum number of tx worker tasks a single peer may have in flight, at least 1
+   */
+  public static int maxInFlightTxTasksPerPeer(
+      final int txWorkerQueueCapacity, final int maxSubmitters) {
+    // long arithmetic: 2 * maxSubmitters must not overflow into a tiny or negative divisor
+    return Math.max(1, (int) (txWorkerQueueCapacity / Math.max(1L, 2L * maxSubmitters)));
+  }
+
   protected final ExecutorService syncWorkerExecutor;
   protected final ScheduledExecutorService scheduler;
   protected final ExecutorService txWorkerExecutor;
@@ -60,6 +86,7 @@ public class EthScheduler {
   protected final ExecutorService snapServerExecutor;
 
   private final Collection<CompletableFuture<?>> pendingFutures = new ConcurrentLinkedDeque<>();
+  private final InFlightTaskLimiter<EthPeer> txTaskLimiter;
 
   public EthScheduler(
       final int syncWorkerCount,
@@ -85,7 +112,8 @@ public class EthScheduler {
   }
 
   /**
-   * Creates the scheduler of the node.
+   * Creates a scheduler without peer context, deriving the per-peer tx task cap for a single
+   * submitter; it backs tooling and tests that never schedule peer-attributed tx tasks.
    *
    * @param syncWorkerCount the sync worker threads
    * @param txWorkerCount the transaction worker threads
@@ -98,6 +126,36 @@ public class EthScheduler {
       final int syncWorkerCount,
       final int txWorkerCount,
       final int txWorkerQueueSize,
+      final int computationWorkerCount,
+      final int snapServerWorkerCount,
+      final MetricsSystem metricsSystem) {
+    this(
+        syncWorkerCount,
+        txWorkerCount,
+        txWorkerQueueSize,
+        maxInFlightTxTasksPerPeer(txWorkerQueueSize, 1),
+        computationWorkerCount,
+        snapServerWorkerCount,
+        metricsSystem);
+  }
+
+  /**
+   * Creates the scheduler of the node.
+   *
+   * @param syncWorkerCount the sync worker threads
+   * @param txWorkerCount the transaction worker threads
+   * @param txWorkerQueueSize the transactions waiting for a worker
+   * @param maxInFlightTxTasksPerPeer the per-peer in-flight tx task cap, see {@link
+   *     #maxInFlightTxTasksPerPeer(int, int)}
+   * @param computationWorkerCount the computation threads
+   * @param snapServerWorkerCount the threads answering snap requests, apart from the node's own
+   * @param metricsSystem the metrics system
+   */
+  public EthScheduler(
+      final int syncWorkerCount,
+      final int txWorkerCount,
+      final int txWorkerQueueSize,
+      final int maxInFlightTxTasksPerPeer,
       final int computationWorkerCount,
       final int snapServerWorkerCount,
       final MetricsSystem metricsSystem) {
@@ -122,7 +180,10 @@ public class EthScheduler {
         MonitoredExecutors.newFixedThreadPool(
             EthScheduler.class.getSimpleName() + "-SnapServer",
             snapServerWorkerCount,
-            metricsSystem));
+            metricsSystem),
+        maxInFlightTxTasksPerPeer,
+        txWorkerQueueSize / 2,
+        txWorkerQueueSize);
   }
 
   protected EthScheduler(
@@ -132,7 +193,10 @@ public class EthScheduler {
       final ExecutorService servicesExecutor,
       final ExecutorService computationExecutor,
       final ExecutorService blockCreationExecutor,
-      final ExecutorService snapServerExecutor) {
+      final ExecutorService snapServerExecutor,
+      final int maxInFlightTxTasksPerPeer,
+      final int softInFlightTxTasksThreshold,
+      final int hardInFlightTxTasksCeiling) {
     this.syncWorkerExecutor = syncWorkerExecutor;
     this.scheduler = scheduler;
     this.txWorkerExecutor = txWorkerExecutor;
@@ -140,6 +204,9 @@ public class EthScheduler {
     this.computationExecutor = computationExecutor;
     this.blockCreationExecutor = blockCreationExecutor;
     this.snapServerExecutor = snapServerExecutor;
+    this.txTaskLimiter =
+        new InFlightTaskLimiter<>(
+            maxInFlightTxTasksPerPeer, softInFlightTxTasksThreshold, hardInFlightTxTasksCeiling);
   }
 
   public <T> CompletableFuture<T> scheduleSyncWorkerTask(
@@ -169,8 +236,20 @@ public class EthScheduler {
     return syncFuture;
   }
 
-  public void scheduleTxWorkerTask(final Runnable command) {
-    txWorkerExecutor.execute(command);
+  /**
+   * Schedules a transaction gossip task attributed to a peer, enforcing a per-peer cap on tasks
+   * queued or running at once (derived with {@link #maxInFlightTxTasksPerPeer(int, int)}) once the
+   * total number of in-flight tasks reaches half of the worker queue capacity; below that, bursts
+   * from a single peer are absorbed without limit. The slot is released when the task completes or
+   * is evicted from the worker queue before running.
+   *
+   * @param peer the peer the task originates from
+   * @param command the task to run
+   * @return true if the task was scheduled, false if the total in flight is at the queue capacity
+   *     or the queue is under pressure and the peer is at its in-flight cap
+   */
+  public boolean scheduleTxWorkerTask(final EthPeer peer, final Runnable command) {
+    return txTaskLimiter.trySubmit(peer, command, txWorkerExecutor);
   }
 
   public void executeServiceTask(final Runnable command) {
@@ -310,9 +389,17 @@ public class EthScheduler {
     return future.applyToEither(timeout, Function.identity());
   }
 
+  // the kill switch arm of stop(), published to awaitStop() by the shutdown latch
+  private long shutdownKillToken;
+
   public void stop() {
     if (stopped.compareAndSet(false, true)) {
       LOG.atTrace().setMessage("Stopping {}").addArgument(getClass().getSimpleName()).log();
+      // shutdownNow() interrupts every worker, also those executing EVM code without an
+      // InterruptibleExecution to arm the kill switch for them, like a block being built on the
+      // block creation executor, and the EVM ignores an interrupt the switch is not armed for.
+      // Released once awaitStop() sees the executors terminated, or stale after its period.
+      shutdownKillToken = EvmKillSwitch.armScoped();
       syncWorkerExecutor.shutdownNow();
       txWorkerExecutor.shutdownNow();
       scheduler.shutdownNow();
@@ -359,6 +446,7 @@ public class EthScheduler {
       LOG.error(
           "{} snap server executor did not shutdown cleanly.", this.getClass().getSimpleName());
     }
+    EvmKillSwitch.release(shutdownKillToken);
     LOG.trace("{} stopped.", this.getClass().getSimpleName());
   }
 
