@@ -14,6 +14,8 @@
  */
 package org.hyperledger.besu.consensus.ibft.statemachine;
 
+import static java.util.Objects.requireNonNull;
+
 import org.hyperledger.besu.consensus.common.bft.Gossiper;
 import org.hyperledger.besu.consensus.common.bft.MessageTracker;
 import org.hyperledger.besu.consensus.common.bft.SynchronizerUpdater;
@@ -31,10 +33,12 @@ import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.Message;
 import org.hyperledger.besu.ethereum.p2p.rlpx.wire.MessageData;
 
+import org.jspecify.annotations.Nullable;
+
 /** The Ibft controller. */
 public class IbftController extends BaseBftController {
 
-  private BaseIbftBlockHeightManager currentHeightManager;
+  private @Nullable BaseIbftBlockHeightManager currentHeightManager;
   private final IbftBlockHeightManagerFactory ibftBlockHeightManagerFactory;
 
   /**
@@ -76,28 +80,28 @@ public class IbftController extends BaseBftController {
         consumeMessage(
             message,
             ProposalMessageData.fromMessageData(messageData).decode(currentValidatorCount()),
-            currentHeightManager::handleProposalPayload);
+            heightManager()::handleProposalPayload);
         break;
 
       case IbftV2.PREPARE:
         consumeMessage(
             message,
             PrepareMessageData.fromMessageData(messageData).decode(),
-            currentHeightManager::handlePreparePayload);
+            heightManager()::handlePreparePayload);
         break;
 
       case IbftV2.COMMIT:
         consumeMessage(
             message,
             CommitMessageData.fromMessageData(messageData).decode(),
-            currentHeightManager::handleCommitPayload);
+            heightManager()::handleCommitPayload);
         break;
 
       case IbftV2.ROUND_CHANGE:
         consumeMessage(
             message,
             RoundChangeMessageData.fromMessageData(messageData).decode(),
-            currentHeightManager::handleRoundChangePayload);
+            heightManager()::handleRoundChangePayload);
         break;
 
       default:
@@ -115,11 +119,15 @@ public class IbftController extends BaseBftController {
 
   @Override
   protected BaseBlockHeightManager getCurrentHeightManager() {
-    return currentHeightManager;
+    return heightManager();
   }
 
   @Override
   protected void stopCurrentHeightManager(final BlockHeader parentHeader) {
     currentHeightManager = ibftBlockHeightManagerFactory.createNoOpBlockHeightManager(parentHeader);
+  }
+
+  private BaseIbftBlockHeightManager heightManager() {
+    return requireNonNull(currentHeightManager, "IBFT controller has not been started");
   }
 }
