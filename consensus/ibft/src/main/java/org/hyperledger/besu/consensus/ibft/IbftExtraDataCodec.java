@@ -14,6 +14,7 @@
  */
 package org.hyperledger.besu.consensus.ibft;
 
+import static java.util.Objects.requireNonNull;
 import static org.hyperledger.besu.consensus.common.bft.Vote.ADD_BYTE_VALUE;
 import static org.hyperledger.besu.consensus.common.bft.Vote.DROP_BYTE_VALUE;
 
@@ -134,7 +135,7 @@ public class IbftExtraDataCodec extends BftExtraDataCodec {
     final VoteType voteType = vote.isAuth() ? VoteType.ADD : VoteType.DROP;
     rlpOutput.startList();
     rlpOutput.writeBytes(vote.getRecipient().getBytes());
-    rlpOutput.writeByte(voteToValue.get(voteType));
+    rlpOutput.writeByte(requireNonNull(voteToValue.get(voteType)));
     rlpOutput.endList();
   }
 
