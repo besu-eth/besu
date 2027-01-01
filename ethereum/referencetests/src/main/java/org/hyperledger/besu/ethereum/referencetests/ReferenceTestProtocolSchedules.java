@@ -56,11 +56,19 @@ public class ReferenceTestProtocolSchedules {
       Set.of("frontier", "homestead", "eip150");
 
   /**
-   * Upgrade names the stable fixtures use for forks these schedules know by their EIP names.
-   * Resolved before every lookup, so a fixture naming either gets the same schedule and rules.
+   * Upgrade names fixtures use for forks these schedules know under another name. Resolved before
+   * every lookup, so a fixture naming either gets the same schedule and rules.
    */
   private static final Map<String, String> FORK_ALIASES =
-      Map.of("tangerinewhistle", "eip150", "spuriousdragon", "eip158");
+      Map.of(
+          "tangerinewhistle",
+          "eip150",
+          "spuriousdragon",
+          "eip158",
+          "heze",
+          "bogota",
+          "amsterdamtohezeattime15k",
+          "amsterdamtobogotaattime15k");
 
   /**
    * Fixture blob schedule entries Besu reads under another key: the test-only BPO scenarios after

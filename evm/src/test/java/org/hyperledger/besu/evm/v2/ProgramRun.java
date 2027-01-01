@@ -27,6 +27,7 @@ import org.hyperledger.besu.evm.frame.Eip7928AccessList;
 import org.hyperledger.besu.evm.frame.ExceptionalHaltReason;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.gascalculator.AmsterdamGasCalculator;
+import org.hyperledger.besu.evm.gascalculator.BogotaGasCalculator;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.evm.internal.Words;
 import org.hyperledger.besu.evm.operation.Operation;
@@ -105,8 +106,7 @@ final class ProgramRun {
           new Fork(
               "amsterdam",
               c -> MainnetEVMs.amsterdam(new AmsterdamGasCalculator(), BigInteger.ONE, c)),
-          new Fork(
-              "bogota", c -> MainnetEVMs.bogota(new AmsterdamGasCalculator(), BigInteger.ONE, c)),
+          new Fork("bogota", c -> MainnetEVMs.bogota(new BogotaGasCalculator(), BigInteger.ONE, c)),
           new Fork(
               "future eips",
               c -> MainnetEVMs.futureEips(new AmsterdamGasCalculator(), BigInteger.ONE, c)));

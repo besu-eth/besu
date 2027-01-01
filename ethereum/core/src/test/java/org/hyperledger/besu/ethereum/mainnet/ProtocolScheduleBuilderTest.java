@@ -713,4 +713,68 @@ class ProtocolScheduleBuilderTest {
         .as("Amsterdam should use BPO2 blob schedule (max=21) since BPO3-BPO5 are inactive")
         .isEqualTo(21L * 131072L);
   }
+
+  @Test
+  void shouldActivateEip8483AtBogotaTime() {
+    final long bogotaTime = 86_400L;
+    when(configOptions.getHomesteadBlockNumber()).thenReturn(OptionalLong.of(0));
+    when(configOptions.getByzantiumBlockNumber()).thenReturn(OptionalLong.of(0));
+    when(configOptions.getConstantinopleBlockNumber()).thenReturn(OptionalLong.of(0));
+    when(configOptions.getPetersburgBlockNumber()).thenReturn(OptionalLong.of(0));
+    when(configOptions.getIstanbulBlockNumber()).thenReturn(OptionalLong.of(0));
+    when(configOptions.getBerlinBlockNumber()).thenReturn(OptionalLong.of(0));
+    when(configOptions.getLondonBlockNumber()).thenReturn(OptionalLong.of(0));
+    when(configOptions.getShanghaiTime()).thenReturn(OptionalLong.of(0));
+    when(configOptions.getCancunTime()).thenReturn(OptionalLong.of(0));
+    when(configOptions.getPragueTime()).thenReturn(OptionalLong.of(0));
+    when(configOptions.getOsakaTime()).thenReturn(OptionalLong.of(0));
+    when(configOptions.getBpo1Time()).thenReturn(OptionalLong.of(0));
+    when(configOptions.getBpo2Time()).thenReturn(OptionalLong.of(0));
+    when(configOptions.getAmsterdamTime()).thenReturn(OptionalLong.of(0));
+    when(configOptions.getBogotaTime()).thenReturn(OptionalLong.of(bogotaTime));
+    when(configOptions.getDepositContractAddress()).thenReturn(Optional.of(Address.ZERO));
+    when(configOptions.getConsolidationRequestContractAddress())
+        .thenReturn(Optional.of(Address.ZERO));
+    when(configOptions.getWithdrawalRequestContractAddress()).thenReturn(Optional.of(Address.ZERO));
+
+    final BlobScheduleOptions blobScheduleOptions = mock(BlobScheduleOptions.class);
+    when(blobScheduleOptions.getBpo2()).thenReturn(Optional.of(BlobSchedule.BPO2_DEFAULT));
+    // Inactive BPO3-5 have a distinct schedule to verify they are NOT applied at Bogota.
+    lenient()
+        .when(blobScheduleOptions.getBpo3())
+        .thenReturn(Optional.of(BlobSchedule.PRAGUE_DEFAULT));
+    lenient()
+        .when(blobScheduleOptions.getBpo4())
+        .thenReturn(Optional.of(BlobSchedule.PRAGUE_DEFAULT));
+    lenient()
+        .when(blobScheduleOptions.getBpo5())
+        .thenReturn(Optional.of(BlobSchedule.PRAGUE_DEFAULT));
+    when(configOptions.getBlobScheduleOptions()).thenReturn(Optional.of(blobScheduleOptions));
+
+    final ProtocolSchedule protocolSchedule = builder.createProtocolSchedule();
+
+    final ProtocolSpec preBogota =
+        protocolSchedule.getByBlockHeader(blockHeader(1, bogotaTime - 1));
+    assertThat(preBogota.getHardforkId()).isEqualTo(AMSTERDAM);
+    assertThat(preBogota.getGasCalculator().getBlockAccessListSystemItems()).isZero();
+    assertThat(preBogota.getRequestProcessorCoordinator().orElseThrow().getContractConfigs())
+        .doesNotContainKeys(
+            "VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS",
+            "BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS");
+    assertThat(preBogota.getGasLimitCalculator().currentBlobGasLimit()).isEqualTo(21L * 131072L);
+
+    final ProtocolSpec atBogota = protocolSchedule.getByBlockHeader(blockHeader(2, bogotaTime));
+    assertThat(atBogota.getHardforkId()).isEqualTo(BOGOTA);
+    assertThat(atBogota.getGasCalculator().getBlockAccessListSystemItems()).isEqualTo(12_000L);
+    assertThat(atBogota.getRequestProcessorCoordinator().orElseThrow().getContractConfigs())
+        .containsEntry(
+            "VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS",
+            RequestContractAddresses.DEFAULT_PQ_VALIDATOR_REGISTRATION_REQUEST_CONTRACT_ADDRESS
+                .toHexString())
+        .containsEntry(
+            "BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS",
+            RequestContractAddresses.DEFAULT_PQ_BUILDER_REGISTRATION_REQUEST_CONTRACT_ADDRESS
+                .toHexString());
+    assertThat(atBogota.getGasLimitCalculator().currentBlobGasLimit()).isEqualTo(21L * 131072L);
+  }
 }
