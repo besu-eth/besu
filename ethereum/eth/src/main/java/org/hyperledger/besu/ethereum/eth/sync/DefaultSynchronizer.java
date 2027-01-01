@@ -397,7 +397,7 @@ public class DefaultSynchronizer implements Synchronizer, UnverifiedForkchoiceLi
 
   @Override
   public boolean unsubscribeInSync(final long listenerId) {
-    return syncState.unsubscribeSyncStatus(listenerId);
+    return syncState.unsubscribeInSync(listenerId);
   }
 
   @Override
