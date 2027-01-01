@@ -17,6 +17,7 @@ package org.hyperledger.besu.ethereum.vm;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -26,6 +27,7 @@ import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.BlockHeaderTestFixture;
 import org.hyperledger.besu.ethereum.core.ExecutionContextTestFixture;
 import org.hyperledger.besu.ethereum.core.MessageFrameTestFixture;
+import org.hyperledger.besu.ethereum.debug.TraceDataBudget;
 import org.hyperledger.besu.ethereum.referencetests.ReferenceTestBlockchain;
 import org.hyperledger.besu.evm.EVM;
 import org.hyperledger.besu.evm.frame.ExceptionalHaltReason;
@@ -890,6 +892,32 @@ class DebugOperationTracerTest {
         .hasValueSatisfying(stack -> assertThat(stack).hasSize(2));
     // only the recorded operation's stack is read: two items before and two after it
     verify(frame, times(4)).getStackItem(anyInt());
+  }
+
+  @Test
+  void shouldStopRecordingOnceTheCallInputsExceedTheDataBudget() {
+    final OpCodeTracerConfig config =
+        OpCodeTracerConfigBuilder.createFrom(OpCodeTracerConfig.DEFAULT)
+            .traceStorage(false)
+            .traceMemory(false)
+            .traceStack(false)
+            .build();
+    final DebugOperationTracer tracer =
+        new DebugOperationTracer(config, false, new TraceDataBudget(10 * 1024));
+    final MessageFrame parentFrame = validMessageFrame();
+    final MessageFrame childFrame = spy(validMessageFrame());
+    childFrame.getMessageFrameStack().add(childFrame);
+    doReturn(Bytes.repeat((byte) 0xaa, 1024)).when(childFrame).getInputData();
+
+    // each entry into the child frame keeps a copy of its 1 KiB input
+    for (int i = 0; i < 50; i++) {
+      traceFrame(parentFrame, tracer, anOperation);
+      traceFrame(childFrame, tracer, anOperation);
+    }
+
+    // ten child inputs fit in 10 KiB; the eleventh entry stops the trace after its parent step
+    assertThat(tracer.getTraceFrames()).hasSize(21);
+    assertThat(tracer.isLimitReached()).isTrue();
   }
 
   @Test
