@@ -45,6 +45,14 @@ on:
         required: false
         type: string
         description: 'ethereum/hive commit to run. Blank uses the pinned default.'
+      minimum_tests:
+        description: 'Minimum successfully executed tests; zero-result runs always fail.'
+        type: number
+        default: 1
+      expected_tests:
+        description: 'Required suite/test regular expressions, one per line. Each must match a successful, non-skipped test.'
+        type: string
+        required: false
 
 env:
   GRADLE_OPTS: "-Xmx6g -Dorg.gradle.daemon=false -Dorg.gradle.parallel=true"
@@ -67,6 +75,12 @@ jobs:
     permissions:
       contents: read
     steps:
+      - name: Checkout workflow tools
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          path: workflow
+          persist-credentials: false
       - name: Log what is being tested
         run: |
           {
@@ -117,6 +131,7 @@ jobs:
           sed -i '/^ADD .*pyroscope\.jar/d' build/docker-besu/Dockerfile
           ./gradlew :distDocker -x :distDockerCopy
           tag=$(docker images hyperledger/besu --format '{{.Tag}}' | head -1)
+          docker image inspect "hyperledger/besu:$tag" --format '{{.Id}}' > ../hive/besu-image-id.txt
           echo "Built hyperledger/besu:$tag"
           printf -- '- client: besu\n  nametag: besu-local\n  build_args:\n    baseimage: hyperledger/besu\n    tag: %s\n' "$tag" \
             > ../hive/client-config.yaml
@@ -142,6 +157,37 @@ jobs:
           ./hive "${args[@]}" || status=$?
           echo "status=$status" >> "$GITHUB_OUTPUT"
           df -h / | tail -1
+      - name: Record resolved run inputs
+        if: always()
+        env:
+          MINIMUM_TESTS: ${{ inputs.minimum_tests || 1 }}
+          EXPECTED_TESTS: ${{ inputs.expected_tests }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, subprocess
+          def revision(directory):
+              return subprocess.check_output(["git", "-C", directory, "rev-parse", "HEAD"], text=True).strip()
+          config = pathlib.Path("hive/client-config.yaml")
+          image = pathlib.Path("hive/besu-image-id.txt")
+          manifest = {
+              "workflow_commit": revision("workflow"),
+              "besu_commit": revision("besu"), "hive_commit": revision("hive"),
+              "client_image_id": image.read_text().strip() if image.exists() else None,
+              "client_config_sha256": hashlib.sha256(config.read_bytes()).hexdigest() if config.exists() else None,
+              "simulator": os.environ["SIMULATOR"], "limit": os.environ.get("SIM_LIMIT", ""),
+              "parallelism": os.environ["SIM_PARALLELISM"], "time_limit": os.environ["SIM_TIMELIMIT"],
+              "minimum_tests": int(os.environ["MINIMUM_TESTS"]),
+              "expected_tests": os.environ.get("EXPECTED_TESTS", "").splitlines(),
+          }
+          pathlib.Path("hive/run-inputs.json").write_text(json.dumps(manifest, indent=2) + "\n")
+          PY
+      - name: Require expected test coverage
+        if: always()
+        env:
+          MINIMUM_TESTS: ${{ inputs.minimum_tests || 1 }}
+          EXPECTED_TESTS: ${{ inputs.expected_tests }}
+        run: |
+          python3 workflow/scripts/check_hive_coverage.py hive/workspace/logs --minimum "$MINIMUM_TESTS"
       - name: Summarise results
         id: summary
         if: always()
@@ -234,7 +280,10 @@ jobs:
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
           name: hive-results
-          path: hive/workspace/logs
+          path: |
+            hive/workspace/logs
+            hive/run-inputs.json
+            hive/client-config.yaml
           retention-days: 7
       - name: Fail if hive failed
         # Also on failed results when hive exits 0: if a simulator stops mid-suite, hive counts
