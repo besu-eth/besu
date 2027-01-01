@@ -246,11 +246,20 @@ public final class LoggingBootstrapConfigurator {
 
   private static Optional<String> extractTomlValue(
       final TomlParseResult result, final String tomlKey) {
-    if (result.hasErrors() || !result.contains(tomlKey)) {
+    if (result.hasErrors()) {
       return Optional.empty();
     }
     // Use the generic getter rather than getString(): a TOML key can be an unquoted boolean
     // (e.g. color-enabled=false), and getString() throws a type error for non-string values.
-    return Optional.ofNullable(result.get(tomlKey)).map(Object::toString);
+    final Object topLevelValue = result.get(tomlKey);
+    if (topLevelValue != null) {
+      return Optional.of(topLevelValue.toString());
+    }
+
+    return result.keyPathSet().stream()
+        .filter(path -> path.getLast().equals(tomlKey))
+        .findFirst()
+        .map(result::get)
+        .map(Object::toString);
   }
 }

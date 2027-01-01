@@ -26,6 +26,8 @@ import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 public class LoggingBootstrapConfiguratorTest {
 
@@ -78,6 +80,73 @@ public class LoggingBootstrapConfiguratorTest {
         LoggingBootstrapConfigurator.resolveLoggingFormat(
             new String[] {"--config-file", config.toString()}, Map.of());
     assertThat(format).isEqualTo(LoggingFormat.GELF);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"Logging", "Node.Logging"})
+  public void resolvesLoggingOptionsFromTomlTable(final String tableName) throws IOException {
+    final Path config = tempDir.resolve("config.toml");
+    Files.writeString(
+        config, "[%s]\nlogging-format=\"GELF\"\ncolor-enabled=false\n".formatted(tableName));
+
+    final String[] args = {"--config-file", config.toString()};
+    assertThat(LoggingBootstrapConfigurator.resolveLoggingFormat(args, Map.of()))
+        .isEqualTo(LoggingFormat.GELF);
+    assertThat(LoggingBootstrapConfigurator.resolveColorEnabled(args, Map.of())).isFalse();
+  }
+
+  @Test
+  public void tomlTableHeadingDoesNotSetColorEnabled() throws IOException {
+    final Path config = tempDir.resolve("config.toml");
+    Files.writeString(config, "[Node.color-enabled]\nlogging-format=\"GELF\"\n");
+
+    final String[] args = {"--config-file", config.toString()};
+    assertThat(LoggingBootstrapConfigurator.resolveLoggingFormat(args, Map.of()))
+        .isEqualTo(LoggingFormat.GELF);
+    assertThat(LoggingBootstrapConfigurator.resolveColorEnabled(args, Map.of())).isTrue();
+  }
+
+  @Test
+  public void topLevelTomlOptionsTakePrecedenceOverTableOptions() throws IOException {
+    final Path config = tempDir.resolve("config.toml");
+    Files.writeString(
+        config,
+        """
+        logging-format="GCP"
+        color-enabled=true
+        [Logging]
+        logging-format="GELF"
+        color-enabled=false
+        """);
+
+    final String[] args = {"--config-file", config.toString()};
+    assertThat(LoggingBootstrapConfigurator.resolveLoggingFormat(args, Map.of()))
+        .isEqualTo(LoggingFormat.GCP);
+    assertThat(LoggingBootstrapConfigurator.resolveColorEnabled(args, Map.of())).isTrue();
+  }
+
+  @Test
+  public void cliOptionsTakePrecedenceOverTomlTableOptions() throws IOException {
+    final Path config = tempDir.resolve("config.toml");
+    Files.writeString(config, "[Logging]\nlogging-format=\"GELF\"\ncolor-enabled=false\n");
+
+    final String[] args = {
+      "--config-file", config.toString(), "--logging-format=GCP", "--color-enabled=true"
+    };
+    assertThat(LoggingBootstrapConfigurator.resolveLoggingFormat(args, Map.of()))
+        .isEqualTo(LoggingFormat.GCP);
+    assertThat(LoggingBootstrapConfigurator.resolveColorEnabled(args, Map.of())).isTrue();
+  }
+
+  @Test
+  public void invalidTomlTableFallsBackToLoggingDefaults() throws IOException {
+    final Path config = tempDir.resolve("config.toml");
+    Files.writeString(config, "[Logging]\nlogging-format=\"GELF\"\ncolor-enabled=false\n[broken\n");
+
+    final String[] args = {"--config-file", config.toString()};
+    assertThat(LoggingBootstrapConfigurator.resolveLoggingFormat(args, Map.of()))
+        .isEqualTo(LoggingFormat.PLAIN);
+    assertThat(LoggingBootstrapConfigurator.resolveColorEnabled(args, Map.of())).isTrue();
   }
 
   @Test
@@ -230,6 +299,19 @@ public class LoggingBootstrapConfiguratorTest {
         LoggingBootstrapConfigurator.resolveColorEnabled(
             new String[] {"--profile", "myprofile"}, Map.of());
     assertThat(colorEnabled).isFalse();
+  }
+
+  @Test
+  public void resolvesLoggingOptionsFromExternalProfileTomlTable() throws IOException {
+    System.setProperty("besu.profiles.dir", tempDir.toString());
+    Files.writeString(
+        tempDir.resolve("myprofile.toml"),
+        "[Logging]\nlogging-format=\"GELF\"\ncolor-enabled=false\n");
+
+    final String[] args = {"--profile", "myprofile"};
+    assertThat(LoggingBootstrapConfigurator.resolveLoggingFormat(args, Map.of()))
+        .isEqualTo(LoggingFormat.GELF);
+    assertThat(LoggingBootstrapConfigurator.resolveColorEnabled(args, Map.of())).isFalse();
   }
 
   @Test
