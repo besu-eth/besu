@@ -18,8 +18,11 @@ import org.hyperledger.besu.util.io.InputStreamFactory;
 import org.hyperledger.besu.util.snappy.SnappyFactory;
 
 import java.io.BufferedInputStream;
+import java.io.ByteArrayInputStream;
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.HexFormat;
 import java.util.List;
 
 import org.junit.jupiter.api.Assertions;
@@ -65,6 +68,7 @@ public class Era1ReaderTest {
     Mockito.verify(inputStreamFactory).wrapInBufferedInputStream(inputStream);
     Mockito.verify(bufferedInputStream, Mockito.times(2)).readNBytes(2);
     Mockito.verify(bufferedInputStream).readNBytes(6);
+    Mockito.verify(bufferedInputStream).skipNBytes(0);
     Mockito.verifyNoInteractions(listener);
   }
 
@@ -90,6 +94,138 @@ public class Era1ReaderTest {
     Mockito.verify(bufferedInputStream).readNBytes(6);
     Mockito.verify(bufferedInputStream).skipNBytes(8);
     Mockito.verifyNoInteractions(listener);
+  }
+
+  @Test
+  public void testReadSkipsUnknownType() throws IOException {
+    InputStream inputStream = Mockito.mock(InputStream.class);
+    BufferedInputStream bufferedInputStream = Mockito.mock(BufferedInputStream.class);
+    Era1ReaderListener listener = Mockito.mock(Era1ReaderListener.class);
+
+    Mockito.when(inputStreamFactory.wrapInBufferedInputStream(inputStream))
+        .thenReturn(bufferedInputStream);
+    Mockito.when(bufferedInputStream.readNBytes(2))
+        .thenReturn(new byte[] {(byte) 0x80, 0x01})
+        .thenReturn(new byte[0]);
+    Mockito.when(bufferedInputStream.readNBytes(6))
+        .thenReturn(new byte[] {0x03, 0x00, 0x00, 0x00, 0x00, 0x00});
+
+    reader.read(inputStream, listener);
+
+    Mockito.verifyNoInteractions(snappyFactory, inputStream);
+    Mockito.verify(bufferedInputStream, Mockito.times(2)).readNBytes(2);
+    Mockito.verify(bufferedInputStream).readNBytes(6);
+    Mockito.verify(bufferedInputStream).skipNBytes(3);
+    Mockito.verifyNoInteractions(listener);
+  }
+
+  @Test
+  public void testReadContinuesAfterSkippedUnknownType() throws IOException {
+    InputStream inputStream = Mockito.mock(InputStream.class);
+    Era1ReaderListener listener = Mockito.mock(Era1ReaderListener.class);
+    // A total difficulty entry, an entry of unknown type 0x8001 whose 3 data bytes start like a
+    // total difficulty header, and a second total difficulty entry
+    byte[] era1Bytes =
+        HexFormat.of()
+            .parseHex(
+                "0600"
+                    + "020000000000"
+                    + "1112"
+                    + "8001"
+                    + "030000000000"
+                    + "060007"
+                    + "0600"
+                    + "020000000000"
+                    + "2122");
+    Mockito.when(inputStreamFactory.wrapInBufferedInputStream(inputStream))
+        .thenReturn(new BufferedInputStream(new ByteArrayInputStream(era1Bytes)));
+
+    reader.read(inputStream, listener);
+
+    ArgumentCaptor<Era1TotalDifficulty> totalDifficultyCaptor =
+        ArgumentCaptor.forClass(Era1TotalDifficulty.class);
+    Mockito.verify(listener, Mockito.times(2))
+        .handleTotalDifficulty(totalDifficultyCaptor.capture());
+    List<Era1TotalDifficulty> totalDifficulties = totalDifficultyCaptor.getAllValues();
+    Assertions.assertArrayEquals(
+        new byte[] {0x11, 0x12}, totalDifficulties.get(0).totalDifficulty());
+    Assertions.assertEquals(0, totalDifficulties.get(0).blockIndex());
+    Assertions.assertArrayEquals(
+        new byte[] {0x21, 0x22}, totalDifficulties.get(1).totalDifficulty());
+    Assertions.assertEquals(1, totalDifficulties.get(1).blockIndex());
+    Mockito.verifyNoMoreInteractions(listener);
+  }
+
+  @Test
+  public void testReadRejectsNonZeroReservedBytes() throws IOException {
+    InputStream inputStream = Mockito.mock(InputStream.class);
+    BufferedInputStream bufferedInputStream = Mockito.mock(BufferedInputStream.class);
+    Era1ReaderListener listener = Mockito.mock(Era1ReaderListener.class);
+
+    Mockito.when(inputStreamFactory.wrapInBufferedInputStream(inputStream))
+        .thenReturn(bufferedInputStream);
+    Mockito.when(bufferedInputStream.readNBytes(2))
+        .thenReturn(Era1Type.EMPTY.getTypeCode())
+        .thenReturn(new byte[0]);
+    Mockito.when(bufferedInputStream.readNBytes(6))
+        .thenReturn(new byte[] {0x08, 0x00, 0x00, 0x00, 0x01, 0x00});
+
+    Assertions.assertThrows(IOException.class, () -> reader.read(inputStream, listener));
+
+    Mockito.verify(bufferedInputStream, Mockito.never()).skipNBytes(Mockito.anyLong());
+    Mockito.verifyNoInteractions(listener);
+  }
+
+  @Test
+  public void testReadRejectsTrailingPartialTypeCode() throws IOException {
+    InputStream inputStream = Mockito.mock(InputStream.class);
+    BufferedInputStream bufferedInputStream = Mockito.mock(BufferedInputStream.class);
+    Era1ReaderListener listener = Mockito.mock(Era1ReaderListener.class);
+
+    Mockito.when(inputStreamFactory.wrapInBufferedInputStream(inputStream))
+        .thenReturn(bufferedInputStream);
+    Mockito.when(bufferedInputStream.readNBytes(2)).thenReturn(new byte[] {0x03});
+
+    Assertions.assertThrows(EOFException.class, () -> reader.read(inputStream, listener));
+
+    Mockito.verify(bufferedInputStream, Mockito.never()).readNBytes(6);
+    Mockito.verifyNoInteractions(listener);
+  }
+
+  @Test
+  public void testReadRejectsTruncatedHeader() throws IOException {
+    InputStream inputStream = Mockito.mock(InputStream.class);
+    BufferedInputStream bufferedInputStream = Mockito.mock(BufferedInputStream.class);
+    Era1ReaderListener listener = Mockito.mock(Era1ReaderListener.class);
+
+    Mockito.when(inputStreamFactory.wrapInBufferedInputStream(inputStream))
+        .thenReturn(bufferedInputStream);
+    Mockito.when(bufferedInputStream.readNBytes(2))
+        .thenReturn(Era1Type.COMPRESSED_EXECUTION_BLOCK_BODY.getTypeCode());
+    Mockito.when(bufferedInputStream.readNBytes(6)).thenReturn(new byte[] {0x07, 0x00, 0x00});
+
+    Assertions.assertThrows(EOFException.class, () -> reader.read(inputStream, listener));
+
+    Mockito.verifyNoInteractions(snappyFactory, listener);
+  }
+
+  @Test
+  public void testReadRejectsTruncatedBody() throws IOException {
+    InputStream inputStream = Mockito.mock(InputStream.class);
+    BufferedInputStream bufferedInputStream = Mockito.mock(BufferedInputStream.class);
+    Era1ReaderListener listener = Mockito.mock(Era1ReaderListener.class);
+
+    Mockito.when(inputStreamFactory.wrapInBufferedInputStream(inputStream))
+        .thenReturn(bufferedInputStream);
+    Mockito.when(bufferedInputStream.readNBytes(2))
+        .thenReturn(Era1Type.COMPRESSED_EXECUTION_BLOCK_BODY.getTypeCode());
+    Mockito.when(bufferedInputStream.readNBytes(6))
+        .thenReturn(new byte[] {0x07, 0x00, 0x00, 0x00, 0x00, 0x00});
+    Mockito.when(bufferedInputStream.readNBytes(7)).thenReturn(new byte[] {1, 2, 3, 4});
+
+    Assertions.assertThrows(EOFException.class, () -> reader.read(inputStream, listener));
+
+    Mockito.verifyNoInteractions(snappyFactory, listener);
   }
 
   @Test

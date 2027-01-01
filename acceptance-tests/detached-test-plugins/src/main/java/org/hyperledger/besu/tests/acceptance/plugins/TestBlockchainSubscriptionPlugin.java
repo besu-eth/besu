@@ -15,15 +15,14 @@
 package org.hyperledger.besu.tests.acceptance.plugins;
 
 import org.hyperledger.besu.plugin.BesuPlugin;
-import org.hyperledger.besu.plugin.ServiceManager;
+import org.hyperledger.besu.plugin.RegistrationContext;
+import org.hyperledger.besu.plugin.StartContext;
 import org.hyperledger.besu.plugin.data.AddedBlockContext;
 import org.hyperledger.besu.plugin.services.BlockchainService;
 import org.hyperledger.besu.plugin.services.Subscription;
 
 import java.io.File;
-import java.io.IOException;
-import java.nio.file.Files;
-import java.util.Collections;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -36,23 +35,22 @@ import org.slf4j.LoggerFactory;
 public class TestBlockchainSubscriptionPlugin implements BesuPlugin {
   private static final Logger LOG = LoggerFactory.getLogger(TestBlockchainSubscriptionPlugin.class);
 
-  private ServiceManager context;
   private Optional<Subscription> blockAdded = Optional.empty();
   private final AtomicInteger addedBlockCounter = new AtomicInteger();
   private File callbackDir;
 
   @Override
-  public void register(final ServiceManager context) {
-    this.context = context;
-    callbackDir = new File(System.getProperty("besu.plugins.dir", "plugins"));
+  public void register(final RegistrationContext context) {
+    callbackDir = PluginCallbackDir.resolve(context);
   }
 
   @Override
-  public void start() {
+  public void start(final StartContext context) {
     blockAdded =
-        context
-            .getService(BlockchainService.class)
-            .map(service -> service.subscribeBlockAdded(this::onBlockAdded));
+        Optional.of(
+            context
+                .getBesuService(BlockchainService.class)
+                .subscribeBlockAdded(this::onBlockAdded));
     LOG.info("Subscribed to block added: {}", blockAdded.isPresent());
   }
 
@@ -68,20 +66,9 @@ public class TestBlockchainSubscriptionPlugin implements BesuPlugin {
         "Block added via subscription (seen {}) - {}",
         blockCount,
         addedBlockContext.getBlockHeader().getNumber());
-    writeCallbackFile("subscribedBlock." + blockCount, addedBlockContext.getEventType().name());
-  }
-
-  private void writeCallbackFile(final String name, final String content) {
-    try {
-      final File callbackFile = new File(callbackDir, name);
-      if (!callbackFile.getParentFile().exists()) {
-        callbackFile.getParentFile().mkdirs();
-        callbackFile.getParentFile().deleteOnExit();
-      }
-      Files.write(callbackFile.toPath(), Collections.singletonList(content));
-      callbackFile.deleteOnExit();
-    } catch (final IOException ioe) {
-      throw new RuntimeException(ioe);
-    }
+    PluginCallbackDir.write(
+        callbackDir,
+        "subscribedBlock." + blockCount,
+        List.of(addedBlockContext.getEventType().name()));
   }
 }

@@ -27,14 +27,20 @@ import org.hyperledger.besu.ethereum.core.LogWithMetadata;
 import org.hyperledger.besu.ethereum.core.TransactionReceipt;
 import org.hyperledger.besu.ethereum.eth.sync.BlockBroadcaster;
 import org.hyperledger.besu.ethereum.eth.sync.state.SyncState;
+import org.hyperledger.besu.ethereum.eth.transactions.PendingTransactionAddedListener;
+import org.hyperledger.besu.ethereum.eth.transactions.PendingTransactionDroppedListener;
+import org.hyperledger.besu.ethereum.eth.transactions.TransactionEventNotifier;
+import org.hyperledger.besu.ethereum.eth.transactions.TransactionEventNotifier.ListenerSubscription;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPool;
 import org.hyperledger.besu.plugin.data.AddedBlockContext;
 import org.hyperledger.besu.plugin.data.AddedBlockContext.EventType;
 import org.hyperledger.besu.plugin.data.BlockHeader;
 import org.hyperledger.besu.plugin.data.PropagatedBlockContext;
 import org.hyperledger.besu.plugin.services.BesuEvents;
+import org.hyperledger.besu.plugin.services.OrderingGroup;
 
 import java.util.List;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 import org.apache.tuweni.bytes.Bytes32;
@@ -47,6 +53,9 @@ public class BesuEventsImpl implements BesuEvents {
   private final TransactionPool transactionPool;
   private final SyncState syncState;
   private final BadBlockManager badBlockManager;
+  private final Object transactionOrderingGroupLock = new Object();
+  // guarded by transactionOrderingGroupLock
+  private OrderingGroup transactionOrderingGroup;
 
   /**
    * Constructor for BesuEventsImpl
@@ -124,8 +133,12 @@ public class BesuEventsImpl implements BesuEvents {
 
   @Override
   public long addTransactionAddedListener(final TransactionAddedListener listener) {
-    return transactionPool.subscribePendingTransactionsAsync(
-        listener::onTransactionAdded, listener.getClass().getName());
+    final PendingTransactionAddedListener addedListener = listener::onTransactionAdded;
+    final String listenerName = TransactionEventNotifier.listenerName(listener);
+    return subscribeToTransactionOrderingGroup(
+        () -> transactionPool.subscribePendingTransactionsAsync(addedListener, listenerName),
+        group ->
+            transactionPool.subscribePendingTransactionsAsync(addedListener, listenerName, group));
   }
 
   @Override
@@ -136,10 +149,36 @@ public class BesuEventsImpl implements BesuEvents {
   @Override
   public long addTransactionDroppedListener(
       final TransactionDroppedListener transactionDroppedListener) {
-    return transactionPool.subscribeDroppedTransactionsAsync(
+    final PendingTransactionDroppedListener droppedListener =
         (transaction, reason) ->
-            transactionDroppedListener.onTransactionDropped(transaction, reason.label()),
-        transactionDroppedListener.getClass().getName());
+            transactionDroppedListener.onTransactionDropped(transaction, reason.label());
+    final String listenerName = TransactionEventNotifier.listenerName(transactionDroppedListener);
+    return subscribeToTransactionOrderingGroup(
+        () -> transactionPool.subscribeDroppedTransactionsAsync(droppedListener, listenerName),
+        group ->
+            transactionPool.subscribeDroppedTransactionsAsync(
+                droppedListener, listenerName, group));
+  }
+
+  /**
+   * All the transaction listeners added through this API share one ordering group, so they keep
+   * receiving the added and dropped events in the order the transaction pool notifies them.
+   */
+  private long subscribeToTransactionOrderingGroup(
+      final Supplier<ListenerSubscription> subscribeToNewGroup,
+      final Function<OrderingGroup, ListenerSubscription> subscribeToGroup) {
+    synchronized (transactionOrderingGroupLock) {
+      if (transactionOrderingGroup != null) {
+        try {
+          return subscribeToGroup.apply(transactionOrderingGroup).id();
+        } catch (final IllegalArgumentException e) {
+          // all the listeners of the group have been removed, so it is gone: start a new one
+        }
+      }
+      final ListenerSubscription subscription = subscribeToNewGroup.get();
+      transactionOrderingGroup = subscription.orderingGroup();
+      return subscription.id();
+    }
   }
 
   @Override

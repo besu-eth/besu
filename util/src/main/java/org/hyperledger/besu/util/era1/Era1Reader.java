@@ -19,10 +19,12 @@ import org.hyperledger.besu.util.snappy.SnappyFactory;
 
 import java.io.BufferedInputStream;
 import java.io.ByteArrayInputStream;
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 import org.bouncycastle.util.Pack;
 import org.slf4j.Logger;
@@ -69,19 +71,40 @@ public class Era1Reader {
         inputStreamFactory.wrapInBufferedInputStream(inputStream);
     byte[] typeBytes = bufferedInputStream.readNBytes(TYPE_LENGTH);
     while (typeBytes.length != 0) {
-      Era1Type type = Era1Type.getForTypeCode(typeBytes);
-      int length =
-          (int) convertLittleEndianBytesToLong(bufferedInputStream.readNBytes(LENGTH_LENGTH));
-      switch (type) {
+      if (typeBytes.length != TYPE_LENGTH) {
+        throw new EOFException("Unexpected end of era1 file in an entry header");
+      }
+      // The header continues with the length as a little-endian uint32 and two reserved bytes,
+      // which must be zero
+      byte[] lengthBytes = bufferedInputStream.readNBytes(LENGTH_LENGTH);
+      if (lengthBytes.length != LENGTH_LENGTH) {
+        throw new EOFException("Unexpected end of era1 file in an entry header");
+      }
+      if (lengthBytes[4] != 0 || lengthBytes[5] != 0) {
+        throw new IOException("Reserved bytes of an era1 entry header are not zero");
+      }
+      int length = Pack.littleEndianToInt(lengthBytes, 0);
+      if (length < 0) {
+        throw new IOException("Era1 entry is too large to read");
+      }
+      Optional<Era1Type> knownType = Era1Type.findForTypeCode(typeBytes);
+      if (knownType.isEmpty()) {
+        // Entries of other types may appear in an era1 file and are skipped
+        bufferedInputStream.skipNBytes(length);
+        typeBytes = bufferedInputStream.readNBytes(TYPE_LENGTH);
+        continue;
+      }
+      switch (knownType.get()) {
         case VERSION -> {
-          // do nothing
+          // skip the version value, which is empty in an era1 file
+          bufferedInputStream.skipNBytes(length);
         }
         case EMPTY -> {
           // skip the bytes that were indicated to be empty
           bufferedInputStream.skipNBytes(length);
         }
         case COMPRESSED_EXECUTION_BLOCK_HEADER -> {
-          byte[] compressedExecutionBlockHeader = bufferedInputStream.readNBytes(length);
+          byte[] compressedExecutionBlockHeader = readEntryValue(bufferedInputStream, length);
           try (SnappyFramedInputStream decompressionStream =
               snappyFactory.createFramedInputStream(compressedExecutionBlockHeader)) {
             listener.handleExecutionBlockHeader(
@@ -89,7 +112,7 @@ public class Era1Reader {
           }
         }
         case COMPRESSED_EXECUTION_BLOCK_BODY -> {
-          byte[] compressedExecutionBlock = bufferedInputStream.readNBytes(length);
+          byte[] compressedExecutionBlock = readEntryValue(bufferedInputStream, length);
           try (SnappyFramedInputStream decompressionStream =
               snappyFactory.createFramedInputStream(compressedExecutionBlock)) {
             listener.handleExecutionBlockBody(
@@ -97,7 +120,7 @@ public class Era1Reader {
           }
         }
         case COMPRESSED_EXECUTION_BLOCK_RECEIPTS -> {
-          byte[] compressedReceipts = bufferedInputStream.readNBytes(length);
+          byte[] compressedReceipts = readEntryValue(bufferedInputStream, length);
           try (SnappyFramedInputStream decompressionStream =
               snappyFactory.createFramedInputStream(compressedReceipts)) {
             listener.handleExecutionBlockReceipts(
@@ -105,16 +128,16 @@ public class Era1Reader {
           }
         }
         case TOTAL_DIFFICULTY -> {
-          byte[] totalDifficulty = bufferedInputStream.readNBytes(length);
+          byte[] totalDifficulty = readEntryValue(bufferedInputStream, length);
           listener.handleTotalDifficulty(new Era1TotalDifficulty(totalDifficulty, blockIndex++));
         }
         case ACCUMULATOR -> {
-          byte[] accumulator = bufferedInputStream.readNBytes(length);
+          byte[] accumulator = readEntryValue(bufferedInputStream, length);
           listener.handleAccumulator(new Era1Accumulator(accumulator));
         }
         case BLOCK_INDEX -> {
           ByteArrayInputStream blockIndexInputStream =
-              new ByteArrayInputStream(bufferedInputStream.readNBytes(length));
+              new ByteArrayInputStream(readEntryValue(bufferedInputStream, length));
           long startingBlockIndex =
               convertLittleEndianBytesToLong(
                   blockIndexInputStream.readNBytes(STARTING_BLOCK_INDEX_LENGTH));
@@ -138,6 +161,15 @@ public class Era1Reader {
       typeBytes = bufferedInputStream.readNBytes(TYPE_LENGTH);
     }
     bufferedInputStream.close();
+  }
+
+  private static byte[] readEntryValue(final InputStream inputStream, final int length)
+      throws IOException {
+    byte[] value = inputStream.readNBytes(length);
+    if (value.length != length) {
+      throw new EOFException("Unexpected end of era1 file in an entry value");
+    }
+    return value;
   }
 
   private long convertLittleEndianBytesToLong(final byte[] bytes) {

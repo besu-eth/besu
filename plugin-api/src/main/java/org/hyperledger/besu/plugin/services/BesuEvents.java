@@ -16,6 +16,7 @@ package org.hyperledger.besu.plugin.services;
 
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Transaction;
+import org.hyperledger.besu.plugin.StartService;
 import org.hyperledger.besu.plugin.data.AddedBlockContext;
 import org.hyperledger.besu.plugin.data.BadBlockCause;
 import org.hyperledger.besu.plugin.data.BlockHeader;
@@ -52,12 +53,12 @@ import org.apache.tuweni.bytes.Bytes32;
  *     feature service and returns a {@code Subscription} handle that is closed to unsubscribe,
  *     instead of a {@code long} id: block propagated, block added, block reorg, log and bad block
  *     on {@code BlockchainService}; transaction added and transaction dropped on {@code
- *     TransactionPoolService}; sync status and initial sync completion on {@code
- *     SynchronizationService}. {@code TTDReachedListener} has no replacement: it has no add method
- *     here, so no plugin has ever been able to register one.
+ *     TxPoolEventService}; sync status and initial sync completion on {@code SyncEventService}.
+ *     {@code TTDReachedListener} has no replacement: it has no add method here, so no plugin has
+ *     ever been able to register one.
  */
 @Deprecated
-public interface BesuEvents extends BesuService {
+public interface BesuEvents extends StartService {
 
   /**
    * Add a listener watching new blocks propagated.
@@ -116,13 +117,15 @@ public interface BesuEvents extends BesuService {
    * Add a listener watching new transactions added to the node.
    *
    * <p>The listener is notified asynchronously, on a Besu thread different from the one that added
-   * the transaction, so by the time it is invoked the transaction may no longer be in the pool.
-   * Transaction added and dropped events are delivered one at a time, in the order the transaction
-   * pool notifies them, which is not always the order in which the changes happened. When the
-   * transaction pool is disabled, the events not yet delivered are discarded. A slow listener
-   * delays the delivery of the following events to all the transaction listeners, so long-running
-   * work should be moved to a separate thread. Exceptions thrown by the listener are logged and do
-   * not prevent the delivery of the following events.
+   * the transaction, so by the time it is invoked the transaction may no longer be in the pool. All
+   * the transaction added and dropped listeners added through this API share one ordering group:
+   * they receive the events one at a time, in the order the transaction pool notifies them, which
+   * is not always the order in which the changes happened, and a slow listener delays the events of
+   * all of them, so long-running work should be moved to a separate thread. A warning is logged
+   * when events waited more than one second in the queue of the group. For a queue of its own, or a
+   * chosen ordering group, subscribe through {@code TransactionPoolService} instead. When the
+   * transaction pool is disabled, the events not yet delivered are discarded. Exceptions thrown by
+   * the listener are logged and do not prevent the delivery of the following events.
    *
    * @param transactionAddedListener The listener that will accept the Transaction object as the
    *     event.
@@ -142,12 +145,15 @@ public interface BesuEvents extends BesuService {
    * Add a listener watching dropped transactions.
    *
    * <p>The listener is notified asynchronously, on a Besu thread different from the one that
-   * dropped the transaction. Transaction added and dropped events are delivered one at a time, in
-   * the order the transaction pool notifies them, which is not always the order in which the
-   * changes happened. When the transaction pool is disabled, the events not yet delivered are
-   * discarded. A slow listener delays the delivery of the following events to all the transaction
-   * listeners, so long-running work should be moved to a separate thread. Exceptions thrown by the
-   * listener are logged and do not prevent the delivery of the following events.
+   * dropped the transaction. All the transaction added and dropped listeners added through this API
+   * share one ordering group: they receive the events one at a time, in the order the transaction
+   * pool notifies them, which is not always the order in which the changes happened, and a slow
+   * listener delays the events of all of them, so long-running work should be moved to a separate
+   * thread. A warning is logged when events waited more than one second in the queue of the group.
+   * For a queue of its own, or a chosen ordering group, subscribe through {@code
+   * TransactionPoolService} instead. When the transaction pool is disabled, the events not yet
+   * delivered are discarded. Exceptions thrown by the listener are logged and do not prevent the
+   * delivery of the following events.
    *
    * @param transactionDroppedListener The listener that will accept the Transaction object as the
    *     event.

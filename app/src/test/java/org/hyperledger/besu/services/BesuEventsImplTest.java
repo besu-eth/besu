@@ -186,6 +186,8 @@ public class BesuEventsImplTest {
             EthProtocolConfiguration.DEFAULT,
             new BlobCache(),
             MiningConfiguration.newDefault());
+    // the node starts transaction handling once its plugins have started
+    transactionPool.startTransactionHandling();
 
     serviceImpl =
         new BesuEventsImpl(
@@ -595,6 +597,42 @@ public class BesuEventsImplTest {
     transactionPool.addTransactionViaApi(
         bumpTransactionGasPrice(TX1, TX1.getGasPrice().get().multiply(4)));
     assertThat(result.get()).isNull();
+  }
+
+  @Test
+  public void transactionListenersReceiveTheAddedAndDroppedEventsInPoolOrder() {
+    final List<String> expected = new ArrayList<>();
+    transactionPool.subscribePendingTransactions(tx -> expected.add("added:" + tx.getHash()));
+    transactionPool.subscribeDroppedTransactions(
+        (tx, reason) -> expected.add("dropped:" + tx.getHash()));
+    final List<String> received = new ArrayList<>();
+    serviceImpl.addTransactionAddedListener(tx -> received.add("added:" + tx.getHash()));
+    serviceImpl.addTransactionDroppedListener(
+        (tx, reason) -> received.add("dropped:" + tx.getHash()));
+    ethScheduler.mockServiceExecutor().setAutoRun(false);
+
+    // the replacement drops the previous transaction
+    transactionPool.addTransactionViaApi(TX1);
+    transactionPool.addTransactionViaApi(
+        bumpTransactionGasPrice(TX1, TX1.getGasPrice().get().multiply(2)));
+    assertThat(received).isEmpty();
+
+    ethScheduler.mockServiceExecutor().runPendingFutures();
+    assertThat(expected).hasSize(3);
+    assertThat(received).containsExactlyElementsOf(expected);
+  }
+
+  @Test
+  public void transactionListenerCanBeAddedAfterAllThePreviousOnesHaveBeenRemoved() {
+    final AtomicReference<Transaction> result = new AtomicReference<>();
+    serviceImpl.removeTransactionAddedListener(serviceImpl.addTransactionAddedListener(tx -> {}));
+    serviceImpl.removeTransactionDroppedListener(
+        serviceImpl.addTransactionDroppedListener((tx, reason) -> {}));
+
+    serviceImpl.addTransactionAddedListener(result::set);
+    transactionPool.addTransactionViaApi(TX1);
+
+    assertThat(result.get()).isEqualTo(TX1);
   }
 
   @Test

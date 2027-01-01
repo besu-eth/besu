@@ -14,31 +14,44 @@
  */
 package org.hyperledger.besu.plugin.services;
 
+import org.hyperledger.besu.plugin.RegistrationService;
+
 import java.util.Collections;
 import java.util.Map;
 import java.util.Optional;
 
 /**
  * This service lets plugins provide custom implementations for Besu's built-in health check
- * endpoints. Registering a provider for {@code /liveness} or {@code /readiness} overrides that
- * endpoint's default implementation.
+ * endpoints. Besu's own health plugins register the default checks first; a plugin that registers a
+ * provider for {@code /liveness} or {@code /readiness} replaces that endpoint's default.
  */
-public interface HealthCheckService extends BesuService {
+public interface HealthCheckService extends RegistrationService {
 
   /**
-   * Registers a health check provider for one of the built-in endpoints, overriding its default
-   * implementation. The supported endpoints are {@code /liveness} and {@code /readiness}.
+   * Registers a health check provider for one of the built-in endpoints, replacing the provider
+   * registered before it. The supported endpoints are {@code /liveness} and {@code /readiness}.
+   * Overriding an endpoint is this service's purpose, so a provider another plugin registered is
+   * replaced as well, with a warning naming both plugins; unlike the other keyed registration
+   * services, a duplicate here is not an error.
    *
    * @param endpoint the built-in endpoint path to override ({@code /liveness} or {@code
    *     /readiness})
    * @param provider the health check provider that evaluates health status
+   * @throws org.hyperledger.besu.plugin.RegistrationClosedException if called after registration
+   *     has closed
    */
   void registerHealthCheck(String endpoint, HealthCheckProvider provider);
 
   /**
-   * Unregisters a health check provider for a specific endpoint.
+   * Unregisters the health check provider of an endpoint, leaving it to Besu's core check.
+   *
+   * <p>Like registration, this is only accepted during {@link
+   * org.hyperledger.besu.plugin.BesuPlugin#register}, so an override cannot be removed once
+   * registration has closed, for example from {@code stop()}.
    *
    * @param endpoint the health check endpoint path to unregister
+   * @throws org.hyperledger.besu.plugin.RegistrationClosedException if called after registration
+   *     has closed
    */
   void unregisterHealthCheck(String endpoint);
 

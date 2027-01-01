@@ -149,6 +149,18 @@ public class EthGetBlockByNumberTest {
   }
 
   @Test
+  public void exceptionWhenBoolParamIsEmptyString() {
+    // Jackson coerces "" to a null Boolean; that used to end in a NullPointerException and an
+    // internal error instead of an invalid-params error.
+    assertThatThrownBy(() -> method.response(requestWithParams("0x0", "")))
+        .isInstanceOf(InvalidJsonRpcParameters.class)
+        .hasMessage("Invalid return complete transaction parameter (index 1)")
+        .hasFieldOrPropertyWithValue(
+            "rpcErrorType", RpcErrorType.INVALID_RETURN_COMPLETE_TRANSACTION_PARAMS);
+    verifyNoMoreInteractions(blockchainQueries);
+  }
+
+  @Test
   public void nullWhenAskingFinalizedButFinalizedIsNotPresent() {
     JsonRpcResponse resp = method.response(requestWithParams("finalized", "false"));
     assertThat(resp.getType()).isEqualTo(RpcResponseType.SUCCESS);

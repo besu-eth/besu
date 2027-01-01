@@ -15,12 +15,14 @@
 package org.hyperledger.besu.tests.acceptance.plugins;
 
 import org.hyperledger.besu.plugin.BesuPlugin;
-import org.hyperledger.besu.plugin.ServiceManager;
+import org.hyperledger.besu.plugin.RegistrationContext;
+import org.hyperledger.besu.plugin.StartContext;
+import org.hyperledger.besu.plugin.services.storage.SegmentIdentifier;
 import org.hyperledger.besu.plugin.storage.StorageConfiguration;
 
 import java.io.File;
-import java.io.IOException;
-import java.nio.file.Files;
+import java.util.List;
+import java.util.stream.Collectors;
 
 import com.google.auto.service.AutoService;
 import org.slf4j.Logger;
@@ -29,38 +31,32 @@ import org.slf4j.LoggerFactory;
 @AutoService(BesuPlugin.class)
 public class TestStorageConfigurationPlugin implements BesuPlugin {
   private static final Logger LOG = LoggerFactory.getLogger(TestStorageConfigurationPlugin.class);
-  private ServiceManager serviceManager;
   private File callbackDir;
 
   @Override
-  public void register(final ServiceManager serviceManager) {
+  public void register(final RegistrationContext context) {
     LOG.info("Registering TestStorageConfigurationPlugin");
-    this.serviceManager = serviceManager;
-    callbackDir = new File(System.getProperty("besu.plugins.dir", "plugins"));
+    callbackDir = PluginCallbackDir.resolve(context);
   }
 
   @Override
-  public void start() {
+  public void start(final StartContext context) {
     LOG.info("Starting TestStorageConfigurationPlugin");
-    final var storageConfiguration =
-        serviceManager.getService(StorageConfiguration.class).orElseThrow();
-    writeStoragePath(storageConfiguration.getStoragePath().toString());
+    final var storageConfiguration = context.getBesuService(StorageConfiguration.class);
+    PluginCallbackDir.write(
+        callbackDir,
+        "storageConfiguration.storagePath",
+        storageConfiguration.getStoragePath().toString());
+    // as one line even when empty, so the test's wait for the file sees it
+    PluginCallbackDir.write(
+        callbackDir,
+        "storageConfiguration.ignorableSegments",
+        List.of(
+            storageConfiguration.getIgnorableSegments().stream()
+                .map(SegmentIdentifier::getName)
+                .collect(Collectors.joining(","))));
   }
 
   @Override
   public void stop() {}
-
-  private void writeStoragePath(final String storagePath) {
-    try {
-      final File callbackFile = new File(callbackDir, "storageConfiguration.storagePath");
-      if (!callbackFile.getParentFile().exists()) {
-        callbackFile.getParentFile().mkdirs();
-        callbackFile.getParentFile().deleteOnExit();
-      }
-      Files.writeString(callbackFile.toPath(), storagePath);
-      callbackFile.deleteOnExit();
-    } catch (final IOException ioe) {
-      throw new RuntimeException(ioe);
-    }
-  }
 }

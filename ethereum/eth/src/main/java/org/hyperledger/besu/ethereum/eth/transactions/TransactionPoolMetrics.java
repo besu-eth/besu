@@ -42,6 +42,8 @@ public class TransactionPoolMetrics {
   public static final String PENALIZED_COUNTER_NAME = "penalized_total";
   public static final String EXPIRED_MESSAGES_COUNTER_NAME = "messages_expired_total";
   public static final String DROPPED_MESSAGES_COUNTER_NAME = "messages_dropped_total";
+  public static final String ASYNC_LISTENER_DELAYED_COUNTER_NAME =
+      "async_listener_notifications_delayed_total";
   private static final int SKIPPED_MESSAGES_LOGGING_THRESHOLD = 1000;
   private final MetricsSystem metricsSystem;
   private final LabelledMetric<Counter> addedCounter;
@@ -56,6 +58,10 @@ public class TransactionPoolMetrics {
   private final LabelledMetric<Counter> droppedMessagesCounter;
   private final Map<String, RunnableCounter> expiredMessagesRunnableCounters = new HashMap<>();
   private final LabelledMetric<Counter> alreadySeenTransactionsCounter;
+  private final LabelledMetric<Counter> asyncListenerDelayedCounter;
+  private final LabelledSuppliedMetric asyncListenerQueueSize;
+  private final Map<String, ReplaceableDoubleSupplier> asyncListenerQueueSizeSuppliers =
+      new HashMap<>();
   private final Map<String, ReplaceableDoubleSupplier> spaceUsedSuppliers = new HashMap<>();
   private final Map<String, ReplaceableDoubleSupplier> transactionCountSuppliers = new HashMap<>();
   private final Map<Pair<String, TransactionType>, ReplaceableDoubleSupplier>
@@ -153,6 +159,20 @@ public class TransactionPoolMetrics {
             "remote_transactions_already_seen_total",
             "Total number of received transactions already seen",
             "message");
+
+    asyncListenerDelayedCounter =
+        metricsSystem.createLabelledCounter(
+            BesuMetricCategory.TRANSACTION_POOL,
+            ASYNC_LISTENER_DELAYED_COUNTER_NAME,
+            "Total number of transaction added and dropped notifications delivered to async listeners more than 1 second after they were queued",
+            "queue");
+
+    asyncListenerQueueSize =
+        metricsSystem.createLabelledSuppliedGauge(
+            BesuMetricCategory.TRANSACTION_POOL,
+            "async_listener_queue_size",
+            "The number of transaction added and dropped notifications waiting to be delivered to async listeners",
+            "queue");
   }
 
   public MetricsSystem getMetricsSystem() {
@@ -212,6 +232,24 @@ public class TransactionPoolMetrics {
           }
           return existingSupplier.replaceDoubleSupplier(uniqueSenderCountSupplier);
         });
+  }
+
+  public void initAsyncListenerQueueSize(
+      final DoubleSupplier queueSizeSupplier, final String queue) {
+    asyncListenerQueueSizeSuppliers.compute(
+        queue,
+        (unused, existingSupplier) -> {
+          if (existingSupplier == null) {
+            final var newSupplier = new ReplaceableDoubleSupplier(queueSizeSupplier);
+            asyncListenerQueueSize.labels(newSupplier, queue);
+            return newSupplier;
+          }
+          return existingSupplier.replaceDoubleSupplier(queueSizeSupplier);
+        });
+  }
+
+  public Counter asyncListenerDelayedCounter(final String queue) {
+    return asyncListenerDelayedCounter.labels(queue);
   }
 
   public void initExpiredMessagesCounter(final String message) {

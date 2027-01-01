@@ -16,6 +16,7 @@ package org.hyperledger.besu.ethereum.trie;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
+import org.jspecify.annotations.Nullable;
 
 /** A stored child of a branch, which builds its location only when asked for it. */
 final class StoredBranchChild<V> extends StoredNode<V> {
@@ -24,7 +25,7 @@ final class StoredBranchChild<V> extends StoredNode<V> {
 
   StoredBranchChild(
       final NodeFactory<V> nodeFactory,
-      final Bytes branchLocation,
+      final @Nullable Bytes branchLocation,
       final byte index,
       final Bytes32 hash) {
     // holds its branch's location, so it takes no more memory than a StoredNode
@@ -33,7 +34,7 @@ final class StoredBranchChild<V> extends StoredNode<V> {
   }
 
   @Override
-  Bytes location() {
+  @Nullable Bytes location() {
     final Bytes branchLocation = super.location();
     return branchLocation == null ? null : TrieBytes.append(branchLocation, index);
   }

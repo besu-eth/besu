@@ -18,7 +18,8 @@ import java.util.Optional;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
+import org.jspecify.annotations.Nullable;
 
 public interface NodeLoader {
-  Optional<Bytes> getNode(Bytes location, Bytes32 hash);
+  Optional<Bytes> getNode(@Nullable Bytes location, Bytes32 hash);
 }
