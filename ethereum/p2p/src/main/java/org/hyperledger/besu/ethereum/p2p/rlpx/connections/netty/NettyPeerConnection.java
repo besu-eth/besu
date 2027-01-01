@@ -32,8 +32,22 @@ import java.util.concurrent.Callable;
 
 import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.WriteBufferWaterMark;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 final class NettyPeerConnection extends AbstractPeerConnection {
+  private static final Logger LOG = LoggerFactory.getLogger(NettyPeerConnection.class);
+
+  /**
+   * Bytes waiting to be sent to the peer at which the channel stops being writable. This holds
+   * three messages of the default 10 MiB maximum size, so a peer that reads its socket does not
+   * reach it, while a peer that stops reading cannot make the node buffer messages without bound.
+   */
+  static final int HIGH_WATER_MARK = 32 * 1024 * 1024;
+
+  /** Bytes waiting to be sent below which the channel is writable again. */
+  static final int LOW_WATER_MARK = HIGH_WATER_MARK / 2;
 
   private final ChannelHandlerContext ctx;
 
@@ -60,6 +74,9 @@ final class NettyPeerConnection extends AbstractPeerConnection {
 
     this.ctx = ctx;
     ctx.channel()
+        .config()
+        .setWriteBufferWaterMark(new WriteBufferWaterMark(LOW_WATER_MARK, HIGH_WATER_MARK));
+    ctx.channel()
         .closeFuture()
         .addListener(
             f ->
@@ -68,6 +85,16 @@ final class NettyPeerConnection extends AbstractPeerConnection {
 
   @Override
   protected void doSendMessage(final Capability capability, final MessageData message) {
+    if (!ctx.channel().isWritable()) {
+      // The peer is not reading what was already sent. Close the connection instead of buffering
+      // more: a disconnect message would only wait behind the unread bytes.
+      LOG.atDebug()
+          .setMessage("Outbound buffer to peer {} is full, disconnecting")
+          .addArgument(getPeer().getLoggableId())
+          .log();
+      terminateConnection(DisconnectMessage.DisconnectReason.TIMEOUT, false);
+      return;
+    }
     ctx.channel().writeAndFlush(new OutboundMessage(capability, message));
   }
 
