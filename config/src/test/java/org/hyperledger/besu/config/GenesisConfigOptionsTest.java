@@ -406,6 +406,37 @@ class GenesisConfigOptionsTest {
   }
 
   @Test
+  void shouldGetPqRegistrationRequestContractAddresses() {
+    final String validatorAddress = "0x8483000000000000000000000000000000000001";
+    final String builderAddress = "0x8483000000000000000000000000000000000002";
+    final GenesisConfigOptions config =
+        fromConfigOptions(
+            Map.of(
+                "pqValidatorRegistrationRequestContractAddress",
+                validatorAddress,
+                "pqBuilderRegistrationRequestContractAddress",
+                builderAddress));
+
+    assertThat(config.getPqValidatorRegistrationRequestContractAddress())
+        .hasValue(Address.fromHexString(validatorAddress));
+    assertThat(config.getPqBuilderRegistrationRequestContractAddress())
+        .hasValue(Address.fromHexString(builderAddress));
+    assertThat(config.asMap())
+        .containsEntry(
+            "pqValidatorRegistrationRequestContractAddress",
+            Address.fromHexString(validatorAddress))
+        .containsEntry(
+            "pqBuilderRegistrationRequestContractAddress", Address.fromHexString(builderAddress));
+  }
+
+  @Test
+  void shouldNotHavePqRegistrationRequestContractAddressesWhenEmpty() {
+    final GenesisConfigOptions config = fromConfigOptions(emptyMap());
+    assertThat(config.getPqValidatorRegistrationRequestContractAddress()).isEmpty();
+    assertThat(config.getPqBuilderRegistrationRequestContractAddress()).isEmpty();
+  }
+
+  @Test
   void shouldGetDepositContractAddress() {
     final String address = "0x00000000deadbeefdeadbeef0000000011111111";
     final GenesisConfigOptions config =

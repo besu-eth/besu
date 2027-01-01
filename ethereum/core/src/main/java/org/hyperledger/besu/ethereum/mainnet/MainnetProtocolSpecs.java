@@ -44,6 +44,7 @@ import static org.hyperledger.besu.datatypes.HardforkId.MainnetHardforkId.SHANGH
 import static org.hyperledger.besu.datatypes.HardforkId.MainnetHardforkId.SPURIOUS_DRAGON;
 import static org.hyperledger.besu.datatypes.HardforkId.MainnetHardforkId.TANGERINE_WHISTLE;
 import static org.hyperledger.besu.ethereum.mainnet.requests.MainnetRequestsProcessor.amsterdamRequestsProcessors;
+import static org.hyperledger.besu.ethereum.mainnet.requests.MainnetRequestsProcessor.bogotaRequestsProcessors;
 import static org.hyperledger.besu.ethereum.mainnet.requests.MainnetRequestsProcessor.pragueRequestsProcessors;
 
 import org.hyperledger.besu.config.BlobSchedule;
@@ -84,6 +85,7 @@ import org.hyperledger.besu.evm.contractvalidation.MaxCodeSizeRule;
 import org.hyperledger.besu.evm.contractvalidation.PrefixCodeRule;
 import org.hyperledger.besu.evm.gascalculator.AmsterdamGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.BerlinGasCalculator;
+import org.hyperledger.besu.evm.gascalculator.BogotaGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.ByzantiumGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.CancunGasCalculator;
 import org.hyperledger.besu.evm.gascalculator.ConstantinopleGasCalculator;
@@ -1326,10 +1328,38 @@ public abstract class MainnetProtocolSpecs {
             isParallelTxProcessingEnabled,
             balConfiguration,
             metricsSystem)
+        // EIP-8483: block access list allowance for system call items
+        .gasCalculator(BogotaGasCalculator::new)
         .evmBuilder(
             (gasCalculator, __) ->
                 MainnetEVMs.bogota(gasCalculator, evmChainId(chainId), evmConfiguration))
+        // EIP-8483: PQ registration requests
+        .requestProcessorCoordinator(bogotaRequestProcessorCoordinator(genesisConfigOptions))
         .hardforkId(BOGOTA);
+  }
+
+  /**
+   * The Bogota request processors, or the no-op coordinator that Prague and Amsterdam leave on PoA
+   * chains without system contract addresses.
+   */
+  private static RequestProcessorCoordinator bogotaRequestProcessorCoordinator(
+      final GenesisConfigOptions genesisConfigOptions) {
+    if (isPoAConsensus(genesisConfigOptions) && !hasSystemContractAddresses(genesisConfigOptions)) {
+      return RequestProcessorCoordinator.noOp();
+    }
+    if (isPoAConsensus(genesisConfigOptions)
+        && RequestContractAddresses.usesDefaultPqRegistrationAddresses(genesisConfigOptions)) {
+      LOG.warn(
+          "Bogota on a PoA chain without pqValidatorRegistrationRequestContractAddress and/or "
+              + "pqBuilderRegistrationRequestContractAddress in the genesis: using the provisional "
+              + "EIP-8483 defaults {} (validator PQ registration) and {} (builder PQ "
+              + "registration), which change whenever the sys-asm init code does. Every Bogota "
+              + "block is invalid unless contracts are deployed at these addresses before the "
+              + "fork, for example in the genesis alloc.",
+          RequestContractAddresses.DEFAULT_PQ_VALIDATOR_REGISTRATION_REQUEST_CONTRACT_ADDRESS,
+          RequestContractAddresses.DEFAULT_PQ_BUILDER_REGISTRATION_REQUEST_CONTRACT_ADDRESS);
+    }
+    return bogotaRequestsProcessors(RequestContractAddresses.fromGenesis(genesisConfigOptions));
   }
 
   private static ProtocolSpecBuilder applyBlobSchedule(

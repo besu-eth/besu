@@ -25,6 +25,8 @@ import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.core.BlockHeaderTestFixture;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
+import org.hyperledger.besu.evm.gascalculator.AmsterdamGasCalculator;
+import org.hyperledger.besu.evm.gascalculator.BogotaGasCalculator;
 
 import java.util.List;
 import java.util.Optional;
@@ -34,6 +36,8 @@ import org.apache.tuweni.units.bigints.UInt256;
 import org.assertj.core.api.Assertions;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 /** Tests for {@link MainnetBlockAccessListValidator}. */
 class MainnetBlockAccessListValidatorTest {
@@ -48,6 +52,15 @@ class MainnetBlockAccessListValidatorTest {
 
   private static BlockAccessListValidator validator() {
     return validatorWithItemCost(2000L);
+  }
+
+  private static BlockAccessListValidator validatorWith(
+      final org.hyperledger.besu.evm.gascalculator.GasCalculator gasCalculator) {
+    final ProtocolSchedule protocolSchedule = mock(ProtocolSchedule.class);
+    final ProtocolSpec protocolSpec = mock(ProtocolSpec.class);
+    when(protocolSpec.getGasCalculator()).thenReturn(gasCalculator);
+    when(protocolSchedule.getByBlockHeader(any())).thenReturn(protocolSpec);
+    return new MainnetBlockAccessListValidator(protocolSchedule);
   }
 
   private static BlockAccessListValidator validatorWithItemCost(final long itemCost) {
@@ -177,6 +190,30 @@ class MainnetBlockAccessListValidatorTest {
       // 1 addr + 1 storage change + 4 reads = 6 items. ITEM_COST=2000, gas 10_000 → max 5 items
       final BlockHeader header = headerWithBal(bal, 10_000L);
       Assertions.assertThat(validator().validate(Optional.of(bal), header, 0)).isFalse();
+    }
+
+    /**
+     * EIP-8483 adds BAL_SYSTEM_ITEMS = 12,000 to block_gas_limit // ITEM_COST from Bogota. With a
+     * 10,000 gas limit and ITEM_COST = 2,000 the limit is 5 items before Bogota and 12,005 from it.
+     */
+    @ParameterizedTest(name = "{0}, {1} items: within budget {2}")
+    @CsvSource({
+      "AMSTERDAM, 5, true",
+      "AMSTERDAM, 6, false",
+      "BOGOTA, 12005, true",
+      "BOGOTA, 12006, false"
+    })
+    void addsTheSystemItemAllowanceFromBogota(
+        final String fork, final long itemCount, final boolean withinBudget) {
+      final org.hyperledger.besu.evm.gascalculator.GasCalculator gasCalculator =
+          fork.equals("BOGOTA") ? new BogotaGasCalculator() : new AmsterdamGasCalculator();
+      final BlockHeader header = new BlockHeaderTestFixture().gasLimit(10_000L).buildHeader();
+
+      Assertions.assertThat(
+              validatorWith(gasCalculator)
+                  .validateExecutedBlockAccessListItemSize(itemCount, header)
+                  .isOverBudget())
+          .isEqualTo(!withinBudget);
     }
 
     @Test
