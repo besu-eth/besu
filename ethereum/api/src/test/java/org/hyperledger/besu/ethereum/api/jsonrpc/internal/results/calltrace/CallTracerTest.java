@@ -16,6 +16,7 @@ package org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.calltrace;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
@@ -27,9 +28,11 @@ import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Log;
 import org.hyperledger.besu.datatypes.LogTopic;
 import org.hyperledger.besu.datatypes.Wei;
+import org.hyperledger.besu.ethereum.api.jsonrpc.internal.exception.TraceDataLimitExceededException;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.CallTracerResult;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.CallTracerResult.CallLog;
 import org.hyperledger.besu.ethereum.core.Transaction;
+import org.hyperledger.besu.ethereum.debug.TraceDataBudget;
 import org.hyperledger.besu.ethereum.debug.TraceOptions;
 import org.hyperledger.besu.ethereum.debug.TracerType;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
@@ -184,6 +187,50 @@ class CallTracerTest {
     assertThat(callResult.getError()).isEqualTo("execution reverted");
     assertThat(callResult.getOutput()).isEqualTo(revertData.toHexString());
     assertThat(callResult.getRevertReason()).isEqualTo("reason");
+  }
+
+  @Test
+  @DisplayName("fails once the call inputs it keeps exceed the data budget")
+  void failsOnceCallInputsExceedTheDataBudget() {
+    final CallTracer tracer = new CallTracer(false, null, new TraceDataBudget(10 * 1024));
+    final Transaction tx = mockTransaction();
+    tracer.traceStartTransaction(null, tx);
+    traceCallsWithLargeInput(tracer, 100, Bytes.repeat((byte) 0xaa, 1024));
+
+    assertThatThrownBy(() -> tracer.buildResult(tx, mockResult(21_000L, true)))
+        .isInstanceOf(TraceDataLimitExceededException.class)
+        .hasMessage("Trace data exceeds the limit of 10240 bytes");
+  }
+
+  @Test
+  @DisplayName("keeps every call input that fits in the data budget")
+  void keepsCallInputsWithinTheDataBudget() {
+    final CallTracer tracer = new CallTracer(false, null, new TraceDataBudget(10 * 1024));
+    final Transaction tx = mockTransaction();
+    tracer.traceStartTransaction(null, tx);
+    final Bytes input = Bytes.repeat((byte) 0xaa, 1024);
+    traceCallsWithLargeInput(tracer, 10, input);
+
+    final CallTracerResult result = tracer.buildResult(tx, mockResult(21_000L, true));
+    assertThat(result.getCalls()).hasSize(10);
+    assertThat(result.getCalls())
+        .allSatisfy(c -> assertThat(c.getInput()).isEqualTo(input.toHexString()));
+  }
+
+  // A root call that makes the given number of calls, each passing the same input.
+  private static void traceCallsWithLargeInput(
+      final CallTracer tracer, final int calls, final Bytes input) {
+    final Address sender = Address.fromHexString("0x00");
+    final Address contract = Address.fromHexString("0x01");
+    final MessageFrame root = frame(sender, contract);
+    tracer.traceContextEnter(root);
+    for (int i = 0; i < calls; i++) {
+      final MessageFrame child = frame(contract, Address.fromHexString("0x02"));
+      when(child.getInputData()).thenReturn(input);
+      tracer.traceContextEnter(child);
+      tracer.traceContextExit(child);
+    }
+    tracer.traceContextExit(root);
   }
 
   private static MessageFrame frame(final Address sender, final Address ownAddress) {

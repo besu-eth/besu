@@ -17,6 +17,7 @@ package org.hyperledger.besu.ethereum.api.jsonrpc.execution;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.JsonRpcRequestContext;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.JsonRpcRequestId;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.exception.InvalidJsonRpcParameters;
+import org.hyperledger.besu.ethereum.api.jsonrpc.internal.exception.TraceDataLimitExceededException;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods.JsonRpcMethod;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods.StreamingJsonRpcMethod;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcErrorResponse;
@@ -56,6 +57,9 @@ public class BaseJsonRpcProcessor implements JsonRpcProcessor {
             e);
       }
       return new JsonRpcErrorResponse(id, e.getRpcErrorType());
+    } catch (final TraceDataLimitExceededException e) {
+      LOG.debug("{} for method: {}", e.getMessage(), method.getName());
+      return new JsonRpcErrorResponse(id, e.getRpcErrorType(), e.getMessage());
     } catch (final RuntimeException e) {
       final JsonArray params = JsonObject.mapFrom(request.getRequest()).getJsonArray("params");
       LOG.error(String.format("Error processing method: %s %s", method.getName(), params), e);

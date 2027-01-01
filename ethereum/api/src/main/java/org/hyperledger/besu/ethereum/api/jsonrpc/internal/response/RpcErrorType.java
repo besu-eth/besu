@@ -167,6 +167,7 @@ public enum RpcErrorType implements RpcMethodError {
   EXCEEDS_RPC_MAX_ACTIVE_FILTERS(-32005, "Maximum number of active filters exceeded"),
   EXCEEDS_RPC_TRACE_BLOCK_TX_COUNT(-32005, "Block transaction count exceeds trace limit"),
   EXCEEDS_RPC_TRACE_BLOCK_GAS_LIMIT(-32005, "Block gas limit exceeds trace limit"),
+  EXCEEDS_RPC_TRACE_DATA_LIMIT(-32005, "Trace data exceeds limit"),
   EXCEEDS_RPC_MAX_FILTER_ADDRESSES(-32005, "Filter address count exceeds limit"),
   NONCE_TOO_HIGH(-32006, "Nonce too high"),
   TX_SENDER_NOT_AUTHORIZED(-32007, "Sender account not authorized to send transactions"),

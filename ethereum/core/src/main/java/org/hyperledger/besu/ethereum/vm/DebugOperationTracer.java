@@ -16,6 +16,7 @@ package org.hyperledger.besu.ethereum.vm;
 
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Wei;
+import org.hyperledger.besu.ethereum.debug.TraceDataBudget;
 import org.hyperledger.besu.evm.Code;
 import org.hyperledger.besu.evm.frame.ExceptionalHaltReason;
 import org.hyperledger.besu.evm.frame.MessageFrame;
@@ -39,6 +40,7 @@ import org.apache.tuweni.units.bigints.UInt256;
 
 public class DebugOperationTracer extends AbstractDebugOperationTracer {
 
+  private final TraceDataBudget dataBudget;
   private List<TraceFrame> traceFrames = new ArrayList<>();
   private TraceFrame lastFrame;
 
@@ -61,7 +63,24 @@ public class DebugOperationTracer extends AbstractDebugOperationTracer {
    *     creation fails. If false, it follows the Parity traces ({@code trace_} RPCs).
    */
   public DebugOperationTracer(final OpCodeTracerConfig options, final boolean recordChildCallGas) {
+    this(options, recordChildCallGas, new TraceDataBudget());
+  }
+
+  /**
+   * Creates the operation tracer with a budget for the call data, return data and memory it keeps.
+   * Once the budget is exceeded, the tracer stops recording, as past the step limit. {@link
+   * #reset()} keeps the budget, so it covers every transaction traced with this instance.
+   *
+   * @param options The options, as passed in through the RPC
+   * @param recordChildCallGas See {@link #DebugOperationTracer(OpCodeTracerConfig, boolean)}
+   * @param dataBudget the budget for the data the trace keeps
+   */
+  public DebugOperationTracer(
+      final OpCodeTracerConfig options,
+      final boolean recordChildCallGas,
+      final TraceDataBudget dataBudget) {
     super(options, recordChildCallGas);
+    this.dataBudget = dataBudget;
   }
 
   public OpCodeTracerConfig getConfig() {
@@ -70,19 +89,33 @@ public class DebugOperationTracer extends AbstractDebugOperationTracer {
 
   @Override
   protected void capturePreExecutionState(final MessageFrame frame) {
-    if (options.limit() > 0 && stepCount >= options.limit()) {
-      limitReached = true;
-      traceOpcode = false;
+    if (dataBudget.isExceeded() || (options.limit() > 0 && stepCount >= options.limit())) {
+      stopRecording();
       return;
     }
     limitReached = false;
     stepCount++;
-    if (lastFrame != null && frame.getDepth() > lastFrame.getDepth())
+    if (lastFrame != null && frame.getDepth() > lastFrame.getDepth()) {
+      if (!dataBudget.charge(frame.getInputData().size())) {
+        stopRecording();
+        return;
+      }
       inputData = frame.getInputData().copy();
-    else inputData = frame.getInputData();
+    } else {
+      inputData = frame.getInputData();
+    }
     preExecutionMemory = captureMemory(frame);
+    if (dataBudget.isExceeded()) {
+      stopRecording();
+      return;
+    }
     preExecutionReturnData = captureReturnData(frame);
     preExecutionGasRefund = frame.getGasRefund();
+  }
+
+  private void stopRecording() {
+    limitReached = true;
+    traceOpcode = false;
   }
 
   @Override
@@ -104,6 +137,13 @@ public class DebugOperationTracer extends AbstractDebugOperationTracer {
     final Optional<Map<UInt256, UInt256>> accessedStorage =
         recordStorage(frame, currentOperation, operationResult);
     if (!traceOpcode) {
+      return;
+    }
+    // A frame's output is one buffer that every later step of the frame shares; charge it once.
+    if (!outputData.isEmpty()
+        && (lastFrame == null || outputData != lastFrame.getOutputData())
+        && !dataBudget.charge(outputData.size())) {
+      limitReached = true;
       return;
     }
     final Optional<Bytes> returnData = preExecutionReturnData;
@@ -167,6 +207,10 @@ public class DebugOperationTracer extends AbstractDebugOperationTracer {
   @Override
   public void tracePrecompileCall(
       final MessageFrame frame, final long gasRequirement, final Bytes output) {
+    if (!dataBudget.charge(frame.getInputData().size())) {
+      limitReached = true;
+      return;
+    }
     final Address recipient = frame.getRecipientAddress();
     final Bytes inputData = frame.getInputData().copy();
 
@@ -232,6 +276,10 @@ public class DebugOperationTracer extends AbstractDebugOperationTracer {
 
   private void addNewTraceFrame(
       final MessageFrame frame, final ExceptionalHaltReason exceptionalHaltReason) {
+    if (!dataBudget.charge(frame.getInputData().size())) {
+      limitReached = true;
+      return;
+    }
     final TraceFrame traceFrame =
         TraceFrame.builder()
             .setPc(frame.getPC())
@@ -272,6 +320,9 @@ public class DebugOperationTracer extends AbstractDebugOperationTracer {
         && preExecutionMemory.isPresent()
         && preExecutionMemory.get().length == frame.memoryWordSize()) {
       return preExecutionMemory;
+    }
+    if (!dataBudget.charge(frame.memoryWordSize() * 32L)) {
+      return Optional.empty();
     }
     memorySnapshotFrame = frame;
     memoryDirty = false;

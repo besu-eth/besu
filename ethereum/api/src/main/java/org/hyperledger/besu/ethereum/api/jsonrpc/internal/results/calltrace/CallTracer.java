@@ -18,10 +18,12 @@ import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Log;
 import org.hyperledger.besu.datatypes.Transaction;
 import org.hyperledger.besu.datatypes.Wei;
+import org.hyperledger.besu.ethereum.api.jsonrpc.internal.exception.TraceDataLimitExceededException;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcErrorResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.CallTracerResult;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.CallTracerResult.CallLog;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.results.Quantity;
+import org.hyperledger.besu.ethereum.debug.TraceDataBudget;
 import org.hyperledger.besu.ethereum.debug.TraceOptions;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
 import org.hyperledger.besu.ethereum.processing.TransactionProcessingResult;
@@ -58,6 +60,10 @@ import org.apache.tuweni.bytes.Bytes;
  * <p>One instance traces exactly one transaction and is not thread-safe; {@link
  * #traceStartTransaction} resets all per-transaction state so an instance may be reused
  * sequentially, matching {@code DebugOperationTracer.reset()} semantics.
+ *
+ * <p>The call inputs and outputs the tree keeps are charged to a {@link TraceDataBudget}, which
+ * spans every transaction of the instance. Once it is exceeded, the tracer stops keeping them and
+ * {@link #buildResult} fails.
  */
 public class CallTracer implements OperationTracer {
 
@@ -79,6 +85,7 @@ public class CallTracer implements OperationTracer {
   private final boolean withLog;
   private final int logIndexOffset;
   private final boolean createPrecheckInParent;
+  private final TraceDataBudget dataBudget;
   private final Deque<Node> callStack = new ArrayDeque<>();
   // Identity-keyed: TransactionProcessingResult.getLogs() holds the same Log instances the frames
   // emitted, and equal logs from a reverted and a successful frame must not be confused.
@@ -105,7 +112,21 @@ public class CallTracer implements OperationTracer {
    * @param protocolSpec the protocol spec for the current block
    */
   public CallTracer(final boolean onlyTopCall, final ProtocolSpec protocolSpec) {
-    this(onlyTopCall, false, 0, protocolSpec);
+    this(onlyTopCall, false, 0, protocolSpec, new TraceDataBudget());
+  }
+
+  /**
+   * Instantiates a new Call tracer.
+   *
+   * @param onlyTopCall whether to trace only the top-level call
+   * @param protocolSpec the protocol spec for the current block
+   * @param dataBudget the budget for the call inputs and outputs the trace keeps
+   */
+  public CallTracer(
+      final boolean onlyTopCall,
+      final ProtocolSpec protocolSpec,
+      final TraceDataBudget dataBudget) {
+    this(onlyTopCall, false, 0, protocolSpec, dataBudget);
   }
 
   /**
@@ -121,15 +142,18 @@ public class CallTracer implements OperationTracer {
         traceOptions.tracerConfigFlag("onlyTopCall"),
         traceOptions.tracerConfigFlag("withLog"),
         logIndexOffset,
-        protocolSpec);
+        protocolSpec,
+        new TraceDataBudget());
   }
 
   private CallTracer(
       final boolean onlyTopCall,
       final boolean withLog,
       final int logIndexOffset,
-      final ProtocolSpec protocolSpec) {
+      final ProtocolSpec protocolSpec,
+      final TraceDataBudget dataBudget) {
     this.onlyTopCall = onlyTopCall;
+    this.dataBudget = dataBudget;
     this.withLog = withLog;
     this.logIndexOffset = logIndexOffset;
     this.createPrecheckInParent =
@@ -265,12 +289,12 @@ public class CallTracer implements OperationTracer {
             };
         callBuilder.value(value);
       }
-      callBuilder.input(frame.getInputData().toHexString());
+      callBuilder.input(keptHex(frame.getInputData()));
     } else {
       if (!hadPending) {
         callBuilder.value(frame.getValue().toShortHexString());
       }
-      callBuilder.input(frame.getCode().getBytes().toHexString());
+      callBuilder.input(keptHex(frame.getCode().getBytes()));
     }
 
     if (isRoot) {
@@ -320,6 +344,9 @@ public class CallTracer implements OperationTracer {
    */
   public CallTracerResult buildResult(
       final Transaction tx, final TransactionProcessingResult result) {
+    if (dataBudget.isExceeded()) {
+      throw new TraceDataLimitExceededException(dataBudget.getMaxBytes());
+    }
     if (rootBuilder == null) {
       // Validation failed before any frame was traced (e.g. debug_traceBlock replaying an
       // invalid transaction) - synthesize the root call from the transaction itself, like the
@@ -423,7 +450,7 @@ public class CallTracer implements OperationTracer {
     final CallTracerResult.Builder callBuilder = node.builder;
     final Bytes output = frame.getOutputData();
     if (output != null && !output.isEmpty()) {
-      callBuilder.output(output.toHexString());
+      callBuilder.output(keptHex(output));
     }
     if (node.isPrecompile
         && (frame.getExceptionalHaltReason().isPresent()
@@ -444,7 +471,7 @@ public class CallTracer implements OperationTracer {
       }
       if (revertBytes != null && !revertBytes.isEmpty()) {
         if (output == null || output.isEmpty()) {
-          callBuilder.output(revertBytes.toHexString());
+          callBuilder.output(keptHex(revertBytes));
         }
         JsonRpcErrorResponse.decodeRevertReason(revertBytes)
             .ifPresent(callBuilder::revertReasonDecoded);
@@ -478,7 +505,7 @@ public class CallTracer implements OperationTracer {
       } else {
         cb.value(Quantity.HEX_ZERO);
       }
-      cb.input(frame.getInputData().toHexString());
+      cb.input(keptHex(frame.getInputData()));
     } else {
       // Clamp to already-expanded memory: offset/length are unclamped stack values, and the
       // call/create failed before memory was expanded to fit them.
@@ -488,7 +515,7 @@ public class CallTracer implements OperationTracer {
               ? 0L
               : Math.min(Math.max(0L, pendingInLength), available - pendingInOffset);
       final Bytes data = len == 0 ? Bytes.EMPTY : frame.readMemory(pendingInOffset, len);
-      cb.input(data.toHexString());
+      cb.input(keptHex(data));
     }
 
     // CALL-family soft failures carry the gas that would have been forwarded; CREATE-family soft
@@ -579,6 +606,11 @@ public class CallTracer implements OperationTracer {
     final Address beneficiary = Words.toAddress(TracedStack.item(frame, 0));
     pendingBuilder =
         CallTracerResult.builder().type(SELFDESTRUCT).to(beneficiary.getBytes().toHexString());
+  }
+
+  // Returns the hex of data the tree keeps, or null once the budget is exceeded.
+  private String keptHex(final Bytes data) {
+    return dataBudget.charge(data.size()) ? data.toHexString() : null;
   }
 
   private static boolean isCreateType(final String type) {
