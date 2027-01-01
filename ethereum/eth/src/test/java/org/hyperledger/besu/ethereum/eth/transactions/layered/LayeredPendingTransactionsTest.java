@@ -874,6 +874,86 @@ public class LayeredPendingTransactionsTest extends BaseTransactionPoolTest {
   }
 
   @Test
+  public void replacementUsesItsOwnExpiryDeadline() {
+    final Transaction original = expiringFrameTransaction(1_000L, 5_000L);
+    final Transaction replacement = expiringFrameTransaction(2_000L, 10_000L);
+    assertThat(
+            pendingTransactions.addTransaction(
+                createRemotePendingTransaction(original), Optional.empty()))
+        .isEqualTo(ADDED);
+    assertThat(
+            pendingTransactions
+                .addTransaction(createRemotePendingTransaction(replacement), Optional.empty())
+                .isReplacement())
+        .isTrue();
+
+    advanceExpiryHead(1_001L);
+    assertThat(pendingTransactions.getTransactionByHash(original.getHash())).isEmpty();
+    assertThat(pendingTransactions.getTransactionByHash(replacement.getHash())).isPresent();
+    advanceExpiryHead(2_000L);
+    assertThat(pendingTransactions.getTransactionByHash(replacement.getHash())).isPresent();
+    advanceExpiryHead(2_001L);
+    assertThat(pendingTransactions.getTransactionByHash(replacement.getHash())).isEmpty();
+  }
+
+  @Test
+  public void resetAndReimportTracksExpiryAgain() {
+    final Transaction transaction = expiringFrameTransaction(1_000L, 5_000L);
+    pendingTransactions.addTransaction(
+        createRemotePendingTransaction(transaction), Optional.empty());
+    pendingTransactions.reset();
+    assertThat(
+            pendingTransactions.addTransaction(
+                createRemotePendingTransaction(transaction), Optional.empty()))
+        .isEqualTo(ADDED);
+    advanceExpiryHead(1_000L);
+    assertThat(pendingTransactions.getTransactionByHash(transaction.getHash())).isPresent();
+    advanceExpiryHead(1_001L);
+    assertThat(pendingTransactions.getTransactionByHash(transaction.getHash())).isEmpty();
+  }
+
+  @Test
+  public void earlierHeadDoesNotResurrectExpiredTransaction() {
+    final Transaction transaction = expiringFrameTransaction(1_000L, 5_000L);
+    pendingTransactions.addTransaction(
+        createRemotePendingTransaction(transaction), Optional.empty());
+    advanceExpiryHead(1_001L);
+    advanceExpiryHead(999L);
+    assertThat(pendingTransactions.getTransactionByHash(transaction.getHash())).isEmpty();
+    // A reorg may explicitly reimport a transaction. Its new pool entry must
+    // acquire a deadline again rather than inherit a stale eviction marker.
+    assertThat(
+            pendingTransactions.addTransaction(
+                createRemotePendingTransaction(transaction), Optional.empty()))
+        .isEqualTo(ADDED);
+    advanceExpiryHead(1_001L);
+    assertThat(pendingTransactions.getTransactionByHash(transaction.getHash())).isEmpty();
+  }
+
+  private Transaction expiringFrameTransaction(final long deadline, final long maxFee) {
+    return createFrameTransaction(
+        0,
+        Wei.of(maxFee),
+        Wei.of(maxFee / 10),
+        KEYS1,
+        List.of(
+            new Frame(
+                Frame.MODE_VERIFY,
+                0,
+                Optional.of(MainnetTransactionValidator.EXPIRY_VERIFIER),
+                3_051L,
+                0L,
+                Wei.ZERO,
+                Bytes.ofUnsignedLong(deadline))));
+  }
+
+  private void advanceExpiryHead(final long timestamp) {
+    final BlockHeader header = mockBlockHeader();
+    when(header.getTimestamp()).thenReturn(timestamp);
+    pendingTransactions.manageBlockAdded(header, List.of(), List.of(), FeeMarket.london(0L));
+  }
+
+  @Test
   public void latePenaltyForReAddedTransactionDoesNotStopPromotionsFromReady() {
     final KeyPair keys3 = SIGNATURE_ALGORITHM.generateKeyPair();
     final Transaction lowFeeTx = createEIP1559Transaction(0, KEYS1, 1);
