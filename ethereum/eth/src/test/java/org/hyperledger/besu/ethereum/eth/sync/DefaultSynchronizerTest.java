@@ -113,6 +113,33 @@ public class DefaultSynchronizerTest {
   }
 
   @Test
+  public void unsubscribeInSyncPreservesSyncStatusListenerWithSameId() {
+    final DefaultSynchronizer synchronizer = createSynchronizer(SyncMode.SNAP);
+    final long inSyncId = synchronizer.subscribeInSync(inSync -> {}, 0);
+    // Sync-status IDs start at zero, while in-sync IDs start at one.
+    synchronizer.subscribeSyncStatus(status -> {});
+    final AtomicReference<Optional<SyncStatus>> progress = new AtomicReference<>(Optional.empty());
+    final long statusId = synchronizer.subscribeSyncStatus(progress::set);
+    assertThat(statusId).isEqualTo(inSyncId);
+
+    assertThat(synchronizer.unsubscribeInSync(inSyncId)).isTrue();
+    syncState.setSyncProgress(CHAIN_HEAD, CHAIN_HEAD);
+
+    assertThat(progress.get()).isPresent();
+    assertThat(syncState.unsubscribeInSync(inSyncId)).isFalse();
+    assertThat(syncState.unsubscribeSyncStatus(statusId)).isTrue();
+  }
+
+  @Test
+  public void unsubscribeInSyncWithoutSyncStatusListenersSucceedsOnlyOnce() {
+    final DefaultSynchronizer synchronizer = createSynchronizer(SyncMode.FULL);
+    final long id = synchronizer.subscribeInSync(inSync -> {});
+
+    assertThat(synchronizer.unsubscribeInSync(id)).isTrue();
+    assertThat(synchronizer.unsubscribeInSync(id)).isFalse();
+  }
+
+  @Test
   public void snapSyncReportsSyncStatusBeforeTheSnapDownloaderStarts() {
     final AtomicReference<Optional<SyncStatus>> statusWhenDownloaderStarted =
         new AtomicReference<>();
