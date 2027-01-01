@@ -115,4 +115,65 @@ public class CommitValidatorTest {
 
     assertThat(validator.validate(msg)).isFalse();
   }
+
+  @Test
+  public void verifiesSealAgainstCommitDigestWhenItDiffersFromProposalDigest() {
+    final Hash commitDigest = Hash.fromHexStringLenient("0x2");
+    final CommitValidator distinctDigests =
+        new CommitValidator(validators.getNodeAddresses(), round, expectedHash, commitDigest);
+    final SECPSignature seal =
+        validators.getNode(0).getNodeKey().sign(Bytes32.wrap(commitDigest.getBytes()));
+    final Commit msg = validators.getMessageFactory(0).createCommit(round, expectedHash, seal);
+
+    assertThat(distinctDigests.validate(msg)).isTrue();
+    assertThat(validator.validate(msg)).isFalse();
+  }
+
+  @Test
+  public void rejectsCommitWhenSealVerifierRejectsTheAuthenticatedAuthor() {
+    final SECPSignature seal =
+        validators.getNode(0).getNodeKey().sign(Bytes32.wrap(expectedCommitHash.getBytes()));
+    final Commit msg = validators.getMessageFactory(0).createCommit(round, expectedHash, seal);
+    final CommitValidator rejecting =
+        new CommitValidator(
+            validators.getNodeAddresses(),
+            round,
+            expectedHash,
+            expectedCommitHash,
+            (author, payload, digest) -> {
+              assertThat(author).isEqualTo(msg.getSignedPayload().getAuthor());
+              assertThat(payload).isSameAs(msg.getSignedPayload().getPayload());
+              assertThat(digest).isEqualTo(expectedCommitHash);
+              return false;
+            });
+
+    assertThat(validator.validate(msg)).isTrue();
+    assertThat(rejecting.validate(msg)).isFalse();
+  }
+
+  @Test
+  public void checksRoundAndDigestBeforeVerifyingSeal() {
+    final SECPSignature seal =
+        validators.getNode(0).getNodeKey().sign(Bytes32.wrap(expectedCommitHash.getBytes()));
+    final CommitValidator guarded =
+        new CommitValidator(
+            validators.getNodeAddresses(),
+            round,
+            expectedHash,
+            expectedCommitHash,
+            (author, payload, digest) -> {
+              throw new AssertionError("Unexpected seal verification");
+            });
+    final Commit wrongRound =
+        validators
+            .getMessageFactory(0)
+            .createCommit(ConsensusRoundHelpers.createFrom(round, 0, 1), expectedHash, seal);
+    final Commit wrongDigest =
+        validators
+            .getMessageFactory(0)
+            .createCommit(round, Hash.fromHexStringLenient("0x2"), seal);
+
+    assertThat(guarded.validate(wrongRound)).isFalse();
+    assertThat(guarded.validate(wrongDigest)).isFalse();
+  }
 }
