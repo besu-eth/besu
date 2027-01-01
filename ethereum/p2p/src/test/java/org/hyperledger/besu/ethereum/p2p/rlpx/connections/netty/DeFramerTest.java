@@ -71,6 +71,7 @@ import java.util.concurrent.ExecutionException;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
+import io.netty.channel.ChannelConfig;
 import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
@@ -122,6 +123,8 @@ public class DeFramerTest {
     when(channel.remoteAddress()).thenReturn(remoteAddress);
     when(channel.pipeline()).thenReturn(pipeline);
     when(channel.id()).thenReturn(channelId);
+    when(channel.config()).thenReturn(mock(ChannelConfig.class));
+    when(channel.isWritable()).thenReturn(true);
 
     when(channelId.asLongText()).thenReturn("1");
     when(channelId.asShortText()).thenReturn("1");
