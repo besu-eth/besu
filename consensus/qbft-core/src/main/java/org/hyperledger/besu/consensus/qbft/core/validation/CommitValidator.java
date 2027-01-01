@@ -34,6 +34,12 @@ public class CommitValidator {
 
   private static final Logger LOG = LoggerFactory.getLogger(CommitValidator.class);
 
+  @FunctionalInterface
+  interface CommitSealVerifier {
+    boolean verify(Address author, CommitPayload payload, Hash commitDigest);
+  }
+
+  private final CommitSealVerifier sealVerifier;
   private final Collection<Address> validators;
   private final ConsensusRoundIdentifier targetRound;
   private final Hash expectedDigest;
@@ -52,6 +58,16 @@ public class CommitValidator {
       final ConsensusRoundIdentifier targetRound,
       final Hash expectedDigest,
       final Hash expectedCommitDigest) {
+    this(validators, targetRound, expectedDigest, expectedCommitDigest, CommitValidator::verifySeal);
+  }
+
+  CommitValidator(
+      final Collection<Address> validators,
+      final ConsensusRoundIdentifier targetRound,
+      final Hash expectedDigest,
+      final Hash expectedCommitDigest,
+      final CommitSealVerifier sealVerifier) {
+    this.sealVerifier = sealVerifier;
     this.validators = validators;
     this.targetRound = targetRound;
     this.expectedDigest = expectedDigest;
@@ -100,8 +116,13 @@ public class CommitValidator {
       return false;
     }
 
+    return sealVerifier.verify(signedPayload.getAuthor(), payload, expectedCommitDigest);
+  }
+
+  private static boolean verifySeal(
+      final Address author, final CommitPayload payload, final Hash commitDigest) {
     final Address commitSealCreator =
-        Util.signatureToAddress(payload.getCommitSeal(), expectedCommitDigest);
+        Util.signatureToAddress(payload.getCommitSeal(), commitDigest);
 
     // A crafted Commit can carry a seal that does not recover to an address, for which
     // Util.signatureToAddress returns null. Reject it rather than dereference null below, which
@@ -111,12 +132,12 @@ public class CommitValidator {
       return false;
     }
 
-    if (!commitSealCreator.equals(signedPayload.getAuthor())) {
+    if (!commitSealCreator.equals(author)) {
       LOG.info(
           "{}: Seal was not created by the message transmitter {} was {}",
           ERROR_PREFIX,
           commitSealCreator,
-          signedPayload.getAuthor());
+          author);
       return false;
     }
 
